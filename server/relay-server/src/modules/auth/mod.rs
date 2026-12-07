@@ -1,3 +1,4 @@
+pub mod email;
 mod error;
 mod password;
 mod secrets;
