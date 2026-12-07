@@ -1,0 +1,6 @@
+//! Relay server library: composition root, configuration, transport, modules and adapters (ARC-019..ARC-025).
+pub mod bootstrap;
+pub mod config;
+pub mod infrastructure;
+pub mod modules;
+pub mod transport;

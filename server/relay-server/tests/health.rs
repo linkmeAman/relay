@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "../src/transport/http/mod.rs"]
-mod http;
+use relay_server::transport::http;
 
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
