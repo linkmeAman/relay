@@ -1,0 +1,8 @@
+rust_input: crate::api
+rust_root: engine
+rust_output: engine/src/frb_generated.rs
+dart_output: app/lib/bridge/generated
+dart_root: app
+web: false
+rust_format: false
+stop_on_error: true

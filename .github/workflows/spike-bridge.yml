@@ -1,0 +1,58 @@
+# Spike-only CI for the Week 3 Flutter <-> Rust bridge spike (REL-010, CE-005, CE-010..CE-017).
+# Throwaway spike workflow on spike/bridge (WF-004: never merged to main).
+name: Spike Bridge CI
+
+on:
+  push:
+    branches:
+      - spike/bridge
+  pull_request:
+    branches:
+      - spike/bridge
+
+permissions:
+  contents: read
+
+jobs:
+  bridge-spike:
+    name: Rust engine + FRB codegen drift + Flutter FFI tests
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.2"
+          channel: stable
+
+      - name: Format, clippy, test, and build spike engine
+        working-directory: spikes/bridge/engine
+        run: |
+          cargo fmt --all --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo build
+
+      - name: Install flutter_rust_bridge_codegen 2.13.0 and check drift (CE-017)
+        run: |
+          cargo install --locked flutter_rust_bridge_codegen --version 2.13.0
+          cargo install --locked cargo-expand
+          cd spikes/bridge/app && flutter pub get
+          cd ..
+          flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
+          (cd engine && cargo fmt --all)
+          git diff --exit-code -- spikes/bridge/engine/src/frb_generated.rs spikes/bridge/app/lib/bridge/generated/
+
+      - name: Analyze and run Flutter FFI + widget tests
+        working-directory: spikes/bridge/app
+        run: |
+          flutter analyze
+          flutter test -r expanded
