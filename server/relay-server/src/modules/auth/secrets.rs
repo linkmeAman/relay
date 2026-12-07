@@ -1,3 +1,21 @@
+use super::AuthError;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use rand::{TryRng, rngs::SysRng};
+
+pub struct OpaqueToken;
+
+impl OpaqueToken {
+    pub fn generate() -> Result<(String, [u8; 32]), AuthError> {
+        let mut bytes = [0; 32];
+        SysRng
+            .try_fill_bytes(&mut bytes)
+            .map_err(|_| AuthError::Random)?;
+        let token = URL_SAFE_NO_PAD.encode(bytes);
+        let hash = hash_token(&token);
+        Ok((token, hash))
+    }
+}
+
 use sha2::{Digest, Sha256};
 
 pub fn hash_token(token: &str) -> [u8; 32] {
@@ -18,5 +36,21 @@ mod tests {
                 0xf2, 0x00, 0x15, 0xad,
             ]
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod generation_tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    #[test]
+    fn generates_random_opaque_tokens() {
+        let (token, hash) = OpaqueToken::generate().unwrap();
+        let (other, _) = OpaqueToken::generate().unwrap();
+        assert_eq!(URL_SAFE_NO_PAD.decode(&token).unwrap().len(), 32);
+        assert_eq!(hash, hash_token(&token));
+        assert_ne!(token, other);
     }
 }
