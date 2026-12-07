@@ -6,7 +6,7 @@ This rulebook turns the Relay project plan, architecture decisions, technology s
 
 ## Status
 
-**Proposed.** The rulebook takes effect when the project owner accepts it at gate G0 (see 12_release_gates.md, REL rules). Until then, edits are authoring, not rule changes, and DEC rules on changing MUST rules do not apply to them.
+**Accepted** by the project owner at gate G0 on 2026-12-07. Changes to MUST/MUST NOT rules now require an ADR (DEC rules).
 
 ## How to read a rule
 
@@ -47,7 +47,7 @@ The gate schedule maps to [doc 01 §4](../../prj-docs/01_project_plan.md#4-roadm
 
 | Gate | When | Meaning |
 |---|---|---|
-| G0 | end of Week 0 | ADR-013..021 accepted, workspace skeleton, CI green incl. governance checks |
+| G0 | end of Week 0 | ADR-013..022 accepted, workspace skeleton, CI green incl. governance checks |
 | G1 | end of Week 3 | bridge/push/build spikes done, notes written, ADR-018 confirmed |
 | G2 | end of Week 5 | backend foundation (HTTP/WS, schema, auth, WS auth, connection lifecycle) |
 | G3 | end of Week 7 | reliability core (idempotency, sequencing, event log, outbox, receipts, reconnect) |
@@ -64,7 +64,7 @@ The owner resolves the questions in [doc 01 §11](../../prj-docs/01_project_plan
 | Q5 — weekly hours available | G0 |
 | Q1 — registration identity | G2 |
 | Q4 — hosting environment and budget | G4 |
-| Q2 — deleted-user message history | G7, with ADR-019 accepted |
+| Q2 — deleted-user message history | Resolved at G0 by ADR-022 (verified at G7; GDPR/erasure review at G8) |
 | Q3 — privacy-first positioning | G8 |
 
 ## Precedence and change process
@@ -97,7 +97,7 @@ Paths below are relative to `docs/governance/` unless otherwise indicated. Rule 
 | [06_client_engine.md](06_client_engine.md) | CE | 48 rules. Rust client storage, sync, networking and lifecycle. |
 | [07_ui_structure.md](07_ui_structure.md) | UIA | 43 rules. Flutter layers, imports, state management and routing. |
 | [08_ui_design_and_decisions.md](08_ui_design_and_decisions.md) | UID | 44 rules. Design system, interaction states and accessibility. |
-| [09_security_privacy.md](09_security_privacy.md) | SEC | 48 rules. Authentication, authorization, secrets and privacy. |
+| [09_security_privacy.md](09_security_privacy.md) | SEC | 49 rules. Authentication, authorization, secrets and privacy. |
 | [10_testing_quality.md](10_testing_quality.md) | TST | 44 rules. Test evidence and quality requirements. |
 | [11_operations.md](11_operations.md) | OPS | 41 rules. Observability, backup, recovery and operational readiness. |
 | [12_release_gates.md](12_release_gates.md) | REL | 48 rules. Gate evidence and deployment/release approval. |

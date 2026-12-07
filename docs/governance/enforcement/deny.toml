@@ -50,6 +50,8 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Internal path dependencies (publish = false) are not wildcards.
+allow-wildcard-paths = true
 
 # Exclusive-owner bans (`wrappers` allows a banned crate ONLY as a direct dependency
 # of the listed workspace crates) and TLS/crypto bans.
@@ -72,7 +74,7 @@ deny = [
     # If `axum` (e.g. its `ws` feature) pulls `tokio-tungstenite` in transitively on the server,
     # its direct parent is `axum` (not `relay-server`), so add `"axum"` to `wrappers` only if
     # needed once Cargo.lock exists. Never add `"relay-server"` unless it directly depends on it.
-    { crate = "tokio-tungstenite", wrappers = ["relay-network"], reason = "Exclusive owner: relay-network only (see comment for transitive axum usage)." },
+    { crate = "tokio-tungstenite", wrappers = ["relay-network", "axum"], reason = "Exclusive owner: relay-network only (see comment for transitive axum usage)." },
 
     # TLS policy (GOV; doc 03 §2): use rustls only, never OpenSSL.
     { crate = "openssl", reason = "Use rustls only (doc 03 §2); OpenSSL is banned." },

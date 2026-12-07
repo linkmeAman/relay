@@ -1,0 +1,166 @@
+use serde::{Deserialize, Serialize};
+use std::{fmt, str::FromStr, time::SystemTime};
+use uuid::Uuid;
+
+macro_rules! ids {
+    ($($name:ident),+ $(,)?) => {$ (
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub Uuid);
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = uuid::Error;
+
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
+                value.parse().map(Self)
+            }
+        }
+    )+};
+}
+
+ids!(
+    UserId,
+    DeviceId,
+    SessionId,
+    ConversationId,
+    MessageId,
+    ClientMessageId
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DomainError {
+    #[error("sequence number overflow")]
+    SequenceOverflow,
+}
+
+macro_rules! sequences {
+    ($($name:ident),+ $(,)?) => {$ (
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub u64);
+
+        impl $name {
+            pub fn next(self) -> Result<Self, DomainError> {
+                self.0.checked_add(1).map(Self).ok_or(DomainError::SequenceOverflow)
+            }
+        }
+    )+};
+}
+
+sequences!(SequenceNumber, EventSeq);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timestamp(pub SystemTime);
+
+pub trait Clock {
+    fn now(&self) -> Timestamp;
+}
+
+pub trait IdGenerator {
+    fn new_id(&self) -> Uuid;
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
+        Timestamp(SystemTime::now())
+    }
+}
+
+pub struct UuidV7Generator;
+
+impl IdGenerator for UuidV7Generator {
+    fn new_id(&self) -> Uuid {
+        Uuid::now_v7()
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    use super::{Clock, IdGenerator, Timestamp, Uuid};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub struct FixedClock(pub Timestamp);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> Timestamp {
+            self.0
+        }
+    }
+
+    pub struct SequentialIdGenerator(AtomicU64);
+
+    impl SequentialIdGenerator {
+        pub fn new(first: u64) -> Self {
+            Self(AtomicU64::new(first))
+        }
+    }
+
+    impl IdGenerator for SequentialIdGenerator {
+        fn new_id(&self) -> Uuid {
+            // shortcut: wraps after 2^64 IDs, upgrade if tests need more.
+            Uuid::from_u128(u128::from(self.0.fetch_add(1, Ordering::Relaxed)))
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn ids_round_trip_as_strings_and_json() {
+        macro_rules! check {
+            ($($id:ident),+) => {$({
+                let value = $id(Uuid::from_u128(42));
+                assert_eq!(value.to_string().parse::<$id>().unwrap(), value);
+                assert_eq!(serde_json::to_string(&value).unwrap(), format!("\"{}\"", value));
+                assert_eq!(serde_json::from_str::<$id>(&serde_json::to_string(&value).unwrap()).unwrap(), value);
+                assert!("invalid".parse::<$id>().is_err());
+            })+};
+        }
+        check!(
+            UserId,
+            DeviceId,
+            SessionId,
+            ConversationId,
+            MessageId,
+            ClientMessageId
+        );
+    }
+
+    #[test]
+    fn sequences_increment_and_detect_overflow() {
+        assert_eq!(SequenceNumber(0).next().unwrap(), SequenceNumber(1));
+        assert_eq!(EventSeq(0).next().unwrap(), EventSeq(1));
+        assert_eq!(
+            SequenceNumber(u64::MAX).next(),
+            Err(DomainError::SequenceOverflow)
+        );
+        assert_eq!(
+            EventSeq(u64::MAX).next(),
+            Err(DomainError::SequenceOverflow)
+        );
+    }
+
+    #[test]
+    fn clock_and_id_generators_are_substitutable() {
+        let time = Timestamp(UNIX_EPOCH + Duration::from_secs(1));
+        let clock = testing::FixedClock(time);
+        assert_eq!(clock.now(), time);
+        let ids = testing::SequentialIdGenerator::new(42);
+        assert_eq!(ids.new_id(), Uuid::from_u128(42));
+        assert_eq!(ids.new_id(), Uuid::from_u128(43));
+        assert!(SystemClock.now().0 >= UNIX_EPOCH);
+        assert_eq!(UuidV7Generator.new_id().get_version_num(), 7);
+    }
+}

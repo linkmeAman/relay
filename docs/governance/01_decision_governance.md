@@ -142,10 +142,10 @@
 
 ### DEC-017 — Baseline ADRs accepted for Gate G0 exit
 - **Level:** MUST
-- **Rule:** `ADR-013` through `ADR-021` MUST be present in `docs/adr/` with status `Accepted` by the project owner before Gate `G0` closes, carrying `ADR-019` (`Q2`) confirmation into `G7` and `ADR-013` (`Q3`) re-evaluation into `G8`.
-- **Why:** Locks the foundational protocol, sync, runtime, retention, backup, and UI decisions before coding begins.
-- **Source:** doc 01 §4; doc 02 §4; ADR-013; ADR-018; ADR-019; ADR-020; ADR-021
-- **Enforced by:** review:Are ADR-013 through ADR-021 present and Accepted in docs/adr/?; gate-review:G0
+- **Rule:** `ADR-013` through `ADR-022` (with `ADR-022` superseding `ADR-019`'s deleted-message and account-deletion rows and resolving `Q2`) MUST be present in `docs/adr/` with status `Accepted` by the project owner before Gate `G0` closes, carrying `ADR-013` (`Q3`) re-evaluation and `ADR-022` GDPR/erasure review into `G8`.
+- **Why:** Locks the foundational protocol, sync, runtime, retention, parked-deletion, backup, and UI decisions before coding begins.
+- **Source:** doc 01 §4; doc 02 §4; ADR-013; ADR-018; ADR-019; ADR-020; ADR-021; ADR-022
+- **Enforced by:** review:Are ADR-013 through ADR-022 present and Accepted in docs/adr/?; gate-review:G0
 - **Gate:** G0
 
 ### DEC-018 — Time-boxed Week 3 spikes produce written notes
@@ -198,12 +198,12 @@
 - **Enforced by:** review:Are the target hosting environment and budget documented before the G4 baseline?; gate-review:G4
 - **Gate:** G4
 
-### DEC-024 — Confirm ADR-019 and Open Question 2 (deleted-user history) by Gate G7
+### DEC-024 — Open Question 2 resolved by ADR-022; verify retention and parked deletion by Gate G7
 - **Level:** MUST
-- **Rule:** The project owner MUST complete product and legal confirmation of `ADR-019` and resolve Open Question 2 (removing a deleted user's sent messages vs. showing `"deleted user"` in counterpart history) with `ADR-019` `Accepted` before Gate `G7` closes.
-- **Why:** Account deletion and retention jobs must have unambiguous legal and product behavior before tester release.
-- **Source:** doc 01 §11; ADR-019; GOV
-- **Enforced by:** review:Are ADR-019 retention targets and Open Question 2 confirmed Accepted by the owner?; gate-review:G7
+- **Rule:** Open Question 2 (deleted-user history) is resolved by `Accepted` `ADR-022` (parked deletion: credentials, sessions, devices, and push tokens removed, `users` row kept as a tombstone displaying `"Deleted user"`, sent messages parked); before Gate `G7` closes, the project owner MUST verify that `ADR-019` retained schedules (`user_events`, published outbox rows, sessions, backups) and `ADR-022` parked-deletion behavior match implementation, carrying `ADR-022` GDPR/erasure review into `G8`.
+- **Why:** Records Open Question 2 as resolved at `G0` while ensuring retention jobs and parked-deletion behavior match the accepted ADRs before tester release.
+- **Source:** doc 01 §11; ADR-019; ADR-022; GOV
+- **Enforced by:** review:Is Open Question 2 resolved by Accepted ADR-022 and do G7 checks verify ADR-019 retained schedules and ADR-022 parked deletion?; gate-review:G7
 - **Gate:** G7
 
 ### DEC-025 — Re-evaluate ADR-013 and Open Question 3 (E2EE posture) by Gate G8
@@ -297,7 +297,7 @@
 - **DEC-021:** Binds Open Question 5 (weekly hours) specifically as a Gate `G0` blocker.
 - **DEC-022:** Binds Open Question 1 (registration identity) specifically as a Gate `G2` blocker.
 - **DEC-023:** Binds Open Question 4 (hosting and budget) specifically as a Gate `G4` blocker.
-- **DEC-024:** Binds `ADR-019` final product/legal confirmation and Open Question 2 specifically as a Gate `G7` blocker.
+- **DEC-024:** Records Open Question 2 as resolved at `G0` by `ADR-022` (parked deletion) and binds Gate `G7` verification of `ADR-019` retained schedules and `ADR-022` behavior (with `G8` GDPR/erasure review).
 - **DEC-025:** Binds `ADR-013` confirmation and Open Question 3 E2EE re-evaluation specifically as a Gate `G8` blocker.
 - **DEC-032:** Explicitly prohibits phase cut lists from dropping correctness, durability, security, or backup/restore invariants.
 - **DEC-033:** Requires recording every phase scope cut in the `docs/adr/` decision log with owner approval and return gate.

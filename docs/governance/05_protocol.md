@@ -98,9 +98,9 @@
 
 ### PRO-012 — Restrict sync event_type values and carry pointers only
 - **Level:** MUST
-- **Rule:** Server-pushed `event` frames MUST carry `event_seq`, `event_type`, and entity pointer fields (without duplicated message bodies), using only `message.new`, `message.delivered`, `message.read`, `conversation.created`, or `message.deleted` unless a spec and fixture PR extends the catalog.
+- **Rule:** Server-pushed `event` frames MUST carry `event_seq`, `event_type`, and entity pointer fields (without duplicated message bodies), using only `message.new`, `message.delivered`, `message.read`, `conversation.created`, `message.parked`, or `message.restored` (ADR-022 replaces `message.deleted`) unless a spec and fixture PR extends the catalog.
 - **Why:** Keeps the per-user event stream lightweight, E2EE-ready, and deterministic across sync clients.
-- **Source:** ADR-015; doc 03 §3
+- **Source:** ADR-015; doc 03 §3; ADR-022
 - **Enforced by:** test:protocol-golden-fixtures; test:sync-events
 - **Gate:** G3
 

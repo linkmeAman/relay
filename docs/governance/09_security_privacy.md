@@ -304,9 +304,9 @@
 
 ### SEC-037 — Account deletion
 - **Level:** MUST
-- **Rule:** Account deletion MUST revoke sessions, delete devices and tokens, mark the user deleted, and hard-delete user data within 30 days.
-- **Why:** Makes deletion effective across sessions and stored data.
-- **Source:** doc 03 §7; ADR-019
+- **Rule:** Account deletion MUST revoke sessions, remove credentials, devices, and push tokens, keep the `users` row as a tombstone (releasing the handle and displaying `"Deleted user"`), and park the deleted user's sent messages rather than hard-deleting them within 30 days.
+- **Why:** Terminates account access immediately while preserving counterpart conversation history under `ADR-022` parked deletion.
+- **Source:** doc 03 §7; ADR-019; ADR-022
 - **Enforced by:** test:account_deletion
 - **Gate:** G7
 
@@ -314,10 +314,10 @@ Retention follows `11_operations.md` (OPS rules).
 
 ### SEC-038 — Deleted-user history decision
 - **Level:** MUST
-- **Rule:** Counterpart history treatment for a deleted user MUST be resolved by the owner with ADR-019 accepted before G7.
-- **Why:** The source leaves counterpart history as open question 2.
-- **Source:** doc 01 §11; ADR-019; GOV
-- **Enforced by:** gate-review:G7
+- **Rule:** Counterpart history for a deleted user MUST follow `ADR-022` (Open Question 2 resolved at `G0`): sent messages remain parked in counterpart history with `"Deleted user"` attribution (and `"Message deleted"` placeholder where deleted), with GDPR/erasure compliance reviewed before `G8`.
+- **Why:** Implements the owner's `ADR-022` resolution of Open Question 2 while preserving the mandatory `G8` privacy-law review.
+- **Source:** doc 01 §11; ADR-019; ADR-022; GOV
+- **Enforced by:** gate-review:G7; gate-review:G8
 - **Gate:** G7
 
 ## Cryptography
@@ -408,13 +408,23 @@ Retention follows `11_operations.md` (OPS rules).
 - **Enforced by:** review:Does the waiver register exclude SEC MUST rules?
 - **Gate:** G0
 
+## Parked deletion
+
+### SEC-049 — Parked message body protection and sender-only restore
+- **Level:** MUST
+- **Rule:** Parked message bodies MUST remain encrypted at rest and MUST be excluded from logs and analytics; restore (un-parking) MUST be restricted to the sender only and MUST be audited.
+- **Why:** Protects parked message content from unauthorized exposure and ensures restore privileges cannot be abused without an audit trail.
+- **Source:** ADR-022
+- **Enforced by:** test:parked_message_restore_auth; review:Are parked message bodies encrypted at rest, excluded from logs/analytics, and restorable only by the sender with audit logging?
+- **Gate:** G3
+
 ## New decisions introduced by this file
 
 - SEC-001: Sensitive data must not escape through telemetry.
 - SEC-024: Avoids deployment lockout from unsafe certificate rotation.
 - SEC-027: Protects persistent session credentials.
 - SEC-028: Avoids persisting short-lived credentials.
-- SEC-038: The source leaves counterpart history as open question 2.
+- SEC-038: Resolves Open Question 2 via ADR-022 (parked messages attributed to "Deleted user") with G8 GDPR/erasure review.
 - SEC-042: Makes builds reproducible.
 - SEC-044: Identifies outdated or vulnerable Dart dependencies.
 - SEC-045: Raises the cost of inspecting release binaries while retaining debug symbols.

@@ -1,0 +1,42 @@
+# Relay Rust CI workflow (TST-034, WF-022, WF-027, REL-007, REL-008).
+name: Rust CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  rust-ci:
+    name: Format, Clippy, and Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        if: hashFiles('Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        if: hashFiles('Cargo.toml') != ''
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo fmt --all --check
+
+      - name: Run Clippy
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test --workspace

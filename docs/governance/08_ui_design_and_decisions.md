@@ -210,11 +210,11 @@
 - **Enforced by:** test:device_management_widget_test; review:Does revoking a device require explicit user confirmation?
 - **Gate:** G6
 
-### UID-026 — Account deletion confirmation and 30-day policy disclosure
+### UID-026 — Deletion confirmation and parked-deletion disclosure
 - **Level:** MUST
-- **Rule:** The account deletion flow MUST require explicit user confirmation and explain the 30-day hard-deletion and retention policy before submitting the request.
-- **Why:** Prevents irreversible accidental deletion and communicates ADR-019 retention terms clearly.
-- **Source:** ADR-019; doc 01 §10; doc 01 §11; GOV
+- **Rule:** The account deletion flow MUST require explicit user confirmation and explain the parked-deletion policy before submitting the request (credentials, sessions, devices, and push tokens are removed; sent messages are parked behind a `"Message deleted"` placeholder with `"Deleted user"` attribution and are not auto-purged), and message deletion UX MUST explain that deleted messages are parked for everyone and can be restored by the sender.
+- **Why:** Prevents accidental deletion and communicates `ADR-022` parked-deletion and restore terms clearly instead of a 30-day purge.
+- **Source:** ADR-019; ADR-022; doc 01 §10; doc 01 §11; GOV
 - **Enforced by:** test:account_deletion_widget_test; gate-review:G7
 - **Gate:** G6
 
@@ -394,7 +394,7 @@
 - `UID-023`: Defines silent reconnect UX for transient close codes `4001`, `4008`, `4009`, and `4010`.
 - `UID-024`: Requires push notification taps to trigger sync and navigate directly to the target conversation.
 - `UID-025`: Requires an explicit confirmation step before revoking a device in `features/devices/`.
-- `UID-026`: Requires explicit confirmation and 30-day retention disclosure in the account deletion flow.
+- `UID-026`: Requires explicit confirmation and parked-deletion/restore policy disclosure in deletion flows.
 - `UID-027`: Mandates `ListView.builder` (`reverse: true`) for chat message timelines.
 - `UID-028`: Recommends `const` constructors across widget trees for rebuild efficiency.
 - `UID-029`: Prohibits I/O, bridge calls, secure-storage access, and heavy work inside `Widget.build()`.

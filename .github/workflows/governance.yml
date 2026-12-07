@@ -1,0 +1,93 @@
+# Relay governance CI workflow.
+# Installed at .github/workflows/governance.yml at gate G0.
+# Script paths keep the checkers under docs/governance/enforcement/scripts/
+# rather than moving them to scripts/governance/ (no move needed).
+name: Governance
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  rules-format:
+    name: Governance rules format and checker tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run governance script unit tests
+        run: python3 -m unittest discover -s docs/governance/enforcement/scripts -p 'test_*.py'
+
+      - name: Check governance rulebook format
+        run: python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governance
+
+  rust-architecture:
+    name: Rust crate architecture and cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check if Cargo.toml exists
+        id: rust
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Python
+        if: steps.rust.outputs.exists == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Rust stable toolchain
+        if: steps.rust.outputs.exists == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check Rust crate dependency boundaries
+        if: steps.rust.outputs.exists == 'true'
+        run: cargo metadata --format-version 1 | python3 docs/governance/enforcement/scripts/check_architecture.py
+
+      - name: Check cargo-deny policy
+        if: steps.rust.outputs.exists == 'true'
+        uses: EmbarkStudios/cargo-deny-action@v2
+
+  dart-architecture:
+    name: Dart layer and import architecture
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check if apps/mobile/lib exists
+        id: dart
+        run: |
+          if [ -d apps/mobile/lib ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Python
+        if: steps.dart.outputs.exists == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check Dart layer and token boundaries
+        if: steps.dart.outputs.exists == 'true'
+        run: python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib

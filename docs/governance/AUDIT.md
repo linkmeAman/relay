@@ -12,7 +12,7 @@
 | [06_client_engine.md](06_client_engine.md) | 42 | 6 | 0 | 0 | 48 |
 | [07_ui_structure.md](07_ui_structure.md) | 25 | 18 | 0 | 0 | 43 |
 | [08_ui_design_and_decisions.md](08_ui_design_and_decisions.md) | 35 | 7 | 2 | 0 | 44 |
-| [09_security_privacy.md](09_security_privacy.md) | 37 | 10 | 1 | 0 | 48 |
+| [09_security_privacy.md](09_security_privacy.md) | 38 | 10 | 1 | 0 | 49 |
 | [10_testing_quality.md](10_testing_quality.md) | 34 | 5 | 4 | 1 | 44 |
 | [11_operations.md](11_operations.md) | 41 | 0 | 0 | 0 | 41 |
 | [12_release_gates.md](12_release_gates.md) | 47 | 1 | 0 | 0 | 48 |
@@ -37,7 +37,7 @@ Aggregated from each rule file’s final decision list for owner review.
 - **DEC-021:** Binds Open Question 5 (weekly hours) specifically as a Gate `G0` blocker.
 - **DEC-022:** Binds Open Question 1 (registration identity) specifically as a Gate `G2` blocker.
 - **DEC-023:** Binds Open Question 4 (hosting and budget) specifically as a Gate `G4` blocker.
-- **DEC-024:** Binds `ADR-019` final product/legal confirmation and Open Question 2 specifically as a Gate `G7` blocker.
+- **DEC-024:** Records Open Question 2 as resolved at `G0` by `ADR-022` (parked deletion) and binds Gate `G7` verification of `ADR-019` retained schedules and `ADR-022` behavior (with `G8` GDPR/erasure review).
 - **DEC-025:** Binds `ADR-013` confirmation and Open Question 3 E2EE re-evaluation specifically as a Gate `G8` blocker.
 - **DEC-032:** Explicitly prohibits phase cut lists from dropping correctness, durability, security, or backup/restore invariants.
 - **DEC-033:** Requires recording every phase scope cut in the `docs/adr/` decision log with owner approval and return gate.
@@ -210,7 +210,7 @@ Aggregated from each rule file’s final decision list for owner review.
 - `UID-023`: Defines silent reconnect UX for transient close codes `4001`, `4008`, `4009`, and `4010`.
 - `UID-024`: Requires push notification taps to trigger sync and navigate directly to the target conversation.
 - `UID-025`: Requires an explicit confirmation step before revoking a device in `features/devices/`.
-- `UID-026`: Requires explicit confirmation and 30-day retention disclosure in the account deletion flow.
+- `UID-026`: Requires explicit confirmation and parked-deletion/restore policy disclosure in deletion flows.
 - `UID-027`: Mandates `ListView.builder` (`reverse: true`) for chat message timelines.
 - `UID-028`: Recommends `const` constructors across widget trees for rebuild efficiency.
 - `UID-029`: Prohibits I/O, bridge calls, secure-storage access, and heavy work inside `Widget.build()`.
@@ -231,7 +231,7 @@ Aggregated from each rule file’s final decision list for owner review.
 - SEC-024: Avoids deployment lockout from unsafe certificate rotation.
 - SEC-027: Protects persistent session credentials.
 - SEC-028: Avoids persisting short-lived credentials.
-- SEC-038: The source leaves counterpart history as open question 2.
+- SEC-038: Resolves Open Question 2 via ADR-022 (parked messages attributed to "Deleted user") with G8 GDPR/erasure review.
 - SEC-042: Makes builds reproducible.
 - SEC-044: Identifies outdated or vulnerable Dart dependencies.
 - SEC-045: Raises the cost of inspecting release binaries while retaining debug symbols.
@@ -288,7 +288,7 @@ Aggregated from each rule file’s final decision list for owner review.
 - **REL-043:** Requires measuring and documenting the `doc 01 §7` SLO baseline as a `MUST` deliverable at Gate `G7` while treating target thresholds as hypotheses.
 - **REL-045:** Binds re-evaluation of `ADR-013` and Open Question 3 (privacy-first E2EE decision) to Gate `G8` before public release.
 - **REL-046:** Requires reviewed Apple App Store and Google Play privacy disclosures before Gate `G8` passes.
-- **REL-048:** Requires written legal confirmation of `ADR-019` retention and deletion schedules before Gate `G8` passes.
+- **REL-048:** Requires written legal and GDPR/erasure confirmation of `ADR-019` retained schedules and `ADR-022` parked deletion before Gate `G8` passes.
 
 ### 13_workflow.md
 
@@ -329,8 +329,11 @@ Resolved by the captain (2026-12-07):
 - SEC-023 vs CE-048: TLS is required in every deployed environment; local development and test harnesses are exempt. SEC-023 updated.
 - ARC-015 vs the Rust checker: check_architecture.py checks internal dev-dependencies (test_internal_dev_dependency_still_checked); no conflict remains.
 
+Resolved by the owner (2026-12-07):
+- OPS retention schedule and DEC-024 (Open Question 2): resolved by the project owner via `Accepted` `ADR-022` (parked deletion — sent messages remain parked behind `"Message deleted"` with `"Deleted user"` attribution and are never auto-purged; credentials, sessions, devices, and push tokens removed; GDPR/erasure review required before `G8`).
+
 Owner decision still required:
-- OPS retention schedule and DEC-024: counterpart history for deleted users stays open question 2 until the owner accepts ADR-019 (blocks G7).
+- None (audit judgment items resolved; Q1, Q4, and Q3 remain scheduled for G2, G4, and G8 respectively).
 
 ## Performance target scan
 

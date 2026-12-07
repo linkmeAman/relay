@@ -1,0 +1,91 @@
+# cargo-deny policy for the Relay Rust workspace.
+#
+# Purpose:
+#   Enforces supply-chain, license, advisory, TLS, and exclusive external-crate
+#   ownership policies across all Rust workspace crates.
+#   - Architecture rules: docs/governance/02_architecture.md (ARC rules)
+#   - Crate dependency matrix: prj-docs/04_repository_structure.md §2 and CONTEXT.md §5.1
+#   - Per-crate internal dependency direction (which relay-* crate may depend on
+#     which other relay-* crate) is enforced by:
+#     docs/governance/enforcement/scripts/check_architecture.py
+#
+# Install target:
+#   Installed at repository root as `deny.toml` (Gate G0;
+#   prj-docs/04_repository_structure.md §1, §5).
+#
+# Schema:
+#   Written for current cargo-deny (>= 0.16). Legacy `version = 2` and removed
+#   [advisories] keys (`vulnerability`, `unsound`) are omitted; vulnerabilities
+#   and unsound advisories are always denied by default.
+
+[advisories]
+# Vulnerabilities and unsound advisories are denied by default in cargo-deny >= 0.16.
+# Deny unmaintained crates across both direct workspace and transitive dependencies.
+unmaintained = "all"
+# Fail if Cargo.lock references any yanked crate version.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Minimum confidence threshold when inferring licenses from text files.
+confidence-threshold = 0.93
+
+# Any license not listed here (or in `exceptions`) is denied by default.
+# Copyleft licenses such as GPL or AGPL (for example `libsignal` when evaluating E2EE)
+# MUST NOT be added without an Accepted ADR first (ADR-013 "including licensing";
+# DEC-001 in docs/governance/01_decision_governance.md).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "MPL-2.0",
+    "CC0-1.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Internal path dependencies (publish = false) are not wildcards.
+allow-wildcard-paths = true
+
+# Exclusive-owner bans (`wrappers` allows a banned crate ONLY as a direct dependency
+# of the listed workspace crates) and TLS/crypto bans.
+deny = [
+    # Exclusive owners — server only (docs/governance/02_architecture.md, CONTEXT.md §5.1)
+    { crate = "axum", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
+    { crate = "tower-http", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
+    { crate = "sqlx", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
+    { crate = "redis", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
+    { crate = "reqwest", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
+
+    # Exclusive owner — client SQLite/SQLCipher storage only
+    { crate = "rusqlite", wrappers = ["relay-storage"], reason = "Exclusive owner: relay-storage only." },
+
+    # Exclusive owner — Flutter/Rust bridge only
+    { crate = "flutter_rust_bridge", wrappers = ["relay-bridge"], reason = "Exclusive owner: relay-bridge only." },
+
+    # Exclusive owner — client WebSocket transport only.
+    # Note: cargo-deny `wrappers` apply to *direct* parents of the banned crate.
+    # If `axum` (e.g. its `ws` feature) pulls `tokio-tungstenite` in transitively on the server,
+    # its direct parent is `axum` (not `relay-server`), so add `"axum"` to `wrappers` only if
+    # needed once Cargo.lock exists. Never add `"relay-server"` unless it directly depends on it.
+    { crate = "tokio-tungstenite", wrappers = ["relay-network", "axum"], reason = "Exclusive owner: relay-network only (see comment for transitive axum usage)." },
+
+    # TLS policy (GOV; doc 03 §2): use rustls only, never OpenSSL.
+    { crate = "openssl", reason = "Use rustls only (doc 03 §2); OpenSSL is banned." },
+    { crate = "openssl-sys", reason = "Use rustls only (doc 03 §2); OpenSSL C bindings are banned." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = [
+    "https://github.com/rust-lang/crates.io-index",
+    "sparse+https://index.crates.io/",
+]
+allow-git = []

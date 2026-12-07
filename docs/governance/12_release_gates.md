@@ -6,7 +6,7 @@
 
 | Gate | When | Meaning |
 |---|---|---|
-| `G0` | End of Week 0 | ADR-013..021 accepted, workspace skeleton, CI green incl. governance checks |
+| `G0` | End of Week 0 | ADR-013..022 accepted, workspace skeleton, CI green incl. governance checks |
 | `G1` | End of Week 3 | Bridge/push/build spikes done, notes written, ADR-018 confirmed |
 | `G2` | End of Week 5 | Backend foundation (HTTP/WS, schema, auth, WS auth, connection lifecycle) |
 | `G3` | End of Week 7 | Reliability core (idempotency, sequencing, event log, outbox, receipts, reconnect) |
@@ -60,12 +60,12 @@
 
 ## Gate G0
 
-### REL-006 — Baseline ADRs ADR-013 through ADR-021 accepted
+### REL-006 — Baseline ADRs ADR-013 through ADR-022 accepted
 - **Level:** MUST
-- **Rule:** Before Gate `G0` passes, `ADR-013` through `ADR-021` MUST exist in `docs/adr/` with `Status: Accepted` signed by the project owner (carrying `ADR-019` and `ADR-013` revisit commitments to `G7` and `G8`).
-- **Why:** Locks foundational architectural, sync, runtime, retention, backup, and UI decisions before implementation starts.
-- **Source:** doc 01 §4; doc 02 §4; ADR-013; ADR-018; ADR-019; ADR-020; ADR-021
-- **Enforced by:** gate-review:G0; review:Are docs/adr/ADR-013..ADR-021 present with Status Accepted in docs/gates/G0.md?
+- **Rule:** Before Gate `G0` passes, `ADR-013` through `ADR-022` (with `ADR-022` superseding `ADR-019`'s deleted-message and account-deletion rows and resolving Open Question 2) MUST exist in `docs/adr/` with `Status: Accepted` signed by the project owner, carrying `ADR-013` and `ADR-022` revisit commitments to `G8`.
+- **Why:** Locks foundational architectural, sync, runtime, retention, parked-deletion, backup, and UI decisions before implementation starts.
+- **Source:** doc 01 §4; doc 02 §4; ADR-013; ADR-018; ADR-019; ADR-020; ADR-021; ADR-022
+- **Enforced by:** gate-review:G0; review:Are docs/adr/ADR-013..ADR-022 present with Status Accepted in docs/gates/G0.md?
 - **Gate:** G0
 
 ### REL-007 — Initial workspace skeleton builds cleanly
@@ -356,12 +356,12 @@ Gate `G7` is the hard pre-deployment gate; `REL-001` requires every `MUST`/`MUST
 - **Enforced by:** gate-review:G7; review:Are all five operational runbooks present and reviewed in docs/gates/G7.md?
 - **Gate:** G7
 
-### REL-041 — ADR-019 accepted and Open Question 2 resolved
+### REL-041 — ADR-022 Accepted and Q2 resolved; retention and parked deletion verified
 - **Level:** MUST
-- **Rule:** Before Gate `G7` passes, `ADR-019` MUST be `Accepted` in `docs/adr/` with Open Question 2 (deleted user's sent messages removed vs. shown as `"deleted user"`) resolved and idempotent scheduled retention/deletion jobs (`7`/`30`/`35`-day policies) verified.
-- **Why:** Ensures data retention and account-deletion behavior match legal/product expectations before user data accumulates.
-- **Source:** doc 01 §11; doc 03 §7; ADR-019
-- **Enforced by:** gate-review:G7; review:Is ADR-019 Accepted with Q2 resolved and retention job test logs in docs/gates/G7.md?
+- **Rule:** With `ADR-022` `Accepted` at `G0` and Open Question 2 resolved (parked deletion), before Gate `G7` passes, implementation MUST be verified to match `ADR-022` parked-deletion semantics (sender-only restore, `"Message deleted"` and `"Deleted user"` display, credentials/sessions/devices/tokens removed) and `ADR-019`'s retained idempotent scheduled retention jobs (`7`/`30`/`35`-day policies) with zero auto-purge of parked messages.
+- **Why:** Ensures production retention jobs and parked-deletion behavior match the owner's `ADR-019`/`ADR-022` decisions before user data accumulates.
+- **Source:** doc 01 §11; doc 03 §7; ADR-019; ADR-022
+- **Enforced by:** gate-review:G7; review:Is ADR-022 Accepted with Q2 resolved at G0 and are parked-deletion behavior and ADR-019 retained retention job test logs verified in docs/gates/G7.md?
 - **Gate:** G7
 
 ### REL-042 — Zero expired or prohibited waivers in register
@@ -414,12 +414,12 @@ Gate `G7` is the hard pre-deployment gate; `REL-001` requires every `MUST`/`MUST
 - **Enforced by:** gate-review:G8; review:Are production APNs/FCM verification logs and secret-hygiene checks recorded in docs/gates/G8.md?
 - **Gate:** G8
 
-### REL-048 — Legal confirmation of retention and deletion compliance
+### REL-048 — Legal confirmation of retention and parked-deletion compliance
 - **Level:** MUST
-- **Rule:** Before Gate `G8` passes, written legal confirmation approving `ADR-019` retention schedules, 30-day purge timelines, and public privacy policy alignment MUST be recorded in `docs/gates/G8.md`.
-- **Why:** Closes legal and regulatory retention obligations before opening Relay to the general public.
-- **Source:** ADR-019; GOV
-- **Enforced by:** gate-review:G8; review:Is written legal confirmation of retention and deletion compliance linked in docs/gates/G8.md?
+- **Rule:** Before Gate `G8` passes, written legal confirmation (including GDPR/erasure review of `ADR-022` parked message bodies and `users` tombstones, `ADR-019` retained schedules, and public privacy policy alignment) MUST be recorded in `docs/gates/G8.md`.
+- **Why:** Closes legal and regulatory retention and erasure obligations before opening Relay to the general public.
+- **Source:** ADR-019; ADR-022; GOV
+- **Enforced by:** gate-review:G8; review:Is written legal and GDPR/erasure confirmation of ADR-019 retained schedules and ADR-022 parked deletion linked in docs/gates/G8.md?
 - **Gate:** G8
 
 ## New decisions introduced by this file
@@ -438,4 +438,4 @@ Gate `G7` is the hard pre-deployment gate; `REL-001` requires every `MUST`/`MUST
 - **REL-043:** Requires measuring and documenting the `doc 01 §7` SLO baseline as a `MUST` deliverable at Gate `G7` while treating target thresholds as hypotheses.
 - **REL-045:** Binds re-evaluation of `ADR-013` and Open Question 3 (privacy-first E2EE decision) to Gate `G8` before public release.
 - **REL-046:** Requires reviewed Apple App Store and Google Play privacy disclosures before Gate `G8` passes.
-- **REL-048:** Requires written legal confirmation of `ADR-019` retention and deletion schedules before Gate `G8` passes.
+- **REL-048:** Requires written legal and GDPR/erasure confirmation of `ADR-019` retained schedules and `ADR-022` parked deletion before Gate `G8` passes.

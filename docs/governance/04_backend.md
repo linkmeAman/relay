@@ -400,17 +400,17 @@
 
 ### BE-048 — Make cleanup jobs repeatable and bounded
 - **Level:** MUST
-- **Rule:** Event pruning, outbox cleanup, tombstone purge and session cleanup MUST operate in bounded batches; see `11_operations.md` (OPS rules) for retention jobs.
-- **Why:** Repeating or interrupting cleanup cannot corrupt state or require one unbounded transaction.
-- **Source:** ADR-019 (prj-docs/02_architecture_and_decisions.md:283); doc 03 §7 (prj-docs/03_technology_stack.md:391)
-- **Enforced by:** review:Do interruption/restart and repeat-run checks prove each retention job is idempotent, batched and uses OPS retention values?
+- **Rule:** Event pruning, outbox cleanup and session cleanup MUST operate in bounded batches, and parked messages MUST NOT be auto-purged; see `11_operations.md` (OPS rules) for retention jobs.
+- **Why:** Repeating or interrupting cleanup cannot corrupt state or require one unbounded transaction, and parked messages remain restorable under `ADR-022`.
+- **Source:** ADR-019 (prj-docs/02_architecture_and_decisions.md:283); ADR-022; doc 03 §7 (prj-docs/03_technology_stack.md:391)
+- **Enforced by:** review:Do interruption/restart and repeat-run checks prove each retention job is idempotent, batched, uses OPS retention values and never auto-purges parked messages?
 - **Gate:** G7
 
 ### BE-049 — Expose retention progress and failures
 - **Level:** MUST
 - **Rule:** Each scheduled retention job MUST expose metrics showing progress and failures; see `11_operations.md` (OPS rules) for retention jobs.
 - **Why:** Lifecycle enforcement must be verifiable rather than assumed from scheduling.
-- **Source:** ADR-019 (prj-docs/02_architecture_and_decisions.md:283); doc 03 §7 (prj-docs/03_technology_stack.md:391)
+- **Source:** ADR-019 (prj-docs/02_architecture_and_decisions.md:283); ADR-022; doc 03 §7 (prj-docs/03_technology_stack.md:391)
 - **Enforced by:** review:Do successful and failed job runs produce metrics that distinguish progress from stalled or failed cleanup?
 - **Gate:** G7
 

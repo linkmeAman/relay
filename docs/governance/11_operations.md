@@ -254,36 +254,36 @@ Migration compatibility follows `04_backend.md` (BE rules).
 
 ### OPS-031 — Retention schedule
 - **Level:** MUST
-- **Rule:** Retention and deletion jobs MUST enforce the schedule in the table below; counterpart history for deleted accounts remains subject to open question 2 and ADR-019 acceptance.
-- **Why:** Applies consistent data lifetimes and deletion.
-- **Source:** ADR-019; doc 03 §7
-- **Enforced by:** review:Does the evidence show that Retention and deletion jobs MUST enforce the schedule in the table below, counterpart history for deleted accounts remains subject to open question 2 and ADR-019 acceptance?
+- **Rule:** Retention and deletion jobs MUST enforce the schedule in the table below (`ADR-019` retained schedules plus `ADR-022` parked deletion resolving Open Question 2; GDPR/erasure review required before `G8`).
+- **Why:** Applies consistent data lifetimes, retains `ADR-019` operational cleanup windows, and preserves parked messages for sender restore.
+- **Source:** ADR-019; ADR-022; doc 03 §7
+- **Enforced by:** review:Does the evidence show that retention and deletion jobs enforce the ADR-019 and ADR-022 schedule in the table below?
 - **Gate:** G7
 
 | Data | Retention |
 |---|---|
-| Messages | Until deleted by a participant or account deletion |
-| Deleted messages | Body cleared and tombstoned; purged after 30 days |
-| `user_events` | 30 days |
-| Published outbox rows | 7 days |
-| Revoked/expired sessions | 30 days |
-| Backups | 35 days |
-| Account deletion | User data hard-deleted within 30 days; counterpart history subject to open question 2 |
+| Messages | Until deleted (parked) by a participant or account deletion |
+| Deleted messages | Parked (`parked_at` set, body kept server-side encrypted at rest, never auto-purged; sender-only restore; clients show `"Message deleted"`) |
+| `user_events` | 30 days (retained from `ADR-019`) |
+| Published outbox rows | 7 days (retained from `ADR-019`) |
+| Revoked/expired sessions | 30 days (retained from `ADR-019`) |
+| Backups | 35 days (retained from `ADR-019`) |
+| Account deletion | Credentials, sessions, devices, and push tokens removed; `users` row kept as tombstone (handle released, display `"Deleted user"`); sent messages parked (`G8` GDPR/erasure review) |
 
 ### OPS-032 — Retention job behavior
 - **Level:** MUST
-- **Rule:** Scheduled event pruning, outbox cleanup, tombstone purge, and session cleanup jobs MUST be batched, idempotent, and observable with metrics.
-- **Why:** Makes cleanup safe to retry and monitor.
-- **Source:** ADR-019; doc 03 §7
-- **Enforced by:** review:Does the evidence show that Scheduled event pruning, outbox cleanup, tombstone purge, and session cleanup jobs MUST be batched, idempotent, and observable with metrics?
+- **Rule:** Scheduled event pruning, outbox cleanup, and session cleanup jobs MUST be batched, idempotent, and observable with metrics; parked messages MUST NOT be auto-purged.
+- **Why:** Makes cleanup safe to retry and monitor while preserving parked messages per `ADR-022`.
+- **Source:** ADR-019; ADR-022; doc 03 §7
+- **Enforced by:** review:Does the evidence show that scheduled event pruning, outbox cleanup, and session cleanup jobs are batched, idempotent, and observable with metrics, and never auto-purge parked messages?
 - **Gate:** G7
 
 ### OPS-033 — Account deletion workflow
 - **Level:** MUST
-- **Rule:** Account deletion MUST revoke sessions, delete devices and tokens, mark the user deleted, and hard-delete user data within 30 days.
-- **Why:** Revokes access and removes data on account deletion.
-- **Source:** ADR-019; doc 03 §7
-- **Enforced by:** review:Does the evidence show that Account deletion MUST revoke sessions, delete devices and tokens, mark the user deleted, and hard-delete user data within 30 days?
+- **Rule:** Account deletion MUST remove credentials, revoke and remove sessions, delete devices and push tokens, keep the `users` row as a tombstone (releasing the handle and displaying `"Deleted user"`), and park the deleted user's sent messages rather than hard-deleting them within 30 days.
+- **Why:** Revokes access and removes credentials immediately while preserving counterpart history under `ADR-022` parked deletion.
+- **Source:** ADR-019; ADR-022; doc 03 §7
+- **Enforced by:** review:Does the evidence show that account deletion removes credentials, sessions, devices, and push tokens, tombstones the users row as "Deleted user", and parks sent messages?
 - **Gate:** G7
 
 ## Runbooks and capacity
