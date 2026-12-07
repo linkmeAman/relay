@@ -1,0 +1,130 @@
+# Spike-only build workflow for Week 3 build spike (REL-012, WF-004).
+# Runs on spike/build branch only; never merged to main.
+name: Spike Build (Android & iOS SQLCipher)
+
+on:
+  push:
+    branches:
+      - spike/build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android-sqlcipher:
+    name: Android Cross-Compile (SQLCipher)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spikes/build/sqlcipher-probe
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+          components: rustfmt, clippy
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/build/sqlcipher-probe
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Verify toolchain, Android NDK, and cargo-ndk versions
+        run: |
+          rustc --version
+          cargo --version
+          cargo ndk --version
+          NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          echo "Resolved ANDROID_NDK_HOME=${NDK_DIR}"
+          test -n "${NDK_DIR}" && test -d "${NDK_DIR}"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          cat "${NDK_DIR}/source.properties" || true
+
+      - name: Check formatting, Clippy, and host unit test
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Cross-compile sqlcipher-probe for Android targets
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 check --locked --release
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 build --locked --release
+          cargo ndk -t arm64-v8a test --no-run --locked
+
+      - name: Inspect Android artifacts and verify no OpenSSL dependency
+        run: |
+          ls -lh \
+            target/aarch64-linux-android/release/libsqlcipher_probe.a \
+            target/armv7-linux-androideabi/release/libsqlcipher_probe.a \
+            target/x86_64-linux-android/release/libsqlcipher_probe.a
+          TEST_BIN=$(find target/aarch64-linux-android/debug -maxdepth 4 -type f -executable -name 'sqlcipher_probe-*' | head -n 1)
+          test -n "$TEST_BIN"
+          readelf -d "$TEST_BIN"
+          ! readelf -d "$TEST_BIN" | grep -i ssl
+
+  ios-sqlcipher:
+    name: iOS Cross-Compile (SQLCipher)
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: spikes/build/sqlcipher-probe
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with iOS targets
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+          components: rustfmt, clippy
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/build/sqlcipher-probe
+
+      - name: Verify Xcode and iOS SDK versions
+        run: |
+          rustc --version
+          cargo --version
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphonesimulator --show-sdk-version
+
+      - name: Check formatting, Clippy, and host unit test
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Cross-compile sqlcipher-probe for iOS device and simulator targets
+        run: |
+          cargo check --locked --release --target aarch64-apple-ios
+          cargo check --locked --release --target aarch64-apple-ios-sim
+          cargo check --locked --release --target x86_64-apple-ios
+          cargo build --locked --release --target aarch64-apple-ios
+          cargo build --locked --release --target aarch64-apple-ios-sim
+          cargo build --locked --release --target x86_64-apple-ios
+
+      - name: Inspect iOS static libraries and SQLCipher symbols
+        run: |
+          ls -lh \
+            target/aarch64-apple-ios/release/libsqlcipher_probe.a \
+            target/aarch64-apple-ios-sim/release/libsqlcipher_probe.a \
+            target/x86_64-apple-ios/release/libsqlcipher_probe.a
+          xcrun lipo -info target/aarch64-apple-ios/release/libsqlcipher_probe.a
+          xcrun lipo -info target/aarch64-apple-ios-sim/release/libsqlcipher_probe.a
+          nm -gU target/aarch64-apple-ios/release/libsqlcipher_probe.a | grep -E "sqlcipher|sqlite3_key|ltc_" | head -n 20
