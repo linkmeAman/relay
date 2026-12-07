@@ -45,6 +45,10 @@ allow = [
     "Zlib",
     "MPL-2.0",
     "CC0-1.0",
+    # Permissive, no copyleft (WF-019 review 2026-12-07, ADR-024 lettre stack):
+    # 0BSD = quoted_printable (lettre); CDLA-Permissive-2.0 = webpki-roots CA bundle (rustls).
+    "0BSD",
+    "CDLA-Permissive-2.0",
 ]
 
 [bans]
