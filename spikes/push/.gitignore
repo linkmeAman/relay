@@ -1,0 +1,6 @@
+# Never commit push credentials or Firebase/Apple config secrets (SEC-001).
+*.p8
+google-services.json
+GoogleService-Info.plist
+*service-account*.json
+target/
