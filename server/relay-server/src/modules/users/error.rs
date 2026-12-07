@@ -6,6 +6,7 @@ use thiserror::Error;
 ///
 /// Messages state the rule without echoing caller input (SEC-001).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum UsersError {
     #[error("handle must be 3-32 characters of a-z, 0-9 or _")]
     InvalidHandle,
