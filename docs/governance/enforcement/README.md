@@ -1,0 +1,71 @@
+# Relay governance enforcement
+
+This directory holds the mechanical enforcement scripts, mirrored repository configuration files, and PR review template for the [Relay governance rulebook](../00_README.md). Checker scripts stay in place under `docs/governance/enforcement/scripts/`; mirrored config files are copied to their target paths at the gate when the corresponding repository skeleton or app directory is created.
+
+## Enforcement assets and installation targets
+
+| Enforcement file | Install target path | Gate when installed | Rule files enforced |
+|---|---|---|---|
+| `docs/governance/enforcement/deny.toml` | `deny.toml` (repo root) | `G0` | `01_decision_governance.md` (`DEC`), `02_architecture.md` (`ARC`), `06_client_engine.md` (`CE`), `09_security_privacy.md` (`SEC`), `10_testing_quality.md` (`TST`) |
+| `docs/governance/enforcement/.github/workflows/governance.yml` | `.github/workflows/governance.yml` | `G0` | `00_README.md`, `02_architecture.md` (`ARC`), `07_ui_structure.md` (`UIA`), `08_ui_design_and_decisions.md` (`UID`), `10_testing_quality.md` (`TST`), `12_release_gates.md` (`REL`) |
+| `docs/governance/enforcement/.github/pull_request_template.md` | `.github/pull_request_template.md` | `G0` | All rule files (`01`–`13`: `DEC`, `ARC`, `SOL`, `BE`, `PRO`, `CE`, `UIA`, `UID`, `SEC`, `TST`, `OPS`, `REL`, `WF`) |
+| `docs/governance/enforcement/apps/mobile/analysis_options.yaml` | `apps/mobile/analysis_options.yaml` | When Flutter app is created (`G1` spike / Week 12) | `07_ui_structure.md` (`UIA`), `08_ui_design_and_decisions.md` (`UID`), `10_testing_quality.md` (`TST`), `13_workflow.md` (`WF`) |
+| `docs/governance/enforcement/scripts/check_rules_format.py` (+ `test_check_rules_format.py`) | Stays in place | Active at `G0` (stays in place) | `00_README.md`, `waivers.md`, and all numbered rule files (`01`–`13`) |
+| `docs/governance/enforcement/scripts/check_architecture.py` (+ `test_check_architecture.py`, `fixtures/`) | Stays in place | Active when `Cargo.toml` exists (`G0`, stays in place) | `02_architecture.md` (`ARC`), `06_client_engine.md` (`CE`), `10_testing_quality.md` (`TST`) |
+| `docs/governance/enforcement/scripts/check_dart_architecture.py` (+ `test_check_dart_architecture.py`) | Stays in place | Active when `apps/mobile/lib` exists (`G1` spike / Week 12, stays in place) | `07_ui_structure.md` (`UIA`), `08_ui_design_and_decisions.md` (`UID`), `10_testing_quality.md` (`TST`) |
+
+## How to run each check locally
+
+Run commands from the repository root.
+
+### Always runnable (before Rust or Flutter code exists)
+
+1. **Governance checker self-tests:**
+   ```sh
+   python3 -m unittest discover -s docs/governance/enforcement/scripts -p 'test_*.py'
+   ```
+2. **Rulebook format and waiver register check:**
+   ```sh
+   python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governance
+   ```
+
+### Once the Rust workspace (`Cargo.toml`) exists (`G0`+)
+
+3. **Rust crate dependency-direction check:**
+   ```sh
+   cargo metadata --format-version 1 | python3 docs/governance/enforcement/scripts/check_architecture.py
+   ```
+4. **Rust dependency policy check** (requires `deny.toml` at repo root and `cargo-deny` installed):
+   ```sh
+   cargo deny check
+   ```
+
+### Once the Flutter app (`apps/mobile/lib`) exists (`G1` spike / Week 12+)
+
+5. **Dart layer, import, banned-package, and token check:**
+   ```sh
+   python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib
+   ```
+6. **Flutter analyzer and lints** (requires `apps/mobile/analysis_options.yaml` installed and `flutter pub get` run):
+   ```sh
+   (cd apps/mobile && flutter analyze)
+   ```
+
+## Installing mirrored configs
+
+Do not move the scripts out of `docs/governance/enforcement/scripts/`; `.github/workflows/governance.yml` invokes them at those paths directly.
+
+At gate `G0` (workspace skeleton):
+
+```sh
+cp docs/governance/enforcement/deny.toml deny.toml
+mkdir -p .github/workflows
+cp docs/governance/enforcement/.github/pull_request_template.md .github/pull_request_template.md
+cp docs/governance/enforcement/.github/workflows/governance.yml .github/workflows/governance.yml
+```
+
+When creating `apps/mobile/` (`G1` spike / Week 12):
+
+```sh
+cp docs/governance/enforcement/apps/mobile/analysis_options.yaml apps/mobile/analysis_options.yaml
+```

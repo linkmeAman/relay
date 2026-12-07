@@ -1,0 +1,10 @@
+{
+  "workspace_members": ["domain", "protocol", "storage", "bridge", "server"],
+  "packages": [
+    {"id": "domain", "name": "relay-domain", "dependencies": []},
+    {"id": "protocol", "name": "relay-protocol", "dependencies": [{"name": "relay-domain", "kind": null}]},
+    {"id": "storage", "name": "relay-storage", "dependencies": [{"name": "rusqlite", "kind": null}]},
+    {"id": "bridge", "name": "relay-bridge", "dependencies": [{"name": "relay-core", "kind": null}]},
+    {"id": "server", "name": "relay-server", "dependencies": [{"name": "axum", "kind": "build"}]}
+  ]
+}

@@ -1,0 +1,43 @@
+# Flutter analysis rules; see 07_ui_structure.md and 08_ui_design_and_decisions.md.
+# Layer and import boundaries are enforced by check_dart_architecture.py.
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  language:
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+  exclude:
+    - lib/bridge/generated/**
+    - '**/*.g.dart'
+  errors:
+    missing_required_param: error
+    missing_return: error
+    invalid_annotation_target: error
+  # riverpod_lint and custom_lint are dev_dependencies.
+  # shortcut: legacy analyzer.plugins syntax (deprecated warning on Dart 3.14), switch to top-level plugins: when riverpod_lint ships an analysis_server_plugin build.
+  plugins:
+    - custom_lint
+
+linter:
+  rules:
+    always_declare_return_types: true
+    avoid_dynamic_calls: true
+    avoid_print: true
+    avoid_relative_lib_imports: true
+    prefer_const_constructors: true
+    prefer_const_declarations: true
+    prefer_final_locals: true
+    prefer_single_quotes: true
+    require_trailing_commas: true
+    sort_child_properties_last: true
+    unawaited_futures: true
+    use_build_context_synchronously: true
+    use_key_in_widget_constructors: true
+    avoid_catches_without_on_clauses: true
+    only_throw_errors: true
+    # Public API documentation is not required for every UI member.
+    public_member_api_docs: false
+    always_use_package_imports: true
+    cancel_subscriptions: true
+    close_sinks: true
