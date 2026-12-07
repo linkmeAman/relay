@@ -182,12 +182,12 @@
 - **Enforced by:** review:Are actual weekly hours and scaled milestone dates recorded by the owner?; gate-review:G0
 - **Gate:** G0
 
-### DEC-022 — Resolve Open Question 1 (registration identity) by Gate G2
+### DEC-022 — Open Question 1 resolved by ADR-023; verify email-verified registration by Gate G2
 - **Level:** MUST
-- **Rule:** The project owner MUST decide registration identity (handle plus password only vs. email or phone verification; doc 01 §11, Question 1) in an `Accepted` ADR before Gate `G2` closes.
-- **Why:** Registration schema, abuse controls, and account recovery depend on the chosen identity model.
-- **Source:** doc 01 §11; GOV
-- **Enforced by:** review:Is Open Question 1 resolved in an Accepted ADR before backend auth passes G2?; gate-review:G2
+- **Rule:** Open Question 1 (registration identity) is resolved by `Accepted` `ADR-023` (handle + password + verified email, with 24 h verification and 1 h password-reset single-use tokens); before Gate `G2` closes, backend authentication implementation MUST enforce `ADR-023` registration, email verification, and password-reset rules, carrying production SMTP provider selection into `G7` and email PII GDPR review into `G8`.
+- **Why:** Records Open Question 1 as resolved by `ADR-023` while ensuring Gate `G2` auth implementation, `G4` email rate limits, `G7` SMTP provider selection, and `G8` GDPR review remain tracked.
+- **Source:** doc 01 §11; ADR-023; GOV
+- **Enforced by:** review:Is Open Question 1 resolved by Accepted ADR-023 and does Gate G2 auth implementation enforce ADR-023?; gate-review:G2
 - **Gate:** G2
 
 ### DEC-023 — Resolve Open Question 4 (hosting and budget) by Gate G4
@@ -295,7 +295,7 @@
 - **DEC-015:** Prohibits waivers for security `MUST`/`MUST NOT` rules and data-loss rules, and blocks gates on expired waivers.
 - **DEC-016:** Requires reviewing every `Accepted` ADR's `Revisit when` trigger at every gate (`G0`–`G8`).
 - **DEC-021:** Binds Open Question 5 (weekly hours) specifically as a Gate `G0` blocker.
-- **DEC-022:** Binds Open Question 1 (registration identity) specifically as a Gate `G2` blocker.
+- **DEC-022:** Records Open Question 1 as resolved by `ADR-023` (handle + password + verified email) and binds Gate `G2` auth implementation verification (with `G7` SMTP provider selection and `G8` GDPR review).
 - **DEC-023:** Binds Open Question 4 (hosting and budget) specifically as a Gate `G4` blocker.
 - **DEC-024:** Records Open Question 2 as resolved at `G0` by `ADR-022` (parked deletion) and binds Gate `G7` verification of `ADR-019` retained schedules and `ADR-022` behavior (with `G8` GDPR/erasure review).
 - **DEC-025:** Binds `ADR-013` confirmation and Open Question 3 E2EE re-evaluation specifically as a Gate `G8` blocker.
