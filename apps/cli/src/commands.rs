@@ -1,0 +1,145 @@
+use relay_network::ApiClient;
+use relay_protocol::http::*;
+use time::OffsetDateTime;
+
+use crate::{
+    Error,
+    args::Command,
+    session::{State, Store, needs_refresh},
+};
+
+pub(crate) const HELP: &str = "Relay development account client
+  relay server <url>             Set server (default http://127.0.0.1:8080)
+  relay register <handle> <email> Read password from stdin
+  relay verify <token>           Verify email
+  relay login <handle>           Read password from stdin
+  relay whoami                  Show saved user, device and session IDs
+  relay devices                 List active devices
+  relay revoke-device <id>       Revoke a device
+  relay lookup <handle>          Look up a user
+  relay logout                  Revoke and clear the current session
+  relay refresh                 Rotate and save session tokens
+  relay help                    Show this help
+
+Login uses platform android and device name relay-cli (server accepts android|ios).
+Passwords are read as one stdin line; input from an interactive terminal may echo.
+Dev-only credentials: RELAY_CONFIG_DIR/session.json, otherwise
+$XDG_CONFIG_HOME/relay/session.json or $HOME/.config/relay/session.json.
+The directory is 0700 and the file is 0600 on Unix. Use one CLI command at a time.
+Plain HTTP is for local development on a trusted LAN; use HTTPS when deployed.";
+
+pub(crate) async fn execute(
+    command: Command,
+    password: Option<String>,
+    store: &Store,
+    state: &mut State,
+) -> Result<(), Error> {
+    match command {
+        Command::Help => println!("{HELP}"),
+        Command::Server(url) => {
+            ApiClient::new(url.clone())?;
+            state.select_server(url);
+            store.persist(state)?;
+            println!("Server saved.");
+        }
+        Command::Register(handle, email) => {
+            let api = ApiClient::new(state.server_url.clone())?;
+            api.register(&RegisterRequest {
+                handle,
+                email,
+                password: password.ok_or(Error::Password)?,
+            })
+            .await?;
+            println!("Registration accepted. Check your verification email.");
+        }
+        Command::Verify(token) => {
+            ApiClient::new(state.server_url.clone())?
+                .verify_email(&VerifyEmailRequest { token })
+                .await?;
+            println!("Email verified.");
+        }
+        Command::Login(handle) => {
+            let api = ApiClient::new(state.server_url.clone())?;
+            let session = api
+                .login(&LoginRequest {
+                    handle,
+                    password: password.ok_or(Error::Password)?,
+                    device: DeviceInfo {
+                        platform: "android".into(),
+                        name: Some("relay-cli".into()),
+                    },
+                })
+                .await?;
+            state.session = Some(session);
+            store.persist(state)?;
+            println!("Logged in.");
+        }
+        authenticated => execute_authenticated(authenticated, store, state).await?,
+    }
+    Ok(())
+}
+
+async fn refresh(api: &ApiClient, store: &Store, state: &mut State) -> Result<(), Error> {
+    let session = state.session.as_mut().ok_or(Error::SessionRequired)?;
+    let response = api
+        .refresh(&RefreshRequest {
+            refresh_token: session.refresh_token.clone(),
+        })
+        .await?;
+    session.access_token = response.access_token;
+    session.refresh_token = response.refresh_token;
+    session.access_expires_at = response.access_expires_at;
+    // Save rotation before any subsequent call can fail or the process can exit.
+    store.persist(state)
+}
+
+async fn execute_authenticated(
+    command: Command,
+    store: &Store,
+    state: &mut State,
+) -> Result<(), Error> {
+    let session = state.session.as_ref().ok_or(Error::SessionRequired)?;
+    let api = ApiClient::new(state.server_url.clone())?;
+    if command == Command::Refresh || needs_refresh(session, OffsetDateTime::now_utc())? {
+        refresh(&api, store, state).await?;
+    }
+    let session = state.session.as_ref().ok_or(Error::SessionRequired)?;
+    match command {
+        Command::Whoami => println!(
+            "user {}\ndevice {}\nsession {}",
+            session.user_id, session.device_id, session.session_id
+        ),
+        Command::Devices => {
+            for device in api.list_devices(&session.access_token).await?.devices {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    device.id,
+                    device.platform.escape_default(),
+                    device.name.as_deref().unwrap_or("").escape_default(),
+                    if device.current { "current" } else { "" }
+                );
+            }
+        }
+        Command::RevokeDevice(id) => {
+            api.revoke_device(&session.access_token, id).await?;
+            if id == session.device_id {
+                state.session = None;
+                store.persist(state)?;
+            }
+            println!("Device revoked.");
+        }
+        Command::Lookup(handle) => {
+            let user = api.lookup_user(&session.access_token, &handle).await?;
+            println!("{}\t{}", user.user_id, user.handle.escape_default());
+        }
+        Command::Logout => {
+            api.logout(&session.access_token).await?;
+            state.session = None;
+            store.persist(state)?;
+            println!("Logged out.");
+        }
+        Command::Refresh => println!("Session refreshed."),
+        _ => return Err(Error::Usage("invalid command; run relay help")),
+    }
+    Ok(())
+}
