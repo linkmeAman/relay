@@ -445,10 +445,44 @@ fn event_type_label(event_type: EventType) -> &'static str {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "../tests/support/ws.rs"]
+mod ws_support;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
+    use super::ws_support::{ServerAction, WsMsg, sec_websocket_accept, start_server};
+
     use super::*;
-    use relay_domain::MessageId;
+    use relay_domain::{DeviceId, MessageId, SessionId, UserId};
+    use relay_protocol::http::LoginResponse;
+    use serde_json::{Value, json};
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
+
+    fn test_state(server_url: String) -> State {
+        State {
+            server_url,
+            session: Some(LoginResponse {
+                access_token: "test-access".into(),
+                refresh_token: "test-refresh".into(),
+                user_id: "019b0000-0000-7000-8000-000000000010"
+                    .parse::<UserId>()
+                    .unwrap(),
+                device_id: "019b0000-0000-7000-8000-000000000020"
+                    .parse::<DeviceId>()
+                    .unwrap(),
+                session_id: "019b0000-0000-7000-8000-000000000030"
+                    .parse::<SessionId>()
+                    .unwrap(),
+                access_expires_at: "2099-12-08T00:00:00Z".into(),
+            }),
+            event_cursor: None,
+        }
+    }
 
     #[test]
     fn formats_event_lines_with_some_and_none_sequence() {
@@ -482,5 +516,115 @@ mod tests {
         for _ in 0..32 {
             assert!(random_jitter_ms(500) <= 500);
         }
+        // Verify RFC 6455 test vector in ws_support.
+        assert_eq!(
+            sec_websocket_accept("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+    }
+
+    #[tokio::test]
+    async fn send_timeout_retry_reuses_client_message_id_with_fresh_request_id() {
+        let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let seen_srv = Arc::clone(&seen);
+        let (url, thread) = start_server(2, move |idx, info| {
+            assert!(info.is_ws_upgrade);
+            let seen_srv = Arc::clone(&seen_srv);
+            ServerAction::Ws(Box::new(move |mut conn| {
+                let Some(WsMsg::Text(raw)) = conn.recv() else {
+                    panic!("expected message.send");
+                };
+                let frame: Value = serde_json::from_str(&raw).unwrap();
+                let req_id = frame["request_id"].as_str().unwrap().to_owned();
+                let client_msg_id = frame["payload"]["client_message_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                seen_srv.lock().unwrap().push((client_msg_id, req_id.clone()));
+                if idx == 0 {
+                    // First attempt times out without responding; drain until closed.
+                    let _ = conn.recv();
+                } else {
+                    conn.send_json(&json!({
+                        "version": 1,
+                        "type": "message.accepted",
+                        "request_id": req_id,
+                        "payload": {
+                            "message_id": "019b0000-0000-7000-8000-000000000201",
+                            "conversation_id": frame["payload"]["conversation_id"],
+                            "sequence_number": 9,
+                            "created_at": "2026-12-09T00:00:00Z"
+                        }
+                    }));
+                    let _ = conn.recv();
+                }
+            }))
+        });
+
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../.scratch/cl3-unit-send-{}",
+            std::process::id()
+        ));
+        let store = Store { dir: dir.clone() };
+        let mut state = test_state(url.clone());
+        let api = ApiClient::new(url).unwrap();
+        let conv = "019b0000-0000-7000-8000-000000000100"
+            .parse::<ConversationId>()
+            .unwrap();
+
+        send_with_timeout(
+            &api,
+            &store,
+            &mut state,
+            conv,
+            "idempotent retry".into(),
+            Duration::from_millis(80),
+        )
+        .await
+        .unwrap();
+
+        thread.join().unwrap();
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].0, recorded[1].0, "client_message_id must match");
+        assert_ne!(recorded[0].1, recorded[1].1, "request_id must be fresh");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn listen_transient_drops_exhaust_five_reconnect_attempts() {
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let connections_srv = Arc::clone(&connections);
+        // 1 initial connection + 5 reconnect attempts = 6 total connections.
+        let (url, thread) = start_server(6, move |_idx, info| {
+            assert!(info.is_ws_upgrade);
+            connections_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ServerAction::Ws(Box::new(|mut conn| {
+                let _ = conn.recv();
+                // Drop connection immediately (transient close without 4001/4002).
+            }))
+        });
+
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../.scratch/cl3-unit-listen-{}",
+            std::process::id()
+        ));
+        let store = Store { dir: dir.clone() };
+        let mut state = test_state(url.clone());
+        let api = ApiClient::new(url).unwrap();
+
+        let fast_schedule = ReconnectSchedule {
+            base: Duration::from_millis(5),
+            factor: 2,
+            max_delay: Duration::from_millis(20),
+            healthy_reset: Duration::from_secs(30),
+        };
+        let err = listen_with_schedule(&api, &store, &mut state, None, fast_schedule)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::ReconnectExhausted));
+        thread.join().unwrap();
+        assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 6);
+        let _ = fs::remove_dir_all(dir);
     }
 }

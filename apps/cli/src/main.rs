@@ -186,3 +186,30 @@ fn friendly_error(code: relay_protocol::http::HttpErrorCode) -> &'static str {
         _ => "The server could not complete the request; try again later.",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_ws_error_codes_to_friendly_messages() {
+        assert_eq!(
+            friendly_ws_frame_error(ErrorCode::Forbidden, None),
+            "forbidden: You are not in that chat."
+        );
+        assert_eq!(
+            friendly_ws_frame_error(ErrorCode::InvalidFrame, None),
+            "invalid_frame: Message is empty or too long."
+        );
+        assert!(
+            friendly_ws_frame_error(ErrorCode::IdempotencyConflict, None)
+                .contains("idempotency_conflict")
+        );
+        assert_eq!(
+            friendly_ws_frame_error(ErrorCode::RateLimited, Some(1500)),
+            "rate_limited: Rate limited; retry after 1500 ms."
+        );
+        assert!(friendly_ws_frame_error(ErrorCode::Internal, None).contains("try again"));
+        assert!(friendly_ws_frame_error(ErrorCode::Unavailable, None).contains("try again"));
+    }
+}
