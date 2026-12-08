@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions s\n               SET rotated_at = $2\n               FROM devices d\n               JOIN users u ON u.id = d.user_id\n               WHERE s.device_id = d.id\n                 AND s.refresh_token_hash = $1\n                 AND s.rotated_at IS NULL\n                 AND s.revoked_at IS NULL\n                 AND s.expires_at > $2\n                 AND d.revoked_at IS NULL\n                 AND u.deleted_at IS NULL\n               RETURNING u.id AS user_id, d.id AS device_id, s.family_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "device_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "family_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "family_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "00a619ca74ee26ba71b4f03064a9d037fb94b20a0f9cfec64c42fbfe0710259e"
+}

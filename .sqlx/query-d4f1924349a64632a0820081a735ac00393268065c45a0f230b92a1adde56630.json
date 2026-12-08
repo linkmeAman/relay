@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                 SELECT 1\n                 FROM sessions s\n                 JOIN devices d ON d.id = s.device_id\n                 JOIN users u ON u.id = d.user_id\n                 WHERE s.id = $1\n                   AND s.revoked_at IS NULL\n                   AND s.expires_at > $2\n                   AND d.revoked_at IS NULL\n                   AND u.deleted_at IS NULL\n                   AND NOT EXISTS (\n                       SELECT 1\n                       FROM sessions f\n                       WHERE f.family_id = s.family_id\n                         AND f.revoked_at IS NOT NULL\n                   )\n               ) AS \"active!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d4f1924349a64632a0820081a735ac00393268065c45a0f230b92a1adde56630"
+}
