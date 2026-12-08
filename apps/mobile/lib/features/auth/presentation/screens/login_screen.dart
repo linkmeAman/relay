@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/ui/components/relay_button.dart';
-import '../../../../core/ui/components/relay_message.dart';
+import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -112,17 +112,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           ),
           if (_validation != null) ...[
             const SizedBox(height: RelaySpacing.md),
-            RelayMessage(text: _validation!, kind: RelayMessageKind.error),
+            RelayBanner(message: _validation!, kind: RelayBannerKind.error),
           ],
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
-            RelayMessage(
-              text: relayFailureText(failure),
-              kind: RelayMessageKind.error,
+            RelayBanner(
+              message: relayFailureText(failure),
+              kind: RelayBannerKind.error,
             ),
           ],
           const SizedBox(height: RelaySpacing.lg),
-          RelayButton(label: 'Sign in', busy: busy, onPressed: _submit),
+          RelayButton(label: 'Sign in', loading: busy, onPressed: _submit),
           const SizedBox(height: RelaySpacing.sm),
           Wrap(
             spacing: RelaySpacing.sm,

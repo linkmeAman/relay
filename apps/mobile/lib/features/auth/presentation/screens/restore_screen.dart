@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/ui/components/relay_button.dart';
-import '../../../../core/ui/components/relay_message.dart';
+import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/session_controller.dart';
@@ -24,14 +24,14 @@ class RestoreScreen extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          RelayMessage(
-            text: relayFailureText(failure),
-            kind: RelayMessageKind.error,
+          RelayBanner(
+            message: relayFailureText(failure),
+            kind: RelayBannerKind.error,
           ),
           const SizedBox(height: RelaySpacing.lg),
           RelayButton(
             label: 'Retry',
-            busy: session.busy,
+            loading: session.busy,
             onPressed: () =>
                 ref.read(sessionControllerProvider.notifier).restore(),
           ),

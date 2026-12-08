@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/ui/components/relay_button.dart';
-import '../../../../core/ui/components/relay_message.dart';
+import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -47,9 +47,9 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const RelayMessage(
-              text: 'Email verified. You can sign in now.',
-              kind: RelayMessageKind.success,
+            const RelayBanner(
+              message: 'Email verified. You can sign in now.',
+              kind: RelayBannerKind.success,
             ),
             const SizedBox(height: RelaySpacing.lg),
             RelayButton(
@@ -65,9 +65,10 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const RelayMessage(
-            text:
+          const RelayBanner(
+            message:
                 'Copy the token from the verification email and paste it here.',
+            kind: RelayBannerKind.info,
           ),
           const SizedBox(height: RelaySpacing.md),
           RelayTextField(
@@ -79,17 +80,21 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
           ),
           if (_validation != null) ...[
             const SizedBox(height: RelaySpacing.md),
-            RelayMessage(text: _validation!, kind: RelayMessageKind.error),
+            RelayBanner(message: _validation!, kind: RelayBannerKind.error),
           ],
           if (submit.failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
-            RelayMessage(
-              text: relayFailureText(submit.failure!),
-              kind: RelayMessageKind.error,
+            RelayBanner(
+              message: relayFailureText(submit.failure!),
+              kind: RelayBannerKind.error,
             ),
           ],
           const SizedBox(height: RelaySpacing.lg),
-          RelayButton(label: 'Verify', busy: submit.busy, onPressed: _submit),
+          RelayButton(
+            label: 'Verify',
+            loading: submit.busy,
+            onPressed: _submit,
+          ),
           const SizedBox(height: RelaySpacing.sm),
           TextButton(
             onPressed: submit.busy

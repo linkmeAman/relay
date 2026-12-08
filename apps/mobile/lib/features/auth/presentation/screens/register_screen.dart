@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/ui/components/relay_button.dart';
-import '../../../../core/ui/components/relay_message.dart';
+import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -98,19 +98,19 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
           ),
           if (_validation != null) ...[
             const SizedBox(height: RelaySpacing.md),
-            RelayMessage(text: _validation!, kind: RelayMessageKind.error),
+            RelayBanner(message: _validation!, kind: RelayBannerKind.error),
           ],
           if (submit.failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
-            RelayMessage(
-              text: relayFailureText(submit.failure!),
-              kind: RelayMessageKind.error,
+            RelayBanner(
+              message: relayFailureText(submit.failure!),
+              kind: RelayBannerKind.error,
             ),
           ],
           const SizedBox(height: RelaySpacing.lg),
           RelayButton(
             label: 'Create account',
-            busy: submit.busy,
+            loading: submit.busy,
             onPressed: _submit,
           ),
           const SizedBox(height: RelaySpacing.sm),

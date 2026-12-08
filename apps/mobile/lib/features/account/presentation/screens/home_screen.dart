@@ -4,9 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/ui/components/relay_button.dart';
-import '../../../../core/ui/components/relay_empty.dart';
-import '../../../../core/ui/components/relay_loading.dart';
-import '../../../../core/ui/components/relay_message.dart';
+import '../../../../core/ui/components/relay_empty_view.dart';
+import '../../../../core/ui/components/relay_loading_view.dart';
+import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -31,7 +31,7 @@ class HomeScreen extends ConsumerWidget {
         ),
       ],
       child: home.when(
-        loading: () => const RelayLoading(label: 'Loading your account'),
+        loading: () => const RelayLoadingView(label: 'Loading your account'),
         error: (error, stackTrace) => _HomeError(error: error),
         data: (data) => _HomeBody(data: data),
       ),
@@ -50,11 +50,11 @@ class _HomeError extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        RelayMessage(
-          text: error is RelayFailure
+        RelayBanner(
+          message: error is RelayFailure
               ? relayFailureText(error as RelayFailure)
               : relayFailureText(const RelayFailure(RelayErrorCode.internal)),
-          kind: RelayMessageKind.error,
+          kind: RelayBannerKind.error,
         ),
         if (retryable) ...[
           const SizedBox(height: RelaySpacing.md),
@@ -87,7 +87,10 @@ class _HomeBody extends StatelessWidget {
         Text('Devices', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: RelaySpacing.sm),
         if (data.devices.isEmpty)
-          const RelayEmpty(message: 'No active devices.')
+          const RelayEmptyView(
+            icon: Icons.inbox_outlined,
+            title: 'No active devices.',
+          )
         else
           ...data.devices.map(
             (device) => _DeviceCard(
@@ -248,13 +251,16 @@ class _LookupPanelState extends ConsumerState<_LookupPanel> {
         ),
         const SizedBox(height: RelaySpacing.sm),
         if (state.busy)
-          const RelayLoading(label: 'Looking up')
+          const RelayLoadingView(label: 'Looking up')
         else if (state.notFound)
-          const RelayEmpty(message: 'No user matches that handle.')
+          const RelayEmptyView(
+            icon: Icons.inbox_outlined,
+            title: 'No user matches that handle.',
+          )
         else if (state.failure != null)
-          RelayMessage(
-            text: relayFailureText(state.failure!),
-            kind: RelayMessageKind.error,
+          RelayBanner(
+            message: relayFailureText(state.failure!),
+            kind: RelayBannerKind.error,
           )
         else if (state.result != null)
           Card(

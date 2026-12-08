@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/ui/components/relay_button.dart';
-import '../../../../core/ui/components/relay_message.dart';
+import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -59,9 +59,9 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const RelayMessage(
-              text: 'Password changed. Sign in with the new password.',
-              kind: RelayMessageKind.success,
+            const RelayBanner(
+              message: 'Password changed. Sign in with the new password.',
+              kind: RelayBannerKind.success,
             ),
             const SizedBox(height: RelaySpacing.lg),
             RelayButton(
@@ -77,8 +77,9 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const RelayMessage(
-            text: 'Copy the reset token from the email and choose a new password.',
+          const RelayBanner(
+            message: 'Copy the reset token from the email and choose a new password.',
+            kind: RelayBannerKind.info,
           ),
           const SizedBox(height: RelaySpacing.md),
           RelayTextField(
@@ -107,19 +108,19 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
           ),
           if (_validation != null) ...[
             const SizedBox(height: RelaySpacing.md),
-            RelayMessage(text: _validation!, kind: RelayMessageKind.error),
+            RelayBanner(message: _validation!, kind: RelayBannerKind.error),
           ],
           if (submit.failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
-            RelayMessage(
-              text: relayFailureText(submit.failure!),
-              kind: RelayMessageKind.error,
+            RelayBanner(
+              message: relayFailureText(submit.failure!),
+              kind: RelayBannerKind.error,
             ),
           ],
           const SizedBox(height: RelaySpacing.lg),
           RelayButton(
             label: 'Set new password',
-            busy: submit.busy,
+            loading: submit.busy,
             onPressed: _submit,
           ),
           const SizedBox(height: RelaySpacing.sm),
