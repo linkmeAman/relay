@@ -1,6 +1,6 @@
 # ADR-027: Increment 1b Chat HTTP Surface
 
-- **Status:** Proposed
+- **Status:** Accepted (by the project owner, 2026-12-08)
 - **Date:** 2026-12-08
 - **Deciders:** project owner
 
