@@ -750,6 +750,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 unread message} other{{count} unread messages}}'**
   String unreadMessages(int count);
+
+  /// Short line under the app name on the sign-in screens.
+  ///
+  /// In en, this message translates to:
+  /// **'Private one-to-one messaging.'**
+  String get appTagline;
 }
 
 class _AppLocalizationsDelegate

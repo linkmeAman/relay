@@ -6,6 +6,7 @@ import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_banner.dart';
+import '../../../../core/ui/components/relay_header.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
@@ -103,11 +104,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final failure = session.failure;
     return RelayScaffold(
       title: l10n.appTitle,
+      showAppBar: false,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(l10n.signInTitle, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: RelaySpacing.lg),
+          RelayHeader(
+            appName: l10n.appTitle,
+            title: l10n.signInTitle,
+            subtitle: l10n.appTagline,
+          ),
+          const SizedBox(height: RelaySpacing.xl),
+
           RelayTextField(
             label: l10n.fieldHandle,
             controller: _handle,

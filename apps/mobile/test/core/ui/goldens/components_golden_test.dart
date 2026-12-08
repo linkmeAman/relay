@@ -6,6 +6,7 @@ import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_connection_banner.dart';
 import 'package:relay/core/ui/components/relay_date_separator.dart';
 import 'package:relay/core/ui/components/relay_empty_view.dart';
+import 'package:relay/core/ui/components/relay_header.dart';
 import 'package:relay/core/ui/components/relay_error_view.dart';
 import 'package:relay/core/ui/components/relay_list_tile.dart';
 import 'package:relay/core/ui/components/relay_loading_view.dart';
@@ -80,6 +81,11 @@ final Map<String, Widget Function()> components = {
         kind: RelayBannerKind.error,
       ),
     ],
+  ),
+  'header': () => const RelayHeader(
+    appName: 'Relay',
+    title: 'Sign in',
+    subtitle: 'Private one-to-one messaging.',
   ),
   'loading_view': () => const RelayLoadingView(label: 'Loading your chats'),
   'empty_view': () => RelayEmptyView(
@@ -228,7 +234,13 @@ void main() {
   });
 
   group('components at 200% text scale', () {
-    for (final name in ['button_primary', 'banners', 'list_tile', 'bubbles']) {
+    for (final name in [
+      'button_primary',
+      'banners',
+      'list_tile',
+      'bubbles',
+      'header',
+    ]) {
       testWidgets(
         name,
         (tester) => expectComponentGolden(

@@ -475,5 +475,9 @@
         "example": "3"
       }
     }
+  },
+  "appTagline": "Private one-to-one messaging.",
+  "@appTagline": {
+    "description": "Short line under the app name on the sign-in screens."
   }
 }

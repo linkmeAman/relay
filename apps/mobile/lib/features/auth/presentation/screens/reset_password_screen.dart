@@ -6,6 +6,7 @@ import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_banner.dart';
+import '../../../../core/ui/components/relay_header.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
@@ -107,9 +108,12 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
     }
     return RelayScaffold(
       title: l10n.resetPasswordTitle,
+      showAppBar: false,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          RelayHeader(appName: l10n.appTitle, title: l10n.resetPasswordTitle),
+          const SizedBox(height: RelaySpacing.xl),
           RelayBanner(
             message: l10n.resetPasswordHint,
             kind: RelayBannerKind.info,

@@ -377,4 +377,7 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get appTagline => 'Private one-to-one messaging.';
 }

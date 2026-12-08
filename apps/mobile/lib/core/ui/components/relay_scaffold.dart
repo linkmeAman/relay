@@ -15,6 +15,7 @@ class RelayScaffold extends StatelessWidget {
     this.floatingActionButton,
     this.bottomNavigationBar,
     this.scroll = true,
+    this.showAppBar = true,
   });
 
   final String title;
@@ -23,6 +24,9 @@ class RelayScaffold extends StatelessWidget {
   final Widget? floatingActionButton;
   final Widget? bottomNavigationBar;
   final bool scroll;
+
+  /// False when the screen provides its own header instead of an app bar.
+  final bool showAppBar;
 
   @override
   Widget build(BuildContext context) {
@@ -41,7 +45,7 @@ class RelayScaffold extends StatelessWidget {
           )
         : child;
     return Scaffold(
-      appBar: AppBar(title: Text(title), actions: actions),
+      appBar: showAppBar ? AppBar(title: Text(title), actions: actions) : null,
       floatingActionButton: floatingActionButton,
       bottomNavigationBar: bottomNavigationBar,
       body: SafeArea(child: body),
