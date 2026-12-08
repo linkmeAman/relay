@@ -2,7 +2,9 @@
 
 use thiserror::Error;
 
-/// Validation failures for user identity and credential value types.
+use crate::modules::uow::StorageError;
+
+/// Validation and persistence failures for user identity and credentials.
 ///
 /// Messages state the rule without echoing caller input (SEC-001).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -18,4 +20,8 @@ pub enum UsersError {
     PasswordTooShort,
     #[error("password must be at most 128 characters")]
     PasswordTooLong,
+    #[error("handle is already taken")]
+    HandleTaken,
+    #[error(transparent)]
+    Storage(#[from] StorageError),
 }
