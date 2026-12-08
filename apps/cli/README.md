@@ -14,6 +14,8 @@ relay whoami
 relay devices
 relay lookup bob
 relay revoke-device <device-id>
+relay forgot-password alice@example.test
+relay reset-password <reset-token-from-Mailpit>
 relay refresh
 relay logout
 ```
@@ -21,6 +23,9 @@ relay logout
 Register and login read one password line from stdin (LF or CRLF is removed;
 other whitespace is preserved). Do not put passwords in arguments. The terminal
 may echo interactive stdin; use a pipe from a secret source when needed.
+Login takes the handle, not the email. `reset-password` reads the new password
+from stdin the same way. `forgot-password` always prints the same message and
+`reset-password` uses the token from the Mailpit reset link.
 Login sends platform `android` and name `relay-cli`, as required by N1 because
 the server accepts only Android and iOS platforms.
 
@@ -37,7 +42,11 @@ Authenticated commands refresh access within 60 seconds of expiry and save the
 new tokens before proceeding. Explicit `refresh` always rotates once. `whoami`
 shows the identifiers recorded at login; the shared refresh response contains
 only a token pair and expiry, so it cannot update the saved session identifier.
-Logout and revoking the current device clear local credentials after success.
+`logout` signs this device out: it revokes the current device and its sessions
+on the server, then clears local credentials. If the server answers
+`unauthorized` or `not_found` the session had already ended, so local
+credentials are still cleared; any other failure keeps them. `reset-password`
+also ends every session of the account.
 Diagnostics print catalogued error codes with fixed friendly text; they never
 print server messages, URLs containing credentials, passwords, or tokens.
 
@@ -63,6 +72,9 @@ features, CLI commands/platform, configuration paths and refresh window.
 | Refresh boundary and server switching | `refreshes_at_sixty_seconds_including_expired_sessions`, `switching_servers_clears_credentials_but_same_origin_keeps_them` |
 | CLI lifecycle and output redaction | `relay-cli/tests/accounts.rs::account_commands_persist_rotate_and_clear_without_printing_secrets` |
 | Rotation saved before a later request fails | `automatic_refresh_is_saved_before_a_failing_authenticated_request` |
+| Logout revokes this device; an ended session still clears; other errors keep it | `relay-cli/tests/accounts.rs::logout_frees_this_device_and_survives_an_already_ended_session`, `logout_keeps_the_local_session_when_the_device_revoke_fails` |
+| Forgot/reset password wire bodies and fixed messages | `relay-cli/tests/accounts.rs::forgot_and_reset_password_use_the_shared_wire_contract` |
+| Login/register argument-count errors name that command | `relay-cli/tests/accounts.rs::login_and_register_errors_name_that_command` |
 | Config override, help, missing session and input errors without sockets | `config_override_help_and_invalid_input_need_no_network` |
 
 The initial parser, origin-validation and file-permission tests were run red

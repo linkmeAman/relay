@@ -84,15 +84,15 @@ run_phone() {
   fi
 }
 
-fetch_token_for() {
-  # Prints verification token for recipient email; never prints token to logs on failure.
-  local recipient="$1"
-  python3 -I - "$MAILPIT" "$recipient" <<'PY'
+fetch_email_token() {
+  # Prints the token after the link prefix in the newest email to recipient; tokens stay out of logs.
+  local recipient="$1" prefix="$2"
+  python3 -I - "$MAILPIT" "$recipient" "$prefix" <<'PY'
 import json, re, sys, time, urllib.request
 
 base = sys.argv[1].rstrip('/')
 recipient = sys.argv[2]
-token_re = re.compile(r'verify-email\?token=([A-Za-z0-9_\-]+)')
+token_re = re.compile(re.escape(sys.argv[3]) + r'([A-Za-z0-9_\-]+)')
 
 def get_json(url):
     with urllib.request.urlopen(url, timeout=5) as r:
@@ -176,11 +176,11 @@ expect_output "register user 1" "Registration accepted." "$out"
 out="$(run_phone "$PW2" register "$USER2" "$EMAIL2" 2>&1)" || fail "register user 2"
 expect_output "register user 2" "Registration accepted." "$out"
 
-TOKEN1="$(fetch_token_for "$EMAIL1" 2>/dev/null)" || fail "fetch verification token for user 1"
+TOKEN1="$(fetch_email_token "$EMAIL1" 'verify-email?token=' 2>/dev/null)" || fail "fetch verification token for user 1"
 [ -n "$TOKEN1" ] || fail "fetch verification token for user 1"
 pass "fetch verification token for user 1"
 
-TOKEN2="$(fetch_token_for "$EMAIL2" 2>/dev/null)" || fail "fetch verification token for user 2"
+TOKEN2="$(fetch_email_token "$EMAIL2" 'verify-email?token=' 2>/dev/null)" || fail "fetch verification token for user 2"
 [ -n "$TOKEN2" ] || fail "fetch verification token for user 2"
 pass "fetch verification token for user 2"
 
@@ -223,5 +223,31 @@ expect_output "logout" "Logged out." "$out"
 # Restore the pre-logout session: local creds exist but server session is revoked.
 adb_cmd shell "cp '$SESSION_SNAPSHOT' '$PHONE_CONFIG/session.json'" >/dev/null
 expect_fail_contains "devices after logout unauthorized" "unauthorized" run_phone "" devices
+
+# Log in again: logout must have removed the device, not only its session.
+out="$(run_phone "$PW1" login "$USER1" 2>&1)" || fail "login after logout"
+expect_output "login after logout" "Logged in." "$out"
+
+out="$(run_phone "" devices 2>&1)" || fail "devices after logout"
+ACTIVE_DEVICES="$(printf '%s\n' "$out" | grep -c 'relay-cli' || true)"
+[ "${ACTIVE_DEVICES:-0}" -eq 1 ] || fail "logout left ${ACTIVE_DEVICES:-0} active devices"
+pass "logout freed the device"
+
+# Forgot/reset password: the new password replaces the old one and ends sessions.
+out="$(run_phone "" forgot-password "$EMAIL1" 2>&1)" || fail "forgot-password"
+expect_output "forgot-password" "If that email has an account" "$out"
+
+RESET_TOKEN="$(fetch_email_token "$EMAIL1" 'reset-password?token=' 2>/dev/null)" || fail "fetch reset token"
+[ -n "$RESET_TOKEN" ] || fail "fetch reset token"
+pass "fetch reset token"
+
+NEW_PW="pw-$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(12))')"
+out="$(run_phone "$NEW_PW" reset-password "$RESET_TOKEN" 2>&1)" || fail "reset-password"
+expect_output "reset-password" "Password changed. Log in again." "$out"
+
+expect_fail_contains "old password after reset" "invalid_credentials" run_phone "$PW1" login "$USER1"
+
+out="$(run_phone "$NEW_PW" login "$USER1" 2>&1)" || fail "login with new password"
+expect_output "login with new password" "Logged in." "$out"
 
 printf 'ALL PASS\n'

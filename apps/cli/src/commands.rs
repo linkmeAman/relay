@@ -12,12 +12,14 @@ pub(crate) const HELP: &str = "Relay development account client
   relay server <url>             Set server (default http://127.0.0.1:8080)
   relay register <handle> <email> Read password from stdin
   relay verify <token>           Verify email
-  relay login <handle>           Read password from stdin
+  relay login <handle>           Read password from stdin (the handle, not the email)
   relay whoami                  Show saved user, device and session IDs
   relay devices                 List active devices
   relay revoke-device <id>       Revoke a device
   relay lookup <handle>          Look up a user
-  relay logout                  Revoke and clear the current session
+  relay forgot-password <email>  Request a password reset email
+  relay reset-password <token>   Read the new password from stdin
+  relay logout                  Sign this device out and clear the session
   relay refresh                 Rotate and save session tokens
   relay help                    Show this help
 
@@ -73,6 +75,21 @@ pub(crate) async fn execute(
             state.session = Some(session);
             store.persist(state)?;
             println!("Logged in.");
+        }
+        Command::ForgotPassword(email) => {
+            ApiClient::new(state.server_url.clone())?
+                .request_password_reset(&PasswordResetRequest { email })
+                .await?;
+            println!("If that email has an account, a reset email is on its way.");
+        }
+        Command::ResetPassword(token) => {
+            ApiClient::new(state.server_url.clone())?
+                .confirm_password_reset(&PasswordResetConfirm {
+                    token,
+                    new_password: password.ok_or(Error::Password)?,
+                })
+                .await?;
+            println!("Password changed. Log in again.");
         }
         authenticated => execute_authenticated(authenticated, store, state).await?,
     }
@@ -133,10 +150,27 @@ async fn execute_authenticated(
             println!("{}\t{}", user.user_id, user.handle.escape_default());
         }
         Command::Logout => {
-            api.logout(&session.access_token).await?;
-            state.session = None;
-            store.persist(state)?;
-            println!("Logged out.");
+            match api
+                .revoke_device(&session.access_token, session.device_id)
+                .await
+            {
+                Ok(()) => {
+                    state.session = None;
+                    store.persist(state)?;
+                    println!("Logged out.");
+                }
+                Err(relay_network::Error::Api(api))
+                    if matches!(
+                        api.code,
+                        HttpErrorCode::Unauthorized | HttpErrorCode::NotFound
+                    ) =>
+                {
+                    state.session = None;
+                    store.persist(state)?;
+                    println!("Logged out (the server had already ended this session).");
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         Command::Refresh => println!("Session refreshed."),
         _ => return Err(Error::Usage("invalid command; run relay help")),

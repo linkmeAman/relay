@@ -63,6 +63,8 @@ impl Cli {
             "rotated-refresh",
             "test-verification",
             "secret-server-message",
+            "new-test-password",
+            "reset-token",
         ] {
             assert!(!text.contains(secret), "CLI leaked a test secret");
         }
@@ -180,8 +182,8 @@ fn account_commands_persist_rotate_and_clear_without_printing_secrets() {
             rotated(),
         ),
         exchange(
-            "POST",
-            "/v1/auth/logout",
+            "DELETE",
+            &format!("/v1/devices/{DEVICE}"),
             Value::Null,
             Some("rotated-access"),
             204,
@@ -273,4 +275,107 @@ fn config_override_help_and_invalid_input_need_no_network() {
     fs::write(cli.dir.join("session.json"), state.to_string()).unwrap();
     cli.ok(&["server", "http://localhost:8081"], None);
     assert!(cli.state()["session"].is_null());
+}
+
+#[test]
+fn logout_frees_this_device_and_survives_an_already_ended_session() {
+    for (name, status, response) in [
+        (
+            "logout-unauthorized",
+            401,
+            json!({"code":"unauthorized","message":"secret-server-message"}),
+        ),
+        (
+            "logout-not-found",
+            404,
+            json!({"code":"not_found","message":"secret-server-message"}),
+        ),
+    ] {
+        let (url, thread) = server(vec![exchange(
+            "DELETE",
+            &format!("/v1/devices/{DEVICE}"),
+            Value::Null,
+            Some("test-access"),
+            status,
+            response,
+        )]);
+        let cli = Cli::new(name);
+        cli.ok(&["server", &url], None);
+        let mut state = cli.state();
+        state["session"] = login("2099-12-08T00:00:00Z");
+        fs::write(cli.dir.join("session.json"), state.to_string()).unwrap();
+        let output = cli.ok(&["logout"], None);
+        assert!(output.contains("Logged out (the server had already ended this session)."));
+        assert!(cli.state()["session"].is_null());
+        thread.join().unwrap();
+    }
+}
+
+#[test]
+fn logout_keeps_the_local_session_when_the_device_revoke_fails() {
+    let (url, thread) = server(vec![exchange(
+        "DELETE",
+        &format!("/v1/devices/{DEVICE}"),
+        Value::Null,
+        Some("test-access"),
+        500,
+        json!({"code":"internal","message":"secret-server-message"}),
+    )]);
+    let cli = Cli::new("logout-failure");
+    cli.ok(&["server", &url], None);
+    let mut state = cli.state();
+    state["session"] = login("2099-12-08T00:00:00Z");
+    fs::write(cli.dir.join("session.json"), state.to_string()).unwrap();
+    let output = cli.run(&["logout"], None);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("internal"));
+    assert_eq!(cli.state()["session"], login("2099-12-08T00:00:00Z"));
+    thread.join().unwrap();
+}
+
+#[test]
+fn forgot_and_reset_password_use_the_shared_wire_contract() {
+    let (url, thread) = server(vec![
+        exchange(
+            "POST",
+            "/v1/auth/password-reset/request",
+            json!({"email":"alice@example.test"}),
+            None,
+            202,
+            Value::Null,
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/password-reset/confirm",
+            json!({"token":"reset-token","new_password":"new-test-password"}),
+            None,
+            204,
+            Value::Null,
+        ),
+    ]);
+    let cli = Cli::new("password-reset");
+    cli.ok(&["server", &url], None);
+    let output = cli.ok(&["forgot-password", "alice@example.test"], None);
+    assert!(output.contains("If that email has an account, a reset email is on its way."));
+    let output = cli.ok(
+        &["reset-password", "reset-token"],
+        Some("new-test-password\n"),
+    );
+    assert!(output.contains("Password changed. Log in again."));
+    thread.join().unwrap();
+}
+
+#[test]
+fn login_and_register_errors_name_that_command() {
+    let cli = Cli::new("usage");
+    let login = cli.run(&["login", "alice", "alice@example.test"], None);
+    assert!(!login.status.success());
+    let stderr = String::from_utf8_lossy(&login.stderr);
+    assert!(stderr.contains("usage: relay login <handle>"));
+    assert!(!stderr.contains("invalid command"));
+    let register = cli.run(&["register", "alice"], None);
+    assert!(!register.status.success());
+    let stderr = String::from_utf8_lossy(&register.stderr);
+    assert!(stderr.contains("usage: relay register <handle> <email>"));
+    assert!(!stderr.contains("invalid command"));
 }
