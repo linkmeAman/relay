@@ -6,18 +6,18 @@ import 'submit_controller.dart';
 
 final verifyEmailControllerProvider =
     NotifierProvider.autoDispose<VerifyEmailController, SubmitState>(
-  VerifyEmailController.new,
-);
+      VerifyEmailController.new,
+    );
 
 class VerifyEmailController extends SubmitController {
   Future<bool> verify(String token) {
     return run(() async {
-      final serverUrl = await ref.read(sessionStoreProvider).readServerUrl() ??
+      final serverUrl =
+          await ref.read(sessionStoreProvider).readServerUrl() ??
           SecureSessionStore.defaultServerUrl;
-      await ref.read(authRepositoryProvider).verifyEmail(
-            serverUrl: serverUrl,
-            token: token,
-          );
+      await ref
+          .read(authRepositoryProvider)
+          .verifyEmail(serverUrl: serverUrl, token: token);
     });
   }
 }

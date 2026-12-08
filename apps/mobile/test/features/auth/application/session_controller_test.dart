@@ -6,12 +6,9 @@ import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
-import '../../support/fakes.dart';
+import '../../../support/fakes.dart';
 
-ProviderContainer _container(
-  FakeAuthRepository auth,
-  FakeSessionStore store,
-) {
+ProviderContainer _container(FakeAuthRepository auth, FakeSessionStore store) {
   final container = ProviderContainer(
     overrides: [
       authRepositoryProvider.overrideWithValue(auth),
@@ -59,12 +56,13 @@ void main() {
     final store = FakeSessionStore();
     final container = _container(auth, store);
 
-    final ok =
-        await container.read(sessionControllerProvider.notifier).login(
-              serverUrl: 'http://10.0.2.2:8080',
-              handle: 'alice',
-              password: 'password123',
-            );
+    final ok = await container
+        .read(sessionControllerProvider.notifier)
+        .login(
+          serverUrl: 'http://10.0.2.2:8080',
+          handle: 'alice',
+          password: 'password123',
+        );
 
     expect(ok, isTrue);
     final state = container.read(sessionControllerProvider);
@@ -81,12 +79,13 @@ void main() {
       ..failures['login'] = failure(RelayErrorCode.invalidCredentials);
     final container = _container(auth, FakeSessionStore());
 
-    final ok =
-        await container.read(sessionControllerProvider.notifier).login(
-              serverUrl: 'http://127.0.0.1:8080',
-              handle: 'alice',
-              password: 'wrong',
-            );
+    final ok = await container
+        .read(sessionControllerProvider.notifier)
+        .login(
+          serverUrl: 'http://127.0.0.1:8080',
+          handle: 'alice',
+          password: 'wrong',
+        );
 
     expect(ok, isFalse);
     final state = container.read(sessionControllerProvider);
@@ -99,7 +98,9 @@ void main() {
       ..failures['login'] = failure(RelayErrorCode.emailNotVerified);
     final container = _container(auth, FakeSessionStore());
 
-    await container.read(sessionControllerProvider.notifier).login(
+    await container
+        .read(sessionControllerProvider.notifier)
+        .login(
           serverUrl: 'http://127.0.0.1:8080',
           handle: 'alice',
           password: 'password123',

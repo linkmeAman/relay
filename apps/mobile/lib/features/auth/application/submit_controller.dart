@@ -26,9 +26,7 @@ abstract class SubmitController extends Notifier<SubmitState> {
       state = SubmitState(failure: failure);
       return false;
     } on Object {
-      state = const SubmitState(
-        failure: RelayFailure(RelayErrorCode.internal),
-      );
+      state = const SubmitState(failure: RelayFailure(RelayErrorCode.internal));
       return false;
     }
   }

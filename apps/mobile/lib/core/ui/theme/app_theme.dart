@@ -24,9 +24,7 @@ abstract final class AppTheme {
         style: FilledButton.styleFrom(
           minimumSize: const Size.fromHeight(RelaySpacing.touchTarget),
           shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(
-              Radius.circular(RelayRadius.medium),
-            ),
+            borderRadius: BorderRadius.all(Radius.circular(RelayRadius.medium)),
           ),
         ),
       ),

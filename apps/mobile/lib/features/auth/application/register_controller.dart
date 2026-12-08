@@ -6,8 +6,8 @@ import 'submit_controller.dart';
 
 final registerControllerProvider =
     NotifierProvider.autoDispose<RegisterController, SubmitState>(
-  RegisterController.new,
-);
+      RegisterController.new,
+    );
 
 class RegisterController extends SubmitController {
   Future<bool> register({
@@ -16,9 +16,12 @@ class RegisterController extends SubmitController {
     required String password,
   }) {
     return run(() async {
-      final serverUrl = await ref.read(sessionStoreProvider).readServerUrl() ??
+      final serverUrl =
+          await ref.read(sessionStoreProvider).readServerUrl() ??
           SecureSessionStore.defaultServerUrl;
-      await ref.read(authRepositoryProvider).register(
+      await ref
+          .read(authRepositoryProvider)
+          .register(
             serverUrl: serverUrl,
             handle: handle,
             email: email,

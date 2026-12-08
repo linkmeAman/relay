@@ -29,15 +29,16 @@ class StoredSession {
   final String refreshToken;
 
   Map<String, Object?> toJson() => {
-        'user_id': userId,
-        'device_id': deviceId,
-        'session_id': sessionId,
-        'refresh_token': refreshToken,
-      };
+    'user_id': userId,
+    'device_id': deviceId,
+    'session_id': sessionId,
+    'refresh_token': refreshToken,
+  };
 
   /// Never prints the refresh token (SEC-001, UID-044).
   @override
-  String toString() => 'StoredSession(userId: $userId, deviceId: $deviceId, '
+  String toString() =>
+      'StoredSession(userId: $userId, deviceId: $deviceId, '
       'sessionId: $sessionId, refreshToken: [redacted])';
 
   @override
@@ -85,9 +86,7 @@ class SecureSessionStore implements SessionStore {
     final raw = await _storage.read(_sessionKey);
     if (raw == null) return null;
     try {
-      return StoredSession.fromJson(
-        jsonDecode(raw) as Map<String, Object?>,
-      );
+      return StoredSession.fromJson(jsonDecode(raw) as Map<String, Object?>);
     } on Object {
       // A corrupt entry must not brick startup; drop it and sign out.
       await _storage.delete(_sessionKey);

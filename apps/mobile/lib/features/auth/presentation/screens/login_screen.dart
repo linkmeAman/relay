@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -10,8 +9,7 @@ import '../../../../core/ui/components/relay_message.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
-import '../../../../services/secure_storage/session_store.dart';
-import '../application/session_controller.dart';
+import '../../application/session_controller.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -22,7 +20,7 @@ class LoginScreen extends ConsumerStatefulWidget {
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _serverUrl = TextEditingController(
-    text: SecureSessionStore.defaultServerUrl,
+    text: SessionController.defaultServerUrl,
   );
   final _handle = TextEditingController();
   final _password = TextEditingController();
@@ -35,8 +33,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   Future<void> _loadServerUrl() async {
-    final url = await ref.read(sessionStoreProvider).readServerUrl();
-    if (!mounted || url == null) return;
+    final url = await ref
+        .read(sessionControllerProvider.notifier)
+        .savedServerUrl();
+    if (!mounted) return;
     _serverUrl.text = url;
   }
 
@@ -60,11 +60,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       return;
     }
     setState(() => _validation = null);
-    await ref.read(sessionControllerProvider.notifier).login(
-          serverUrl: serverUrl,
-          handle: handle,
-          password: password,
-        );
+    await ref
+        .read(sessionControllerProvider.notifier)
+        .login(serverUrl: serverUrl, handle: handle, password: password);
   }
 
   @override
@@ -106,10 +104,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           ),
           if (_validation != null) ...[
             const SizedBox(height: RelaySpacing.md),
-            RelayMessage(
-              text: _validation!,
-              kind: RelayMessageKind.error,
-            ),
+            RelayMessage(text: _validation!, kind: RelayMessageKind.error),
           ],
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
@@ -126,17 +121,21 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             runSpacing: RelaySpacing.xs,
             children: [
               TextButton(
-                onPressed: busy ? null : () => context.go(AppRoutes.register),
+                onPressed: busy
+                    ? null
+                    : () => context.goNamed(AppRoutes.registerName),
                 child: const Text('Create account'),
               ),
               TextButton(
-                onPressed:
-                    busy ? null : () => context.go(AppRoutes.verifyEmail),
+                onPressed: busy
+                    ? null
+                    : () => context.goNamed(AppRoutes.verifyEmailName),
                 child: const Text('Verify email'),
               ),
               TextButton(
-                onPressed:
-                    busy ? null : () => context.go(AppRoutes.forgotPassword),
+                onPressed: busy
+                    ? null
+                    : () => context.goNamed(AppRoutes.forgotPasswordName),
                 child: const Text('Forgot password'),
               ),
             ],

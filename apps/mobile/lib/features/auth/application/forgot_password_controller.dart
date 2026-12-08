@@ -6,18 +6,18 @@ import 'submit_controller.dart';
 
 final forgotPasswordControllerProvider =
     NotifierProvider.autoDispose<ForgotPasswordController, SubmitState>(
-  ForgotPasswordController.new,
-);
+      ForgotPasswordController.new,
+    );
 
 class ForgotPasswordController extends SubmitController {
   Future<bool> request(String email) {
     return run(() async {
-      final serverUrl = await ref.read(sessionStoreProvider).readServerUrl() ??
+      final serverUrl =
+          await ref.read(sessionStoreProvider).readServerUrl() ??
           SecureSessionStore.defaultServerUrl;
-      await ref.read(authRepositoryProvider).forgotPassword(
-            serverUrl: serverUrl,
-            email: email,
-          );
+      await ref
+          .read(authRepositoryProvider)
+          .forgotPassword(serverUrl: serverUrl, email: email);
     });
   }
 }

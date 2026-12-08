@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -10,7 +9,7 @@ import '../../../../core/ui/components/relay_message.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
-import '../application/register_controller.dart';
+import '../../application/register_controller.dart';
 
 class RegisterScreen extends ConsumerStatefulWidget {
   const RegisterScreen({super.key});
@@ -48,13 +47,11 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
       return;
     }
     setState(() => _validation = null);
-    final ok = await ref.read(registerControllerProvider.notifier).register(
-          handle: handle,
-          email: email,
-          password: password,
-        );
+    final ok = await ref
+        .read(registerControllerProvider.notifier)
+        .register(handle: handle, email: email, password: password);
     if (!mounted || !ok) return;
-    context.go(AppRoutes.verifyEmail);
+    context.goNamed(AppRoutes.verifyEmailName);
   }
 
   @override
@@ -118,7 +115,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
           ),
           const SizedBox(height: RelaySpacing.sm),
           TextButton(
-            onPressed: submit.busy ? null : () => context.go(AppRoutes.login),
+            onPressed: submit.busy
+                ? null
+                : () => context.goNamed(AppRoutes.loginName),
             child: const Text('I already have an account'),
           ),
         ],

@@ -10,13 +10,13 @@ import '../../../../core/ui/components/relay_message.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
-import '../../../auth/application/session_controller.dart';
 import '../../application/home_controller.dart';
 import '../../application/lookup_controller.dart';
-import '../../data/account_models.dart';
 
 class HomeScreen extends ConsumerWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.onSignOut});
+
+  final VoidCallback? onSignOut;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -27,8 +27,7 @@ class HomeScreen extends ConsumerWidget {
         IconButton(
           tooltip: 'Sign out',
           icon: const Icon(Icons.logout),
-          onPressed: () =>
-              ref.read(sessionControllerProvider.notifier).logout(),
+          onPressed: onSignOut,
         ),
       ],
       child: home.when(
@@ -90,7 +89,14 @@ class _HomeBody extends StatelessWidget {
         if (data.devices.isEmpty)
           const RelayEmpty(message: 'No active devices.')
         else
-          ...data.devices.map((device) => _DeviceCard(device: device)),
+          ...data.devices.map(
+            (device) => _DeviceCard(
+              id: device.id,
+              label: device.label,
+              platform: device.platform,
+              current: device.current,
+            ),
+          ),
         const SizedBox(height: RelaySpacing.xl),
         const _LookupPanel(),
       ],
@@ -113,10 +119,7 @@ class _IdentityRow extends StatelessWidget {
         children: [
           SizedBox(
             width: RelaySpacing.xxl * 2,
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.labelLarge,
-            ),
+            child: Text(label, style: Theme.of(context).textTheme.labelLarge),
           ),
           Expanded(child: SelectableText(value)),
         ],
@@ -126,22 +129,24 @@ class _IdentityRow extends StatelessWidget {
 }
 
 class _DeviceCard extends ConsumerWidget {
-  const _DeviceCard({required this.device});
+  const _DeviceCard({
+    required this.id,
+    required this.label,
+    required this.platform,
+    required this.current,
+  });
 
-  final RelayDevice device;
+  final String id;
+  final String label;
+  final String platform;
+  final bool current;
 
-  Future<void> _revoke(
-    BuildContext context,
-    WidgetRef ref,
-    RelayDevice device,
-  ) async {
+  Future<void> _revoke(BuildContext context, WidgetRef ref) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Revoke device?'),
-        content: Text(
-          'Sign out ${device.label}? It will need to sign in again.',
-        ),
+        content: Text('Sign out $label? It will need to sign in again.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -155,26 +160,22 @@ class _DeviceCard extends ConsumerWidget {
       ),
     );
     if (confirmed != true || !context.mounted) return;
-    final failure =
-        await ref.read(homeControllerProvider.notifier).revoke(device.id);
+    final failure = await ref.read(homeControllerProvider.notifier).revoke(id);
     if (!context.mounted || failure == null) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(relayFailureText(failure))),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(relayFailureText(failure))));
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final icon = device.platform == 'ios'
-        ? Icons.phone_iphone
-        : Icons.phone_android;
+    final icon = platform == 'ios' ? Icons.phone_iphone : Icons.phone_android;
     return Card(
       child: ListTile(
         leading: Icon(icon),
-        title: Text(device.label),
+        title: Text(label),
         subtitle: Row(
           children: [
-            if (device.current) ...[
+            if (current) ...[
               Icon(
                 Icons.check_circle,
                 size: RelaySpacing.lg,
@@ -182,17 +183,13 @@ class _DeviceCard extends ConsumerWidget {
               ),
               const SizedBox(width: RelaySpacing.xs),
             ],
-            Flexible(
-              child: Text(
-                device.current ? 'This device' : device.platform,
-              ),
-            ),
+            Flexible(child: Text(current ? 'This device' : platform)),
           ],
         ),
-        trailing: device.current
+        trailing: current
             ? null
             : TextButton(
-                onPressed: () => _revoke(context, ref, device),
+                onPressed: () => _revoke(context, ref),
                 child: const Text('Revoke'),
               ),
       ),

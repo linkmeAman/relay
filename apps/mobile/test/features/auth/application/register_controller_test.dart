@@ -5,7 +5,7 @@ import 'package:relay/features/auth/application/register_controller.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
-import '../../support/fakes.dart';
+import '../../../support/fakes.dart';
 
 void main() {
   late FakeAuthRepository auth;

@@ -1,17 +1,38 @@
-# relay
+# Relay mobile app (`apps/mobile`)
 
-A new Flutter project.
+Flutter Android/iOS client for Relay Increment 2a (account flows against repository interfaces; `APP3` wires `lib/bridge/generated/` into the `data/` repositories and drops the compiled `relay_bridge` shared library into `android/app/src/main/jniLibs/`).
 
-## Getting Started
+Canonical `flutter_rust_bridge` codegen configuration lives in `crates/relay-bridge/flutter_rust_bridge.yaml`.
 
-This project is a starting point for a Flutter application.
+## Folder map
 
-A few resources to get you started if this is your first Flutter project:
+| Path | Responsibility |
+|---|---|
+| `lib/main.dart` | Bootstrap only (`ProviderScope` + `runApp`, `UIA-001`). |
+| `lib/app/` | App composition (`app.dart`) and single `go_router` instance with named route constants and session redirect guard (`router/`, `UIA-030`–`UIA-033`). |
+| `lib/core/errors/` | Typed `RelayFailure` / `RelayErrorCode` and user-facing error text mapping (`UID-041`). |
+| `lib/core/ui/` | Design tokens (`tokens/`), Material 3 light/dark `ThemeData` (`theme/`), and shared `Relay*` widgets (`components/`, `UID-001`–`UID-006`). |
+| `lib/bridge/generated/` | Generated `flutter_rust_bridge` Dart bindings (owned by `APP1`; never hand-edited, `UIA-016`). |
+| `lib/services/secure_storage/` | `flutter_secure_storage` wrapper for `StoredSession` and `serverUrl` (`UIA-036`, `UID-044`). |
+| `lib/features/auth/` | Server URL, login, registration, email verification, forgot/reset password (`data/`, `application/`, `presentation/`). |
+| `lib/features/account/` | Signed-in home screen: `whoami`, active device list + revoke, handle lookup (`data/`, `application/`, `presentation/`). |
+| `test/` | Unit, secure-storage, router, and widget tests mirroring `lib/` (`UIA-042`). |
+| `android/`, `ios/` | Platform shells (`dev.relay.app`, label `Relay`; cleartext HTTP enabled only in `android/app/src/debug/AndroidManifest.xml`, `CE-048`). |
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## Commands
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Run from `apps/mobile` (or pass `--pub-cache` / `PUB_CACHE` if your `$HOME` differs from `/Users/tr`):
+
+```sh
+flutter pub get --offline
+flutter analyze
+dart format --output=none --set-exit-if-changed lib test
+flutter test
+flutter build apk --debug
+```
+
+Run from repo root to verify Dart layer/token boundaries (`UIA-003`–`UIA-015`, `UID-006`):
+
+```sh
+python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib --package relay
+```

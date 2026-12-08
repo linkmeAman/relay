@@ -158,8 +158,7 @@ class FakeAccountRepository implements AccountRepository {
     ),
     RelayDevice(id: 'device-2', platform: 'ios', name: 'Old iPhone'),
   ];
-  UserLookup lookupResult =
-      const UserLookup(userId: 'user-2', handle: 'alice');
+  UserLookup lookupResult = const UserLookup(userId: 'user-2', handle: 'alice');
   final Map<String, RelayFailure> failures = {};
   Completer<void>? gate;
   int revokeCalls = 0;
@@ -193,8 +192,7 @@ class FakeAccountRepository implements AccountRepository {
     revokedDeviceId = deviceId;
     final failure = _failure('revoke');
     if (failure != null) throw failure;
-    deviceList =
-        deviceList.where((device) => device.id != deviceId).toList();
+    deviceList = deviceList.where((device) => device.id != deviceId).toList();
   }
 
   @override

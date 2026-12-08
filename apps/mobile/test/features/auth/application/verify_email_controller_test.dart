@@ -5,7 +5,7 @@ import 'package:relay/features/auth/application/verify_email_controller.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
-import '../../support/fakes.dart';
+import '../../../support/fakes.dart';
 
 void main() {
   test('verify invalid_token surfaces the failure', () async {

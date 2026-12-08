@@ -13,8 +13,9 @@ class HomeData {
 
 final homeControllerProvider =
     AsyncNotifierProvider.autoDispose<HomeController, HomeData>(
-  HomeController.new,
-);
+      HomeController.new,
+      retry: (retryCount, error) => null,
+    );
 
 /// Loads whoami + devices for the home screen (UIA-039 states via AsyncValue).
 class HomeController extends AsyncNotifier<HomeData> {

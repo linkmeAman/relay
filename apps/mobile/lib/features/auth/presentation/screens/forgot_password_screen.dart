@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -10,7 +9,7 @@ import '../../../../core/ui/components/relay_message.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
-import '../application/forgot_password_controller.dart';
+import '../../application/forgot_password_controller.dart';
 
 class ForgotPasswordScreen extends ConsumerStatefulWidget {
   const ForgotPasswordScreen({super.key});
@@ -50,17 +49,18 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const RelayMessage(
-              text: 'If that email has an account, a reset email is on its way.',
+              text:
+                  'If that email has an account, a reset email is on its way.',
               kind: RelayMessageKind.success,
             ),
             const SizedBox(height: RelaySpacing.lg),
             RelayButton(
               label: 'Enter reset token',
-              onPressed: () => context.go(AppRoutes.resetPassword),
+              onPressed: () => context.goNamed(AppRoutes.resetPasswordName),
             ),
             const SizedBox(height: RelaySpacing.sm),
             TextButton(
-              onPressed: () => context.go(AppRoutes.login),
+              onPressed: () => context.goNamed(AppRoutes.loginName),
               child: const Text('Back to sign in'),
             ),
           ],
@@ -104,7 +104,9 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           ),
           const SizedBox(height: RelaySpacing.sm),
           TextButton(
-            onPressed: submit.busy ? null : () => context.go(AppRoutes.login),
+            onPressed: submit.busy
+                ? null
+                : () => context.goNamed(AppRoutes.loginName),
             child: const Text('Back to sign in'),
           ),
         ],

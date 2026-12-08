@@ -20,8 +20,8 @@ class LookupState {
 
 final lookupControllerProvider =
     NotifierProvider.autoDispose<LookupController, LookupState>(
-  LookupController.new,
-);
+      LookupController.new,
+    );
 
 class LookupController extends Notifier<LookupState> {
   @override
@@ -37,9 +37,7 @@ class LookupController extends Notifier<LookupState> {
           ? const LookupState(notFound: true)
           : LookupState(failure: failure);
     } on Object {
-      state = const LookupState(
-        failure: RelayFailure(RelayErrorCode.internal),
-      );
+      state = const LookupState(failure: RelayFailure(RelayErrorCode.internal));
     }
   }
 

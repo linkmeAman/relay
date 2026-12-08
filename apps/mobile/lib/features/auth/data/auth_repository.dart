@@ -13,10 +13,7 @@ abstract class AuthRepository {
     required String password,
   });
 
-  Future<void> verifyEmail({
-    required String serverUrl,
-    required String token,
-  });
+  Future<void> verifyEmail({required String serverUrl, required String token});
 
   Future<StoredSession> login({
     required String serverUrl,

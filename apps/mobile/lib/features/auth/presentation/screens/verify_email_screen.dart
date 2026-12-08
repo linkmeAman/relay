@@ -9,7 +9,7 @@ import '../../../../core/ui/components/relay_message.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
-import '../application/verify_email_controller.dart';
+import '../../application/verify_email_controller.dart';
 
 class VerifyEmailScreen extends ConsumerStatefulWidget {
   const VerifyEmailScreen({super.key});
@@ -54,7 +54,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
             const SizedBox(height: RelaySpacing.lg),
             RelayButton(
               label: 'Back to sign in',
-              onPressed: () => context.go(AppRoutes.login),
+              onPressed: () => context.goNamed(AppRoutes.loginName),
             ),
           ],
         ),
@@ -66,7 +66,8 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const RelayMessage(
-            text: 'Copy the token from the verification email and paste it here.',
+            text:
+                'Copy the token from the verification email and paste it here.',
           ),
           const SizedBox(height: RelaySpacing.md),
           RelayTextField(
@@ -88,14 +89,12 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
             ),
           ],
           const SizedBox(height: RelaySpacing.lg),
-          RelayButton(
-            label: 'Verify',
-            busy: submit.busy,
-            onPressed: _submit,
-          ),
+          RelayButton(label: 'Verify', busy: submit.busy, onPressed: _submit),
           const SizedBox(height: RelaySpacing.sm),
           TextButton(
-            onPressed: submit.busy ? null : () => context.go(AppRoutes.login),
+            onPressed: submit.busy
+                ? null
+                : () => context.goNamed(AppRoutes.loginName),
             child: const Text('Back to sign in'),
           ),
         ],

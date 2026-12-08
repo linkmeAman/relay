@@ -1,7 +1,8 @@
 import 'dart:async';
 
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/account/data/account_repository.dart';
 import 'package:relay/features/account/presentation/screens/home_screen.dart';
@@ -12,9 +13,9 @@ import '../../../support/pump.dart';
 
 void main() {
   List<Override> overrides(FakeAccountRepository account) => [
-        accountRepositoryProvider.overrideWithValue(account),
-        sessionStoreProvider.overrideWithValue(FakeSessionStore()),
-      ];
+    accountRepositoryProvider.overrideWithValue(account),
+    sessionStoreProvider.overrideWithValue(FakeSessionStore()),
+  ];
 
   testWidgets('home loading shows the loading state', (tester) async {
     final account = FakeAccountRepository()..gate = Completer<void>();
@@ -39,14 +40,17 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('Cannot reach the server. Check the address and your connection.'),
+      find.text(
+        'Cannot reach the server. Check the address and your connection.',
+      ),
       findsOneWidget,
     );
     expect(find.widgetWithText(FilledButton, 'Retry'), findsOneWidget);
   });
 
-  testWidgets('home data shows ids, this device badge and revoke others',
-      (tester) async {
+  testWidgets('home data shows ids, this device badge and revoke others', (
+    tester,
+  ) async {
     final account = FakeAccountRepository();
     await tester.pumpWidget(
       relayTestApp(const HomeScreen(), overrides: overrides(account)),
@@ -61,8 +65,9 @@ void main() {
     expect(find.text('Revoke'), findsOneWidget);
   });
 
-  testWidgets('revoking another device removes it from the list',
-      (tester) async {
+  testWidgets('revoking another device removes it from the list', (
+    tester,
+  ) async {
     final account = FakeAccountRepository();
     await tester.pumpWidget(
       relayTestApp(const HomeScreen(), overrides: overrides(account)),
@@ -73,7 +78,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Revoke device?'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(TextButton, 'Revoke'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(TextButton, 'Revoke'),
+      ),
+    );
     await tester.pumpAndSettle();
 
     expect(account.revokedDeviceId, 'device-2');
@@ -96,5 +106,31 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No user matches that handle.'), findsOneWidget);
+  });
+
+  testWidgets('home empty device list shows the empty state', (tester) async {
+    final account = FakeAccountRepository()..deviceList = const [];
+    await tester.pumpWidget(
+      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('No active devices.'), findsOneWidget);
+  });
+
+  testWidgets('sign out action invokes onSignOut callback', (tester) async {
+    var signedOut = false;
+    await tester.pumpWidget(
+      relayTestApp(
+        HomeScreen(onSignOut: () => signedOut = true),
+        overrides: overrides(FakeAccountRepository()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Sign out'));
+    await tester.pump();
+
+    expect(signedOut, isTrue);
   });
 }

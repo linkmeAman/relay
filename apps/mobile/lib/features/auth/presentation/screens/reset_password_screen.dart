@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -10,7 +9,7 @@ import '../../../../core/ui/components/relay_message.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
-import '../application/reset_password_controller.dart';
+import '../../application/reset_password_controller.dart';
 
 class ResetPasswordScreen extends ConsumerStatefulWidget {
   const ResetPasswordScreen({super.key});
@@ -46,10 +45,9 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
       return;
     }
     setState(() => _validation = null);
-    await ref.read(resetPasswordControllerProvider.notifier).reset(
-          token: token,
-          newPassword: password,
-        );
+    await ref
+        .read(resetPasswordControllerProvider.notifier)
+        .reset(token: token, newPassword: password);
   }
 
   @override
@@ -68,7 +66,7 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
             const SizedBox(height: RelaySpacing.lg),
             RelayButton(
               label: 'Back to sign in',
-              onPressed: () => context.go(AppRoutes.login),
+              onPressed: () => context.goNamed(AppRoutes.loginName),
             ),
           ],
         ),
@@ -126,7 +124,9 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
           ),
           const SizedBox(height: RelaySpacing.sm),
           TextButton(
-            onPressed: submit.busy ? null : () => context.go(AppRoutes.login),
+            onPressed: submit.busy
+                ? null
+                : () => context.goNamed(AppRoutes.loginName),
             child: const Text('Back to sign in'),
           ),
         ],

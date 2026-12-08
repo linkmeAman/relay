@@ -6,15 +6,18 @@ import 'submit_controller.dart';
 
 final resetPasswordControllerProvider =
     NotifierProvider.autoDispose<ResetPasswordController, SubmitState>(
-  ResetPasswordController.new,
-);
+      ResetPasswordController.new,
+    );
 
 class ResetPasswordController extends SubmitController {
   Future<bool> reset({required String token, required String newPassword}) {
     return run(() async {
-      final serverUrl = await ref.read(sessionStoreProvider).readServerUrl() ??
+      final serverUrl =
+          await ref.read(sessionStoreProvider).readServerUrl() ??
           SecureSessionStore.defaultServerUrl;
-      await ref.read(authRepositoryProvider).resetPassword(
+      await ref
+          .read(authRepositoryProvider)
+          .resetPassword(
             serverUrl: serverUrl,
             token: token,
             newPassword: newPassword,

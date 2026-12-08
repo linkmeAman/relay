@@ -37,8 +37,7 @@ bool relayFailureRetryable(Object error) {
   return switch (error.code) {
     RelayErrorCode.network ||
     RelayErrorCode.internal ||
-    RelayErrorCode.unknown =>
-      true,
+    RelayErrorCode.unknown => true,
     _ => false,
   };
 }

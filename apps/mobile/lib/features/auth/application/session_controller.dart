@@ -11,8 +11,13 @@ final sessionControllerProvider =
 
 /// Owns restore-on-start, login and logout (UIA-033 redirect guard source).
 class SessionController extends Notifier<SessionState> {
+  static const String defaultServerUrl = SecureSessionStore.defaultServerUrl;
+
   @override
   SessionState build() => const SessionState(status: SessionStatus.unknown);
+
+  Future<String> savedServerUrl() async =>
+      await ref.read(sessionStoreProvider).readServerUrl() ?? defaultServerUrl;
 
   /// Reads the stored session and refreshes it on app start (CONTEXT §13b).
   Future<void> restore() async {
@@ -30,10 +35,9 @@ class SessionController extends Notifier<SessionState> {
     final serverUrl =
         await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
     try {
-      final rotated = await ref.read(authRepositoryProvider).restore(
-            serverUrl: serverUrl,
-            session: stored,
-          );
+      final rotated = await ref
+          .read(authRepositoryProvider)
+          .restore(serverUrl: serverUrl, session: stored);
       await store.writeSession(rotated);
       state = SessionState(status: SessionStatus.signedIn, session: rotated);
     } on Object {
@@ -49,7 +53,9 @@ class SessionController extends Notifier<SessionState> {
   }) async {
     state = state.copyWith(busy: true, clearFailure: true);
     try {
-      final session = await ref.read(authRepositoryProvider).login(
+      final session = await ref
+          .read(authRepositoryProvider)
+          .login(
             serverUrl: serverUrl,
             handle: handle,
             password: password,
@@ -62,10 +68,7 @@ class SessionController extends Notifier<SessionState> {
       state = SessionState(status: SessionStatus.signedIn, session: session);
       return true;
     } on RelayFailure catch (failure) {
-      state = SessionState(
-        status: SessionStatus.signedOut,
-        failure: failure,
-      );
+      state = SessionState(status: SessionStatus.signedOut, failure: failure);
       return false;
     } on Object {
       state = const SessionState(
@@ -84,10 +87,9 @@ class SessionController extends Notifier<SessionState> {
       final serverUrl =
           await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
       try {
-        await ref.read(authRepositoryProvider).logout(
-              serverUrl: serverUrl,
-              session: session,
-            );
+        await ref
+            .read(authRepositoryProvider)
+            .logout(serverUrl: serverUrl, session: session);
       } on Object {
         // Local sign-out proceeds even when the server is unreachable.
       }
@@ -99,6 +101,7 @@ class SessionController extends Notifier<SessionState> {
   String get _platformName =>
       defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android';
 
-  String get _deviceName =>
-      defaultTargetPlatform == TargetPlatform.iOS ? 'Relay iOS' : 'Relay Android';
+  String get _deviceName => defaultTargetPlatform == TargetPlatform.iOS
+      ? 'Relay iOS'
+      : 'Relay Android';
 }

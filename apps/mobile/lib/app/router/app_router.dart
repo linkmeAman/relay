@@ -73,7 +73,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.home,
         name: AppRoutes.homeName,
-        builder: (context, state) => const HomeScreen(),
+        builder: (context, state) => HomeScreen(
+          onSignOut: () =>
+              ref.read(sessionControllerProvider.notifier).logout(),
+        ),
       ),
     ],
   );

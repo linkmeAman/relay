@@ -31,6 +31,7 @@ void main() {
     final account = FakeAccountRepository()
       ..failures['whoami'] = failure(RelayErrorCode.unauthorized);
     final container = _container(account);
+    container.listen(homeControllerProvider, (previous, next) {});
 
     await expectLater(
       container.read(homeControllerProvider.future),
@@ -43,13 +44,17 @@ void main() {
     final container = _container(account);
     await container.read(homeControllerProvider.future);
 
-    final error =
-        await container.read(homeControllerProvider.notifier).revoke('device-2');
+    final error = await container
+        .read(homeControllerProvider.notifier)
+        .revoke('device-2');
     final data = container.read(homeControllerProvider).requireValue;
 
     expect(error, isNull);
     expect(account.revokedDeviceId, 'device-2');
-    expect(data.devices.map((device) => device.id), isNot(contains('device-2')));
+    expect(
+      data.devices.map((device) => device.id),
+      isNot(contains('device-2')),
+    );
   });
 
   test('revoke failure is returned without changing data', () async {
@@ -58,8 +63,9 @@ void main() {
     final container = _container(account);
     await container.read(homeControllerProvider.future);
 
-    final error =
-        await container.read(homeControllerProvider.notifier).revoke('device-2');
+    final error = await container
+        .read(homeControllerProvider.notifier)
+        .revoke('device-2');
 
     expect(error?.code, RelayErrorCode.deviceLimit);
     expect(
@@ -103,12 +109,11 @@ void main() {
   });
 
   test('account models expose a device label', () {
-    expect(const RelayDevice(id: 'd', platform: 'ios', name: 'My Phone').label,
-        'My Phone');
-    expect(const RelayDevice(id: 'd', platform: 'ios').label, 'ios');
     expect(
-      const UserLookup(userId: 'u', handle: 'alice').handle,
-      'alice',
+      const RelayDevice(id: 'd', platform: 'ios', name: 'My Phone').label,
+      'My Phone',
     );
+    expect(const RelayDevice(id: 'd', platform: 'ios').label, 'ios');
+    expect(const UserLookup(userId: 'u', handle: 'alice').handle, 'alice');
   });
 }

@@ -8,4 +8,5 @@ analyzer:
     - build/**
     - android/**
     - ios/**
+    - lib/bridge/generated/**
     - "**/*.g.dart"

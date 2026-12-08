@@ -23,7 +23,9 @@ void main() {
       isTrue,
     );
     expect(
-      relayFailureRetryable(const RelayFailure(RelayErrorCode.invalidCredentials)),
+      relayFailureRetryable(
+        const RelayFailure(RelayErrorCode.invalidCredentials),
+      ),
       isFalse,
     );
     expect(relayFailureRetryable(StateError('unexpected')), isTrue);

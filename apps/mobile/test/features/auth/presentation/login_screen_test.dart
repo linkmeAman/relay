@@ -1,24 +1,25 @@
 import 'dart:async';
 
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
-import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/auth/presentation/screens/login_screen.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
-import '../../support/fakes.dart';
-import '../../support/pump.dart';
+import '../../../support/fakes.dart';
+import '../../../support/pump.dart';
 
 void main() {
   List<Override> overrides(FakeAuthRepository auth, FakeSessionStore store) => [
-        authRepositoryProvider.overrideWithValue(auth),
-        sessionStoreProvider.overrideWithValue(store),
-      ];
+    authRepositoryProvider.overrideWithValue(auth),
+    sessionStoreProvider.overrideWithValue(store),
+  ];
 
-  testWidgets('login shows the form with the default server address',
-      (tester) async {
+  testWidgets('login shows the form with the default server address', (
+    tester,
+  ) async {
     await tester.pumpWidget(
       relayTestApp(
         const LoginScreen(),
@@ -101,10 +102,7 @@ void main() {
     final auth = FakeAuthRepository();
     final store = FakeSessionStore();
     await tester.pumpWidget(
-      relayTestApp(
-        const LoginScreen(),
-        overrides: overrides(auth, store),
-      ),
+      relayTestApp(const LoginScreen(), overrides: overrides(auth, store)),
     );
     await tester.pumpAndSettle();
 
