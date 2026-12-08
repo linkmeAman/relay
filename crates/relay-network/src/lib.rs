@@ -1,5 +1,7 @@
-//! Shared client HTTP transport (ADR-025).
+//! Shared client HTTP and WebSocket transport (ADR-025).
 #![forbid(unsafe_code)]
+
+pub mod ws;
 
 use std::{borrow::Cow, time::Duration};
 
