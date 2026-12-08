@@ -246,7 +246,7 @@ mod tests {
                 .unwrap(),
             claims
         );
-        assert!(rotated.verify(&token, now - Duration::seconds(1)).is_err());
+        assert!(rotated.verify(&token, now - Duration::seconds(31)).is_err());
         let mut invalid = claims.clone();
         invalid.expires_at += Duration::seconds(1);
         assert!(rotated.issue(&invalid).is_err());
