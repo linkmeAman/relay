@@ -77,6 +77,18 @@ impl PgOutboxStore {
 }
 
 impl OutboxStore for PgOutboxStore {
+    async fn lag(&mut self) -> Result<std::time::Duration, OutboxError> {
+        let row = sqlx::query!(
+            r#"SELECT GREATEST(0, COALESCE(EXTRACT(EPOCH FROM (now() - MIN(next_attempt))) * 1000, 0))::bigint AS "lag_ms!" FROM outbox_events WHERE published_at IS NULL AND NOT dead"#
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| StorageError)?;
+        Ok(std::time::Duration::from_millis(
+            u64::try_from(row.lag_ms).unwrap_or_default(),
+        ))
+    }
+
     async fn claim_batch(&mut self, limit: u32) -> Result<Vec<ClaimedRow>, OutboxError> {
         if self.claim.is_some() {
             return Err(OutboxError::InvalidClaim);

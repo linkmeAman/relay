@@ -103,3 +103,29 @@ async fn purge_is_bounded_idempotent_and_keeps_dead_rows() {
         .unwrap();
     assert_eq!(remaining, 1);
 }
+
+#[tokio::test]
+async fn lag_tracks_oldest_pending_row_and_clamps_future() {
+    use relay_server::infrastructure::outbox::OutboxStore;
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let host = container.get_host().await.unwrap();
+    let port = container.get_host_port_ipv4(5432).await.unwrap();
+    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let config =
+        DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
+    let pool = postgres::connect_pool(&config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+    let mut store = PgOutboxStore::new(pool.clone());
+    assert_eq!(store.lag().await.unwrap(), Duration::ZERO);
+    sqlx::query("INSERT INTO outbox_events (topic, user_id, payload, next_attempt, published_at, dead) VALUES ('wake', $1, '{}', now() - interval '2 hours', now(), false), ('wake', $1, '{}', now() - interval '3 hours', NULL, true), ('wake', $1, '{}', now() + interval '1 hour', NULL, false)")
+        .bind(uuid::Uuid::now_v7()).execute(&pool).await.unwrap();
+    assert_eq!(store.lag().await.unwrap(), Duration::ZERO);
+    sqlx::query("INSERT INTO outbox_events (topic, user_id, payload, next_attempt) VALUES ('wake', $1, '{}', now() - interval '1 minute'), ('wake', $1, '{}', now() - interval '2 minutes')")
+        .bind(uuid::Uuid::now_v7()).execute(&pool).await.unwrap();
+    let lag = store.lag().await.unwrap();
+    assert!(lag >= Duration::from_secs(120) && lag < Duration::from_secs(150));
+}

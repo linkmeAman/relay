@@ -101,6 +101,7 @@ impl<S: OutboxStore, B: WakeBus, P: PushPublisher, M: OutboxMetrics> OutboxPubli
         }
     }
     async fn publish_batch(&mut self) -> Result<usize, OutboxError> {
+        self.metrics.lag(self.store.lag().await?);
         let rows = self.store.claim_batch(BATCH).await?;
         let len = rows.len();
         let mut published = 0;
@@ -197,8 +198,12 @@ mod behavior_tests {
         rows: Vec<ClaimedRow>,
         outcomes: Vec<(i64, &'static str)>,
         purge_counts: Vec<u64>,
+        lag: Duration,
     }
     impl OutboxStore for Store {
+        async fn lag(&mut self) -> Result<Duration, OutboxError> {
+            Ok(self.lag)
+        }
         async fn claim_batch(&mut self, _: u32) -> Result<Vec<ClaimedRow>, OutboxError> {
             Ok(std::mem::take(&mut self.rows))
         }
@@ -243,7 +248,7 @@ mod behavior_tests {
     #[tokio::test]
     async fn publishes_wake_and_retries_or_dead_letters_failed_push() {
         let user = UserId(uuid::Uuid::now_v7());
-        let bus = InProcessWakeBus::default();
+        let bus = Arc::new(InProcessWakeBus::default());
         let rx = bus.subscribe(user).await.unwrap();
         let store = Store {
             rows: vec![
@@ -253,9 +258,11 @@ mod behavior_tests {
             ],
             outcomes: vec![],
             purge_counts: vec![],
+            lag: Duration::ZERO,
         };
         let metrics = Arc::new(AtomicOutboxMetrics::default());
-        let mut publisher = OutboxPublisher::new(store, bus, FailingPush, metrics.clone());
+        let mut publisher =
+            OutboxPublisher::new(store, Arc::clone(&bus), FailingPush, metrics.clone());
         assert_eq!(publisher.publish_batch().await.unwrap(), 3);
         assert_eq!(*rx.borrow(), Some(EventSeq(42)));
         assert_eq!(
@@ -274,6 +281,21 @@ mod behavior_tests {
         );
         push.publish_batch().await.unwrap();
         assert_eq!(push.store.outcomes, vec![(4, "published")]);
+    }
+    #[tokio::test]
+    async fn records_store_lag() {
+        let metrics = Arc::new(AtomicOutboxMetrics::default());
+        let mut publisher = OutboxPublisher::new(
+            Store {
+                lag: Duration::from_secs(12),
+                ..Store::default()
+            },
+            InProcessWakeBus::default(),
+            NoopPushPublisher,
+            Arc::clone(&metrics),
+        );
+        publisher.publish_batch().await.unwrap();
+        assert_eq!(metrics.snapshot().3, 12000);
     }
     #[tokio::test]
     async fn cleanup_drains_all_batches() {

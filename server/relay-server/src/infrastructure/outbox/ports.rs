@@ -1,6 +1,6 @@
 use super::{ClaimedRow, OutboxError, OutboxRow};
 use relay_domain::{EventSeq, UserId};
-use std::future::Future;
+use std::{future::Future, sync::Arc, time::Duration};
 use time::OffsetDateTime;
 use tokio::sync::watch;
 
@@ -14,6 +14,8 @@ pub trait OutboxWriter<Tx: Send>: Send + Sync {
 
 /// One store per worker. Claims hold locks until every row is settled; dropping rolls back.
 pub trait OutboxStore: Send {
+    /// Age of the oldest due row (approximation; exact creation time arrives with a later migration if needed).
+    fn lag(&mut self) -> impl Future<Output = Result<Duration, OutboxError>> + Send;
     fn claim_batch(
         &mut self,
         limit: u32,
@@ -60,4 +62,17 @@ pub trait WakeBus: Send + Sync {
         &self,
         user_id: UserId,
     ) -> impl Future<Output = Result<watch::Receiver<Option<EventSeq>>, OutboxError>> + Send;
+}
+
+impl<T: WakeBus> WakeBus for Arc<T> {
+    async fn publish(&self, user_id: UserId, event_head: EventSeq) -> Result<(), OutboxError> {
+        (**self).publish(user_id, event_head).await
+    }
+
+    async fn subscribe(
+        &self,
+        user_id: UserId,
+    ) -> Result<watch::Receiver<Option<EventSeq>>, OutboxError> {
+        (**self).subscribe(user_id).await
+    }
 }
