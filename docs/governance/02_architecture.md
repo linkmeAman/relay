@@ -145,9 +145,9 @@ Internal dependencies not listed are forbidden. External examples are non-exhaus
 
 ### ARC-014 — Client library ownership
 - **Level:** MUST
-- **Rule:** Only `relay-storage` MUST use rusqlite, only `relay-bridge` MUST use flutter_rust_bridge, and among client crates only `relay-network` MUST use tokio-tungstenite and `reqwest` (`default-features = false`, `rustls`) as production dependencies.
-- **Why:** Keeps client technology in its owning adapter.
-- **Source:** GOV; ADR-025
+- **Rule:** Only `relay-storage` MUST use rusqlite, only `relay-bridge` MUST use flutter_rust_bridge, and among client crates only `relay-network` MUST use tokio-tungstenite and `reqwest` (`default-features = false`, `rustls`) as production dependencies. OpenSSL/openssl-sys MUST NOT appear as a production dependency except as the SQLCipher crypto-provider build dependency of `relay-storage` on Android (ADR-026); network TLS remains rustls-only.
+- **Why:** Keeps client technology in its owning adapter and constrains the Android SQLCipher crypto-provider exception.
+- **Source:** GOV; ADR-025; ADR-026
 - **Enforced by:** ci:check_architecture.py; ci:cargo-deny
 - **Gate:** G0
 
