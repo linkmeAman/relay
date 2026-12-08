@@ -63,7 +63,8 @@ deny = [
     # Exclusive owners — server only (docs/governance/02_architecture.md, CONTEXT.md §5.1)
     # tonic reaches axum only through the testcontainers-modules dev-dependency (real-Postgres tests, TST-009).
     { crate = "axum", wrappers = ["relay-server", "tonic"], reason = "Exclusive owner: relay-server only; tonic reaches it via the testcontainers dev-dependency." },
-    { crate = "tower-http", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
+    # reqwest (relay-network, ADR-025) uses tower-http internally; no client crate may use it directly.
+    { crate = "tower-http", wrappers = ["relay-server", "reqwest"], reason = "Exclusive owner: relay-server only; reqwest uses it internally (ADR-025)." },
     { crate = "sqlx", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
     { crate = "redis", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
     # Exclusive owners — server outbound HTTP and client network HTTP only (ADR-025, ARC-013, CE-002)
