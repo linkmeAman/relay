@@ -559,6 +559,7 @@ mod service_tests {
         sessions: Vec<Session>,
         kicked_sessions: Vec<SessionId>,
         kicked_users: Vec<UserId>,
+        pause_begin: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     }
     #[derive(Clone, Default)]
     struct Fake(Arc<Mutex<State>>);
@@ -566,6 +567,11 @@ mod service_tests {
     impl UnitOfWork for Fake {
         type Tx = TxFake;
         async fn begin(&self) -> Result<TxFake, StorageError> {
+            let pause = self.0.lock().unwrap().pause_begin.take();
+            if let Some((reached, resume)) = pause {
+                reached.notify_one();
+                resume.notified().await;
+            }
             Ok(TxFake(self.0.lock().unwrap().clone()))
         }
         async fn commit(&self, tx: TxFake) -> Result<(), StorageError> {
@@ -1113,6 +1119,28 @@ mod service_tests {
             .await
             .is_ok()
         );
+    }
+    #[tokio::test]
+    async fn reset_between_password_verification_and_lock_rejects_login() {
+        let s = Arc::new(harness());
+        let pass = password("valid password");
+        s.register(handle("alice"), Email::parse("a@example.com").unwrap(), pass.clone())
+            .await.unwrap();
+        s.verify_email(&last_token(&s).await).await.unwrap();
+        s.request_password_reset("a@example.com").await.unwrap();
+        let reset = last_token(&s).await;
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        s.ports.fake.0.lock().unwrap().pause_begin = Some((reached.clone(), resume.clone()));
+        let login_service = s.clone();
+        let login = tokio::spawn(async move {
+            login_service.login(handle("alice"), pass, Platform::Ios, None).await
+        });
+        reached.notified().await;
+        s.confirm_password_reset(&reset, password("new valid password")).await.unwrap();
+        resume.notify_one();
+        assert!(matches!(login.await.unwrap(), Err(Error::InvalidCredentials)));
+        assert!(s.ports.fake.0.lock().unwrap().sessions.is_empty());
     }
     #[tokio::test]
     async fn expiry_boundaries_and_device_limit() {
