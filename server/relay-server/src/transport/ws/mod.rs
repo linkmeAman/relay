@@ -4,6 +4,7 @@ mod connection;
 pub mod handler;
 pub mod kicker;
 mod registry;
+mod upgrade;
 
 pub use connection::{
     FrameSink, FrameSource, HEARTBEAT_INTERVAL, IDLE_TIMEOUT, InboundHandler, WsFrame, spawn,
@@ -11,6 +12,7 @@ pub use connection::{
 };
 pub use handler::{EventSyncer, MessageSender, WsHandler};
 pub use registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry};
+pub use upgrade::{WsState, router};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
