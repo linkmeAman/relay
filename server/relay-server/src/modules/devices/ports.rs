@@ -1,0 +1,82 @@
+//! Devices module repository and cross-module revocation ports (ARC-019, SOL-019..020, SOL-031).
+
+use std::future::Future;
+
+use relay_domain::{DeviceId, UserId};
+use time::OffsetDateTime;
+
+use super::{
+    error::DevicesError,
+    model::{DeviceName, Platform},
+};
+
+/// Input for inserting a newly registered device row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDevice {
+    pub id: DeviceId,
+    pub user_id: UserId,
+    pub platform: Platform,
+    pub name: Option<DeviceName>,
+    pub created_at: OffsetDateTime,
+}
+
+/// Persistence projection of an active device row owned by the devices module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceRow {
+    pub id: DeviceId,
+    pub platform: Platform,
+    pub name: Option<String>,
+    pub created_at: OffsetDateTime,
+    pub last_seen_at: Option<OffsetDateTime>,
+}
+
+/// Persistence port for the `devices` table (ARC-022, SOL-020).
+pub trait DeviceRepository<Tx: Send>: Send + Sync {
+    /// Counts active (non-revoked) devices belonging to `user_id` inside `tx`.
+    fn count_active(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+    ) -> impl Future<Output = Result<usize, DevicesError>> + Send;
+
+    /// Inserts a new device row inside `tx`.
+    fn insert(
+        &self,
+        tx: &mut Tx,
+        device: NewDevice,
+    ) -> impl Future<Output = Result<(), DevicesError>> + Send;
+
+    /// Lists active (non-revoked) devices belonging to `user_id`.
+    fn list_active(
+        &self,
+        user_id: UserId,
+    ) -> impl Future<Output = Result<Vec<DeviceRow>, DevicesError>> + Send;
+
+    /// Revokes an active device owned by `user_id`; returns `false` if not found, foreign, or already revoked.
+    fn revoke_owned(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+        device_id: DeviceId,
+        at: OffsetDateTime,
+    ) -> impl Future<Output = Result<bool, DevicesError>> + Send;
+
+    /// Updates `last_seen_at` for an active device inside `tx` (CONTEXT §11g).
+    fn touch_last_seen(
+        &self,
+        tx: &mut Tx,
+        device_id: DeviceId,
+        at: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), DevicesError>> + Send;
+}
+
+/// Cross-module port invoked by `DeviceService::revoke_device` to revoke a device's sessions in the same transaction (ARC-024, BE-039).
+pub trait DeviceSessionRevoker<Tx: Send>: Send + Sync {
+    /// Marks all active sessions for `device_id` revoked at `at` inside `tx`.
+    fn revoke_by_device(
+        &self,
+        tx: &mut Tx,
+        device_id: DeviceId,
+        at: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), DevicesError>> + Send;
+}

@@ -61,3 +61,5 @@ impl crate::modules::uow::UnitOfWork for PgUnitOfWork {
             .map_err(|_| crate::modules::uow::StorageError)
     }
 }
+
+pub mod devices;

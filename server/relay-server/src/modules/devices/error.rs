@@ -2,8 +2,11 @@
 
 use thiserror::Error;
 
-/// Errors returned by device validation and policy checks.
+use crate::modules::uow::StorageError;
+
+/// Errors returned by device validation, policy checks, and persistence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum DevicesError {
     #[error("unknown device platform")]
     UnknownPlatform,
@@ -13,4 +16,6 @@ pub enum DevicesError {
     LimitReached,
     #[error("device not found")]
     NotFound,
+    #[error(transparent)]
+    Storage(#[from] StorageError),
 }
