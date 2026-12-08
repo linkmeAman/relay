@@ -8,6 +8,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
+use relay_domain::EventSeq;
 use relay_protocol::http::LoginResponse;
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -20,6 +21,8 @@ pub(crate) const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
 pub(crate) struct State {
     pub(crate) server_url: String,
     pub(crate) session: Option<LoginResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) event_cursor: Option<EventSeq>,
 }
 
 impl Default for State {
@@ -27,6 +30,7 @@ impl Default for State {
         Self {
             server_url: DEFAULT_SERVER.into(),
             session: None,
+            event_cursor: None,
         }
     }
 }
@@ -35,6 +39,7 @@ impl State {
     pub(crate) fn select_server(&mut self, url: String) {
         if self.server_url.trim_end_matches('/') != url.trim_end_matches('/') {
             self.session = None;
+            self.event_cursor = None;
         }
         self.server_url = url;
     }
@@ -199,11 +204,14 @@ mod tests {
         let mut state = State {
             server_url: DEFAULT_SERVER.into(),
             session: Some(login()),
+            event_cursor: Some(EventSeq(42)),
         };
         state.select_server(format!("{DEFAULT_SERVER}/"));
         assert!(state.session.is_some());
+        assert_eq!(state.event_cursor, Some(EventSeq(42)));
         state.select_server("http://localhost:8081".into());
         assert!(state.session.is_none());
+        assert!(state.event_cursor.is_none());
     }
 
     #[test]
@@ -215,12 +223,25 @@ mod tests {
         let store = Store { dir: dir.clone() };
         assert_eq!(store.load().unwrap().server_url, DEFAULT_SERVER);
         assert!(store.load().unwrap().session.is_none());
+        assert!(store.load().unwrap().event_cursor.is_none());
         let state = State {
             server_url: DEFAULT_SERVER.into(),
             session: Some(login()),
+            event_cursor: Some(EventSeq(17)),
         };
         store.persist(&state).unwrap();
-        assert_eq!(store.load().unwrap().session, state.session);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.session, state.session);
+        assert_eq!(loaded.event_cursor, Some(EventSeq(17)));
+
+        // Legacy session.json without event_cursor deserializes cleanly.
+        let legacy = serde_json::json!({
+            "server_url": DEFAULT_SERVER,
+            "session": login(),
+        });
+        store.save(&legacy.to_string()).unwrap();
+        assert_eq!(store.load().unwrap().event_cursor, None);
+
         let path = dir.join("session.json");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(store.load(), Err(Error::Storage)));

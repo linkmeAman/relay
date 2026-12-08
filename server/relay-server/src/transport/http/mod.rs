@@ -335,3 +335,20 @@ pub fn router_with_conversations<
 ) -> Router {
     router(state.clone()).merge(conversation_routes::router(state, service))
 }
+
+/// Adds ADR-027 conversation routes and the authenticated `/v1/ws` WebSocket endpoint.
+pub fn router_with_chat<
+    P: AuthPorts,
+    C: crate::modules::conversations::ConversationApi,
+    M: crate::transport::ws::MessageSender,
+    S: crate::transport::ws::EventSyncer,
+    W: crate::infrastructure::outbox::WakeBus + 'static,
+>(
+    state: AppState<P>,
+    conversations: std::sync::Arc<C>,
+    ws: crate::transport::ws::WsState<M, S, W>,
+) -> Router {
+    router_with_conversations(state.clone(), conversations).merge(
+        crate::transport::ws::router(state, ws).layer(axum::middleware::from_fn(trace_route)),
+    )
+}

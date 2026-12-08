@@ -1,4 +1,10 @@
 #[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SendBody {
+    Text(String),
+    Stdin,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Help,
     Server(String),
@@ -19,11 +25,14 @@ pub(crate) enum Command {
         relay_domain::ConversationId,
         Option<relay_domain::SequenceNumber>,
     ),
+    Send(relay_domain::ConversationId, SendBody),
+    Listen(Option<relay_domain::EventSeq>),
 }
 
 const INVALID: &str = "invalid command; run relay help";
 const REGISTER_USAGE: &str = "usage: relay register <handle> <email>  (password on stdin)";
 const LOGIN_USAGE: &str = "usage: relay login <handle>  (password on stdin)";
+pub(crate) const EMPTY_BODY_USAGE: &str = "message body cannot be empty";
 
 pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, &'static str> {
     let args: Vec<String> = args.into_iter().collect();
@@ -62,6 +71,22 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, &
             )
         }
         ["history", ..] => return Err(invalid),
+        ["send", id, "-"] => Command::Send(id.parse().map_err(|_| invalid)?, SendBody::Stdin),
+        ["send", id, rest @ ..] if !rest.is_empty() => {
+            let conv_id = id.parse().map_err(|_| invalid)?;
+            let body = rest.join(" ");
+            if body.trim().is_empty() {
+                return Err(EMPTY_BODY_USAGE);
+            }
+            Command::Send(conv_id, SendBody::Text(body))
+        }
+        ["send", ..] => return Err(invalid),
+        ["listen"] => Command::Listen(None),
+        ["listen", cursor] => {
+            let cursor: u64 = cursor.parse().map_err(|_| invalid)?;
+            Command::Listen(Some(relay_domain::EventSeq(cursor)))
+        }
+        ["listen", ..] => return Err(invalid),
         _ => return Err(invalid),
     })
 }
@@ -135,6 +160,27 @@ mod tests {
             command(&["history", chat, "5"]).unwrap(),
             Command::History(chat.parse().unwrap(), Some(sequence))
         );
+        assert_eq!(
+            command(&["send", chat, "hello", "world"]).unwrap(),
+            Command::Send(chat.parse().unwrap(), SendBody::Text("hello world".into()))
+        );
+        assert_eq!(
+            command(&["send", chat, "-"]).unwrap(),
+            Command::Send(chat.parse().unwrap(), SendBody::Stdin)
+        );
+        assert_eq!(
+            command(&["send", chat, "-", "more"]).unwrap(),
+            Command::Send(chat.parse().unwrap(), SendBody::Text("- more".into()))
+        );
+        assert_eq!(command(&["listen"]).unwrap(), Command::Listen(None));
+        assert_eq!(
+            command(&["listen", "0"]).unwrap(),
+            Command::Listen(Some(relay_domain::EventSeq(0)))
+        );
+        assert_eq!(
+            command(&["listen", "42"]).unwrap(),
+            Command::Listen(Some(relay_domain::EventSeq(42)))
+        );
     }
 
     #[test]
@@ -164,6 +210,23 @@ mod tests {
                 vec!["history", "00000000-0000-0000-0000-000000000002", "0"],
                 INVALID,
             ),
+            (vec!["send"], INVALID),
+            (
+                vec!["send", "00000000-0000-0000-0000-000000000002"],
+                INVALID,
+            ),
+            (vec!["send", "not-a-uuid", "hello"], INVALID),
+            (
+                vec!["send", "00000000-0000-0000-0000-000000000002", ""],
+                EMPTY_BODY_USAGE,
+            ),
+            (
+                vec!["send", "00000000-0000-0000-0000-000000000002", "   ", "\t"],
+                EMPTY_BODY_USAGE,
+            ),
+            (vec!["listen", "abc"], INVALID),
+            (vec!["listen", "-1"], INVALID),
+            (vec!["listen", "1", "extra"], INVALID),
         ] {
             let message = command(&args).unwrap_err();
             assert_eq!(message, error);
