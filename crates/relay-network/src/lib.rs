@@ -1,11 +1,11 @@
 //! Shared client HTTP transport (ADR-025).
 #![forbid(unsafe_code)]
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
-use relay_domain::DeviceId;
+use relay_domain::{ConversationId, DeviceId};
 use relay_protocol::http::{paths, *};
-use reqwest::{Client, Method, RequestBuilder, Response, Url};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url};
 use serde::{Serialize, de::DeserializeOwned};
 
 /// A server error containing only its status and catalogued code, never its body.
@@ -133,6 +133,85 @@ impl ApiClient {
             .pop_if_empty()
             .push(handle);
         Self::json(self.http.get(url).bearer_auth(access)).await
+    }
+
+    /// Open or retrieve a 1:1 conversation by peer handle; returns `(summary, created)`.
+    pub async fn open_direct(
+        &self,
+        access: &str,
+        handle: &str,
+    ) -> Result<(ConversationSummary, bool), Error> {
+        let body = DirectConversationRequest {
+            handle: handle.to_owned(),
+        };
+        let response = Self::send(
+            self.request(Method::POST, paths::DIRECT_CONVERSATIONS)?
+                .bearer_auth(access)
+                .json(&body),
+        )
+        .await?;
+        let created = match response.status() {
+            StatusCode::CREATED => true,
+            StatusCode::OK => false,
+            _ => return Err(Error::Decode),
+        };
+        let payload: DirectConversationResponse =
+            response.json().await.map_err(|_| Error::Decode)?;
+        Ok((payload.conversation, created))
+    }
+
+    /// List the authenticated user's conversations with optional keyset pagination.
+    pub async fn list_conversations(
+        &self,
+        access: &str,
+        query: &ConversationListQuery,
+    ) -> Result<ConversationListResponse, Error> {
+        let req = self.get_with_query(
+            access,
+            paths::CONVERSATIONS,
+            &[
+                ("limit", query.limit.map(|v| Cow::Owned(v.to_string()))),
+                ("cursor", query.cursor.as_deref().map(Cow::Borrowed)),
+            ],
+        )?;
+        Self::json(req).await
+    }
+
+    /// Page backward through a conversation's message history.
+    pub async fn history(
+        &self,
+        access: &str,
+        conversation_id: ConversationId,
+        query: &HistoryQuery,
+    ) -> Result<ConversationMessagesResponse, Error> {
+        let path = paths::conversation_messages_path(conversation_id);
+        let req = self.get_with_query(
+            access,
+            &path,
+            &[
+                ("before", query.before.map(|v| Cow::Owned(v.0.to_string()))),
+                ("limit", query.limit.map(|v| Cow::Owned(v.to_string()))),
+            ],
+        )?;
+        Self::json(req).await
+    }
+
+    fn get_with_query(
+        &self,
+        access: &str,
+        path: &str,
+        params: &[(&str, Option<Cow<'_, str>>)],
+    ) -> Result<RequestBuilder, Error> {
+        let mut url = self.base_url.join(path).map_err(|_| Error::Transport)?;
+        if params.iter().any(|(_, value)| value.is_some()) {
+            let mut pairs = url.query_pairs_mut();
+            for (key, value) in params {
+                if let Some(value) = value {
+                    pairs.append_pair(key, value);
+                }
+            }
+        }
+        Ok(self.http.get(url).bearer_auth(access))
     }
 
     fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, Error> {
