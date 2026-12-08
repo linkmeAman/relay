@@ -527,7 +527,12 @@ async fn email_token_issue_consume_expiry_purpose_and_reissue() {
     let t1 = t0 + Duration::minutes(1);
     let mut tx = uow.begin().await.unwrap();
     let wrong_purpose = repo
-        .consume(&mut tx, &verify_hash_1, EmailTokenPurpose::ResetPassword, t1)
+        .consume(
+            &mut tx,
+            &verify_hash_1,
+            EmailTokenPurpose::ResetPassword,
+            t1,
+        )
         .await
         .unwrap();
     uow.commit(tx).await.unwrap();
