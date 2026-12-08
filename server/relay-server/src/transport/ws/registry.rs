@@ -125,6 +125,19 @@ impl ConnectionRegistry {
         }
     }
 
+    /// Signals all live connections of `user_id` to close with 4002.
+    pub fn revoke_user(&self, user_id: UserId) {
+        let connections = self
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for ((user, _), (_, handle)) in connections.iter() {
+            if *user == user_id {
+                handle.revoke.cancel();
+            }
+        }
+    }
+
     /// Returns the number of registered user/device pairs.
     pub fn len(&self) -> usize {
         self.connections

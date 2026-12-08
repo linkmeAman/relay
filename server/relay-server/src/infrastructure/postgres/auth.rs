@@ -14,6 +14,7 @@ use crate::{
                 RotatedSession, SessionRepository,
             },
         },
+        devices::{DeviceSessionRevoker, DevicesError},
         uow::StorageError,
     },
 };
@@ -269,5 +270,30 @@ impl EmailTokenRepository<PgTx> for PgEmailTokenRepository {
         .map_err(storage_err)?;
 
         Ok(user_id.map(UserId))
+    }
+}
+
+/// PostgreSQL implementation of the devices-owned session revocation port (ARC-022, BE-039).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PgDeviceSessionRevoker;
+
+impl DeviceSessionRevoker<PgTx> for PgDeviceSessionRevoker {
+    async fn revoke_by_device(
+        &self,
+        tx: &mut PgTx,
+        device_id: DeviceId,
+        at: OffsetDateTime,
+    ) -> Result<(), DevicesError> {
+        sqlx::query!(
+            "UPDATE sessions
+             SET revoked_at = $2
+             WHERE device_id = $1 AND revoked_at IS NULL",
+            device_id.0,
+            at,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| DevicesError::Storage(StorageError))?;
+        Ok(())
     }
 }
