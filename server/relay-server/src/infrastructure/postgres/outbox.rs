@@ -152,18 +152,22 @@ ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
 
     async fn mark_dead(&mut self, id: i64) -> Result<(), OutboxError> {
         let tx = self.claim_tx(&[id])?;
-        let result = sqlx::query!("UPDATE outbox_events SET dead = true WHERE id = $1", id)
-            .execute(&mut **tx)
-            .await
-            .map(|_| ());
+        let result = sqlx::query!(
+            "UPDATE outbox_events SET dead = true, attempts = attempts + 1 WHERE id = $1",
+            id
+        )
+        .execute(&mut **tx)
+        .await
+        .map(|_| ());
         self.settle(&[id], result).await
     }
 
-    async fn delete_published_before(
+    async fn delete_published_batch(
         &mut self,
         cutoff: OffsetDateTime,
+        limit: u32,
     ) -> Result<u64, OutboxError> {
-        let result = sqlx::query!("DELETE FROM outbox_events WHERE published_at < $1", cutoff)
+        let result = sqlx::query!("DELETE FROM outbox_events WHERE id IN (SELECT id FROM outbox_events WHERE published_at < $1 AND NOT dead ORDER BY published_at LIMIT $2)", cutoff, i64::from(limit))
             .execute(&self.pool)
             .await
             .map_err(|_| StorageError)?;

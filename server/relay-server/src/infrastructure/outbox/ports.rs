@@ -28,10 +28,17 @@ pub trait OutboxStore: Send {
         next_attempt: OffsetDateTime,
     ) -> impl Future<Output = Result<(), OutboxError>> + Send;
     fn mark_dead(&mut self, id: i64) -> impl Future<Output = Result<(), OutboxError>> + Send;
+    fn delete_published_batch(
+        &mut self,
+        cutoff: OffsetDateTime,
+        limit: u32,
+    ) -> impl Future<Output = Result<u64, OutboxError>> + Send;
     fn delete_published_before(
         &mut self,
         cutoff: OffsetDateTime,
-    ) -> impl Future<Output = Result<u64, OutboxError>> + Send;
+    ) -> impl Future<Output = Result<u64, OutboxError>> + Send {
+        self.delete_published_batch(cutoff, 1000)
+    }
 }
 
 pub trait WakeBus: Send + Sync {
