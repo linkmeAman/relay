@@ -6,21 +6,34 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+testing = []
+
 [dependencies]
+argon2.workspace = true
+pasetors.workspace = true
+rand.workspace = true
+base64.workspace = true
+time.workspace = true
+sha2.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 relay-domain.workspace = true
 relay-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-
-[lints]
-workspace = true
+lettre.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+testcontainers-modules.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
