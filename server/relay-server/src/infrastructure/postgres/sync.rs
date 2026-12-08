@@ -1,0 +1,148 @@
+//! PostgreSQL implementation of `SyncRepository` (ARC-021, ARC-022, BE-012, BE-014, BE-035, BE-036).
+
+use relay_domain::{ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
+
+use crate::{
+    infrastructure::postgres::PgTx,
+    modules::{
+        sync::{EventType, NewUserEvent, SyncError, SyncRepository, UserEvent},
+        uow::StorageError,
+    },
+};
+
+/// PostgreSQL-backed per-user event log repository.
+#[derive(Clone, Copy, Default)]
+pub struct PgSyncRepository;
+
+impl SyncRepository<PgTx> for PgSyncRepository {
+    async fn next_event_seq(&self, tx: &mut PgTx, user: UserId) -> Result<EventSeq, SyncError> {
+        let seq = sqlx::query_scalar!(
+            r#"
+            INSERT INTO user_event_counters (user_id, last_event_seq)
+            VALUES ($1, 1)
+            ON CONFLICT (user_id) DO UPDATE
+            SET last_event_seq = user_event_counters.last_event_seq + 1
+            RETURNING last_event_seq
+            "#,
+            user.0,
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|_| SyncError::Storage(StorageError))?;
+
+        u64::try_from(seq)
+            .map(EventSeq)
+            .map_err(|_| SyncError::Storage(StorageError))
+    }
+
+    async fn insert_event(
+        &self,
+        tx: &mut PgTx,
+        user: UserId,
+        seq: EventSeq,
+        event: &NewUserEvent,
+    ) -> Result<(), SyncError> {
+        let event_seq = i64::try_from(seq.0).map_err(|_| SyncError::Storage(StorageError))?;
+        let sequence_number = event
+            .sequence_number
+            .map(|s| i64::try_from(s.0))
+            .transpose()
+            .map_err(|_| SyncError::Storage(StorageError))?;
+
+        sqlx::query!(
+            r#"
+            INSERT INTO user_events (
+                user_id,
+                event_seq,
+                event_type,
+                conversation_id,
+                message_id,
+                sequence_number
+            )
+            VALUES ($1, $2, $3, $4, $5, $6)
+            "#,
+            user.0,
+            event_seq,
+            event.event_type.as_str(),
+            event.conversation_id.map(|id| id.0),
+            event.message_id.map(|id| id.0),
+            sequence_number,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| SyncError::Storage(StorageError))?;
+
+        Ok(())
+    }
+
+    async fn page_events(
+        &self,
+        tx: &mut PgTx,
+        user: UserId,
+        after: EventSeq,
+        limit: usize,
+    ) -> Result<Vec<UserEvent>, SyncError> {
+        let after_seq = i64::try_from(after.0).map_err(|_| SyncError::Storage(StorageError))?;
+        let limit = i64::try_from(limit).map_err(|_| SyncError::Storage(StorageError))?;
+
+        let rows = sqlx::query!(
+            r#"
+            SELECT user_id, event_seq, event_type, conversation_id, message_id, sequence_number, created_at
+            FROM user_events
+            WHERE user_id = $1 AND event_seq > $2
+            ORDER BY event_seq ASC
+            LIMIT $3
+            "#,
+            user.0,
+            after_seq,
+            limit,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|_| SyncError::Storage(StorageError))?;
+
+        rows.into_iter()
+            .map(|row| {
+                let event_seq = u64::try_from(row.event_seq)
+                    .map(EventSeq)
+                    .map_err(|_| SyncError::Storage(StorageError))?;
+                let event_type = row.event_type.parse::<EventType>()?;
+                let sequence_number = row
+                    .sequence_number
+                    .map(|n| u64::try_from(n).map(SequenceNumber))
+                    .transpose()
+                    .map_err(|_| SyncError::Storage(StorageError))?;
+                Ok(UserEvent {
+                    user_id: UserId(row.user_id),
+                    event_seq,
+                    event_type,
+                    conversation_id: row.conversation_id.map(ConversationId),
+                    message_id: row.message_id.map(MessageId),
+                    sequence_number,
+                    created_at: row.created_at,
+                })
+            })
+            .collect()
+    }
+
+    async fn head(&self, tx: &mut PgTx, user: UserId) -> Result<EventSeq, SyncError> {
+        let row = sqlx::query_scalar!(
+            r#"
+            SELECT last_event_seq
+            FROM user_event_counters
+            WHERE user_id = $1
+            "#,
+            user.0,
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| SyncError::Storage(StorageError))?;
+
+        match row {
+            Some(seq) => u64::try_from(seq)
+                .map(EventSeq)
+                .map_err(|_| SyncError::Storage(StorageError)),
+            None => Ok(EventSeq(0)),
+        }
+    }
+}

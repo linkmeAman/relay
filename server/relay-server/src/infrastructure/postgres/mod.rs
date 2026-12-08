@@ -68,3 +68,5 @@ pub mod ports;
 pub mod users;
 
 pub mod conversations;
+
+pub mod sync;
