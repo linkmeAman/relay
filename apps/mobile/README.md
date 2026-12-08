@@ -27,9 +27,10 @@ Run from `apps/mobile` (or pass `--pub-cache` / `PUB_CACHE` if your `$HOME` diff
 ```sh
 flutter pub get --offline
 flutter analyze
-dart format --output=none --set-exit-if-changed lib test
+dart format --output=none --set-exit-if-changed lib/app lib/core lib/features lib/services lib/main.dart test
 flutter test
 flutter build apk --debug
+./scripts/mobile-android.sh   # from repo root: builds jniLibs + APK, installs, reverses 8080, launches dev.relay.app
 ```
 
 Run from repo root to verify Dart layer/token boundaries (`UIA-003`–`UIA-015`, `UID-006`):
