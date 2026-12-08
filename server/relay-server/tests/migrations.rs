@@ -27,12 +27,21 @@ async fn identity_migration_schema_constraints_and_idempotency() {
     })
     .unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();
+    let migrator = sqlx::migrate::Migrator {
+        migrations: postgres::MIGRATOR
+            .migrations
+            .iter()
+            .filter(|migration| migration.version == 1)
+            .cloned()
+            .collect(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
 
     // First run applies 0001_identity.sql.
-    postgres::run_migrations(&pool).await.unwrap();
+    migrator.run(&pool).await.unwrap();
 
     // Second run is a no-op (BE-041).
-    postgres::run_migrations(&pool).await.unwrap();
+    migrator.run(&pool).await.unwrap();
 
     // Assert exact tables exist (including _sqlx_migrations, excluding user_event_counters).
     let tables: BTreeSet<String> = sqlx::query(
@@ -426,7 +435,8 @@ async fn migrate_subcommand_applies_schema_and_rejects_unknown_subcommand() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(count, 1);
+    assert!(postgres::MIGRATOR.migrations.len() >= 2);
+    assert_eq!(count, postgres::MIGRATOR.migrations.len() as i64);
     pool.close().await;
 
     let bad_cmd = std::process::Command::new(bin)

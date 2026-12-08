@@ -34,7 +34,7 @@ pub fn verification_email(to: &str, base_url: &str, token: &str) -> OutgoingEmai
         to: to.to_owned(),
         subject: "Verify your email".to_owned(),
         text_body: format!(
-            "Verify your email:\n{base_url}/verify-email?token={token}\n\nThis link is valid for 24 hours."
+            "Verify your email:\n{base_url}/verify-email?token={token}\n\nUsing the relay CLI? Run:\nrelay verify {token}\n\nThis link is valid for 24 hours."
         ),
     }
 }
@@ -45,7 +45,7 @@ pub fn password_reset_email(to: &str, base_url: &str, token: &str) -> OutgoingEm
         to: to.to_owned(),
         subject: "Reset your password".to_owned(),
         text_body: format!(
-            "Reset your password:\n{base_url}/reset-password?token={token}\n\nThis link is valid for 1 hour."
+            "Reset your password:\n{base_url}/reset-password?token={token}\n\nUsing the relay CLI? Run:\nrelay reset-password {token}\n\nThis link is valid for 1 hour."
         ),
     }
 }
@@ -104,6 +104,10 @@ pub(crate) mod tests {
         );
         assert!(msg.text_body.contains("valid for 24 hours"));
         assert!(!msg.text_body.contains("reset-password"));
+        assert_eq!(
+            msg.text_body,
+            "Verify your email:\nhttps://relay.example/verify-email?token=a_b-C9\n\nUsing the relay CLI? Run:\nrelay verify a_b-C9\n\nThis link is valid for 24 hours."
+        );
     }
 
     #[test]
@@ -117,6 +121,10 @@ pub(crate) mod tests {
         );
         assert!(msg.text_body.contains("valid for 1 hour"));
         assert!(!msg.text_body.contains("verify-email"));
+        assert_eq!(
+            msg.text_body,
+            "Reset your password:\nhttps://relay.example/reset-password?token=d_E-f0\n\nUsing the relay CLI? Run:\nrelay reset-password d_E-f0\n\nThis link is valid for 1 hour."
+        );
     }
 
     #[tokio::test]

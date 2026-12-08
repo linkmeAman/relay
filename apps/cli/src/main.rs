@@ -49,7 +49,10 @@ fn run() -> Result<(), Error> {
         println!("{}", commands::HELP);
         return Ok(());
     }
-    let password = if matches!(command, Command::Register(..) | Command::Login(..)) {
+    let password = if matches!(
+        command,
+        Command::Register(..) | Command::Login(..) | Command::ResetPassword(..)
+    ) {
         eprint!("Password (stdin): ");
         io::stderr().flush().map_err(|_| Error::Password)?;
         let mut password = String::new();

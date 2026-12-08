@@ -3,9 +3,10 @@
 1. Copy `.env.example` to `.env`. Set `RELAY_DEV_DB_PASSWORD` and the password in `RELAY_DATABASE_URL` to the same local development password. Use URL-safe characters in the password.
 2. Run `scripts/dev.sh` from the repository root. Leave it running in its terminal; it starts PostgreSQL and Mailpit, creates a private signing key if needed, applies migrations, and starts the server.
 3. In another terminal, run `cargo build -p relay-cli` from the repository root. The executable is `./target/debug/relay` (running `relay` alone gives `zsh: command not found` unless it is on your `PATH`). The commands below use `relay` to mean that executable.
-4. Run `./target/debug/relay register <handle> <email>` and enter a password when prompted. Open Mailpit at http://127.0.0.1:8025, open the verification message, and copy the token from its link. Run `./target/debug/relay verify <token>`.
-5. Run `./target/debug/relay login <handle>`, then `./target/debug/relay whoami` and `./target/debug/relay devices`.
-6. Register and verify a second account as above. Run `./target/debug/relay lookup <second-handle>` while logged in as the first account, then `./target/debug/relay logout`.
+4. Run `printf '<password>\n' | ./target/debug/relay register <handle> <email>`. Open Mailpit at http://127.0.0.1:8025, open the verification message, and copy the token from its link. Do NOT click the link — run `./target/debug/relay verify <token>` with the token from the email.
+5. Run `printf '<password>\n' | ./target/debug/relay login <handle>` (the handle, not the email), then `./target/debug/relay whoami` and `./target/debug/relay devices`.
+6. Register and verify a second account as above. Run `./target/debug/relay lookup <second-handle>` while logged in as the first account. Run `./target/debug/relay logout`: it removes this device and its sessions on the server, so repeated login/logout cycles do not hit the five-device limit.
+7. Forgot password: run `./target/debug/relay forgot-password <email>`, copy the reset token from the Mailpit link, then run `printf '<new-password>\n' | ./target/debug/relay reset-password <token>`. The old password stops working and every session ends; log in again with the new password.
 
 ## Run on an Android phone over USB
 

@@ -11,24 +11,34 @@ pub(crate) enum Command {
     Lookup(String),
     Logout,
     Refresh,
+    ForgotPassword(String),
+    ResetPassword(String),
 }
+
+const INVALID: &str = "invalid command; run relay help";
+const REGISTER_USAGE: &str = "usage: relay register <handle> <email>  (password on stdin)";
+const LOGIN_USAGE: &str = "usage: relay login <handle>  (password on stdin)";
 
 pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, &'static str> {
     let args: Vec<String> = args.into_iter().collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let invalid = "invalid command; run relay help";
+    let invalid = INVALID;
     Ok(match args.as_slice() {
         [] | ["help"] => Command::Help,
         ["server", url] => Command::Server((*url).into()),
         ["register", handle, email] => Command::Register((*handle).into(), (*email).into()),
+        ["register", ..] => return Err(REGISTER_USAGE),
         ["verify", token] => Command::Verify((*token).into()),
         ["login", handle] => Command::Login((*handle).into()),
+        ["login", ..] => return Err(LOGIN_USAGE),
         ["whoami"] => Command::Whoami,
         ["devices"] => Command::Devices,
         ["revoke-device", id] => Command::RevokeDevice(id.parse().map_err(|_| invalid)?),
         ["lookup", handle] => Command::Lookup((*handle).into()),
         ["logout"] => Command::Logout,
         ["refresh"] => Command::Refresh,
+        ["forgot-password", email] => Command::ForgotPassword((*email).into()),
+        ["reset-password", token] => Command::ResetPassword((*token).into()),
         _ => return Err(invalid),
     })
 }
@@ -75,23 +85,35 @@ mod tests {
         );
         assert_eq!(command(&["logout"]).unwrap(), Command::Logout);
         assert_eq!(command(&["refresh"]).unwrap(), Command::Refresh);
+        assert_eq!(
+            command(&["forgot-password", "alice@example.test"]).unwrap(),
+            Command::ForgotPassword("alice@example.test".into())
+        );
+        assert_eq!(
+            command(&["reset-password", "test-token"]).unwrap(),
+            Command::ResetPassword("test-token".into())
+        );
     }
 
     #[test]
     fn rejects_extra_missing_and_secret_arguments_without_echoing_them() {
-        for args in [
-            vec!["register", "alice"],
-            vec!["register", "alice", "a@b.test", "secret-password"],
-            vec!["login", "alice", "secret-password"],
-            vec!["revoke-device", "invalid"],
-            vec!["server"],
-            vec!["verify"],
-            vec!["devices", "extra"],
-            vec!["secret-command"],
+        for (args, error) in [
+            (vec!["register", "alice"], REGISTER_USAGE),
+            (
+                vec!["register", "alice", "a@b.test", "secret-password"],
+                REGISTER_USAGE,
+            ),
+            (vec!["login", "alice", "secret-password"], LOGIN_USAGE),
+            (vec!["login"], LOGIN_USAGE),
+            (vec!["revoke-device", "invalid"], INVALID),
+            (vec!["server"], INVALID),
+            (vec!["verify"], INVALID),
+            (vec!["devices", "extra"], INVALID),
+            (vec!["secret-command"], INVALID),
         ] {
-            let error = command(&args).unwrap_err();
-            assert_eq!(error, "invalid command; run relay help");
-            assert!(!error.contains("secret"));
+            let message = command(&args).unwrap_err();
+            assert_eq!(message, error);
+            assert!(!message.contains("secret"));
         }
     }
 }
