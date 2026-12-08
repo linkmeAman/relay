@@ -27,6 +27,23 @@ pub enum ApiError {
     Internal,
 }
 
+impl From<crate::modules::auth::AuthServiceError> for ApiError {
+    fn from(error: crate::modules::auth::AuthServiceError) -> Self {
+        use crate::modules::auth::AuthServiceError as E;
+        match error {
+            E::InvalidRequest => Self::InvalidRequest,
+            E::InvalidEmailToken => Self::InvalidToken,
+            E::InvalidCredentials => Self::InvalidCredentials,
+            E::Unauthorized => Self::Unauthorized,
+            E::TokenReused => Self::TokenReused,
+            E::EmailNotVerified => Self::EmailNotVerified,
+            E::HandleTaken => Self::HandleTaken,
+            E::DeviceLimit => Self::DeviceLimit,
+            E::Internal => Self::Internal,
+        }
+    }
+}
+
 impl ApiError {
     /// Stable machine-readable code. This is what clients branch on (CONTEXT §8).
     pub const fn code(&self) -> &'static str {
@@ -98,6 +115,19 @@ mod tests {
 
     use super::*;
     use axum::body::to_bytes;
+
+    #[test]
+    fn http_auth_errors_map_to_catalog() {
+        use crate::modules::auth::AuthServiceError;
+        assert_eq!(
+            ApiError::from(AuthServiceError::InvalidEmailToken),
+            ApiError::InvalidToken
+        );
+        assert_eq!(
+            ApiError::from(AuthServiceError::Unauthorized),
+            ApiError::Unauthorized
+        );
+    }
 
     const CASES: &[(ApiError, &str, StatusCode, &str)] = &[
         (

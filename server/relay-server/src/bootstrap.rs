@@ -56,7 +56,11 @@ pub async fn run() -> anyhow::Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     let token = CancellationToken::new();
-    let server = http::serve(listener, token.clone());
+    let server = http::serve(
+        listener,
+        axum::Router::new().route("/healthz", axum::routing::get(|| async { "ok" })),
+        token.clone(),
+    );
     tokio::pin!(server);
     let serve_result = tokio::select! {
         result = &mut server => result,

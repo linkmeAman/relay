@@ -1,13 +1,324 @@
+mod auth_routes;
+mod bearer;
+mod device_routes;
 pub mod error;
 pub mod extract;
+pub mod state;
+mod user_routes;
 
-use axum::{Router, routing::get};
+use crate::modules::auth::AuthPorts;
+use axum::{
+    Router,
+    routing::{delete, get, post},
+};
+use relay_protocol::http::paths;
+use state::AppState;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-pub async fn serve(listener: TcpListener, token: CancellationToken) -> std::io::Result<()> {
-    let router = Router::new().route("/healthz", get(|| async { "ok" }));
+pub fn router<P: AuthPorts>(state: AppState<P>) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route(paths::REGISTER, post(auth_routes::register::<P>))
+        .route(paths::VERIFY_EMAIL, post(auth_routes::verify::<P>))
+        .route(paths::LOGIN, post(auth_routes::login::<P>))
+        .route(paths::REFRESH, post(auth_routes::refresh::<P>))
+        .route(paths::LOGOUT, post(auth_routes::logout::<P>))
+        .route(
+            paths::PASSWORD_RESET_REQUEST,
+            post(auth_routes::reset_request::<P>),
+        )
+        .route(
+            paths::PASSWORD_RESET_CONFIRM,
+            post(auth_routes::reset_confirm::<P>),
+        )
+        .route(paths::DEVICES, get(device_routes::list::<P>))
+        .route(
+            &format!("{}{{id}}", paths::DEVICE_PREFIX),
+            delete(device_routes::revoke::<P>),
+        )
+        .route(
+            &format!("{}{{handle}}", paths::USER_BY_HANDLE),
+            get(user_routes::lookup::<P>),
+        )
+        .layer(axum::middleware::from_fn(trace_route))
+        .with_state(state)
+}
+
+async fn trace_route(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|p| p.as_str().to_owned());
+    let response = next.run(request).await;
+    tracing::info!(
+        route = route.as_deref().unwrap_or("unmatched"),
+        status = response.status().as_u16(),
+        "http request"
+    );
+    response
+}
+
+pub async fn serve(
+    listener: TcpListener,
+    router: Router,
+    token: CancellationToken,
+) -> std::io::Result<()> {
     axum::serve(listener, router)
         .with_graceful_shutdown(token.cancelled_owned())
         .await
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::{
+        modules::auth::{AuthenticatedCaller, testing::harness},
+        transport::http::{error::ApiError, extract::ApiJson},
+    };
+    use axum::{
+        extract::{FromRequestParts, Path, State},
+        http::{Request, StatusCode},
+    };
+    use relay_protocol::http::*;
+    use std::sync::Arc;
+
+    async fn token(email: &crate::modules::auth::testing::TestEmail) -> String {
+        email
+            .messages()
+            .await
+            .last()
+            .unwrap()
+            .text_body
+            .split("token=")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn http_endpoints_and_bearer() {
+        let (auth, email, fake) = harness();
+        let s = state::AppState {
+            auth: Arc::new(auth),
+        };
+        let reg = || RegisterRequest {
+            handle: "alice".into(),
+            email: "alice@example.com".into(),
+            password: "valid password".into(),
+        };
+        assert_eq!(
+            auth_routes::register(State(s.clone()), ApiJson(reg()))
+                .await
+                .unwrap(),
+            StatusCode::ACCEPTED
+        );
+        assert!(matches!(
+            auth_routes::register(State(s.clone()), ApiJson(reg())).await,
+            Err(ApiError::HandleTaken)
+        ));
+        assert!(matches!(
+            auth_routes::verify(
+                State(s.clone()),
+                ApiJson(VerifyEmailRequest {
+                    token: "invalid".into()
+                })
+            )
+            .await,
+            Err(ApiError::InvalidToken)
+        ));
+        assert_eq!(
+            auth_routes::verify(
+                State(s.clone()),
+                ApiJson(VerifyEmailRequest {
+                    token: token(&email).await
+                })
+            )
+            .await
+            .unwrap(),
+            StatusCode::NO_CONTENT
+        );
+        let login = |password: &str| LoginRequest {
+            handle: "alice".into(),
+            password: password.into(),
+            device: DeviceInfo {
+                platform: "ios".into(),
+                name: None,
+            },
+        };
+        assert!(matches!(
+            auth_routes::login(State(s.clone()), ApiJson(login("wrong password"))).await,
+            Err(ApiError::InvalidCredentials)
+        ));
+        let login = auth_routes::login(State(s.clone()), ApiJson(login("valid password")))
+            .await
+            .unwrap()
+            .0;
+        let mut parts = Request::builder().body(()).unwrap().into_parts().0;
+        assert!(matches!(
+            AuthenticatedCaller::from_request_parts(&mut parts, &s).await,
+            Err(ApiError::Unauthorized)
+        ));
+        parts.headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer invalid".parse().unwrap(),
+        );
+        assert!(matches!(
+            AuthenticatedCaller::from_request_parts(&mut parts, &s).await,
+            Err(ApiError::Unauthorized)
+        ));
+        parts.headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", login.access_token).parse().unwrap(),
+        );
+        let caller = AuthenticatedCaller::from_request_parts(&mut parts, &s)
+            .await
+            .unwrap();
+        assert_eq!(
+            device_routes::list(State(s.clone()), caller)
+                .await
+                .unwrap()
+                .0
+                .devices
+                .len(),
+            1
+        );
+        fake.fail_reads(true);
+        assert!(matches!(
+            device_routes::list(State(s.clone()), caller).await,
+            Err(ApiError::Internal)
+        ));
+        assert!(matches!(
+            auth_routes::logout(State(s.clone()), caller).await,
+            Err(ApiError::Internal)
+        ));
+        fake.fail_reads(false);
+        let foreign = AuthenticatedCaller {
+            user_id: relay_domain::UserId(uuid::Uuid::nil()),
+            ..caller
+        };
+        assert!(matches!(
+            device_routes::revoke(
+                State(s.clone()),
+                foreign,
+                Path(caller.device_id.0.to_string())
+            )
+            .await,
+            Err(ApiError::NotFound)
+        ));
+        assert!(fake.kicked_devices().is_empty());
+        assert!(matches!(
+            user_routes::lookup(State(s.clone()), caller, Path("nobody".into())).await,
+            Err(ApiError::NotFound)
+        ));
+        assert_eq!(
+            user_routes::lookup(State(s.clone()), caller, Path("alice".into()))
+                .await
+                .unwrap()
+                .0
+                .user_id,
+            caller.user_id
+        );
+        assert!(matches!(
+            auth_routes::refresh(
+                State(s.clone()),
+                ApiJson(RefreshRequest {
+                    refresh_token: "invalid".into()
+                })
+            )
+            .await,
+            Err(ApiError::Unauthorized)
+        ));
+        let refresh = auth_routes::refresh(
+            State(s.clone()),
+            ApiJson(RefreshRequest {
+                refresh_token: login.refresh_token,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(!refresh.access_expires_at.is_empty());
+        assert!(matches!(
+            device_routes::revoke(
+                State(s.clone()),
+                caller,
+                Path("00000000-0000-0000-0000-000000000000".into())
+            )
+            .await,
+            Err(ApiError::NotFound)
+        ));
+        assert_eq!(
+            auth_routes::logout(State(s.clone()), caller).await.unwrap(),
+            StatusCode::NO_CONTENT
+        );
+        assert!(matches!(
+            AuthenticatedCaller::from_request_parts(&mut parts, &s).await,
+            Err(ApiError::Unauthorized)
+        ));
+        assert_eq!(
+            auth_routes::reset_request(
+                State(s.clone()),
+                ApiJson(PasswordResetRequest {
+                    email: "invalid".into()
+                })
+            )
+            .await
+            .unwrap(),
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            auth_routes::reset_request(
+                State(s.clone()),
+                ApiJson(PasswordResetRequest {
+                    email: "alice@example.com".into()
+                })
+            )
+            .await
+            .unwrap(),
+            StatusCode::ACCEPTED
+        );
+        assert!(matches!(
+            auth_routes::reset_confirm(
+                State(s.clone()),
+                ApiJson(PasswordResetConfirm {
+                    token: "invalid".into(),
+                    new_password: "another password".into()
+                })
+            )
+            .await,
+            Err(ApiError::InvalidToken)
+        ));
+        assert_eq!(
+            auth_routes::reset_confirm(
+                State(s.clone()),
+                ApiJson(PasswordResetConfirm {
+                    token: token(&email).await,
+                    new_password: "another password".into()
+                })
+            )
+            .await
+            .unwrap(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            device_routes::revoke(
+                State(s.clone()),
+                caller,
+                Path(caller.device_id.0.to_string())
+            )
+            .await
+            .unwrap(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(fake.kicked_devices(), vec![caller.device_id]);
+        let _ = router(s);
+    }
 }

@@ -61,6 +61,37 @@ pub struct AuthService<P: AuthPorts> {
 }
 
 impl<P: AuthPorts> AuthService<P> {
+    pub async fn list_devices(
+        &self,
+        caller: AuthenticatedCaller,
+    ) -> Result<Vec<crate::modules::devices::DeviceView>, DevicesError> {
+        self.ports
+            .devices()
+            .list_devices(caller.user_id, caller.device_id)
+            .await
+    }
+
+    pub async fn revoke_device(
+        &self,
+        caller: AuthenticatedCaller,
+        device_id: DeviceId,
+    ) -> Result<(), DevicesError> {
+        self.ports
+            .devices()
+            .revoke_device(caller.user_id, device_id)
+            .await?;
+        self.ports.kicker().kick_device(device_id);
+        Ok(())
+    }
+
+    pub async fn lookup_user(&self, handle: &Handle) -> Result<Option<(UserId, Handle)>, Error> {
+        self.ports
+            .users()
+            .find_public_by_handle(handle)
+            .await
+            .map_err(|_| Error::Internal)
+    }
+
     pub fn new(
         ports: P,
         hasher: PasswordHasherPool,

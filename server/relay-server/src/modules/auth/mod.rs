@@ -14,3 +14,6 @@ pub use service::{AuthPorts, AuthService};
 pub use tokens::{ACCESS_TOKEN_LEEWAY, ACCESS_TOKEN_LIFETIME, AccessClaims, TokenKeyring};
 
 mod service;
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
