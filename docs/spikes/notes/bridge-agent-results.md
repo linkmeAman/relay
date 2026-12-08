@@ -4,7 +4,7 @@
 - **Date:** 2026-12-07
 - **Plan:** `docs/spikes/bridge-spike.md` (`DEC-018`, `REL-010`, `CE-005..CE-019`)
 - **Time box:** 8 hours (`docs/spikes/bridge-spike.md` §Time box); ~1.5 hours spent on implementation, codegen, tests, and documentation.
-- **Result:** **PASS (agent-runnable scope)** — Rust lifecycle tests, real Dart ↔ Rust `flutter_rust_bridge` 2.13.0 FFI test, Flutter widget test, and deterministic codegen drift check all passed on macOS host (`aarch64-apple-darwin`). **Physical Android & iOS device/simulator execution remains PENDING** (`docs/spikes/notes/bridge-owner-steps.md`) because Xcode, CocoaPods, Android `cmdline-tools`, and AVDs/physical devices are not present in this environment.
+- **Result:** **PASS (agent-runnable scope + physical Android verification)** — Rust lifecycle tests, real Dart ↔ Rust `flutter_rust_bridge` 2.13.0 FFI test, Flutter widget test, and deterministic codegen drift check all passed on macOS host (`aarch64-apple-darwin`), and physical Android execution + SQLCipher/vendored-OpenSSL option A verification passed on Nothing A024 (`docs/spikes/notes/bridge-device-run.md`). **Physical iOS device/simulator execution and interactive `flutter run` Hot Restart (`R`) remain PENDING** (`docs/spikes/notes/bridge-owner-steps.md`) because Xcode, CocoaPods, and iOS devices/simulators are not present in this environment.
 
 ## 1. Goal and Exit Criteria (`doc 01 §4 Week 3`, `REL-010`)
 
@@ -50,8 +50,8 @@
   - Android SDK at `/Users/tr/Library/Android/sdk`: `ndk/28.2.13676358`, `platform-tools/adb`, `build-tools/36.0.0` & `37.0.0`, `platforms/android-31..37.0`, `emulator 36.6.11.0`; `✗ cmdline-tools component is missing`, `No emulators available`
 - **Still marked `verify` (owner environment):**
   - Physical iOS device provisioning & Apple Developer portal flow (`verify` — owner)
-  - Physical Android USB debugging / sideload run logs (`verify` — owner)
   - Exact Xcode / CocoaPods / Android Studio versions on owner's build setup (`verify` — owner)
+  - Physical Android sideload & OpenSSL option A run verified on Nothing A024 (`00015364S000882`); see `docs/spikes/notes/bridge-device-run.md` (`2026-12-08`)
 
 ## 4. Added Crates and Flutter Packages (Spike-Only)
 
@@ -63,7 +63,7 @@
 | `tokio-util` | `0.7.20` | `CancellationToken` task tracking (`CE-007`) |
 | `futures` | `0.3.34` | `FutureExt::catch_unwind` async panic guard (`CE-014`) |
 | `thiserror` | `2.0.21` | Typed internal `EngineError` (`CE-003`) |
-| `rusqlite` | `0.43.0` (`bundled-sqlcipher`) | SQLCipher open + `PRAGMA wal_checkpoint(TRUNCATE)` flush on `pause()` via `spawn_blocking` (`CE-008`, `CE-011`, `CE-019`) |
+| `rusqlite` | `0.43.0` (`bundled-sqlcipher-vendored-openssl`) | SQLCipher open + `PRAGMA wal_checkpoint(TRUNCATE)` flush on `pause()` via `spawn_blocking` (`CE-008`, `CE-011`, `CE-019`); Android option A experiment, ADR pending |
 
 ### Flutter (`spikes/bridge/app/pubspec.yaml`)
 | Package | Version | Reason |
@@ -104,5 +104,9 @@
   - Idempotent `start()`, `pause()` SQLCipher `spawn_blocking` flush, immediate `resume()`, bounded `64`-slot + `watch` coalescing stream (`CE-008..CE-012`, `CE-016`).
   - Real Dart ↔ Rust `flutter_rust_bridge` 2.13.0 FFI ABI execution (`startEngine`, `subscribeEvents`, `pauseEngine`, `resumeEngine`, `triggerTestPanic`, `shutdownEngine`, `getEngineSnapshot`) with zero FFI panics (`CE-014`, `CE-015`).
   - Deterministic `frb_codegen` drift check (`CE-017`).
+- **Proven on physical Android device (Nothing A024, `00015364S000882`, `docs/spikes/notes/bridge-device-run.md`):**
+  - Debug APK (`93,612,043` bytes) with `arm64-v8a` `librelay_bridge_spike.so` (`8,712,600` bytes on disk / `6,887,328` bytes in APK) statically embedding `OpenSSL 3.6.3` + SQLCipher (`bundled-sqlcipher-vendored-openssl`, no external `libssl.so`/`libcrypto.so` `NEEDED`) launches cleanly to `State: Online`, `Runtimes: 1 | Workers: 2`, `Socket open: true`.
+  - Encrypted SQLCipher DB open (`PRAGMA key`) + `spike_meta` write on `start()` and `PRAGMA wal_checkpoint(TRUNCATE)` (`#19 storage_flushed sqlcipher_checkpoint_ok`) on `pause()`.
+  - UI `Pause` -> `Resume` -> `Trigger Panic` (`[internal_panic] An unexpected internal error occurred` banner with zero app crash) -> `am force-stop` relaunch (clean runtime count reset) and `Start / Reattach` idempotency, with zero crashes/ANRs in `adb logcat`.
 - **Pending owner device runs (`docs/spikes/notes/bridge-owner-steps.md`):**
-  - Running `spikes/bridge/app` on an iOS simulator or physical iOS device and a physical Android device (`REL-010`), plus manual Flutter hot restart verification (`r` / `R`).
+  - Running `spikes/bridge/app` on an iOS simulator or physical iOS device (`REL-010`, `REL-012`), plus interactive `flutter run` Hot Restart (`R`) verification.
