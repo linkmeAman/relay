@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM outbox_events WHERE id IN (SELECT id FROM outbox_events WHERE published_at < $1 AND NOT dead ORDER BY published_at LIMIT $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7386aa20540da09b9103e89b1111c0d62129879a01fab9031550f84eaa636ff6"
+}
