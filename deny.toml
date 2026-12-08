@@ -24,7 +24,13 @@
 unmaintained = "all"
 # Fail if Cargo.lock references any yanked crate version.
 yanked = "deny"
-ignore = []
+ignore = [
+    # Owner decision 2026-12-08 (PR #1): informational "unmaintained" advisory, no patched
+    # version exists. Reaches the workspace only through the test-only dev-dependency
+    # testcontainers (0.27/0.28 both depend on it). Not a vulnerability. Revisit and remove
+    # when testcontainers replaces astral-tokio-tar (Astral suggests tar-codec).
+    { id = "RUSTSEC-2026-0440", reason = "unmaintained, test-only via testcontainers; owner-approved 2026-12-08" },
+]
 
 [licenses]
 # Minimum confidence threshold when inferring licenses from text files.
