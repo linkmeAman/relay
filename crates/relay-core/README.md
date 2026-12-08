@@ -1,0 +1,32 @@
+# relay-core
+
+Account orchestration and the engine-owned Tokio runtime for Increment 2a. The architecture boundary comes from `prj-docs/04_repository_structure.md:176`, ADR-018, ADR-025, ARC-008, and CE-001..CE-018.
+
+| Folder/file | Responsibility |
+|---|---|
+| `src/lib.rs` | Intentional service, lifecycle, error, identity, and shared HTTP type exports. |
+| `src/runtime.rs` | Process-wide runtime, composition root, lifecycle, cancellation, and task draining. |
+| `src/error.rs` | Flat typed failures with stable codes and sanitized text. |
+| `src/account/mod.rs` | Account use cases, one-refresh retry, and serialized session operations. |
+| `src/account/ports.rs` | AccountApi transport contract. |
+| `src/account/network.rs` | relay-network adapter; no HTTP implementation here. |
+| `src/account/session.rs` | Memory-only access token, secure-storage DTO, identity, and session events. |
+| `tests/accounts.rs` | Account/fake regression suite. |
+| `tests/support/` | In-memory AccountApi fake with recorded calls and injected failures. |
+| `tests/runtime.rs` | Single-runtime lifecycle and hot-restart regression. |
+
+`EngineRuntime::start` reattaches to the same `Arc` for the same active configuration. To change the server URL, call shutdown before start. The runtime has two workers named `relay-engine-worker`; pause/resume only transition state in this account-only increment. No socket, storage, sync, or database key is initialized. Shutdown cancels the root, waits up to five seconds, then aborts stragglers and waits for future destruction. The Tokio pool remains process-owned for restart. Release configuration rejects plaintext server URLs. Evidence: `src/runtime.rs:61`, `src/runtime.rs:90`, `src/runtime.rs:138`, `src/runtime.rs:244`; contract: CE-005..CE-013, CE-048.
+
+Account operations use the existing HTTP request/response types and transport (`../relay-protocol/src/http.rs:24`, `../relay-network/src/lib.rs:69`). Device revocation, lookup, and device listing retry once after `unauthorized`; session operations hold one mutex across request, refresh, and retry to prevent concurrent single-use refresh reuse. Rotation is published before retry. Logout revokes the current device and clears locally on success, unauthorized, token reuse, or not-found. Transport failures remain visible and preserve the active session. Evidence: `src/account/mod.rs:128`, `src/account/mod.rs:152`, `src/account/mod.rs:193`; contract: SEC-001, SEC-027/028, CE-042.
+
+Access tokens stay in the private session and have no bridge DTO. Only the platform secure-storage service may consume `StoredSession` or `SessionEvent::Rotated`; neither belongs in public UI state or logs. The capacity-one watch channel keeps the latest rotation or sign-out even when no listener is attached. New listeners must consume the initial value before awaiting changes (`src/account/session.rs:8`, `src/account/mod.rs:44`).
+
+The current refresh response contains no replacement session ID (`../relay-protocol/src/http.rs:123`), although the server rotates sessions. `StoredSession.session_id` and `whoami.session_id` therefore retain login/restored metadata after refresh; do not use this value for authorization or claim it is the active access-token session ID. The server still authorizes every protected request.
+
+Validation: `all_public_account_flows_use_the_port`, `refresh_retries_once_and_publishes_rotation_before_retry`, `second_unauthorized_stops_retrying_and_signs_out`, `logout_unauthorized_or_not_found_still_signs_out`, `revoking_current_device_signs_out_but_network_logout_failure_keeps_session`, `latest_event_coalesces_and_credentials_are_redacted`, `no_session_no_network_and_invalid_platform_is_rejected`, `refresh_rejection_signs_out_and_non_auth_errors_do_not_refresh`, `simultaneous_requests_share_one_refresh_rotation`, `single_runtime_idempotent_start_lifecycle_and_shutdown_drains`, and `shutdown_aborts_stalled_tasks_and_waits_for_future_drop`.
+
+```sh
+cargo test --offline --locked -p relay-core
+```
+
+Review notes: SOL-018 deviation: AccountApi has nine methods because it serves the single account caller role explicitly required by APP1. WF-009 deviation: the two-crate account/runtime/FFI slice exceeds 400 handwritten lines because its lifecycle, credential handoff, adapter, generated ABI, and tests must land together. Existing HTTP transport tests remain in relay-network; this suite uses its fake without sockets. No new external dependencies are added by this crate.

@@ -1,0 +1,41 @@
+# relay-bridge
+
+Thin Flutter facade over relay-core (ARC-009, CE-014..CE-018). The pinned FRB 2.13.0 is the bridge dependency already selected by ADR-018 and the bridge spike; it is the only crate that depends on flutter_rust_bridge. Existing architecture and cargo-deny owner lists already include both new crates, so those policies need no edits.
+
+| Folder/file | Responsibility |
+|---|---|
+| `src/lib.rs` | Public account API and generated-handler integration. |
+| `src/api/mod.rs` | BridgeError and synchronous/asynchronous panic guards with tests. |
+| `src/api/engine.rs` | Start, pause, resume, shutdown, and configuration DTO. |
+| `src/api/account.rs` | Account calls, bridge-safe DTO mapping, and session stream. |
+| `src/handler.rs` | Custom BaseAsyncRuntime and executor on the EngineRuntime pool. |
+| `src/frb_generated.rs` | Generated Rust codecs and FFI dispatch; never edit manually. |
+| `flutter_rust_bridge.yaml` | Canonical codegen configuration. |
+| `rustfmt.toml` | Keeps FRB's formatter output consistent with workspace Rust 2024 formatting. |
+| `../../apps/mobile/lib/bridge/generated/` | Generated Dart API/codecs; APP2 supplies the Flutter scaffold. |
+| `../../apps/mobile/lib/bridge/generated/api/` | Generated account DTOs/commands and engine lifecycle facade. |
+
+APP1 supplies only generated mobile bindings; never edit them manually. APP2 owns the Flutter Android scaffold, features, secure-storage service, build script, app tests, and mobile README. No pubspec or runnable Flutter app is delivered by APP1; the canonical codegen config is `flutter_rust_bridge.yaml` in this crate.
+
+Call `engineStart` synchronously before account operations. The lifecycle calls are synchronous so shutdown drains from the host thread rather than joining its own async task (`src/api/engine.rs:1`). Async account calls run on the core's two-worker runtime; FRB's default Tokio runtime and normal-call thread pool are never created (`src/handler.rs:1`). Native FRB JoinHandles are supervised through the core's JoinSet with abort-on-drop and completion acknowledgement (`../relay-core/src/runtime.rs:196`).
+
+The application service owns retries and sessions; bridge methods only delegate and map values. Caught entrypoint panics become `BridgeError { code: "internal", message: "an internal error occurred" }`; server errors retain their catalogued code and fixed safe text (`src/api/mod.rs:15`). If the OS cannot create the runtime before dispatch, the executor reports FRB's generic exception with only `internal`; it cannot construct an async typed result without a runtime. No panic or secret payload is emitted by this fallback (`src/handler.rs:93`).
+
+`accountLogin` and `accountRestore` return `StoredSession` only for secure storage. `accountWhoami` has no tokens. `sessionStream` exposes a flat `{kind, session}` DTO: `rotated` carries a stored session; `signedOut` carries null. relay-core retains its typed `SessionEvent::{Rotated, SignedOut}`. This representation avoids Freezed, which FRB requires for payload enums and which is not in the approved Dart dependency list (`src/api/account.rs:73`). One watch value is pending; replacing a listener cancels its predecessor. The platform service must cancel obsolete Dart subscriptions and persist rotations before subsequent app actions (CE-016, CE-042).
+
+The refresh response omits the newly rotated session ID; see the [core metadata limitation](../relay-core/README.md). No chat, storage, Flutter UI, or platform secure-storage implementation is included here.
+
+Generate from this directory with the pinned executable (the same command/config will be used by APP2):
+
+```sh
+CARGO_NET_OFFLINE=true /Users/tr/Documents/relay-captain/bin/flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
+```
+
+Before APP2 creates pubspec.yaml, codegen requires a temporary manifest at `apps/mobile/pubspec.yaml` with `name: relay` and `dependencies: {flutter_rust_bridge: 2.13.0}`. Remove that temporary manifest after codegen; it is not an app scaffold. In this sandbox, prepend `/Users/tr/develop/flutter/bin/cache/dart-sdk/bin` to PATH to invoke Dart directly without Flutter-launcher SDK writes. Dependency checks/build_runner/dart-fix/Dart formatting are disabled while the Flutter package is absent; Rust formatting is part of codegen. Generated bindings are committed and checked for deterministic regeneration (CE-017, WF-027).
+
+```sh
+cargo clippy --offline --locked -p relay-core -p relay-bridge --all-targets -- -D warnings
+cargo test --offline --locked -p relay-core -p relay-bridge
+```
+
+Panic/redaction checks: `sync_panic_becomes_flat_internal_error`, `async_panic_after_yield_becomes_internal_error`, `stored_session_debug_redacts_refresh_and_invalid_ids_are_typed`. Generated glue alone is exempt from panic/unwrap lint checks; all handwritten modules forbid unsafe and deny panicking unwraps. FRB's Rust/Dart version is pinned to 2.13.0; offline dependency policy checks cover licenses, bans, and sources. Advisory locking and Android/iOS device/build validation remain captain/APP2 gates, not claims made by this crate.
