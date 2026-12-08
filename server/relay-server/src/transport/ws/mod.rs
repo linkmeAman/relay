@@ -1,13 +1,18 @@
 //! Socket-independent connection lifecycle; callers supply authenticated identities and I/O.
 
 mod connection;
+pub mod handler;
 pub mod kicker;
 mod registry;
+mod upgrade;
 
 pub use connection::{
     FrameSink, FrameSource, HEARTBEAT_INTERVAL, IDLE_TIMEOUT, InboundHandler, WsFrame, spawn,
+    spawn_with,
 };
+pub use handler::{EventSyncer, MessageSender, WsHandler};
 pub use registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry};
+pub use upgrade::{WsState, router};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

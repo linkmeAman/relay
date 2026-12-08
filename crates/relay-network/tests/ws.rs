@@ -214,8 +214,8 @@ async fn typed_frames_round_trip() {
             event_seq: EventSeq(43),
             event_type: EventType::MessageNew,
             conversation_id: conv_id,
-            message_id: MessageId(uuid(10)),
-            sequence_number: SequenceNumber(7),
+            message_id: Some(MessageId(uuid(10))),
+            sequence_number: Some(SequenceNumber(7)),
         })
     );
 
@@ -511,8 +511,8 @@ async fn unknown_frame_types_unknown_event_types_and_unknown_fields_are_tolerate
             event_seq: EventSeq(99),
             event_type: EventType::Unknown,
             conversation_id: ConversationId(uuid(1)),
-            message_id: MessageId(uuid(2)),
-            sequence_number: SequenceNumber(5),
+            message_id: Some(MessageId(uuid(2))),
+            sequence_number: Some(SequenceNumber(5)),
         })
     );
     assert_eq!(

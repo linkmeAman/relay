@@ -67,8 +67,10 @@ pub struct Event {
     pub event_seq: EventSeq,
     pub event_type: EventType,
     pub conversation_id: ConversationId,
-    pub message_id: MessageId,
-    pub sequence_number: SequenceNumber,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_number: Option<SequenceNumber>,
 }
 
 /// Payload for client `auth.refresh` frames (`ADR-017`, `PRO-032`).
@@ -237,6 +239,13 @@ mod tests {
         ));
         round_trip::<Event>(include_str!(
             "../../../docs/protocol/fixtures/event_message_new.json"
+        ));
+    }
+
+    #[test]
+    fn conversation_created_event_round_trips() {
+        round_trip::<Event>(include_str!(
+            "../../../docs/protocol/fixtures/ws/event_conversation_created.json"
         ));
     }
 

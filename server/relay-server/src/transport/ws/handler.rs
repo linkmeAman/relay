@@ -1,0 +1,1263 @@
+//! WebSocket frame dispatch and wake-driven event streaming (`ADR-015`, `ADR-017`, `PRO-007`..`PRO-038`).
+
+use std::{future::Future, io, sync::Arc};
+
+use relay_domain::{DeviceId, EventSeq, UserId};
+use relay_protocol::{
+    CloseCode, Envelope, ErrorCode, ErrorFrame, Event, EventType as WireEventType, FrameType,
+    MessageAccepted, MessageSend, PROTOCOL_VERSION, SyncAck, SyncCaughtUp, SyncHello,
+    SyncResetRequired,
+    limits::{MAX_FRAME_BYTES, SYNC_PAGE_SIZE},
+};
+use serde::{Deserialize, Serialize};
+use sqlx::types::Uuid;
+use time::{UtcOffset, format_description::well_known::Rfc3339};
+use tokio::sync::watch;
+
+use crate::{
+    infrastructure::outbox::WakeBus,
+    modules::{
+        messaging::{
+            ContentType, MessageBody, MessagingError, MessagingPorts, MessagingService,
+            SendCommand, SendOutcome,
+        },
+        sync::{EventPage, EventType as SyncEventType, SyncError, SyncRepository, SyncService},
+        uow::UnitOfWork,
+    },
+};
+
+use super::{ConnectionHandle, ConnectionIdentity, WsFrame, connection::InboundHandler};
+
+/// Facade over `MessagingService` so WS dispatch and tests remain decoupled from concrete ports.
+pub trait MessageSender: Send + Sync + 'static {
+    fn send(
+        &self,
+        caller: UserId,
+        caller_device: DeviceId,
+        cmd: SendCommand,
+    ) -> impl Future<Output = Result<SendOutcome, MessagingError>> + Send;
+}
+
+impl<P: MessagingPorts + 'static> MessageSender for MessagingService<P> {
+    fn send(
+        &self,
+        caller: UserId,
+        caller_device: DeviceId,
+        cmd: SendCommand,
+    ) -> impl Future<Output = Result<SendOutcome, MessagingError>> + Send {
+        MessagingService::send(self, caller, caller_device, cmd)
+    }
+}
+
+/// Facade over `SyncService` for per-user cursor paging (`BE-014`, `BE-015`).
+pub trait EventSyncer: Send + Sync + 'static {
+    fn page(
+        &self,
+        user: UserId,
+        after: EventSeq,
+        limit: usize,
+    ) -> impl Future<Output = Result<EventPage, SyncError>> + Send;
+}
+
+impl<U, R> EventSyncer for SyncService<U, R>
+where
+    U: UnitOfWork + 'static,
+    R: SyncRepository<U::Tx> + 'static,
+{
+    fn page(
+        &self,
+        user: UserId,
+        after: EventSeq,
+        limit: usize,
+    ) -> impl Future<Output = Result<EventPage, SyncError>> + Send {
+        SyncService::page(self, user, after, limit)
+    }
+}
+
+/// Per-connection inbound frame dispatcher and wake-driven live event pusher.
+pub struct WsHandler<M, S, W> {
+    identity: ConnectionIdentity,
+    messaging: Arc<M>,
+    sync: Arc<S>,
+    wake_bus: Arc<W>,
+    handle: ConnectionHandle,
+    wake_rx: Option<watch::Receiver<Option<EventSeq>>>,
+    last_sent: Option<EventSeq>,
+    closing: bool,
+}
+
+impl<M, S, W> WsHandler<M, S, W>
+where
+    M: MessageSender,
+    S: EventSyncer,
+    W: WakeBus + 'static,
+{
+    /// Creates a new handler bound to an authenticated connection and its bounded outbound handle.
+    pub fn new(
+        identity: ConnectionIdentity,
+        messaging: Arc<M>,
+        sync: Arc<S>,
+        wake_bus: Arc<W>,
+        handle: ConnectionHandle,
+    ) -> Self {
+        Self {
+            identity,
+            messaging,
+            sync,
+            wake_bus,
+            handle,
+            wake_rx: None,
+            last_sent: None,
+            closing: false,
+        }
+    }
+
+    async fn handle_message_send(
+        &self,
+        request_id: Option<Uuid>,
+        payload: serde_json::Value,
+    ) -> io::Result<Option<WsFrame>> {
+        let Ok(req) = serde_json::from_value::<MessageSend>(payload) else {
+            return Ok(Some(error_frame(
+                request_id,
+                ErrorCode::InvalidFrame,
+                "invalid message.send payload",
+            )?));
+        };
+        if req.body.is_empty() {
+            return Ok(Some(error_frame(
+                request_id,
+                ErrorCode::InvalidFrame,
+                "message body must not be empty",
+            )?));
+        }
+        let Ok(content_type) = ContentType::parse(&req.content_type) else {
+            return Ok(Some(error_frame(
+                request_id,
+                ErrorCode::InvalidFrame,
+                "invalid content type",
+            )?));
+        };
+        let Ok(body) = MessageBody::new(req.body) else {
+            return Ok(Some(error_frame(
+                request_id,
+                ErrorCode::InvalidFrame,
+                "message body exceeds maximum size",
+            )?));
+        };
+
+        let cmd = SendCommand {
+            conversation_id: req.conversation_id,
+            client_message_id: req.client_message_id,
+            content_type,
+            body,
+        };
+
+        match self
+            .messaging
+            .send(self.identity.user_id, self.identity.device_id, cmd)
+            .await
+        {
+            Ok(outcome) => {
+                let Ok(created_at) = outcome
+                    .created_at
+                    .to_offset(UtcOffset::UTC)
+                    .format(&Rfc3339)
+                else {
+                    tracing::error!(
+                        user_id = %self.identity.user_id,
+                        message_id = %outcome.message_id,
+                        "failed to format message created_at timestamp"
+                    );
+                    return Ok(Some(error_frame(
+                        request_id,
+                        ErrorCode::Internal,
+                        "internal error",
+                    )?));
+                };
+                Ok(Some(encode_envelope(
+                    FrameType::MessageAccepted,
+                    request_id,
+                    MessageAccepted {
+                        message_id: outcome.message_id,
+                        conversation_id: outcome.conversation_id,
+                        sequence_number: outcome.sequence_number,
+                        created_at,
+                    },
+                )?))
+            }
+            Err(err) => {
+                let (code, message) = match err {
+                    MessagingError::NotFound => {
+                        (ErrorCode::Forbidden, "not a member of conversation")
+                    }
+                    MessagingError::IdempotencyConflict => {
+                        (ErrorCode::IdempotencyConflict, "idempotency conflict")
+                    }
+                    MessagingError::InvalidRequest
+                    | MessagingError::InvalidContentType
+                    | MessagingError::BodyTooLarge => (ErrorCode::InvalidFrame, "invalid message"),
+                    MessagingError::Storage(_) => {
+                        tracing::error!(
+                            user_id = %self.identity.user_id,
+                            device_id = %self.identity.device_id,
+                            "message send storage failed"
+                        );
+                        (ErrorCode::Internal, "internal error")
+                    }
+                };
+                Ok(Some(error_frame(request_id, code, message)?))
+            }
+        }
+    }
+
+    async fn handle_sync_hello(
+        &mut self,
+        request_id: Option<Uuid>,
+        payload: serde_json::Value,
+    ) -> io::Result<Option<WsFrame>> {
+        let Ok(hello) = serde_json::from_value::<SyncHello>(payload) else {
+            return Ok(Some(error_frame(
+                request_id,
+                ErrorCode::InvalidFrame,
+                "invalid sync.hello payload",
+            )?));
+        };
+
+        // Subscribe before paging so any wake published during catch-up is observed afterwards.
+        if self.wake_rx.is_none() {
+            match self.wake_bus.subscribe(self.identity.user_id).await {
+                Ok(rx) => self.wake_rx = Some(rx),
+                Err(_) => {
+                    tracing::error!(
+                        user_id = %self.identity.user_id,
+                        device_id = %self.identity.device_id,
+                        "wake bus subscribe failed"
+                    );
+                    return Ok(Some(error_frame(
+                        request_id,
+                        ErrorCode::Unavailable,
+                        "wake service unavailable",
+                    )?));
+                }
+            }
+        }
+
+        self.stream_pages(hello.cursor, request_id, true).await
+    }
+
+    async fn stream_pages(
+        &mut self,
+        mut cursor: EventSeq,
+        request_id: Option<Uuid>,
+        emit_caught_up: bool,
+    ) -> io::Result<Option<WsFrame>> {
+        loop {
+            let page = match self
+                .sync
+                .page(self.identity.user_id, cursor, SYNC_PAGE_SIZE)
+                .await
+            {
+                Ok(page) => page,
+                Err(SyncError::ResetRequired) => {
+                    self.last_sent = None;
+                    self.wake_rx = None;
+                    return Ok(Some(encode_envelope(
+                        FrameType::SyncResetRequired,
+                        request_id,
+                        SyncResetRequired {},
+                    )?));
+                }
+                Err(SyncError::UnknownEventType | SyncError::Storage(_)) => {
+                    tracing::error!(
+                        user_id = %self.identity.user_id,
+                        device_id = %self.identity.device_id,
+                        "sync page failed"
+                    );
+                    if self.last_sent.is_none() {
+                        self.wake_rx = None;
+                    }
+                    return Ok(Some(error_frame(
+                        request_id,
+                        ErrorCode::Internal,
+                        "internal error",
+                    )?));
+                }
+            };
+
+            let prev_cursor = cursor;
+            for ev in page.events {
+                let Some(conversation_id) = ev.conversation_id else {
+                    tracing::error!(
+                        user_id = %self.identity.user_id,
+                        event_seq = ev.event_seq.0,
+                        "user_events row missing required conversation_id"
+                    );
+                    return Ok(Some(error_frame(
+                        request_id,
+                        ErrorCode::Internal,
+                        "internal error",
+                    )?));
+                };
+                let wire_event = Event {
+                    event_seq: ev.event_seq,
+                    event_type: match ev.event_type {
+                        SyncEventType::MessageNew => WireEventType::MessageNew,
+                        SyncEventType::ConversationCreated => WireEventType::ConversationCreated,
+                    },
+                    conversation_id,
+                    message_id: ev.message_id,
+                    sequence_number: ev.sequence_number,
+                };
+                let frame = encode_envelope(FrameType::Event, None, wire_event)?;
+                if !self.send_outbound(frame) {
+                    return Ok(None);
+                }
+                cursor = ev.event_seq;
+                self.last_sent = Some(ev.event_seq);
+            }
+
+            if page.caught_up {
+                self.last_sent = Some(self.last_sent.map_or(page.head, |sent| sent.max(page.head)));
+                if emit_caught_up {
+                    return Ok(Some(encode_envelope(
+                        FrameType::SyncCaughtUp,
+                        request_id,
+                        SyncCaughtUp { head: page.head },
+                    )?));
+                }
+                return Ok(None);
+            }
+
+            if cursor == prev_cursor {
+                tracing::error!(
+                    user_id = %self.identity.user_id,
+                    cursor = cursor.0,
+                    head = page.head.0,
+                    "sync page returned empty non-caught-up batch"
+                );
+                return Ok(Some(error_frame(
+                    request_id,
+                    ErrorCode::Internal,
+                    "internal error",
+                )?));
+            }
+
+            // Let `write_frames` drain the bounded outbound queue between catch-up pages.
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn handle_sync_ack(
+        &self,
+        request_id: Option<Uuid>,
+        payload: serde_json::Value,
+    ) -> io::Result<Option<WsFrame>> {
+        if serde_json::from_value::<SyncAck>(payload).is_err() {
+            return Ok(Some(error_frame(
+                request_id,
+                ErrorCode::InvalidFrame,
+                "invalid sync.ack payload",
+            )?));
+        }
+        // TODO(ADR-016): persist device acked_event_seq when Increment 4 receipts land.
+        Ok(None)
+    }
+
+    fn send_outbound(&self, frame: WsFrame) -> bool {
+        self.handle.try_send(frame).is_ok()
+    }
+}
+
+impl<M, S, W> InboundHandler for WsHandler<M, S, W>
+where
+    M: MessageSender,
+    S: EventSyncer,
+    W: WakeBus + 'static,
+{
+    async fn handle(&mut self, text: String) -> io::Result<Option<WsFrame>> {
+        if self.closing {
+            return Ok(None);
+        }
+        if text.len() > MAX_FRAME_BYTES {
+            return Ok(Some(error_frame(
+                None,
+                ErrorCode::InvalidFrame,
+                "frame exceeds maximum size",
+            )?));
+        }
+
+        let envelope = match serde_json::from_str::<Envelope<serde_json::Value>>(&text) {
+            Ok(envelope) => envelope,
+            Err(_) => {
+                let request_id = peek_request_id(&text);
+                return Ok(Some(error_frame(
+                    request_id,
+                    ErrorCode::InvalidFrame,
+                    "malformed frame",
+                )?));
+            }
+        };
+
+        if envelope.version != PROTOCOL_VERSION {
+            let err = error_frame(
+                envelope.request_id,
+                ErrorCode::UnsupportedVersion,
+                "unsupported protocol version",
+            )?;
+            if self.send_outbound(err) {
+                let _ =
+                    self.send_outbound(WsFrame::Close(Some(CloseCode::ProtocolViolation.as_u16())));
+            }
+            self.closing = true;
+            return Ok(None);
+        }
+
+        match envelope.frame_type {
+            FrameType::MessageSend => {
+                self.handle_message_send(envelope.request_id, envelope.payload)
+                    .await
+            }
+            FrameType::SyncHello => {
+                self.handle_sync_hello(envelope.request_id, envelope.payload)
+                    .await
+            }
+            FrameType::SyncAck => self.handle_sync_ack(envelope.request_id, envelope.payload),
+            FrameType::MessageAccepted
+            | FrameType::SyncCaughtUp
+            | FrameType::SyncResetRequired
+            | FrameType::Event
+            | FrameType::Error => Ok(Some(error_frame(
+                envelope.request_id,
+                ErrorCode::InvalidFrame,
+                "invalid client frame type",
+            )?)),
+            _ => Ok(None),
+        }
+    }
+
+    async fn next_wake(&mut self) -> io::Result<()> {
+        let Some(rx) = self.wake_rx.as_mut() else {
+            return std::future::pending().await;
+        };
+        if rx.changed().await.is_err() {
+            self.wake_rx = None;
+            return Ok(());
+        }
+        let wake_head = *rx.borrow_and_update();
+        let (Some(wake_head), Some(last_sent)) = (wake_head, self.last_sent) else {
+            return Ok(());
+        };
+        if wake_head <= last_sent {
+            return Ok(());
+        }
+        if let Some(frame) = self.stream_pages(last_sent, None, false).await? {
+            let _ = self.send_outbound(frame);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct RequestIdPeek {
+    #[serde(default)]
+    request_id: Option<Uuid>,
+}
+
+fn peek_request_id(text: &str) -> Option<Uuid> {
+    serde_json::from_str::<RequestIdPeek>(text)
+        .ok()
+        .and_then(|peek| peek.request_id)
+}
+
+fn encode_envelope<P: Serialize>(
+    frame_type: FrameType,
+    request_id: Option<Uuid>,
+    payload: P,
+) -> io::Result<WsFrame> {
+    let envelope = Envelope {
+        version: PROTOCOL_VERSION,
+        frame_type,
+        request_id,
+        payload,
+    };
+    let encoded = serde_json::to_string(&envelope).map_err(io::Error::other)?;
+    Ok(WsFrame::Text(encoded))
+}
+
+fn error_frame(
+    request_id: Option<Uuid>,
+    code: ErrorCode,
+    message: &'static str,
+) -> io::Result<WsFrame> {
+    encode_envelope(FrameType::Error, request_id, ErrorFrame::new(code, message))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::{
+        infrastructure::outbox::{InProcessWakeBus, OutboxError},
+        modules::{sync::UserEvent, uow::StorageError},
+        transport::ws::{ConnectionRegistry, FrameSink, FrameSource, connection::spawn_with},
+    };
+    use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber, SessionId};
+    use serde_json::{Value, json};
+    use std::{collections::HashMap, sync::Mutex, time::Duration};
+    use time::OffsetDateTime;
+    use tokio::{sync::mpsc, task::JoinSet};
+    use tokio_util::sync::CancellationToken;
+
+    #[derive(Default)]
+    struct FakeMessagingState {
+        outcomes: HashMap<ClientMessageId, (String, SendOutcome)>,
+        next_error: Option<MessagingError>,
+        calls: usize,
+    }
+
+    #[derive(Default)]
+    struct FakeMessaging {
+        state: Mutex<FakeMessagingState>,
+    }
+
+    impl FakeMessaging {
+        fn set_error(&self, err: MessagingError) {
+            self.state.lock().unwrap().next_error = Some(err);
+        }
+    }
+
+    impl MessageSender for FakeMessaging {
+        async fn send(
+            &self,
+            _caller: UserId,
+            _caller_device: DeviceId,
+            cmd: SendCommand,
+        ) -> Result<SendOutcome, MessagingError> {
+            let mut state = self.state.lock().unwrap();
+            state.calls += 1;
+            if let Some(err) = state.next_error.take() {
+                return Err(err);
+            }
+            if let Some((body, outcome)) = state.outcomes.get(&cmd.client_message_id) {
+                if body != cmd.body.as_str() {
+                    return Err(MessagingError::IdempotencyConflict);
+                }
+                return Ok(SendOutcome {
+                    duplicate: true,
+                    ..*outcome
+                });
+            }
+            let seq = u64::try_from(state.outcomes.len() + 1).unwrap();
+            let outcome = SendOutcome {
+                message_id: MessageId(Uuid::from_u128(0x1000 + u128::from(seq))),
+                conversation_id: cmd.conversation_id,
+                sequence_number: SequenceNumber(seq),
+                created_at: OffsetDateTime::UNIX_EPOCH,
+                duplicate: false,
+            };
+            state.outcomes.insert(
+                cmd.client_message_id,
+                (cmd.body.as_str().to_owned(), outcome),
+            );
+            Ok(outcome)
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeSyncState {
+        events: Vec<UserEvent>,
+        head: u64,
+        page_size: usize,
+        reset_if_after_above_or_lag: Option<u64>,
+        next_error: Option<SyncError>,
+        page_calls: usize,
+    }
+
+    #[derive(Default)]
+    struct FakeSync {
+        state: Mutex<FakeSyncState>,
+    }
+
+    impl FakeSync {
+        fn push_event(&self, event: UserEvent) {
+            let mut state = self.state.lock().unwrap();
+            state.head = state.head.max(event.event_seq.0);
+            state.events.push(event);
+        }
+    }
+
+    impl EventSyncer for FakeSync {
+        async fn page(
+            &self,
+            _user: UserId,
+            after: EventSeq,
+            limit: usize,
+        ) -> Result<EventPage, SyncError> {
+            let mut state = self.state.lock().unwrap();
+            state.page_calls += 1;
+            if let Some(err) = state.next_error.take() {
+                return Err(err);
+            }
+            let head = EventSeq(state.head);
+            if after > head {
+                return Err(SyncError::ResetRequired);
+            }
+            if let Some(threshold) = state.reset_if_after_above_or_lag
+                && head.0.saturating_sub(after.0) > threshold
+            {
+                return Err(SyncError::ResetRequired);
+            }
+            let max = if state.page_size > 0 {
+                limit.min(state.page_size)
+            } else {
+                limit
+            };
+            let mut filtered: Vec<UserEvent> = state
+                .events
+                .iter()
+                .filter(|ev| ev.event_seq > after)
+                .cloned()
+                .collect();
+            filtered.sort_by_key(|ev| ev.event_seq);
+            filtered.truncate(max);
+            let caught_up = filtered
+                .last()
+                .map_or(after >= head, |last| last.event_seq == head);
+            Ok(EventPage {
+                events: filtered,
+                head,
+                caught_up,
+            })
+        }
+    }
+
+    struct FailingWakeBus;
+
+    impl WakeBus for FailingWakeBus {
+        async fn publish(
+            &self,
+            _user_id: UserId,
+            _event_head: EventSeq,
+        ) -> Result<(), OutboxError> {
+            Ok(())
+        }
+
+        async fn subscribe(
+            &self,
+            _user_id: UserId,
+        ) -> Result<watch::Receiver<Option<EventSeq>>, OutboxError> {
+            Err(OutboxError::InvalidRow)
+        }
+    }
+
+    struct Source(mpsc::Receiver<io::Result<WsFrame>>);
+
+    impl FrameSource for Source {
+        async fn next(&mut self) -> io::Result<Option<WsFrame>> {
+            self.0.recv().await.transpose()
+        }
+    }
+
+    struct Sink {
+        frames: mpsc::Sender<WsFrame>,
+    }
+
+    impl FrameSink for Sink {
+        async fn send(&mut self, frame: WsFrame) -> io::Result<()> {
+            self.frames.send(frame).await.map_err(io::Error::other)
+        }
+
+        async fn close(&mut self, code: CloseCode) -> io::Result<()> {
+            self.frames
+                .send(WsFrame::Close(Some(code.as_u16())))
+                .await
+                .map_err(io::Error::other)
+        }
+    }
+
+    struct Harness {
+        messaging: Arc<FakeMessaging>,
+        sync: Arc<FakeSync>,
+        wake_bus: Arc<InProcessWakeBus>,
+        registry: ConnectionRegistry,
+        tasks: JoinSet<io::Result<()>>,
+        drain: CancellationToken,
+        in_tx: mpsc::Sender<io::Result<WsFrame>>,
+        out_rx: mpsc::Receiver<WsFrame>,
+        identity: ConnectionIdentity,
+    }
+
+    impl Harness {
+        fn start() -> Self {
+            let identity = ConnectionIdentity {
+                user_id: UserId(Uuid::from_u128(1)),
+                device_id: DeviceId(Uuid::from_u128(2)),
+                session_id: SessionId(Uuid::from_u128(3)),
+            };
+            let messaging = Arc::new(FakeMessaging::default());
+            let sync = Arc::new(FakeSync::default());
+            let wake_bus = Arc::new(InProcessWakeBus::default());
+            let registry = ConnectionRegistry::default();
+            let mut tasks = JoinSet::new();
+            let drain = CancellationToken::new();
+            let (in_tx, in_rx) = mpsc::channel(32);
+            let (out_tx, out_rx) = mpsc::channel(512);
+            let m = Arc::clone(&messaging);
+            let s = Arc::clone(&sync);
+            let w = Arc::clone(&wake_bus);
+            spawn_with(
+                &mut tasks,
+                registry.clone(),
+                identity,
+                Source(in_rx),
+                Sink { frames: out_tx },
+                move |handle| WsHandler::new(identity, m, s, w, handle),
+                drain.clone(),
+            );
+            Self {
+                messaging,
+                sync,
+                wake_bus,
+                registry,
+                tasks,
+                drain,
+                in_tx,
+                out_rx,
+                identity,
+            }
+        }
+
+        async fn send_json(&self, value: Value) {
+            self.in_tx
+                .send(Ok(WsFrame::Text(value.to_string())))
+                .await
+                .unwrap();
+        }
+
+        async fn recv_json(&mut self) -> Value {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(2), self.out_rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    WsFrame::Text(text) => return serde_json::from_str(&text).unwrap(),
+                    WsFrame::Ping(_) | WsFrame::Pong(_) => continue,
+                    other => assert_eq!(other, WsFrame::Text(String::new())),
+                }
+            }
+        }
+
+        async fn recv_close(&mut self) -> Option<u16> {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(2), self.out_rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    WsFrame::Close(code) => return code,
+                    WsFrame::Ping(_) | WsFrame::Pong(_) | WsFrame::Text(_) => continue,
+                }
+            }
+        }
+
+        async fn shutdown(mut self) {
+            self.drain.cancel();
+            while let Some(res) = self.tasks.join_next().await {
+                res.unwrap().unwrap();
+            }
+        }
+    }
+
+    fn msg_event(user_id: UserId, seq: u64, conv: u128, msg: u128, msg_seq: u64) -> UserEvent {
+        UserEvent {
+            user_id,
+            event_seq: EventSeq(seq),
+            event_type: SyncEventType::MessageNew,
+            conversation_id: Some(ConversationId(Uuid::from_u128(conv))),
+            message_id: Some(MessageId(Uuid::from_u128(msg))),
+            sequence_number: Some(SequenceNumber(msg_seq)),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    #[tokio::test]
+    async fn message_send_accepted_duplicate_and_errors() {
+        let mut h = Harness::start();
+        let req_id = Uuid::from_u128(0xAA);
+        let client_msg_id = Uuid::from_u128(0xBB);
+        let conv_id = Uuid::from_u128(0xCC);
+
+        h.send_json(json!({
+            "version": 1,
+            "type": "message.send",
+            "request_id": req_id,
+            "payload": {
+                "client_message_id": client_msg_id,
+                "conversation_id": conv_id,
+                "content_type": "text/plain",
+                "body": "hello"
+            }
+        }))
+        .await;
+        let accepted = h.recv_json().await;
+        assert_eq!(accepted["type"], "message.accepted");
+        assert_eq!(accepted["request_id"], req_id.to_string());
+        assert_eq!(accepted["payload"]["sequence_number"], 1);
+        assert_eq!(accepted["payload"]["conversation_id"], conv_id.to_string());
+
+        // Duplicate retry echoes the original acceptance.
+        let req_id_2 = Uuid::from_u128(0xAB);
+        h.send_json(json!({
+            "version": 1,
+            "type": "message.send",
+            "request_id": req_id_2,
+            "payload": {
+                "client_message_id": client_msg_id,
+                "conversation_id": conv_id,
+                "content_type": "text/plain",
+                "body": "hello"
+            }
+        }))
+        .await;
+        let retry = h.recv_json().await;
+        assert_eq!(retry["type"], "message.accepted");
+        assert_eq!(retry["request_id"], req_id_2.to_string());
+        assert_eq!(
+            retry["payload"]["message_id"],
+            accepted["payload"]["message_id"]
+        );
+
+        // Conflicting retry maps to idempotency_conflict.
+        let req_id_3 = Uuid::from_u128(0xAC);
+        h.send_json(json!({
+            "version": 1,
+            "type": "message.send",
+            "request_id": req_id_3,
+            "payload": {
+                "client_message_id": client_msg_id,
+                "conversation_id": conv_id,
+                "content_type": "text/plain",
+                "body": "changed"
+            }
+        }))
+        .await;
+        let conflict = h.recv_json().await;
+        assert_eq!(conflict["type"], "error");
+        assert_eq!(conflict["request_id"], req_id_3.to_string());
+        assert_eq!(conflict["payload"]["code"], "idempotency_conflict");
+        assert_eq!(conflict["payload"]["retryable"], false);
+
+        // Non-member -> forbidden; storage -> internal.
+        for (err, expected_code, expected_retryable) in [
+            (MessagingError::NotFound, "forbidden", false),
+            (MessagingError::Storage(StorageError), "internal", true),
+        ] {
+            h.messaging.set_error(err);
+            let req = Uuid::now_v7();
+            h.send_json(json!({
+                "version": 1,
+                "type": "message.send",
+                "request_id": req,
+                "payload": {
+                    "client_message_id": Uuid::now_v7(),
+                    "conversation_id": conv_id,
+                    "content_type": "text/plain",
+                    "body": "hello"
+                }
+            }))
+            .await;
+            let resp = h.recv_json().await;
+            assert_eq!(resp["type"], "error");
+            assert_eq!(resp["request_id"], req.to_string());
+            assert_eq!(resp["payload"]["code"], expected_code);
+            assert_eq!(resp["payload"]["retryable"], expected_retryable);
+        }
+
+        // Empty body, oversize body, bad content type -> invalid_frame without calling service.
+        let calls_before = h.messaging.state.lock().unwrap().calls;
+        for (content_type, body) in [
+            ("text/plain", String::new()),
+            (
+                "text/plain",
+                "x".repeat(relay_protocol::limits::MAX_BODY_BYTES + 1),
+            ),
+            ("text/html", "hello".to_owned()),
+        ] {
+            let req = Uuid::now_v7();
+            h.send_json(json!({
+                "version": 1,
+                "type": "message.send",
+                "request_id": req,
+                "payload": {
+                    "client_message_id": Uuid::now_v7(),
+                    "conversation_id": conv_id,
+                    "content_type": content_type,
+                    "body": body
+                }
+            }))
+            .await;
+            let resp = h.recv_json().await;
+            assert_eq!(resp["type"], "error");
+            assert_eq!(resp["request_id"], req.to_string());
+            assert_eq!(resp["payload"]["code"], "invalid_frame");
+            assert_eq!(resp["payload"]["retryable"], false);
+            assert!(!resp.to_string().contains("xxx"));
+        }
+        assert_eq!(h.messaging.state.lock().unwrap().calls, calls_before);
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sync_hello_pages_all_events_including_conversation_created_and_caught_up() {
+        let mut h = Harness::start();
+        h.sync.state.lock().unwrap().page_size = 2;
+        h.sync.push_event(UserEvent {
+            user_id: h.identity.user_id,
+            event_seq: EventSeq(1),
+            event_type: SyncEventType::ConversationCreated,
+            conversation_id: Some(ConversationId(Uuid::from_u128(10))),
+            message_id: None,
+            sequence_number: None,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        });
+        for seq in 2..=5 {
+            h.sync.push_event(msg_event(
+                h.identity.user_id,
+                seq,
+                10,
+                100 + seq as u128,
+                seq - 1,
+            ));
+        }
+
+        let req_id = Uuid::from_u128(0xDD);
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": req_id,
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+
+        for expected_seq in 1..=5 {
+            let ev = h.recv_json().await;
+            assert_eq!(ev["type"], "event");
+            assert!(ev.get("request_id").is_none());
+            assert_eq!(ev["payload"]["event_seq"], expected_seq);
+            if expected_seq == 1 {
+                assert_eq!(ev["payload"]["event_type"], "conversation.created");
+                assert!(ev["payload"].get("message_id").is_none());
+                assert!(ev["payload"].get("sequence_number").is_none());
+            } else {
+                assert_eq!(ev["payload"]["event_type"], "message.new");
+                assert_eq!(ev["payload"]["sequence_number"], expected_seq - 1);
+            }
+        }
+        let caught_up = h.recv_json().await;
+        assert_eq!(caught_up["type"], "sync.caught_up");
+        assert_eq!(caught_up["request_id"], req_id.to_string());
+        assert_eq!(caught_up["payload"]["head"], 5);
+
+        // sync.ack is accepted without error.
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.ack",
+            "request_id": Uuid::now_v7(),
+            "payload": { "cursor": 5 }
+        }))
+        .await;
+        tokio::task::yield_now().await;
+        assert!(h.out_rx.try_recv().is_err());
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sync_hello_streams_more_than_outbound_buffer_across_pages() {
+        let mut h = Harness::start();
+        h.sync.state.lock().unwrap().page_size = 100;
+        for seq in 1..=320 {
+            h.sync.push_event(msg_event(
+                h.identity.user_id,
+                seq,
+                10,
+                1000 + seq as u128,
+                seq,
+            ));
+        }
+        let req_id = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": req_id,
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+        for expected_seq in 1..=320 {
+            let ev = h.recv_json().await;
+            assert_eq!(ev["type"], "event");
+            assert_eq!(ev["payload"]["event_seq"], expected_seq);
+        }
+        let caught_up = h.recv_json().await;
+        assert_eq!(caught_up["type"], "sync.caught_up");
+        assert_eq!(caught_up["payload"]["head"], 320);
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sync_hello_reset_required_and_null_conversation_id_error() {
+        let mut h = Harness::start();
+        h.sync.state.lock().unwrap().reset_if_after_above_or_lag = Some(10);
+        for seq in 1..=12 {
+            h.sync.push_event(msg_event(
+                h.identity.user_id,
+                seq,
+                10,
+                100 + seq as u128,
+                seq,
+            ));
+        }
+
+        // Cursor ahead of head -> sync.reset_required.
+        let req_ahead = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": req_ahead,
+            "payload": { "cursor": 99 }
+        }))
+        .await;
+        let reset = h.recv_json().await;
+        assert_eq!(reset["type"], "sync.reset_required");
+        assert_eq!(reset["request_id"], req_ahead.to_string());
+
+        // Cursor too far behind -> sync.reset_required.
+        let req_old = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": req_old,
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+        let reset_old = h.recv_json().await;
+        assert_eq!(reset_old["type"], "sync.reset_required");
+        assert_eq!(reset_old["request_id"], req_old.to_string());
+
+        // NULL conversation_id row -> error internal (do not skip!).
+        h.sync.state.lock().unwrap().reset_if_after_above_or_lag = None;
+        h.sync.push_event(UserEvent {
+            user_id: h.identity.user_id,
+            event_seq: EventSeq(13),
+            event_type: SyncEventType::MessageNew,
+            conversation_id: None,
+            message_id: Some(MessageId(Uuid::from_u128(999))),
+            sequence_number: Some(SequenceNumber(13)),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        });
+        let req_null = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": req_null,
+            "payload": { "cursor": 11 }
+        }))
+        .await;
+        let ev12 = h.recv_json().await;
+        assert_eq!(ev12["payload"]["event_seq"], 12);
+        let err = h.recv_json().await;
+        assert_eq!(err["type"], "error");
+        assert_eq!(err["request_id"], req_null.to_string());
+        assert_eq!(err["payload"]["code"], "internal");
+        assert_eq!(err["payload"]["retryable"], true);
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn wake_push_delivers_in_order_ignores_stale_and_unsubscribes_on_close() {
+        let mut h = Harness::start();
+        let req_id = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": req_id,
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+        let caught_up = h.recv_json().await;
+        assert_eq!(caught_up["type"], "sync.caught_up");
+        assert_eq!(caught_up["payload"]["head"], 0);
+
+        // Publish event 1 and 2, wake with head=2.
+        h.sync
+            .push_event(msg_event(h.identity.user_id, 1, 10, 101, 1));
+        h.sync
+            .push_event(msg_event(h.identity.user_id, 2, 10, 102, 2));
+        h.wake_bus
+            .publish(h.identity.user_id, EventSeq(2))
+            .await
+            .unwrap();
+
+        let ev1 = h.recv_json().await;
+        let ev2 = h.recv_json().await;
+        assert_eq!(ev1["payload"]["event_seq"], 1);
+        assert_eq!(ev2["payload"]["event_seq"], 2);
+        assert!(ev1.get("request_id").is_none());
+
+        // Stale wake (head <= last_sent) should not page or emit duplicates.
+        let calls_before = h.sync.state.lock().unwrap().page_calls;
+        h.wake_bus
+            .publish(h.identity.user_id, EventSeq(2))
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(h.out_rx.try_recv().is_err());
+        assert_eq!(h.sync.state.lock().unwrap().page_calls, calls_before);
+
+        // Close connection and verify WakeBus subscription is dropped.
+        drop(h.in_tx);
+        while let Some(res) = h.tasks.join_next().await {
+            res.unwrap().unwrap();
+        }
+        assert!(h.registry.is_empty());
+        // A new publish cleans up / finds 0 subscribers (verified by subsequent subscribe seeing None).
+        h.wake_bus
+            .publish(h.identity.user_id, EventSeq(99))
+            .await
+            .unwrap();
+        let fresh_rx = h.wake_bus.subscribe(h.identity.user_id).await.unwrap();
+        assert_eq!(*fresh_rx.borrow(), None);
+    }
+
+    #[tokio::test]
+    async fn malformed_unknown_oversize_and_unsupported_version_frames() {
+        let mut h = Harness::start();
+
+        // Unknown frame type is ignored.
+        h.send_json(json!({
+            "version": 1,
+            "type": "future.unknown.frame",
+            "request_id": Uuid::now_v7(),
+            "payload": { "x": 1 }
+        }))
+        .await;
+
+        // Malformed JSON without request_id -> invalid_frame, no request_id.
+        h.in_tx
+            .send(Ok(WsFrame::Text("{not json".into())))
+            .await
+            .unwrap();
+        let err_no_id = h.recv_json().await;
+        assert_eq!(err_no_id["type"], "error");
+        assert!(err_no_id.get("request_id").is_none());
+        assert_eq!(err_no_id["payload"]["code"], "invalid_frame");
+
+        // Malformed frame with valid request_id -> echoes request_id.
+        let bad_req_id = Uuid::from_u128(0xEE);
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.ack",
+            "request_id": bad_req_id,
+            "payload": { "wrong": true }
+        }))
+        .await;
+        let err_with_id = h.recv_json().await;
+        assert_eq!(err_with_id["type"], "error");
+        assert_eq!(err_with_id["request_id"], bad_req_id.to_string());
+        assert_eq!(err_with_id["payload"]["code"], "invalid_frame");
+
+        // Oversized frame (> 64 KiB) -> invalid_frame before JSON parsing.
+        h.in_tx
+            .send(Ok(WsFrame::Text("x".repeat(MAX_FRAME_BYTES + 1))))
+            .await
+            .unwrap();
+        let err_big = h.recv_json().await;
+        assert_eq!(err_big["type"], "error");
+        assert_eq!(err_big["payload"]["code"], "invalid_frame");
+
+        // Unsupported version -> unsupported_version error then close 4003.
+        let ver_req = Uuid::from_u128(0xEF);
+        h.send_json(json!({
+            "version": 99,
+            "type": "sync.hello",
+            "request_id": ver_req,
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+        let ver_err = h.recv_json().await;
+        assert_eq!(ver_err["type"], "error");
+        assert_eq!(ver_err["request_id"], ver_req.to_string());
+        assert_eq!(ver_err["payload"]["code"], "unsupported_version");
+        assert_eq!(h.recv_close().await, Some(4003));
+        while let Some(res) = h.tasks.join_next().await {
+            res.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn wake_bus_subscribe_failure_returns_unavailable() {
+        let identity = ConnectionIdentity {
+            user_id: UserId(Uuid::from_u128(1)),
+            device_id: DeviceId(Uuid::from_u128(2)),
+            session_id: SessionId(Uuid::from_u128(3)),
+        };
+        let (in_tx, in_rx) = mpsc::channel(8);
+        let (out_tx, mut out_rx) = mpsc::channel(16);
+        let mut tasks = JoinSet::new();
+        let drain = CancellationToken::new();
+        spawn_with(
+            &mut tasks,
+            ConnectionRegistry::default(),
+            identity,
+            Source(in_rx),
+            Sink { frames: out_tx },
+            |handle| {
+                WsHandler::new(
+                    identity,
+                    Arc::new(FakeMessaging::default()),
+                    Arc::new(FakeSync::default()),
+                    Arc::new(FailingWakeBus),
+                    handle,
+                )
+            },
+            drain.clone(),
+        );
+
+        let req_id = Uuid::now_v7();
+        in_tx
+            .send(Ok(WsFrame::Text(
+                json!({
+                    "version": 1,
+                    "type": "sync.hello",
+                    "request_id": req_id,
+                    "payload": { "cursor": 0 }
+                })
+                .to_string(),
+            )))
+            .await
+            .unwrap();
+        let frame = out_rx.recv().await.unwrap();
+        assert!(
+            matches!(frame, WsFrame::Text(_)),
+            "expected error text frame: {frame:?}"
+        );
+        let WsFrame::Text(raw) = frame else {
+            return;
+        };
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["type"], "error");
+        assert_eq!(parsed["request_id"], req_id.to_string());
+        assert_eq!(parsed["payload"]["code"], "unavailable");
+        assert_eq!(parsed["payload"]["retryable"], true);
+
+        drain.cancel();
+        while let Some(res) = tasks.join_next().await {
+            res.unwrap().unwrap();
+        }
+    }
+}

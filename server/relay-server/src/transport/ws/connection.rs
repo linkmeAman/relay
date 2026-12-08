@@ -48,6 +48,11 @@ pub trait FrameSink: Send + 'static {
 /// Handles text frames serially and optionally queues a reply; routing belongs to the caller.
 pub trait InboundHandler: Send + 'static {
     fn handle(&mut self, text: String) -> impl Future<Output = io::Result<Option<WsFrame>>> + Send;
+
+    /// Optional background wake hook; default pends forever.
+    fn next_wake(&mut self) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::pending()
+    }
 }
 
 /// Registers a connection and tracks its actor in the caller's task set.
@@ -61,7 +66,27 @@ pub fn spawn<S: FrameSource, T: FrameSink, H: InboundHandler>(
     handler: H,
     drain: CancellationToken,
 ) -> ConnectionHandle {
+    spawn_with(tasks, registry, identity, source, sink, |_| handler, drain)
+}
+
+/// Registers a connection and passes its bounded [`ConnectionHandle`] to the handler factory.
+pub fn spawn_with<S, T, H, F>(
+    tasks: &mut JoinSet<io::Result<()>>,
+    registry: ConnectionRegistry,
+    identity: ConnectionIdentity,
+    source: S,
+    sink: T,
+    make_handler: F,
+    drain: CancellationToken,
+) -> ConnectionHandle
+where
+    S: FrameSource,
+    T: FrameSink,
+    H: InboundHandler,
+    F: FnOnce(ConnectionHandle) -> H,
+{
     let (handle, outbound) = ConnectionHandle::channel();
+    let handler = make_handler(handle.clone());
     registry.register(identity, handle.clone());
     // Capture the guard before spawning so abort-before-first-poll also unregisters.
     let registration = Registration {
@@ -92,6 +117,7 @@ async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
         _ = handle.revoke.cancelled() => sink.close(CloseCode::SessionRevoked).await,
         _ = handle.overflow.cancelled() => sink.close(CloseCode::SlowConsumer).await,
         _ = idle(last_activity) => sink.send(WsFrame::Close(Some(1000))).await,
+        result = write_frames(&mut sink, outbound) => result,
         result = read_frames(&mut source, &mut handler, &handle, activity) => {
             if handle.overflow.is_cancelled() {
                 return sink.close(CloseCode::SlowConsumer).await;
@@ -101,7 +127,6 @@ async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
             }
             Ok(())
         }
-        result = write_frames(&mut sink, outbound) => result,
     }
 }
 
@@ -111,21 +136,33 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
     handle: &ConnectionHandle,
     activity: watch::Sender<Instant>,
 ) -> io::Result<Option<WsFrame>> {
-    while let Some(frame) = source.next().await? {
-        activity.send_replace(Instant::now());
-        let reply = match frame {
-            WsFrame::Text(text) => handler.handle(text).await?,
-            WsFrame::Ping(data) => Some(WsFrame::Pong(data)),
-            WsFrame::Pong(_) => None,
-            WsFrame::Close(code) => return Ok(Some(WsFrame::Close(code))),
-        };
-        if let Some(reply) = reply {
-            handle.try_send(reply).map_err(|_| {
-                io::Error::new(io::ErrorKind::BrokenPipe, "outbound queue unavailable")
-            })?;
+    loop {
+        tokio::select! {
+            frame = source.next() => {
+                let Some(frame) = frame? else {
+                    return Ok(None);
+                };
+                activity.send_replace(Instant::now());
+                let reply = match frame {
+                    WsFrame::Text(text) => handler.handle(text).await?,
+                    WsFrame::Ping(data) => Some(WsFrame::Pong(data)),
+                    WsFrame::Pong(_) => None,
+                    WsFrame::Close(code) => return Ok(Some(WsFrame::Close(code))),
+                };
+                if let Some(reply) = reply {
+                    handle.try_send(reply).map_err(|_| {
+                        io::Error::new(io::ErrorKind::BrokenPipe, "outbound queue unavailable")
+                    })?;
+                }
+            }
+            wake = handler.next_wake() => {
+                wake?;
+            }
+        }
+        if handle.overflow.is_cancelled() {
+            return Ok(None);
         }
     }
-    Ok(None)
 }
 
 async fn write_frames<T: FrameSink>(
@@ -139,7 +176,11 @@ async fn write_frames<T: FrameSink>(
             _ = heartbeat.tick() => WsFrame::Ping(Vec::new()),
             frame = outbound.recv() => match frame { Some(frame) => frame, None => return Ok(()) },
         };
+        let is_close = matches!(frame, WsFrame::Close(_));
         sink.send(frame).await?;
+        if is_close {
+            return Ok(());
+        }
     }
 }
 
