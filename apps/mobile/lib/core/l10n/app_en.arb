@@ -465,5 +465,15 @@
   "fieldServerAddressHint": "Only change this if you run your own Relay server.",
   "@fieldServerAddressHint": {
     "description": "Helper under the server address field."
+  },
+  "unreadMessages": "{count, plural, =1{1 unread message} other{{count} unread messages}}",
+  "@unreadMessages": {
+    "description": "Screen-reader label of the unread badge on a conversation.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "3"
+      }
+    }
   }
 }

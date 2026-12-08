@@ -1,8 +1,10 @@
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/l10n/app_localizations.dart';
+import '../router/routes.dart';
+import '../../features/chat/presentation/screens/chats_screen.dart';
 import '../../features/settings/presentation/screens/settings_screen.dart';
-import 'chats_placeholder.dart';
 
 /// Signed-in shell: a NavigationBar with the Chats and Settings tabs (UIA-030,
 /// UID-017). It lives in `app/` because it composes two features' screens and
@@ -29,11 +31,18 @@ class _HomeShellState extends State<HomeShell> {
           _ => l10n.settingsTitle,
         }),
       ),
+      floatingActionButton: _index == 0
+          ? FloatingActionButton(
+              tooltip: l10n.actionNewChat,
+              onPressed: () => context.goNamed(AppRoutes.newChatName),
+              child: const Icon(Icons.chat),
+            )
+          : null,
       body: SafeArea(
         child: IndexedStack(
           index: _index,
           children: [
-            const ChatsPlaceholder(),
+            const ChatsScreen(),
             SettingsScreen(onSignOut: widget.onSignOut),
           ],
         ),

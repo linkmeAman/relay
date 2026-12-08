@@ -5,6 +5,8 @@ import 'package:go_router/go_router.dart';
 import '../../features/auth/application/session_controller.dart';
 import '../../features/auth/application/session_state.dart';
 import '../../features/auth/presentation/screens/check_email_screen.dart';
+import '../../features/chat/presentation/screens/conversation_screen.dart';
+import '../../features/chat/presentation/screens/new_chat_screen.dart';
 import '../../features/auth/presentation/screens/forgot_password_screen.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
 import '../../features/auth/presentation/screens/register_screen.dart';
@@ -14,6 +16,7 @@ import '../../features/auth/presentation/screens/verify_email_screen.dart';
 import '../navigation/home_shell.dart';
 import 'routes.dart';
 
+/// Screens a signed-in user may reach (everything else redirects to login).
 const Set<String> _signedOutRoutes = {
   AppRoutes.login,
   AppRoutes.register,
@@ -92,6 +95,20 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.home,
         name: AppRoutes.homeName,
+        routes: [
+          GoRoute(
+            path: AppRoutes.newChat,
+            name: AppRoutes.newChatName,
+            builder: (context, state) => const NewChatScreen(),
+          ),
+          GoRoute(
+            path: AppRoutes.conversation,
+            name: AppRoutes.conversationName,
+            builder: (context, state) => ConversationScreen(
+              conversationId: state.pathParameters['conversationId'] ?? '',
+            ),
+          ),
+        ],
         builder: (context, state) => HomeShell(
           onSignOut: () =>
               ref.read(sessionControllerProvider.notifier).logout(),

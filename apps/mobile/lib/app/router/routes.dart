@@ -8,6 +8,8 @@ abstract final class AppRoutes {
   static const String resetPasswordName = 'resetPassword';
   static const String restoreName = 'restore';
   static const String homeName = 'home';
+  static const String newChatName = 'newChat';
+  static const String conversationName = 'conversation';
 
   static const String login = '/login';
   static const String register = '/register';
@@ -17,4 +19,8 @@ abstract final class AppRoutes {
   static const String resetPassword = '/reset-password';
   static const String restore = '/restore';
   static const String home = '/home';
+  static const String newChat = '/new-chat';
+
+  /// Deep-link path used by push taps (UIA-034).
+  static const String conversation = '/conversations/:conversationId';
 }

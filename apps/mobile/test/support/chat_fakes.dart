@@ -1,0 +1,152 @@
+import 'dart:async';
+
+import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/features/chat/data/chat_models.dart';
+import 'package:relay/features/chat/data/chat_repository.dart';
+
+ConversationSummary conversation({
+  String id = 'c-1',
+  String peerHandle = 'alice',
+  String? preview = 'See you at 12',
+  int unread = 0,
+  DateTime? at,
+}) {
+  return ConversationSummary(
+    id: id,
+    peerHandle: peerHandle,
+    lastMessagePreview: preview,
+    lastActivityAt: at ?? DateTime(2026, 12, 9, 9, 41),
+    unreadCount: unread,
+  );
+}
+
+ChatMessage message({
+  String id = 'm-1',
+  String? clientId,
+  String conversationId = 'c-1',
+  bool mine = true,
+  String? text = 'See you at 12',
+  ChatMessageStatus status = ChatMessageStatus.sent,
+  DateTime? at,
+  bool parked = false,
+}) {
+  return ChatMessage(
+    id: id,
+    clientMessageId: clientId ?? '$id-client',
+    conversationId: conversationId,
+    senderIsMe: mine,
+    text: text,
+    sentAt: at ?? DateTime(2026, 12, 9, 9, 41),
+    status: status,
+    parked: parked,
+  );
+}
+
+/// In-memory chat repository: streams emit their current value on listen and
+/// again whenever a test changes it.
+class FakeChatRepository implements ChatRepository {
+  List<ConversationSummary> conversations = [conversation()];
+  Map<String, List<ChatMessage>> messages = {
+    'c-1': [message()],
+  };
+  Set<String> selfHandles = {'me'};
+  final Map<String, RelayFailure> failures = {};
+  bool connected = true;
+  bool unimplemented = false;
+
+  final _conversations = StreamController<void>.broadcast();
+  final _messages = StreamController<String>.broadcast();
+  final _connected = StreamController<void>.broadcast();
+  Completer<void>? sendGate;
+  int loadOlderCalls = 0;
+  int retryCalls = 0;
+  final List<String> sentTexts = [];
+
+  @override
+  Stream<List<ConversationSummary>> watchConversations() async* {
+    _throwIfUnimplemented();
+    yield conversations;
+    yield* _conversations.stream.map((_) => conversations);
+  }
+
+  @override
+  Stream<List<ChatMessage>> watchMessages(String conversationId) async* {
+    yield messages[conversationId] ?? const [];
+    yield* _messages.stream
+        .where((id) => id == conversationId)
+        .map((id) => messages[id] ?? const []);
+  }
+
+  @override
+  Stream<bool> watchConnected() async* {
+    yield connected;
+    yield* _connected.stream.map((_) => connected);
+  }
+
+  @override
+  Future<bool> isSelf(String handle) async => selfHandles.contains(handle);
+
+  @override
+  Future<ConversationSummary> openDirect(String handle) async {
+    final failure = failures['open'];
+    if (failure != null) throw failure;
+    return conversation(peerHandle: handle);
+  }
+
+  @override
+  Future<void> loadOlder(String conversationId) async {
+    loadOlderCalls += 1;
+  }
+
+  @override
+  Future<void> send(String conversationId, String text) async {
+    sentTexts.add(text);
+    final failure = failures['send'];
+    final list = messages[conversationId] ?? [];
+    final pending = message(
+      id: 'pending-$text',
+      text: text,
+      status: ChatMessageStatus.pending,
+    );
+    messages[conversationId] = [pending, ...list];
+    _messages.add(conversationId);
+    if (sendGate != null) await sendGate!.future;
+    if (failure != null) {
+      messages[conversationId] = [
+        pending.copyWith(status: ChatMessageStatus.failed),
+        ...list,
+      ];
+      _messages.add(conversationId);
+      throw failure;
+    }
+    messages[conversationId] = [
+      pending.copyWith(status: ChatMessageStatus.sent),
+      ...list,
+    ];
+    _messages.add(conversationId);
+  }
+
+  @override
+  Future<void> retry(String conversationId, String clientMessageId) async {
+    retryCalls += 1;
+    messages[conversationId] = (messages[conversationId] ?? [])
+        .map(
+          (item) => item.clientMessageId == clientMessageId
+              ? item.copyWith(status: ChatMessageStatus.sent)
+              : item,
+        )
+        .toList();
+    _messages.add(conversationId);
+  }
+
+  void setConnected(bool value) {
+    connected = value;
+    _connected.add(null);
+  }
+
+  void _throwIfUnimplemented() {
+    if (unimplemented) {
+      throw UnimplementedError('the chat engine is not connected yet');
+    }
+  }
+}

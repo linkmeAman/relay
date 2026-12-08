@@ -24,3 +24,8 @@ String relayTimestampLabel(
   if (days > 0 && days < 7) return DateFormat.EEEE(tag).format(local);
   return DateFormat.yMMMd(tag).format(local);
 }
+
+/// The label of a day divider in a timeline: the full local date (UID-015).
+String relayDayLabel(DateTime when, {required Locale locale}) {
+  return DateFormat.yMMMMEEEEd(locale.toLanguageTag()).format(when.toLocal());
+}

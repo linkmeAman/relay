@@ -1,0 +1,64 @@
+/// One-to-one conversation as the chat list shows it (UIA-018, UID-019).
+class ConversationSummary {
+  const ConversationSummary({
+    required this.id,
+    required this.peerHandle,
+    required this.lastActivityAt,
+    this.lastMessagePreview,
+    this.unreadCount = 0,
+  });
+
+  final String id;
+  final String peerHandle;
+  final DateTime lastActivityAt;
+  final String? lastMessagePreview;
+  final int unreadCount;
+}
+
+/// Delivery state of a message, matching the receipt model (UID-019, UID-020).
+enum ChatMessageStatus { pending, sent, delivered, read, failed }
+
+/// One message in a conversation timeline.
+class ChatMessage {
+  const ChatMessage({
+    required this.id,
+    required this.clientMessageId,
+    required this.conversationId,
+    required this.senderIsMe,
+    required this.sentAt,
+    this.text,
+    this.sequence,
+    this.status = ChatMessageStatus.pending,
+    this.parked = false,
+  });
+
+  final String id;
+  final String clientMessageId;
+  final String conversationId;
+  final bool senderIsMe;
+
+  /// Null once the sender's message has been parked (ADR-022).
+  final String? text;
+  final DateTime sentAt;
+
+  /// Conversation sequence once the server has accepted it.
+  final int? sequence;
+  final ChatMessageStatus status;
+
+  /// True when the sender deleted the message; everyone sees a placeholder.
+  final bool parked;
+
+  ChatMessage copyWith({ChatMessageStatus? status, int? sequence}) {
+    return ChatMessage(
+      id: id,
+      clientMessageId: clientMessageId,
+      conversationId: conversationId,
+      senderIsMe: senderIsMe,
+      sentAt: sentAt,
+      text: text,
+      sequence: sequence ?? this.sequence,
+      status: status ?? this.status,
+      parked: parked,
+    );
+  }
+}

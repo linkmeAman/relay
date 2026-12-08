@@ -744,6 +744,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Only change this if you run your own Relay server.'**
   String get fieldServerAddressHint;
+
+  /// Screen-reader label of the unread badge on a conversation.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 unread message} other{{count} unread messages}}'**
+  String unreadMessages(int count);
 }
 
 class _AppLocalizationsDelegate
