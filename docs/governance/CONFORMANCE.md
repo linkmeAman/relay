@@ -14,17 +14,17 @@
 | `01_decision_governance.md` | 30 | 1 | 0 | 0 | 29 | 3 | 33 |
 | `02_architecture.md` | 30 | 15 | 0 | 0 | 15 | 13 | 43 |
 | `03_solid.md` | 21 | 0 | 0 | 0 | 21 | 12 | 33 |
-| `04_backend.md` | 17 | 1 | 0 | 1 | 15 | 32 | 49 |
-| `05_protocol.md` | 25 | 2 | 1 | 19 | 3 | 15 | 40 |
-| `06_client_engine.md` | 14 | 4 | 3 | 6 | 1 | 34 | 48 |
+| `04_backend.md` | 17 | 2 | 0 | 0 | 15 | 32 | 49 |
+| `05_protocol.md` | 25 | 5 | 3 | 14 | 3 | 15 | 40 |
+| `06_client_engine.md` | 14 | 5 | 3 | 5 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
 | `09_security_privacy.md` | 31 | 2 | 0 | 19 | 10 | 18 | 49 |
-| `10_testing_quality.md` | 18 | 5 | 4 | 3 | 6 | 26 | 44 |
+| `10_testing_quality.md` | 18 | 6 | 4 | 2 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
-| `12_release_gates.md` | 16 | 2 | 2 | 3 | 9 | 32 | 48 |
-| `13_workflow.md` | 33 | 7 | 5 | 10 | 11 | 3 | 36 |
-| **Total** | **242** | **39** | **15** | **61** | **127** | **309** | **551** |
+| `12_release_gates.md` | 16 | 2 | 3 | 2 | 9 | 32 | 48 |
+| `13_workflow.md` | 33 | 12 | 4 | 6 | 11 | 3 | 36 |
+| **Total** | **242** | **50** | **17** | **48** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -43,15 +43,6 @@
 ## Build backlog (Gate <= G2)
 
 ### Missing / partial automated checks (MUST / MUST NOT, Gate <= G2)
-
-#### `test:protocol-golden-fixtures` (7 rules)
-- **PRO-004** (MUST, G2, PARTIAL) — Assert golden frame fixtures in client and server tests
-- **PRO-006** (MUST, G2, MISSING) — Use versioned JSON WebSocket text frames for MVP
-- **PRO-007** (MUST, G2, MISSING) — Enforce the four-field envelope and event omission of request_id
-- **PRO-010** (MUST, G2, MISSING) — Use UUIDv7 wire IDs and server-assigned UTC timestamps
-- **PRO-011** (MUST, G2, MISSING) — Restrict MVP traffic to the documented frame type catalog
-- **PRO-017** (MUST, G2, MISSING) — Conform error frames to the standard schema and code catalog
-- **WF-036** (MUST, G2, MISSING) — Wire protocol version evolves independently of app and server SemVer
 
 #### `test:runtime-lifecycle` (5 rules)
 - **CE-005** (MUST, G1, PARTIAL) — Single Tokio runtime per process behind EngineRuntime
@@ -74,26 +65,12 @@
 - **TST-039** (MUST, G1, MISSING) — Rust cross-compilation for Android and iOS in CI
 
 #### `ci:postgres-migration-check` (2 rules)
-- **REL-017** (MUST, G2, MISSING) — Server migrations and SQLx offline verification green in CI
+- **REL-017** (MUST, G2, PARTIAL) — Server migrations and SQLx offline verification green in CI
 - **TST-037** (MUST, G2, MISSING) — Server migration verification on fresh and N-1 schemas
-
-#### `ci:prj-docs-readonly` (2 rules)
-- **WF-031** (MUST, G0, MISSING) — Maintain ADRs in docs/adr and runbooks in docs/runbooks
-- **WF-033** (MUST NOT, G0, MISSING) — AI agents never accept ADRs, grant waivers, or edit protected files
-
-#### `ci:sqlx-offline-check` (2 rules)
-- **REL-017** (MUST, G2, MISSING) — Server migrations and SQLx offline verification green in CI
-- **TST-036** (MUST, G2, MISSING) — SQLx offline query verification in CI
 
 #### `test:server-integration` (2 rules)
 - **REL-016** (MUST, G2, PARTIAL) — Two authenticated test clients exchange a message
 - **TST-009** (MUST, G2, PARTIAL) — Server integration tests use real PostgreSQL and Redis via testcontainers
-
-#### `ci:bridge-codegen-check` (1 rule)
-- **CE-017** (MUST NOT, G1, MISSING) — Generated bridge files never edited; CI drift check
-
-#### `ci:commit-lint` (1 rule)
-- **WF-005** (MUST, G0, MISSING) — Conventional Commits with component scope
 
 #### `ci:flutter-test` (1 rule)
 - **WF-013** (MUST, G0, PARTIAL) — Automated tests at the appropriate boundary
@@ -109,12 +86,6 @@
 
 #### `ci:secret_scanning` (1 rule)
 - **SEC-032** (MUST NOT, G0, MISSING) — Secret placement
-
-#### `ci:sqlx-offline-query-check` (1 rule)
-- **BE-035** (MUST, G2, MISSING) — Check SQLx queries and commit offline metadata
-
-#### `ci:sqlx-prepare-check` (1 rule)
-- **WF-025** (MUST, G2, PARTIAL) — SQLx offline query metadata committed and checked
 
 #### `ci:todo-check` (1 rule)
 - **WF-029** (MUST NOT, G0, MISSING) — No TODO or FIXME without an issue or ADR reference
@@ -150,7 +121,7 @@
 - **SEC-013** (MUST, G2, MISSING) — Device session management
 
 #### `test:envelope-validation` (1 rule)
-- **PRO-007** (MUST, G2, MISSING) — Enforce the four-field envelope and event omission of request_id
+- **PRO-007** (MUST, G2, PARTIAL) — Enforce the four-field envelope and event omission of request_id
 
 #### `test:login_uniformity` (1 rule)
 - **SEC-003** (MUST, G2, MISSING) — Login response and comparisons
@@ -186,7 +157,7 @@
 - **SEC-012** (MUST, G2, MISSING) — Redis outage revocation
 
 #### `test:server-timestamps` (1 rule)
-- **PRO-010** (MUST, G2, MISSING) — Use UUIDv7 wire IDs and server-assigned UTC timestamps
+- **PRO-010** (MUST, G2, PARTIAL) — Use UUIDv7 wire IDs and server-assigned UTC timestamps
 
 #### `test:server_authorization` (1 rule)
 - **SEC-016** (MUST, G2, MISSING) — Client controls are not authorization
@@ -228,7 +199,7 @@
 - **PRO-019** (MUST, G2, MISSING) — Close WebSockets only with documented private-range close codes
 
 #### `test:ws-error-codes` (1 rule)
-- **PRO-017** (MUST, G2, MISSING) — Conform error frames to the standard schema and code catalog
+- **PRO-017** (MUST, G2, PARTIAL) — Conform error frames to the standard schema and code catalog
 
 #### `test:ws-heartbeat-ping` (1 rule)
 - **PRO-026** (MUST, G2, MISSING) — Send server WebSocket pings every 20 seconds
@@ -412,7 +383,7 @@
 - None.
 
 ### (b) ARC-019 — Server module layout (`server/relay-server/src/modules/*/`)
-- `server/relay-server/src/modules/messaging:1: missing `service.rs` required by ARC-019`
+- None.
 
 ### (c) CE-003 — `unwrap`/`expect`/`panic!` outside `#[cfg(test)]` in client/shared crates
 - None.

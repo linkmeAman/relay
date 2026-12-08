@@ -230,6 +230,37 @@ class ConformanceReportTests(unittest.TestCase):
             strict_res, _ = self.run_script(root, '--gate', 'G2', '--base-ref', 'main', '--strict')
             self.assertEqual(strict_res.returncode, 1)
 
+    def test_wired_script_enforcement_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, {
+                '05_protocol.md': make_rule('PRO-004', 'MUST', 'test:protocol-golden-fixtures', 'G2'),
+                '13_workflow.md': (
+                    make_rule('WF-005', 'MUST', 'ci:commit-lint', 'G0')
+                    + make_rule('WF-031', 'MUST', 'ci:prj-docs-readonly', 'G0')
+                ),
+            })
+            scripts_dir = root / 'docs' / 'governance' / 'enforcement' / 'scripts'
+            (scripts_dir / 'check_commit_messages.py').write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+            (scripts_dir / 'check_protocol_fixtures.py').write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+            # Not wired in workflows yet -> WF-005, WF-031, PRO-004 remain MISSING
+            res, report = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res.returncode, 0)
+            self.assertIn('| `05_protocol.md` | 1 | 0 | 0 | 1 | 0 | 0 | 1 |', report)
+            self.assertIn('| `13_workflow.md` | 2 | 0 | 0 | 2 | 0 | 0 | 2 |', report)
+
+            # Wire check_commit_messages.py and check_protocol_fixtures.py (but not check_protected_paths.py)
+            (root / '.github' / 'workflows' / 'governance.yml').write_text(
+                'jobs:\n  gov:\n    steps:\n'
+                '      - run: python3 docs/governance/enforcement/scripts/check_commit_messages.py main..HEAD\n'
+                '      - run: python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py\n',
+                encoding='utf-8',
+            )
+            res2, report2 = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res2.returncode, 0)
+            self.assertIn('| `05_protocol.md` | 1 | 1 | 0 | 0 | 0 | 0 | 1 |', report2)
+            self.assertIn('| `13_workflow.md` | 2 | 1 | 0 | 1 | 0 | 0 | 2 |', report2)
+
 
 if __name__ == '__main__':
     unittest.main()

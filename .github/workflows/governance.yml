@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -31,6 +33,21 @@ jobs:
 
       - name: Check governance rulebook format
         run: python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governance
+
+      - name: Check SQLx offline metadata heuristic
+        run: python3 docs/governance/enforcement/scripts/check_sqlx_offline.py
+
+      - name: Check protected paths against PR base
+        if: github.event_name == 'pull_request'
+        run: python3 docs/governance/enforcement/scripts/check_protected_paths.py "${{ github.event.pull_request.base.sha }}"
+
+      - name: Check protocol golden fixtures
+        if: github.event_name == 'pull_request'
+        run: python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py
+
+      - name: Check commit messages against PR base
+        if: github.event_name == 'pull_request'
+        run: python3 docs/governance/enforcement/scripts/check_commit_messages.py "${{ github.event.pull_request.base.sha }}..HEAD"
 
   rust-architecture:
     name: Rust crate architecture and cargo-deny
