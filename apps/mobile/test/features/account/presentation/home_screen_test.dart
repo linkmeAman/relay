@@ -1,0 +1,100 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/features/account/data/account_repository.dart';
+import 'package:relay/features/account/presentation/screens/home_screen.dart';
+import 'package:relay/services/secure_storage/session_store.dart';
+
+import '../../../support/fakes.dart';
+import '../../../support/pump.dart';
+
+void main() {
+  List<Override> overrides(FakeAccountRepository account) => [
+        accountRepositoryProvider.overrideWithValue(account),
+        sessionStoreProvider.overrideWithValue(FakeSessionStore()),
+      ];
+
+  testWidgets('home loading shows the loading state', (tester) async {
+    final account = FakeAccountRepository()..gate = Completer<void>();
+    await tester.pumpWidget(
+      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+    );
+    await tester.pump();
+
+    expect(find.text('Loading your account'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    account.gate!.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('home error shows mapped text and retry', (tester) async {
+    final account = FakeAccountRepository()
+      ..failures['whoami'] = failure(RelayErrorCode.network);
+    await tester.pumpWidget(
+      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Cannot reach the server. Check the address and your connection.'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(FilledButton, 'Retry'), findsOneWidget);
+  });
+
+  testWidgets('home data shows ids, this device badge and revoke others',
+      (tester) async {
+    final account = FakeAccountRepository();
+    await tester.pumpWidget(
+      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('user-1'), findsOneWidget);
+    expect(find.text('device-1'), findsOneWidget);
+    expect(find.text('session-1'), findsOneWidget);
+    expect(find.text('This device'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Revoke'), findsNothing);
+    expect(find.text('Revoke'), findsOneWidget);
+  });
+
+  testWidgets('revoking another device removes it from the list',
+      (tester) async {
+    final account = FakeAccountRepository();
+    await tester.pumpWidget(
+      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Revoke'));
+    await tester.pumpAndSettle();
+    expect(find.text('Revoke device?'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Revoke'));
+    await tester.pumpAndSettle();
+
+    expect(account.revokedDeviceId, 'device-2');
+    expect(find.text('Old iPhone'), findsNothing);
+  });
+
+  testWidgets('lookup not found shows the empty state', (tester) async {
+    final account = FakeAccountRepository()
+      ..failures['lookup'] = failure(RelayErrorCode.notFound);
+    await tester.pumpWidget(
+      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Handle').last,
+      'nobody',
+    );
+    await tester.tap(find.byTooltip('Look up'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('No user matches that handle.'), findsOneWidget);
+  });
+}

@@ -1,0 +1,82 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../features/account/presentation/screens/home_screen.dart';
+import '../../features/auth/application/session_controller.dart';
+import '../../features/auth/application/session_state.dart';
+import '../../features/auth/presentation/screens/forgot_password_screen.dart';
+import '../../features/auth/presentation/screens/login_screen.dart';
+import '../../features/auth/presentation/screens/register_screen.dart';
+import '../../features/auth/presentation/screens/reset_password_screen.dart';
+import '../../features/auth/presentation/screens/verify_email_screen.dart';
+import 'routes.dart';
+
+const Set<String> _signedOutRoutes = {
+  AppRoutes.login,
+  AppRoutes.register,
+  AppRoutes.verifyEmail,
+  AppRoutes.forgotPassword,
+  AppRoutes.resetPassword,
+};
+
+/// The single go_router instance with the session redirect guard (UIA-030,
+/// UIA-033).
+final appRouterProvider = Provider<GoRouter>((ref) {
+  final refresh = ValueNotifier<int>(0);
+  ref.listen(sessionControllerProvider, (previous, next) {
+    refresh.value += 1;
+  });
+  ref.onDispose(refresh.dispose);
+
+  final router = GoRouter(
+    initialLocation: AppRoutes.login,
+    refreshListenable: refresh,
+    redirect: (context, state) {
+      final status = ref.read(sessionControllerProvider).status;
+      final location = state.matchedLocation;
+      final signedOutRoute = _signedOutRoutes.contains(location);
+      if (status == SessionStatus.signedIn) {
+        return signedOutRoute ? AppRoutes.home : null;
+      }
+      if (status == SessionStatus.unknown) {
+        return null;
+      }
+      return signedOutRoute ? null : AppRoutes.login;
+    },
+    routes: [
+      GoRoute(
+        path: AppRoutes.login,
+        name: AppRoutes.loginName,
+        builder: (context, state) => const LoginScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.register,
+        name: AppRoutes.registerName,
+        builder: (context, state) => const RegisterScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.verifyEmail,
+        name: AppRoutes.verifyEmailName,
+        builder: (context, state) => const VerifyEmailScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.forgotPassword,
+        name: AppRoutes.forgotPasswordName,
+        builder: (context, state) => const ForgotPasswordScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.resetPassword,
+        name: AppRoutes.resetPasswordName,
+        builder: (context, state) => const ResetPasswordScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.home,
+        name: AppRoutes.homeName,
+        builder: (context, state) => const HomeScreen(),
+      ),
+    ],
+  );
+  ref.onDispose(router.dispose);
+  return router;
+});
