@@ -44,7 +44,7 @@ where
     }
 
     /// Pages events strictly after `after` (clamping `limit` to `1..=MAX_PAGE_LIMIT`).
-    /// Returns `SyncError::ResetRequired` if `head - after > RESET_THRESHOLD`.
+    /// Returns `SyncError::ResetRequired` if the cursor is ahead or too far behind.
     pub async fn page(
         &self,
         user: UserId,
@@ -54,7 +54,7 @@ where
         let limit = limit.clamp(1, MAX_PAGE_LIMIT);
         let mut tx = self.uow.begin().await?;
         let mut head = self.repo.head(&mut tx, user).await?;
-        if head.0.saturating_sub(after.0) > RESET_THRESHOLD {
+        if after > head || head.0.saturating_sub(after.0) > RESET_THRESHOLD {
             return Err(SyncError::ResetRequired);
         }
         let events = if after >= head {
@@ -363,11 +363,11 @@ mod tests {
         assert_eq!(at_head.head, EventSeq(5));
         assert!(at_head.caught_up);
 
-        // Cursor ahead of head does not underflow and is caught up.
-        let ahead = h.service.page(alice, EventSeq(9), 2).await.unwrap();
-        assert!(ahead.events.is_empty());
-        assert_eq!(ahead.head, EventSeq(5));
-        assert!(ahead.caught_up);
+        // Cursor ahead of head requires a reset.
+        assert_eq!(
+            h.service.page(alice, EventSeq(9), 2).await.unwrap_err(),
+            SyncError::ResetRequired
+        );
     }
 
     #[tokio::test]
