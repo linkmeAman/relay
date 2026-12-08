@@ -1,0 +1,123 @@
+# Relay mobile CI workflow (WF-023, WF-024, WF-028, TST-038, TST-039, TST-040, CE-017).
+# Runs on PRs and pushes to main/dev/** touching Flutter or shared Rust client crates.
+# REL-012 (Android/iOS cross-compilation incl. SQLCipher) is covered by the
+# rust-mobile-cross jobs for the targets in the tree; SQLCipher itself is not a
+# workspace dependency yet (rusqlite bundled-sqlcipher is spike-branch only in G2),
+# so REL-012 stays PARTIAL until the local DB lands.
+name: Mobile CI
+
+on:
+  pull_request:
+    paths:
+      - 'apps/mobile/**'
+      - 'crates/relay-bridge/**'
+      - 'crates/relay-core/**'
+  push:
+    branches:
+      - main
+      - dev/**
+    paths:
+      - 'apps/mobile/**'
+      - 'crates/relay-bridge/**'
+      - 'crates/relay-core/**'
+
+permissions:
+  contents: read
+
+jobs:
+  flutter:
+    name: Flutter (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+          channel: stable
+
+      - name: Get Flutter packages (locked)
+        working-directory: apps/mobile
+        run: flutter pub get --enforce-lockfile
+
+      - name: Check Dart formatting
+        working-directory: apps/mobile
+        run: dart format --output=none --set-exit-if-changed lib/app lib/core lib/features lib/services lib/main.dart test
+
+      - name: Flutter analyze
+        working-directory: apps/mobile
+        run: flutter analyze
+
+      - name: Flutter tests
+        working-directory: apps/mobile
+        run: flutter test
+
+      - name: Check Dart architecture
+        run: python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib --package relay
+
+  rust-mobile-cross:
+    name: Rust mobile cross-compile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Install Android targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+
+      - name: Set up Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          ndk: 28.2.13676358
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Cross-compile relay-bridge for Android
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 build -p relay-bridge --locked
+
+  rust-mobile-cross-ios:
+    name: Rust mobile cross-compile (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Install iOS targets
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+
+      - name: Cross-compile relay-bridge for iOS
+        run: cargo build -p relay-bridge --target aarch64-apple-ios --target aarch64-apple-ios-sim --locked
+
+  bridge-codegen-drift:
+    name: Bridge codegen drift
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Install flutter_rust_bridge_codegen
+        run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
+
+      - name: Regenerate bridge bindings
+        run: flutter_rust_bridge_codegen generate --config-file crates/relay-bridge/flutter_rust_bridge.yaml
+
+      - name: Assert no generated drift
+        run: git diff --exit-code -- crates/relay-bridge/src/frb_generated.rs apps/mobile/lib/bridge/generated
