@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,6 +17,7 @@ import 'services/secure_storage/session_store.dart';
 /// bridge-backed repositories via `ProviderScope` overrides.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await initializeDateFormatting();
   final sessionStore = SecureSessionStore(FlutterSecureKeyValueStore());
   final isIos = defaultTargetPlatform == TargetPlatform.iOS;
   final engineService = EngineService(

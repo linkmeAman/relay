@@ -11,6 +11,8 @@ class RelayTextField extends StatefulWidget {
     this.helper,
     this.error,
     this.prefixText,
+    this.showPasswordLabel,
+    this.hidePasswordLabel,
     this.obscureText = false,
     this.keyboardType,
     this.textInputAction,
@@ -26,6 +28,11 @@ class RelayTextField extends StatefulWidget {
   final String? helper;
   final String? error;
   final String? prefixText;
+
+  /// Localized tooltip of the reveal toggle (UID-009); required with
+  /// [obscureText].
+  final String? showPasswordLabel;
+  final String? hidePasswordLabel;
   final bool obscureText;
   final TextInputType? keyboardType;
   final TextInputAction? textInputAction;
@@ -61,7 +68,9 @@ class _RelayTextFieldState extends State<RelayTextField> {
         prefixText: widget.prefixText,
         suffixIcon: widget.obscureText
             ? IconButton(
-                tooltip: _hidden ? 'Show password' : 'Hide password',
+                tooltip: _hidden
+                    ? widget.showPasswordLabel
+                    : widget.hidePasswordLabel,
                 icon: Icon(
                   _hidden
                       ? Icons.visibility_outlined

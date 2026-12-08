@@ -50,6 +50,8 @@ final Map<String, Widget Function()> components = {
     child: RelayTextField(
       label: 'Password',
       obscureText: true,
+      showPasswordLabel: 'Show password',
+      hidePasswordLabel: 'Hide password',
       controller: TextEditingController(text: 'correct horse'),
     ),
   ),

@@ -3,8 +3,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
-import '../../../../core/ui/components/relay_button.dart';
+import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_banner.dart';
+import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/session_controller.dart';
@@ -16,21 +17,22 @@ class RestoreScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final session = ref.watch(sessionControllerProvider);
     final failure =
         session.failure ?? const RelayFailure(RelayErrorCode.network);
     return RelayScaffold(
-      title: 'Relay',
+      title: l10n.appTitle,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           RelayBanner(
-            message: relayFailureText(failure),
+            message: relayFailureText(l10n, failure),
             kind: RelayBannerKind.error,
           ),
           const SizedBox(height: RelaySpacing.lg),
           RelayButton(
-            label: 'Retry',
+            label: l10n.actionRetry,
             loading: session.busy,
             onPressed: () =>
                 ref.read(sessionControllerProvider.notifier).restore(),

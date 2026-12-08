@@ -1,0 +1,387 @@
+{
+  "@@locale": "en",
+  "appTitle": "Relay",
+  "@appTitle": {
+    "description": "Product name shown in the app bar and as the window title."
+  },
+  "signInTitle": "Sign in",
+  "@signInTitle": {
+    "description": "Title of the sign-in screen."
+  },
+  "createAccountTitle": "Create account",
+  "@createAccountTitle": {
+    "description": "Title of the account creation screen."
+  },
+  "verifyEmailTitle": "Verify email",
+  "@verifyEmailTitle": {
+    "description": "Title of the email verification screen."
+  },
+  "forgotPasswordTitle": "Forgot password",
+  "@forgotPasswordTitle": {
+    "description": "Title of the forgot password screen."
+  },
+  "resetPasswordTitle": "Reset password",
+  "@resetPasswordTitle": {
+    "description": "Title of the reset password screen."
+  },
+  "fieldServerAddress": "Server address",
+  "@fieldServerAddress": {
+    "description": "Label of the server address field under Advanced."
+  },
+  "fieldHandle": "Handle",
+  "@fieldHandle": {
+    "description": "Label of the handle field."
+  },
+  "fieldEmail": "Email",
+  "@fieldEmail": {
+    "description": "Label of the email field."
+  },
+  "fieldPassword": "Password",
+  "@fieldPassword": {
+    "description": "Label of the password field."
+  },
+  "fieldConfirmPassword": "Confirm password",
+  "@fieldConfirmPassword": {
+    "description": "Label of the password confirmation field."
+  },
+  "fieldVerificationToken": "Verification token",
+  "@fieldVerificationToken": {
+    "description": "Label of the email verification token field."
+  },
+  "fieldResetToken": "Reset token",
+  "@fieldResetToken": {
+    "description": "Label of the password reset token field."
+  },
+  "fieldNewPassword": "New password",
+  "@fieldNewPassword": {
+    "description": "Label of the new password field on the reset screen."
+  },
+  "fieldConfirmNewPassword": "Confirm new password",
+  "@fieldConfirmNewPassword": {
+    "description": "Label of the new password confirmation field."
+  },
+  "fieldMessage": "Message",
+  "@fieldMessage": {
+    "description": "Label of the message composer field."
+  },
+  "actionSignIn": "Sign in",
+  "@actionSignIn": {
+    "description": "Button that signs in with handle and password."
+  },
+  "actionCreateAccount": "Create account",
+  "@actionCreateAccount": {
+    "description": "Button that creates a new account."
+  },
+  "actionVerify": "Verify",
+  "@actionVerify": {
+    "description": "Button that submits the email verification token."
+  },
+  "actionSendResetEmail": "Send reset email",
+  "@actionSendResetEmail": {
+    "description": "Button that requests a password reset email."
+  },
+  "actionEnterResetToken": "Enter reset token",
+  "@actionEnterResetToken": {
+    "description": "Button that opens the reset token screen."
+  },
+  "actionSetNewPassword": "Set new password",
+  "@actionSetNewPassword": {
+    "description": "Button that sets the new password."
+  },
+  "actionBackToSignIn": "Back to sign in",
+  "@actionBackToSignIn": {
+    "description": "Button that returns to the sign-in screen."
+  },
+  "actionIAlreadyHaveAccount": "I already have an account",
+  "@actionIAlreadyHaveAccount": {
+    "description": "Link from account creation back to sign in."
+  },
+  "actionRetry": "Retry",
+  "@actionRetry": {
+    "description": "Button that repeats a failed, retryable request."
+  },
+  "actionSignOut": "Sign out",
+  "@actionSignOut": {
+    "description": "Button and tooltip that signs out of this device."
+  },
+  "actionRevoke": "Revoke",
+  "@actionRevoke": {
+    "description": "Button that revokes another device."
+  },
+  "actionCancel": "Cancel",
+  "@actionCancel": {
+    "description": "Button that dismisses a confirmation dialog."
+  },
+  "actionLookUp": "Look up",
+  "@actionLookUp": {
+    "description": "Tooltip of the user lookup button."
+  },
+  "actionPasteFromClipboard": "Paste from clipboard",
+  "@actionPasteFromClipboard": {
+    "description": "Button that fills the token field from the clipboard."
+  },
+  "actionOpenAdvanced": "Server",
+  "@actionOpenAdvanced": {
+    "description": "Expander title that reveals the developer server address setting."
+  },
+  "validationLoginEmpty": "Enter the server address, your handle and your password.",
+  "@validationLoginEmpty": {
+    "description": "Inline error when the sign-in form is submitted empty."
+  },
+  "validationRegisterEmpty": "Fill in handle, email and password.",
+  "@validationRegisterEmpty": {
+    "description": "Inline error when the account form is submitted empty."
+  },
+  "validationPasswordMismatch": "The two passwords do not match.",
+  "@validationPasswordMismatch": {
+    "description": "Inline error when the password confirmation differs."
+  },
+  "validationEmailEmpty": "Enter your email address.",
+  "@validationEmailEmpty": {
+    "description": "Inline error when the reset email form is submitted empty."
+  },
+  "validationVerifyTokenEmpty": "Paste the token from the email.",
+  "@validationVerifyTokenEmpty": {
+    "description": "Inline error when the verification token is missing."
+  },
+  "validationResetEmpty": "Enter the token and a new password.",
+  "@validationResetEmpty": {
+    "description": "Inline error when the reset form is submitted empty."
+  },
+  "validationHandleInvalid": "Use 3-32 lower-case letters, numbers or underscores.",
+  "@validationHandleInvalid": {
+    "description": "Inline error when the handle does not match the server rule."
+  },
+  "validationEmailInvalid": "Enter an email address like name@example.com.",
+  "@validationEmailInvalid": {
+    "description": "Inline error when the email is not syntactically valid."
+  },
+  "validationPasswordLength": "Use at least 10 characters.",
+  "@validationPasswordLength": {
+    "description": "Inline error when the password is shorter than the server allows."
+  },
+  "forgotPasswordHint": "We will email a reset token to the address on your account.",
+  "@forgotPasswordHint": {
+    "description": "Explanation on the forgot password screen."
+  },
+  "forgotPasswordSent": "If that email has an account, a reset email is on its way.",
+  "@forgotPasswordSent": {
+    "description": "Confirmation shown once a reset email has been requested."
+  },
+  "resetPasswordHint": "Copy the reset token from the email and choose a new password.",
+  "@resetPasswordHint": {
+    "description": "Explanation on the reset password screen."
+  },
+  "resetPasswordDone": "Password changed. Sign in with the new password.",
+  "@resetPasswordDone": {
+    "description": "Confirmation shown once the password has been changed."
+  },
+  "verifyEmailHint": "Copy the token from the verification email and paste it here.",
+  "@verifyEmailHint": {
+    "description": "Explanation on the email verification screen."
+  },
+  "verifyEmailDone": "Email verified. You can sign in now.",
+  "@verifyEmailDone": {
+    "description": "Confirmation shown once the email is verified."
+  },
+  "registerNextStep": "Check your email",
+  "@registerNextStep": {
+    "description": "Title of the screen shown after creating an account."
+  },
+  "registerNextStepBody": "We sent a verification token to {email}.",
+  "@registerNextStepBody": {
+    "description": "Explains where the verification token was sent.",
+    "placeholders": {
+      "email": {
+        "type": "String",
+        "example": "alice@example.com"
+      }
+    }
+  },
+  "homeLoading": "Loading your account",
+  "@homeLoading": {
+    "description": "Loading state of the settings screen."
+  },
+  "homeSignedIn": "Signed in",
+  "@homeSignedIn": {
+    "description": "Heading of the account card."
+  },
+  "homeLabelUser": "User",
+  "@homeLabelUser": {
+    "description": "Label of the user id row."
+  },
+  "homeLabelDevice": "Device",
+  "@homeLabelDevice": {
+    "description": "Label of the device id row."
+  },
+  "homeLabelSession": "Session",
+  "@homeLabelSession": {
+    "description": "Label of the session id row."
+  },
+  "homeTechnicalDetails": "Technical details",
+  "@homeTechnicalDetails": {
+    "description": "Expander title that reveals ids and session details."
+  },
+  "devicesTitle": "Devices",
+  "@devicesTitle": {
+    "description": "Heading of the active devices section."
+  },
+  "devicesThisDevice": "This device",
+  "@devicesThisDevice": {
+    "description": "Badge on the device the app is running on."
+  },
+  "devicesEmpty": "No active devices.",
+  "@devicesEmpty": {
+    "description": "Empty state when the device list has no rows."
+  },
+  "devicesCount": "{count, plural, =1{1 device} other{{count} devices}}",
+  "@devicesCount": {
+    "description": "How many devices are signed in to the account.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "3"
+      }
+    }
+  },
+  "revokeDeviceTitle": "Revoke device?",
+  "@revokeDeviceTitle": {
+    "description": "Title of the confirmation dialog before revoking a device."
+  },
+  "revokeDeviceBody": "{name} will sign out and need to sign in again.",
+  "@revokeDeviceBody": {
+    "description": "Confirmation body before revoking another device.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Old iPhone"
+      }
+    }
+  },
+  "signOutTitle": "Sign out?",
+  "@signOutTitle": {
+    "description": "Title of the confirmation dialog before signing out."
+  },
+  "signOutBody": "You will need to sign in again on this device.",
+  "@signOutBody": {
+    "description": "Confirmation body before signing out of this device."
+  },
+  "lookupTitle": "Look up a user",
+  "@lookupTitle": {
+    "description": "Heading of the user lookup panel."
+  },
+  "lookupBusy": "Looking up",
+  "@lookupBusy": {
+    "description": "Loading state of the user lookup panel."
+  },
+  "lookupNotFound": "No user matches that handle.",
+  "@lookupNotFound": {
+    "description": "Empty state when no user has the looked-up handle."
+  },
+  "lookupUserId": "User id",
+  "@lookupUserId": {
+    "description": "Label before the id of the looked-up user."
+  },
+  "connectionBanner": "Connecting…",
+  "@connectionBanner": {
+    "description": "Banner shown once the connection has been offline for two seconds."
+  },
+  "errorInvalidCredentials": "Wrong handle or password.",
+  "@errorInvalidCredentials": {
+    "description": "The server rejected the handle and password."
+  },
+  "errorEmailNotVerified": "Verify your email before signing in.",
+  "@errorEmailNotVerified": {
+    "description": "The account exists but its email is not verified."
+  },
+  "errorHandleTaken": "That handle is already taken.",
+  "@errorHandleTaken": {
+    "description": "Another account already uses this handle."
+  },
+  "errorInvalidToken": "That token is invalid or has expired.",
+  "@errorInvalidToken": {
+    "description": "A verification or reset token was rejected."
+  },
+  "errorDeviceLimit": "This account already has the maximum of 5 devices.",
+  "@errorDeviceLimit": {
+    "description": "Signing in would exceed the per-account device limit."
+  },
+  "errorNotFound": "No user matches that handle.",
+  "@errorNotFound": {
+    "description": "A lookup or conversation target does not exist."
+  },
+  "errorSessionEnded": "Your session has ended. Sign in again.",
+  "@errorSessionEnded": {
+    "description": "The session was revoked or the token no longer works."
+  },
+  "errorNetwork": "Cannot reach the server. Check the address and your connection.",
+  "@errorNetwork": {
+    "description": "The server could not be reached."
+  },
+  "errorInvalidInput": "Check the values you entered.",
+  "@errorInvalidInput": {
+    "description": "The server rejected the submitted values."
+  },
+  "errorUnexpected": "Something went wrong. Try again.",
+  "@errorUnexpected": {
+    "description": "Fallback for an internal or unknown error."
+  },
+  "errorUpdateRequired": "Update required. This version is no longer supported.",
+  "@errorUpdateRequired": {
+    "description": "Blocking notice when the client protocol version is unsupported."
+  },
+  "a11yShowPassword": "Show password",
+  "@a11yShowPassword": {
+    "description": "Tooltip of the password reveal toggle while the password is hidden."
+  },
+  "a11yHidePassword": "Hide password",
+  "@a11yHidePassword": {
+    "description": "Tooltip of the password reveal toggle while the password is shown."
+  },
+  "a11yAvatarOf": "Avatar of {handle}",
+  "@a11yAvatarOf": {
+    "description": "Screen-reader label of an avatar.",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "alice"
+      }
+    }
+  },
+  "messageStatusPending": "Sending",
+  "@messageStatusPending": {
+    "description": "Screen-reader status of a message the server has not accepted yet."
+  },
+  "messageStatusSent": "Sent",
+  "@messageStatusSent": {
+    "description": "Screen-reader status of a message the server accepted."
+  },
+  "messageStatusDelivered": "Delivered",
+  "@messageStatusDelivered": {
+    "description": "Screen-reader status of a message the peer received."
+  },
+  "messageStatusRead": "Read",
+  "@messageStatusRead": {
+    "description": "Screen-reader status of a message the peer read."
+  },
+  "messageStatusFailed": "Not sent",
+  "@messageStatusFailed": {
+    "description": "Screen-reader status of a message that failed permanently."
+  },
+  "messageTapToRetry": "Tap to retry",
+  "@messageTapToRetry": {
+    "description": "Hint on a failed message that can be sent again."
+  },
+  "messageRemoved": "This message was removed",
+  "@messageRemoved": {
+    "description": "Placeholder for a message the sender deleted."
+  },
+  "chatComingSoon": "Chat is coming soon",
+  "@chatComingSoon": {
+    "description": "Shown while the chat engine is not connected to the app yet."
+  },
+  "chatComingSoonBody": "Messages arrive here once the engine is connected.",
+  "@chatComingSoonBody": {
+    "description": "Explains the chat empty state."
+  }
+}

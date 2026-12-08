@@ -61,6 +61,8 @@ void main() {
           RelayTextField(
             label: 'Password',
             obscureText: true,
+            showPasswordLabel: 'Show password',
+            hidePasswordLabel: 'Hide password',
             controller: TextEditingController(),
           ),
         ),
@@ -83,6 +85,8 @@ void main() {
           RelayTextField(
             label: 'Password',
             obscureText: true,
+            showPasswordLabel: 'Show password',
+            hidePasswordLabel: 'Hide password',
             controller: TextEditingController(),
           ),
         ),

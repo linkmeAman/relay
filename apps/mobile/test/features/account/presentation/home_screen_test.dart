@@ -57,6 +57,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('Technical details'));
+    await tester.pumpAndSettle();
     expect(find.text('user-1'), findsOneWidget);
     expect(find.text('device-1'), findsOneWidget);
     expect(find.text('session-1'), findsOneWidget);

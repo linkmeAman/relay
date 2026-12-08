@@ -3,8 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
+import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/ui/components/relay_avatar.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
+import '../../../../core/ui/components/relay_list_tile.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
@@ -20,18 +23,19 @@ class HomeScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final home = ref.watch(homeControllerProvider);
     return RelayScaffold(
-      title: 'Relay',
+      title: l10n.appTitle,
       actions: [
         IconButton(
-          tooltip: 'Sign out',
+          tooltip: l10n.actionSignOut,
           icon: const Icon(Icons.logout),
           onPressed: onSignOut,
         ),
       ],
       child: home.when(
-        loading: () => const RelayLoadingView(label: 'Loading your account'),
+        loading: () => RelayLoadingView(label: l10n.homeLoading),
         error: (error, stackTrace) => _HomeError(error: error),
         data: (data) => _HomeBody(data: data),
       ),
@@ -46,20 +50,24 @@ class _HomeError extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final retryable = relayFailureRetryable(error);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         RelayBanner(
-          message: error is RelayFailure
-              ? relayFailureText(error as RelayFailure)
-              : relayFailureText(const RelayFailure(RelayErrorCode.internal)),
+          message: relayFailureText(
+            l10n,
+            error is RelayFailure
+                ? error as RelayFailure
+                : const RelayFailure(RelayErrorCode.internal),
+          ),
           kind: RelayBannerKind.error,
         ),
         if (retryable) ...[
           const SizedBox(height: RelaySpacing.md),
           RelayButton(
-            label: 'Retry',
+            label: l10n.actionRetry,
             onPressed: () => ref.invalidate(homeControllerProvider),
           ),
         ],
@@ -75,22 +83,49 @@ class _HomeBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Signed in', style: Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height: RelaySpacing.sm),
-        _IdentityRow(label: 'User', value: data.identity.userId),
-        _IdentityRow(label: 'Device', value: data.identity.deviceId),
-        _IdentityRow(label: 'Session', value: data.identity.sessionId),
+        Text(l10n.homeSignedIn, style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: RelaySpacing.md),
+        ExpansionTile(
+          title: Text(l10n.homeTechnicalDetails),
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(bottom: RelaySpacing.md),
+          children: [
+            _IdentityRow(
+              label: l10n.homeLabelUser,
+              value: data.identity.userId,
+            ),
+            _IdentityRow(
+              label: l10n.homeLabelDevice,
+              value: data.identity.deviceId,
+            ),
+            _IdentityRow(
+              label: l10n.homeLabelSession,
+              value: data.identity.sessionId,
+            ),
+          ],
+        ),
         const SizedBox(height: RelaySpacing.xl),
-        Text('Devices', style: Theme.of(context).textTheme.titleMedium),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                l10n.devicesTitle,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Text(
+              l10n.devicesCount(data.devices.length),
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+          ],
+        ),
         const SizedBox(height: RelaySpacing.sm),
         if (data.devices.isEmpty)
-          const RelayEmptyView(
-            icon: Icons.inbox_outlined,
-            title: 'No active devices.',
-          )
+          RelayEmptyView(icon: Icons.devices_outlined, title: l10n.devicesEmpty)
         else
           ...data.devices.map(
             (device) => _DeviceCard(
@@ -145,19 +180,20 @@ class _DeviceCard extends ConsumerWidget {
   final bool current;
 
   Future<void> _revoke(BuildContext context, WidgetRef ref) async {
+    final l10n = AppLocalizations.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Revoke device?'),
-        content: Text('Sign out $label? It will need to sign in again.'),
+        title: Text(l10n.revokeDeviceTitle),
+        content: Text(l10n.revokeDeviceBody(label)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
+            child: Text(l10n.actionCancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Revoke'),
+            child: Text(l10n.actionRevoke),
           ),
         ],
       ),
@@ -166,35 +202,28 @@ class _DeviceCard extends ConsumerWidget {
     final failure = await ref.read(homeControllerProvider.notifier).revoke(id);
     if (!context.mounted || failure == null) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(relayFailureText(failure))));
+        .showSnackBar(SnackBar(content: Text(relayFailureText(l10n, failure))));
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final icon = platform == 'ios' ? Icons.phone_iphone : Icons.phone_android;
-    return Card(
-      child: ListTile(
-        leading: Icon(icon),
-        title: Text(label),
-        subtitle: Row(
-          children: [
-            if (current) ...[
-              Icon(
-                Icons.check_circle,
-                size: RelaySpacing.lg,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-              const SizedBox(width: RelaySpacing.xs),
-            ],
-            Flexible(child: Text(current ? 'This device' : platform)),
-          ],
+    return Padding(
+      padding: const EdgeInsets.only(bottom: RelaySpacing.sm),
+      child: Card(
+        child: RelayListTile(
+          leadingIcon: icon,
+          title: label,
+          subtitle: current ? l10n.devicesThisDevice : platform,
+          trailing: current
+              ? null
+              : RelayButton(
+                  label: l10n.actionRevoke,
+                  variant: RelayButtonVariant.text,
+                  onPressed: () => _revoke(context, ref),
+                ),
         ),
-        trailing: current
-            ? null
-            : TextButton(
-                onPressed: () => _revoke(context, ref),
-                child: const Text('Revoke'),
-              ),
       ),
     );
   }
@@ -224,18 +253,21 @@ class _LookupPanelState extends ConsumerState<_LookupPanel> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final state = ref.watch(lookupControllerProvider);
+    final result = state.result;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Look up a user', style: Theme.of(context).textTheme.titleMedium),
+        Text(l10n.lookupTitle, style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: RelaySpacing.sm),
         Row(
           children: [
             Expanded(
               child: RelayTextField(
-                label: 'Handle',
+                label: l10n.fieldHandle,
                 controller: _handle,
+                prefixText: '@',
                 textInputAction: TextInputAction.search,
                 enabled: !state.busy,
                 onSubmitted: (_) => _lookup(),
@@ -243,7 +275,7 @@ class _LookupPanelState extends ConsumerState<_LookupPanel> {
             ),
             const SizedBox(width: RelaySpacing.sm),
             IconButton.filled(
-              tooltip: 'Look up',
+              tooltip: l10n.actionLookUp,
               onPressed: state.busy ? null : _lookup,
               icon: const Icon(Icons.search),
             ),
@@ -251,23 +283,23 @@ class _LookupPanelState extends ConsumerState<_LookupPanel> {
         ),
         const SizedBox(height: RelaySpacing.sm),
         if (state.busy)
-          const RelayLoadingView(label: 'Looking up')
+          RelayLoadingView(label: l10n.lookupBusy)
         else if (state.notFound)
-          const RelayEmptyView(
-            icon: Icons.inbox_outlined,
-            title: 'No user matches that handle.',
+          RelayEmptyView(
+            icon: Icons.person_search_outlined,
+            title: l10n.lookupNotFound,
           )
         else if (state.failure != null)
           RelayBanner(
-            message: relayFailureText(state.failure!),
+            message: relayFailureText(l10n, state.failure!),
             kind: RelayBannerKind.error,
           )
-        else if (state.result != null)
+        else if (result != null)
           Card(
             child: ListTile(
-              leading: const Icon(Icons.person),
-              title: Text('@${state.result!.handle}'),
-              subtitle: SelectableText(state.result!.userId),
+              leading: RelayAvatar(handle: result.handle),
+              title: Text('@${result.handle}'),
+              subtitle: SelectableText(result.userId),
             ),
           ),
       ],

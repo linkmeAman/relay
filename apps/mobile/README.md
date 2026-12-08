@@ -11,7 +11,8 @@ Canonical `flutter_rust_bridge` codegen configuration lives in `crates/relay-bri
 | `lib/main.dart` | Bootstrap only (`EngineService` startup, `ProviderScope` overrides, `runApp`, `UIA-001`, `UIA-025`). |
 | `lib/app/` | App composition (`app.dart`, `frb_engine_bridge.dart`, lifecycle observer) and single `go_router` instance with named route constants and session redirect guard (`router/`, `UIA-030`–`UIA-033`, `UIA-037`). |
 | `lib/core/errors/` | Typed `RelayFailure` / `RelayErrorCode`, bridge error mapper, and user-facing error text mapping (`UID-041`). |
-| `lib/core/ui/` | Design tokens (`tokens/`), Material 3 light/dark `ThemeData` (`theme/`), and shared `Relay*` widgets (`components/`, `UID-001`–`UID-006`). |
+| `lib/core/l10n/` | English ARB template and generated `AppLocalizations` (`gen-l10n`; `UID-014`, `UID-015`). Every user-visible string lives here. |
+| `lib/core/ui/` | Design tokens (`tokens/`), Material 3 light/dark `ThemeData` (`theme/`), localized timestamp formatting (`formatting/`), and shared `Relay*` widgets (`components/`, `UID-001`–`UID-006`). |
 | `lib/bridge/generated/` | Generated `flutter_rust_bridge` Dart bindings (owned by `APP1`; never hand-edited, `UIA-016`). |
 | `lib/services/engine/` | `EngineService` lifecycle, server-URL switching (`shutdown` + `start`), and `sessionStream` persistence (`UIA-036`, `CE-042`). |
 | `lib/services/secure_storage/` | `flutter_secure_storage` wrapper for `StoredSession` and `serverUrl` (`UIA-036`, `UID-044`). |
@@ -26,6 +27,7 @@ Run from `apps/mobile` (or pass `--pub-cache` / `PUB_CACHE` if your `$HOME` diff
 
 ```sh
 flutter pub get --offline
+flutter gen-l10n
 flutter analyze
 dart format --output=none --set-exit-if-changed lib/app lib/core lib/features lib/services lib/main.dart test
 flutter test

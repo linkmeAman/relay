@@ -4,8 +4,9 @@ import 'package:go_router/go_router.dart';
 
 import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
-import '../../../../core/ui/components/relay_button.dart';
+import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_banner.dart';
+import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
@@ -18,13 +19,17 @@ class LoginScreen extends ConsumerStatefulWidget {
   ConsumerState<LoginScreen> createState() => _LoginScreenState();
 }
 
+/// Which inline message the form shows; localized when it is rendered so the
+/// text follows the device language (UID-014).
+enum _LoginError { empty }
+
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _serverUrl = TextEditingController(
     text: SessionController.defaultServerUrl,
   );
   final _handle = TextEditingController();
   final _password = TextEditingController();
-  String? _validation;
+  _LoginError? _validation;
 
   @override
   void initState() {
@@ -53,10 +58,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final handle = _handle.text.trim();
     final password = _password.text;
     if (serverUrl.isEmpty || handle.isEmpty || password.isEmpty) {
-      setState(
-        () => _validation =
-            'Enter the server address, your handle and your password.',
-      );
+      setState(() => _validation = _LoginError.empty);
       return;
     }
     setState(() => _validation = null);
@@ -75,18 +77,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final session = ref.watch(sessionControllerProvider);
     final busy = session.busy;
     final failure = session.failure;
+    final validation = _validation;
     return RelayScaffold(
-      title: 'Relay',
+      title: l10n.appTitle,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Sign in', style: Theme.of(context).textTheme.titleLarge),
+          Text(l10n.signInTitle, style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: RelaySpacing.lg),
           RelayTextField(
-            label: 'Server address',
+            label: l10n.fieldServerAddress,
             controller: _serverUrl,
             keyboardType: TextInputType.url,
             textInputAction: TextInputAction.next,
@@ -94,7 +98,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           ),
           const SizedBox(height: RelaySpacing.md),
           RelayTextField(
-            label: 'Handle',
+            label: l10n.fieldHandle,
             controller: _handle,
             autofillHints: const [AutofillHints.username],
             textInputAction: TextInputAction.next,
@@ -102,27 +106,36 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           ),
           const SizedBox(height: RelaySpacing.md),
           RelayTextField(
-            label: 'Password',
+            label: l10n.fieldPassword,
             controller: _password,
             obscureText: true,
+            showPasswordLabel: l10n.a11yShowPassword,
+            hidePasswordLabel: l10n.a11yHidePassword,
             autofillHints: const [AutofillHints.password],
             textInputAction: TextInputAction.done,
             enabled: !busy,
             onSubmitted: (_) => _submit(),
           ),
-          if (_validation != null) ...[
+          if (validation != null) ...[
             const SizedBox(height: RelaySpacing.md),
-            RelayBanner(message: _validation!, kind: RelayBannerKind.error),
+            RelayBanner(
+              message: l10n.validationLoginEmpty,
+              kind: RelayBannerKind.error,
+            ),
           ],
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
             RelayBanner(
-              message: relayFailureText(failure),
+              message: relayFailureText(l10n, failure),
               kind: RelayBannerKind.error,
             ),
           ],
           const SizedBox(height: RelaySpacing.lg),
-          RelayButton(label: 'Sign in', loading: busy, onPressed: _submit),
+          RelayButton(
+            label: l10n.actionSignIn,
+            loading: busy,
+            onPressed: _submit,
+          ),
           const SizedBox(height: RelaySpacing.sm),
           Wrap(
             spacing: RelaySpacing.sm,
@@ -132,19 +145,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 onPressed: busy
                     ? null
                     : () => _openSignedOutRoute(AppRoutes.registerName),
-                child: const Text('Create account'),
+                child: Text(l10n.actionCreateAccount),
               ),
               TextButton(
                 onPressed: busy
                     ? null
                     : () => _openSignedOutRoute(AppRoutes.verifyEmailName),
-                child: const Text('Verify email'),
+                child: Text(l10n.verifyEmailTitle),
               ),
               TextButton(
                 onPressed: busy
                     ? null
                     : () => _openSignedOutRoute(AppRoutes.forgotPasswordName),
-                child: const Text('Forgot password'),
+                child: Text(l10n.forgotPasswordTitle),
               ),
             ],
           ),

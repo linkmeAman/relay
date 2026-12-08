@@ -1,0 +1,307 @@
+// ignore: unused_import
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations.dart';
+
+// ignore_for_file: type=lint
+
+/// The translations for English (`en`).
+class AppLocalizationsEn extends AppLocalizations {
+  AppLocalizationsEn([String locale = 'en']) : super(locale);
+
+  @override
+  String get appTitle => 'Relay';
+
+  @override
+  String get signInTitle => 'Sign in';
+
+  @override
+  String get createAccountTitle => 'Create account';
+
+  @override
+  String get verifyEmailTitle => 'Verify email';
+
+  @override
+  String get forgotPasswordTitle => 'Forgot password';
+
+  @override
+  String get resetPasswordTitle => 'Reset password';
+
+  @override
+  String get fieldServerAddress => 'Server address';
+
+  @override
+  String get fieldHandle => 'Handle';
+
+  @override
+  String get fieldEmail => 'Email';
+
+  @override
+  String get fieldPassword => 'Password';
+
+  @override
+  String get fieldConfirmPassword => 'Confirm password';
+
+  @override
+  String get fieldVerificationToken => 'Verification token';
+
+  @override
+  String get fieldResetToken => 'Reset token';
+
+  @override
+  String get fieldNewPassword => 'New password';
+
+  @override
+  String get fieldConfirmNewPassword => 'Confirm new password';
+
+  @override
+  String get fieldMessage => 'Message';
+
+  @override
+  String get actionSignIn => 'Sign in';
+
+  @override
+  String get actionCreateAccount => 'Create account';
+
+  @override
+  String get actionVerify => 'Verify';
+
+  @override
+  String get actionSendResetEmail => 'Send reset email';
+
+  @override
+  String get actionEnterResetToken => 'Enter reset token';
+
+  @override
+  String get actionSetNewPassword => 'Set new password';
+
+  @override
+  String get actionBackToSignIn => 'Back to sign in';
+
+  @override
+  String get actionIAlreadyHaveAccount => 'I already have an account';
+
+  @override
+  String get actionRetry => 'Retry';
+
+  @override
+  String get actionSignOut => 'Sign out';
+
+  @override
+  String get actionRevoke => 'Revoke';
+
+  @override
+  String get actionCancel => 'Cancel';
+
+  @override
+  String get actionLookUp => 'Look up';
+
+  @override
+  String get actionPasteFromClipboard => 'Paste from clipboard';
+
+  @override
+  String get actionOpenAdvanced => 'Server';
+
+  @override
+  String get validationLoginEmpty =>
+      'Enter the server address, your handle and your password.';
+
+  @override
+  String get validationRegisterEmpty => 'Fill in handle, email and password.';
+
+  @override
+  String get validationPasswordMismatch => 'The two passwords do not match.';
+
+  @override
+  String get validationEmailEmpty => 'Enter your email address.';
+
+  @override
+  String get validationVerifyTokenEmpty => 'Paste the token from the email.';
+
+  @override
+  String get validationResetEmpty => 'Enter the token and a new password.';
+
+  @override
+  String get validationHandleInvalid =>
+      'Use 3-32 lower-case letters, numbers or underscores.';
+
+  @override
+  String get validationEmailInvalid =>
+      'Enter an email address like name@example.com.';
+
+  @override
+  String get validationPasswordLength => 'Use at least 10 characters.';
+
+  @override
+  String get forgotPasswordHint =>
+      'We will email a reset token to the address on your account.';
+
+  @override
+  String get forgotPasswordSent =>
+      'If that email has an account, a reset email is on its way.';
+
+  @override
+  String get resetPasswordHint =>
+      'Copy the reset token from the email and choose a new password.';
+
+  @override
+  String get resetPasswordDone =>
+      'Password changed. Sign in with the new password.';
+
+  @override
+  String get verifyEmailHint =>
+      'Copy the token from the verification email and paste it here.';
+
+  @override
+  String get verifyEmailDone => 'Email verified. You can sign in now.';
+
+  @override
+  String get registerNextStep => 'Check your email';
+
+  @override
+  String registerNextStepBody(String email) {
+    return 'We sent a verification token to $email.';
+  }
+
+  @override
+  String get homeLoading => 'Loading your account';
+
+  @override
+  String get homeSignedIn => 'Signed in';
+
+  @override
+  String get homeLabelUser => 'User';
+
+  @override
+  String get homeLabelDevice => 'Device';
+
+  @override
+  String get homeLabelSession => 'Session';
+
+  @override
+  String get homeTechnicalDetails => 'Technical details';
+
+  @override
+  String get devicesTitle => 'Devices';
+
+  @override
+  String get devicesThisDevice => 'This device';
+
+  @override
+  String get devicesEmpty => 'No active devices.';
+
+  @override
+  String devicesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count devices',
+      one: '1 device',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get revokeDeviceTitle => 'Revoke device?';
+
+  @override
+  String revokeDeviceBody(String name) {
+    return '$name will sign out and need to sign in again.';
+  }
+
+  @override
+  String get signOutTitle => 'Sign out?';
+
+  @override
+  String get signOutBody => 'You will need to sign in again on this device.';
+
+  @override
+  String get lookupTitle => 'Look up a user';
+
+  @override
+  String get lookupBusy => 'Looking up';
+
+  @override
+  String get lookupNotFound => 'No user matches that handle.';
+
+  @override
+  String get lookupUserId => 'User id';
+
+  @override
+  String get connectionBanner => 'Connecting…';
+
+  @override
+  String get errorInvalidCredentials => 'Wrong handle or password.';
+
+  @override
+  String get errorEmailNotVerified => 'Verify your email before signing in.';
+
+  @override
+  String get errorHandleTaken => 'That handle is already taken.';
+
+  @override
+  String get errorInvalidToken => 'That token is invalid or has expired.';
+
+  @override
+  String get errorDeviceLimit =>
+      'This account already has the maximum of 5 devices.';
+
+  @override
+  String get errorNotFound => 'No user matches that handle.';
+
+  @override
+  String get errorSessionEnded => 'Your session has ended. Sign in again.';
+
+  @override
+  String get errorNetwork =>
+      'Cannot reach the server. Check the address and your connection.';
+
+  @override
+  String get errorInvalidInput => 'Check the values you entered.';
+
+  @override
+  String get errorUnexpected => 'Something went wrong. Try again.';
+
+  @override
+  String get errorUpdateRequired =>
+      'Update required. This version is no longer supported.';
+
+  @override
+  String get a11yShowPassword => 'Show password';
+
+  @override
+  String get a11yHidePassword => 'Hide password';
+
+  @override
+  String a11yAvatarOf(String handle) {
+    return 'Avatar of $handle';
+  }
+
+  @override
+  String get messageStatusPending => 'Sending';
+
+  @override
+  String get messageStatusSent => 'Sent';
+
+  @override
+  String get messageStatusDelivered => 'Delivered';
+
+  @override
+  String get messageStatusRead => 'Read';
+
+  @override
+  String get messageStatusFailed => 'Not sent';
+
+  @override
+  String get messageTapToRetry => 'Tap to retry';
+
+  @override
+  String get messageRemoved => 'This message was removed';
+
+  @override
+  String get chatComingSoon => 'Chat is coming soon';
+
+  @override
+  String get chatComingSoonBody =>
+      'Messages arrive here once the engine is connected.';
+}

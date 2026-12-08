@@ -48,6 +48,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Signed in'), findsOneWidget);
+      await tester.tap(find.text('Technical details'));
+      await tester.pumpAndSettle();
       expect(find.text('user-1'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Sign out'));

@@ -1,0 +1,665 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations_en.dart';
+
+// ignore_for_file: type=lint
+
+/// Callers can lookup localized strings with an instance of AppLocalizations
+/// returned by `AppLocalizations.of(context)`.
+///
+/// Applications need to include `AppLocalizations.delegate()` in their app's
+/// `localizationDelegates` list, and the locales they support in the app's
+/// `supportedLocales` list. For example:
+///
+/// ```dart
+/// import 'l10n/app_localizations.dart';
+///
+/// return MaterialApp(
+///   localizationsDelegates: AppLocalizations.localizationsDelegates,
+///   supportedLocales: AppLocalizations.supportedLocales,
+///   home: MyApplicationHome(),
+/// );
+/// ```
+///
+/// ## Update pubspec.yaml
+///
+/// Please make sure to update your pubspec.yaml to include the following
+/// packages:
+///
+/// ```yaml
+/// dependencies:
+///   # Internationalization support.
+///   flutter_localizations:
+///     sdk: flutter
+///   intl: any # Use the pinned version from flutter_localizations
+///
+///   # Rest of dependencies
+/// ```
+///
+/// ## iOS Applications
+///
+/// iOS applications define key application metadata, including supported
+/// locales, in an Info.plist file that is built into the application bundle.
+/// To configure the locales supported by your app, you’ll need to edit this
+/// file.
+///
+/// First, open your project’s ios/Runner.xcworkspace Xcode workspace file.
+/// Then, in the Project Navigator, open the Info.plist file under the Runner
+/// project’s Runner folder.
+///
+/// Next, select the Information Property List item, select Add Item from the
+/// Editor menu, then select Localizations from the pop-up menu.
+///
+/// Select and expand the newly-created Localizations item then, for each
+/// locale your application supports, add a new item and select the locale
+/// you wish to add from the pop-up menu in the Value field. This list should
+/// be consistent with the languages listed in the AppLocalizations.supportedLocales
+/// property.
+abstract class AppLocalizations {
+  AppLocalizations(String locale)
+    : localeName = intl.Intl.canonicalizedLocale(locale.toString());
+
+  final String localeName;
+
+  static AppLocalizations of(BuildContext context) {
+    return Localizations.of<AppLocalizations>(context, AppLocalizations)!;
+  }
+
+  static const LocalizationsDelegate<AppLocalizations> delegate =
+      _AppLocalizationsDelegate();
+
+  /// A list of this localizations delegate along with the default localizations
+  /// delegates.
+  ///
+  /// Returns a list of localizations delegates containing this delegate along with
+  /// GlobalMaterialLocalizations.delegates.
+  ///
+  /// Additional delegates can be added by appending to this list in
+  /// MaterialApp. This list does not have to be used at all if a custom list
+  /// of delegates is preferred or required.
+  static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
+      <LocalizationsDelegate<dynamic>>[
+        delegate,
+        ...GlobalMaterialLocalizations.delegates,
+      ];
+
+  /// A list of this localizations delegate's supported locales.
+  static const List<Locale> supportedLocales = <Locale>[Locale('en')];
+
+  /// Product name shown in the app bar and as the window title.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay'**
+  String get appTitle;
+
+  /// Title of the sign-in screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in'**
+  String get signInTitle;
+
+  /// Title of the account creation screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Create account'**
+  String get createAccountTitle;
+
+  /// Title of the email verification screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify email'**
+  String get verifyEmailTitle;
+
+  /// Title of the forgot password screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Forgot password'**
+  String get forgotPasswordTitle;
+
+  /// Title of the reset password screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset password'**
+  String get resetPasswordTitle;
+
+  /// Label of the server address field under Advanced.
+  ///
+  /// In en, this message translates to:
+  /// **'Server address'**
+  String get fieldServerAddress;
+
+  /// Label of the handle field.
+  ///
+  /// In en, this message translates to:
+  /// **'Handle'**
+  String get fieldHandle;
+
+  /// Label of the email field.
+  ///
+  /// In en, this message translates to:
+  /// **'Email'**
+  String get fieldEmail;
+
+  /// Label of the password field.
+  ///
+  /// In en, this message translates to:
+  /// **'Password'**
+  String get fieldPassword;
+
+  /// Label of the password confirmation field.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm password'**
+  String get fieldConfirmPassword;
+
+  /// Label of the email verification token field.
+  ///
+  /// In en, this message translates to:
+  /// **'Verification token'**
+  String get fieldVerificationToken;
+
+  /// Label of the password reset token field.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset token'**
+  String get fieldResetToken;
+
+  /// Label of the new password field on the reset screen.
+  ///
+  /// In en, this message translates to:
+  /// **'New password'**
+  String get fieldNewPassword;
+
+  /// Label of the new password confirmation field.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm new password'**
+  String get fieldConfirmNewPassword;
+
+  /// Label of the message composer field.
+  ///
+  /// In en, this message translates to:
+  /// **'Message'**
+  String get fieldMessage;
+
+  /// Button that signs in with handle and password.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in'**
+  String get actionSignIn;
+
+  /// Button that creates a new account.
+  ///
+  /// In en, this message translates to:
+  /// **'Create account'**
+  String get actionCreateAccount;
+
+  /// Button that submits the email verification token.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify'**
+  String get actionVerify;
+
+  /// Button that requests a password reset email.
+  ///
+  /// In en, this message translates to:
+  /// **'Send reset email'**
+  String get actionSendResetEmail;
+
+  /// Button that opens the reset token screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter reset token'**
+  String get actionEnterResetToken;
+
+  /// Button that sets the new password.
+  ///
+  /// In en, this message translates to:
+  /// **'Set new password'**
+  String get actionSetNewPassword;
+
+  /// Button that returns to the sign-in screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to sign in'**
+  String get actionBackToSignIn;
+
+  /// Link from account creation back to sign in.
+  ///
+  /// In en, this message translates to:
+  /// **'I already have an account'**
+  String get actionIAlreadyHaveAccount;
+
+  /// Button that repeats a failed, retryable request.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get actionRetry;
+
+  /// Button and tooltip that signs out of this device.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out'**
+  String get actionSignOut;
+
+  /// Button that revokes another device.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoke'**
+  String get actionRevoke;
+
+  /// Button that dismisses a confirmation dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get actionCancel;
+
+  /// Tooltip of the user lookup button.
+  ///
+  /// In en, this message translates to:
+  /// **'Look up'**
+  String get actionLookUp;
+
+  /// Button that fills the token field from the clipboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste from clipboard'**
+  String get actionPasteFromClipboard;
+
+  /// Expander title that reveals the developer server address setting.
+  ///
+  /// In en, this message translates to:
+  /// **'Server'**
+  String get actionOpenAdvanced;
+
+  /// Inline error when the sign-in form is submitted empty.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the server address, your handle and your password.'**
+  String get validationLoginEmpty;
+
+  /// Inline error when the account form is submitted empty.
+  ///
+  /// In en, this message translates to:
+  /// **'Fill in handle, email and password.'**
+  String get validationRegisterEmpty;
+
+  /// Inline error when the password confirmation differs.
+  ///
+  /// In en, this message translates to:
+  /// **'The two passwords do not match.'**
+  String get validationPasswordMismatch;
+
+  /// Inline error when the reset email form is submitted empty.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your email address.'**
+  String get validationEmailEmpty;
+
+  /// Inline error when the verification token is missing.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste the token from the email.'**
+  String get validationVerifyTokenEmpty;
+
+  /// Inline error when the reset form is submitted empty.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the token and a new password.'**
+  String get validationResetEmpty;
+
+  /// Inline error when the handle does not match the server rule.
+  ///
+  /// In en, this message translates to:
+  /// **'Use 3-32 lower-case letters, numbers or underscores.'**
+  String get validationHandleInvalid;
+
+  /// Inline error when the email is not syntactically valid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an email address like name@example.com.'**
+  String get validationEmailInvalid;
+
+  /// Inline error when the password is shorter than the server allows.
+  ///
+  /// In en, this message translates to:
+  /// **'Use at least 10 characters.'**
+  String get validationPasswordLength;
+
+  /// Explanation on the forgot password screen.
+  ///
+  /// In en, this message translates to:
+  /// **'We will email a reset token to the address on your account.'**
+  String get forgotPasswordHint;
+
+  /// Confirmation shown once a reset email has been requested.
+  ///
+  /// In en, this message translates to:
+  /// **'If that email has an account, a reset email is on its way.'**
+  String get forgotPasswordSent;
+
+  /// Explanation on the reset password screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy the reset token from the email and choose a new password.'**
+  String get resetPasswordHint;
+
+  /// Confirmation shown once the password has been changed.
+  ///
+  /// In en, this message translates to:
+  /// **'Password changed. Sign in with the new password.'**
+  String get resetPasswordDone;
+
+  /// Explanation on the email verification screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy the token from the verification email and paste it here.'**
+  String get verifyEmailHint;
+
+  /// Confirmation shown once the email is verified.
+  ///
+  /// In en, this message translates to:
+  /// **'Email verified. You can sign in now.'**
+  String get verifyEmailDone;
+
+  /// Title of the screen shown after creating an account.
+  ///
+  /// In en, this message translates to:
+  /// **'Check your email'**
+  String get registerNextStep;
+
+  /// Explains where the verification token was sent.
+  ///
+  /// In en, this message translates to:
+  /// **'We sent a verification token to {email}.'**
+  String registerNextStepBody(String email);
+
+  /// Loading state of the settings screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading your account'**
+  String get homeLoading;
+
+  /// Heading of the account card.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in'**
+  String get homeSignedIn;
+
+  /// Label of the user id row.
+  ///
+  /// In en, this message translates to:
+  /// **'User'**
+  String get homeLabelUser;
+
+  /// Label of the device id row.
+  ///
+  /// In en, this message translates to:
+  /// **'Device'**
+  String get homeLabelDevice;
+
+  /// Label of the session id row.
+  ///
+  /// In en, this message translates to:
+  /// **'Session'**
+  String get homeLabelSession;
+
+  /// Expander title that reveals ids and session details.
+  ///
+  /// In en, this message translates to:
+  /// **'Technical details'**
+  String get homeTechnicalDetails;
+
+  /// Heading of the active devices section.
+  ///
+  /// In en, this message translates to:
+  /// **'Devices'**
+  String get devicesTitle;
+
+  /// Badge on the device the app is running on.
+  ///
+  /// In en, this message translates to:
+  /// **'This device'**
+  String get devicesThisDevice;
+
+  /// Empty state when the device list has no rows.
+  ///
+  /// In en, this message translates to:
+  /// **'No active devices.'**
+  String get devicesEmpty;
+
+  /// How many devices are signed in to the account.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 device} other{{count} devices}}'**
+  String devicesCount(int count);
+
+  /// Title of the confirmation dialog before revoking a device.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoke device?'**
+  String get revokeDeviceTitle;
+
+  /// Confirmation body before revoking another device.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} will sign out and need to sign in again.'**
+  String revokeDeviceBody(String name);
+
+  /// Title of the confirmation dialog before signing out.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out?'**
+  String get signOutTitle;
+
+  /// Confirmation body before signing out of this device.
+  ///
+  /// In en, this message translates to:
+  /// **'You will need to sign in again on this device.'**
+  String get signOutBody;
+
+  /// Heading of the user lookup panel.
+  ///
+  /// In en, this message translates to:
+  /// **'Look up a user'**
+  String get lookupTitle;
+
+  /// Loading state of the user lookup panel.
+  ///
+  /// In en, this message translates to:
+  /// **'Looking up'**
+  String get lookupBusy;
+
+  /// Empty state when no user has the looked-up handle.
+  ///
+  /// In en, this message translates to:
+  /// **'No user matches that handle.'**
+  String get lookupNotFound;
+
+  /// Label before the id of the looked-up user.
+  ///
+  /// In en, this message translates to:
+  /// **'User id'**
+  String get lookupUserId;
+
+  /// Banner shown once the connection has been offline for two seconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting…'**
+  String get connectionBanner;
+
+  /// The server rejected the handle and password.
+  ///
+  /// In en, this message translates to:
+  /// **'Wrong handle or password.'**
+  String get errorInvalidCredentials;
+
+  /// The account exists but its email is not verified.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify your email before signing in.'**
+  String get errorEmailNotVerified;
+
+  /// Another account already uses this handle.
+  ///
+  /// In en, this message translates to:
+  /// **'That handle is already taken.'**
+  String get errorHandleTaken;
+
+  /// A verification or reset token was rejected.
+  ///
+  /// In en, this message translates to:
+  /// **'That token is invalid or has expired.'**
+  String get errorInvalidToken;
+
+  /// Signing in would exceed the per-account device limit.
+  ///
+  /// In en, this message translates to:
+  /// **'This account already has the maximum of 5 devices.'**
+  String get errorDeviceLimit;
+
+  /// A lookup or conversation target does not exist.
+  ///
+  /// In en, this message translates to:
+  /// **'No user matches that handle.'**
+  String get errorNotFound;
+
+  /// The session was revoked or the token no longer works.
+  ///
+  /// In en, this message translates to:
+  /// **'Your session has ended. Sign in again.'**
+  String get errorSessionEnded;
+
+  /// The server could not be reached.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot reach the server. Check the address and your connection.'**
+  String get errorNetwork;
+
+  /// The server rejected the submitted values.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the values you entered.'**
+  String get errorInvalidInput;
+
+  /// Fallback for an internal or unknown error.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong. Try again.'**
+  String get errorUnexpected;
+
+  /// Blocking notice when the client protocol version is unsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Update required. This version is no longer supported.'**
+  String get errorUpdateRequired;
+
+  /// Tooltip of the password reveal toggle while the password is hidden.
+  ///
+  /// In en, this message translates to:
+  /// **'Show password'**
+  String get a11yShowPassword;
+
+  /// Tooltip of the password reveal toggle while the password is shown.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide password'**
+  String get a11yHidePassword;
+
+  /// Screen-reader label of an avatar.
+  ///
+  /// In en, this message translates to:
+  /// **'Avatar of {handle}'**
+  String a11yAvatarOf(String handle);
+
+  /// Screen-reader status of a message the server has not accepted yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Sending'**
+  String get messageStatusPending;
+
+  /// Screen-reader status of a message the server accepted.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent'**
+  String get messageStatusSent;
+
+  /// Screen-reader status of a message the peer received.
+  ///
+  /// In en, this message translates to:
+  /// **'Delivered'**
+  String get messageStatusDelivered;
+
+  /// Screen-reader status of a message the peer read.
+  ///
+  /// In en, this message translates to:
+  /// **'Read'**
+  String get messageStatusRead;
+
+  /// Screen-reader status of a message that failed permanently.
+  ///
+  /// In en, this message translates to:
+  /// **'Not sent'**
+  String get messageStatusFailed;
+
+  /// Hint on a failed message that can be sent again.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to retry'**
+  String get messageTapToRetry;
+
+  /// Placeholder for a message the sender deleted.
+  ///
+  /// In en, this message translates to:
+  /// **'This message was removed'**
+  String get messageRemoved;
+
+  /// Shown while the chat engine is not connected to the app yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat is coming soon'**
+  String get chatComingSoon;
+
+  /// Explains the chat empty state.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages arrive here once the engine is connected.'**
+  String get chatComingSoonBody;
+}
+
+class _AppLocalizationsDelegate
+    extends LocalizationsDelegate<AppLocalizations> {
+  const _AppLocalizationsDelegate();
+
+  @override
+  Future<AppLocalizations> load(Locale locale) {
+    return SynchronousFuture<AppLocalizations>(lookupAppLocalizations(locale));
+  }
+
+  @override
+  bool isSupported(Locale locale) =>
+      <String>['en'].contains(locale.languageCode);
+
+  @override
+  bool shouldReload(_AppLocalizationsDelegate old) => false;
+}
+
+AppLocalizations lookupAppLocalizations(Locale locale) {
+  // Lookup logic when only language code is specified.
+  switch (locale.languageCode) {
+    case 'en':
+      return AppLocalizationsEn();
+  }
+
+  throw FlutterError(
+    'AppLocalizations.delegate failed to load unsupported locale "$locale". This is likely '
+    'an issue with the localizations generation tool. Please file an issue '
+    'on GitHub with a reproducible sample app and the gen-l10n configuration '
+    'that was used.',
+  );
+}
