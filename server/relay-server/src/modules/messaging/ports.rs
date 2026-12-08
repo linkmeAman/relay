@@ -10,11 +10,6 @@ pub trait MessageRepository<Tx: Send>: Send + Sync {
         sender: UserId,
         key: ClientMessageId,
     ) -> impl Future<Output = Result<Option<StoredMessage>, StorageError>> + Send;
-    fn next_sequence(
-        &self,
-        tx: &mut Tx,
-        conversation: ConversationId,
-    ) -> impl Future<Output = Result<SequenceNumber, StorageError>> + Send;
     fn insert_message(
         &self,
         tx: &mut Tx,

@@ -9,12 +9,23 @@ use crate::{
         uow::StorageError,
     },
 };
-use relay_domain::{ConversationId, UserId};
+use relay_domain::{ConversationId, SequenceNumber, UserId};
 
 #[derive(Clone, Copy, Default)]
 pub struct PgConversationRepository;
 
 impl ConversationRepository<PgTx> for PgConversationRepository {
+    async fn next_sequence(
+        &self,
+        tx: &mut PgTx,
+        conversation: ConversationId,
+    ) -> Result<SequenceNumber, StorageError> {
+        let row = sqlx::query!(r#"UPDATE conversation_counters SET last_sequence = last_sequence + 1 WHERE conversation_id = $1 RETURNING last_sequence"#, conversation.0)
+            .fetch_one(&mut **tx).await.map_err(|_| StorageError)?;
+        Ok(SequenceNumber(
+            row.last_sequence.try_into().map_err(|_| StorageError)?,
+        ))
+    }
     async fn find_direct(
         &self,
         tx: &mut PgTx,

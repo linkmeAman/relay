@@ -61,17 +61,6 @@ impl MessageRepository<PgTx> for PgMessageRepository {
         sqlx::query_as!(MessageRow, r#"SELECT id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body, created_at, parked_at FROM messages WHERE sender_id = $1 AND client_message_id = $2"#, sender.0, key.0)
             .fetch_optional(&mut **tx).await.map_err(|_| StorageError)?.map(TryInto::try_into).transpose()
     }
-    async fn next_sequence(
-        &self,
-        tx: &mut PgTx,
-        conversation: ConversationId,
-    ) -> Result<SequenceNumber, StorageError> {
-        let row = sqlx::query!(r#"UPDATE conversation_counters SET last_sequence = last_sequence + 1 WHERE conversation_id = $1 RETURNING last_sequence"#, conversation.0)
-            .fetch_one(&mut **tx).await.map_err(|_| StorageError)?;
-        Ok(SequenceNumber(
-            row.last_sequence.try_into().map_err(|_| StorageError)?,
-        ))
-    }
     async fn insert_message(
         &self,
         tx: &mut PgTx,

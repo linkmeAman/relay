@@ -3,8 +3,11 @@
 use relay_domain::{ClientMessageId, ConversationId, DeviceId, MessageId, SequenceNumber, UserId};
 use relay_server::{
     config::DatabaseConfig,
-    infrastructure::postgres::{self, PgUnitOfWork, messaging::PgMessageRepository},
+    infrastructure::postgres::{
+        self, PgUnitOfWork, conversations::PgConversationRepository, messaging::PgMessageRepository,
+    },
     modules::{
+        conversations::ConversationRepository,
         messaging::{ContentType, InsertMessageError, MessageBody, MessageRepository, NewMessage},
         uow::UnitOfWork,
     },
@@ -54,7 +57,10 @@ async fn messaging_idempotency_sequences_and_history() {
     let mut tx = uow.begin().await.unwrap();
     let mut first = None;
     for n in 1..=5 {
-        let sequence = repo.next_sequence(&mut tx, conversation).await.unwrap();
+        let sequence = PgConversationRepository
+            .next_sequence(&mut tx, conversation)
+            .await
+            .unwrap();
         assert_eq!(sequence, SequenceNumber(n));
         let message = NewMessage {
             id: MessageId(Uuid::now_v7()),
