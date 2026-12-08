@@ -157,7 +157,7 @@ async fn execute_authenticated(
             println!(
                 "{}\t{}\t{}",
                 conversation.id,
-                conversation.peer.handle,
+                conversation.peer.handle.escape_default(),
                 if created { "new" } else { "existing" }
             );
         }
