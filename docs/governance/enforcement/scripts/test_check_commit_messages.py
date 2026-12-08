@@ -87,6 +87,13 @@ class CommitMessagesTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn('commit messages OK: 1', res.stdout)
 
+    def run_subject_checker(self, subject: str):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), '--subject', subject],
+            capture_output=True,
+            text=True,
+        )
+
     def test_invalid_range_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -94,6 +101,41 @@ class CommitMessagesTests(unittest.TestCase):
 
             res = self.run_checker(root, 'missing-ref..HEAD')
             self.assertEqual(res.returncode, 1)
+
+    def test_subject_mode_passes_valid_subjects(self):
+        for subject in (
+            'feat(auth): add login endpoint (SEC-003, WF-005)',
+            'docs(adr): accept `ADR-023` (ADR-023, DEC-001)',
+        ):
+            res = self.run_subject_checker(subject)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn('commit subject OK: 1', res.stdout)
+
+    def test_subject_mode_fails_bad_conventional_format(self):
+        for subject in ('wip: temp work (WF-005)', '-leading dash (WF-005)', ''):
+            res = self.run_subject_checker(subject)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn('Conventional Commits', res.stdout)
+
+    def test_subject_mode_fails_missing_rule_or_adr_id(self):
+        res = self.run_subject_checker('feat(mobile): finish shell without rule citation')
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn('rule/ADR ID', res.stdout)
+
+    def test_subject_mode_rejects_surrounding_backticks_with_clear_message(self):
+        res = self.run_subject_checker('`feat(x): y (WF-005)`')
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn('remove the surrounding backticks', res.stdout)
+
+    def test_cli_requires_exactly_one_of_range_or_subject(self):
+        neither = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
+        self.assertEqual(neither.returncode, 2)
+        both = subprocess.run(
+            [sys.executable, str(SCRIPT), '--subject', 'feat(a): b (WF-005)', 'main..HEAD'],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(both.returncode, 2)
 
 
 if __name__ == '__main__':

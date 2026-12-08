@@ -37,8 +37,9 @@ Run commands from the repository root.
    ```sh
    python3 docs/governance/enforcement/scripts/check_protected_paths.py origin/main
    ```
-4. **Commit message check** (Conventional Commits `type(scope): summary` and rule/ADR ID in parentheses; merge commits exempt):
+4. **Commit message / PR title check** (Conventional Commits `type(scope): summary` and rule/ADR ID in parentheses; no surrounding backticks; merge commits exempt in range mode; CI runs `--subject` against the squash-merge PR title):
    ```sh
+   python3 docs/governance/enforcement/scripts/check_commit_messages.py --subject "feat(scope): summary (WF-005)"
    python3 docs/governance/enforcement/scripts/check_commit_messages.py origin/main..HEAD
    ```
 5. **Governance conformance report regeneration:**

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check non-merge commit subjects for Conventional Commits and rule/ADR ID citations.
+"""Check commit subjects or PR titles for Conventional Commits and rule/ADR ID citations.
 
 Rules: AGENTS.md hard rule 3; WF-005, WF-006.
 """
@@ -36,6 +36,33 @@ def read_commits(root: Path, rev_range: str) -> tuple[list[tuple[str, str]], str
     return commits, None
 
 
+def validate_subject(label: str, subject: str) -> list[str]:
+    """Validate a single commit subject or PR title against WF-005 and WF-006."""
+    text = subject.strip()
+    errors: list[str] = []
+    if len(text) >= 2 and text.startswith('`') and text.endswith('`'):
+        errors.append(
+            f'{label}:1: subject {text!r} is wrapped in backticks; '
+            'remove the surrounding backticks (WF-005)'
+        )
+    elif not CONVENTIONAL_RE.match(text):
+        errors.append(
+            f'{label}:1: commit subject `{text}` must match Conventional Commits '
+            '`type(scope): summary` (WF-005)'
+        )
+    if not RULE_OR_ADR_IN_PARENS_RE.search(text):
+        errors.append(
+            f'{label}:1: commit subject `{text}` must cite at least one rule/ADR ID in parentheses '
+            '(AGENTS rule 3, WF-006)'
+        )
+    return errors
+
+
+def check_subject(subject: str) -> list[str]:
+    """Validate one subject string (such as a squash-merge PR title)."""
+    return validate_subject('subject', subject)
+
+
 def check(root: Path, rev_range: str) -> tuple[list[str], int]:
     """Validate non-merge commit subjects in rev_range."""
     commits, err = read_commits(root, rev_range)
@@ -44,24 +71,40 @@ def check(root: Path, rev_range: str) -> tuple[list[str], int]:
 
     errors: list[str] = []
     for sha, subject in commits:
-        if not CONVENTIONAL_RE.match(subject):
-            errors.append(
-                f'{sha}:1: commit subject `{subject}` must match Conventional Commits '
-                '`type(scope): summary` (WF-005)'
-            )
-        if not RULE_OR_ADR_IN_PARENS_RE.search(subject):
-            errors.append(
-                f'{sha}:1: commit subject `{subject}` must cite at least one rule/ADR ID in parentheses '
-                '(AGENTS rule 3, WF-006)'
-            )
+        errors.extend(validate_subject(sha, subject))
     return errors, len(commits)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('rev_range', help='git commit range (e.g. origin/main..HEAD)')
+    parser.add_argument('rev_range', nargs='?', help='git commit range (e.g. origin/main..HEAD)')
+    parser.add_argument('--subject', help='single commit or PR title subject string to check')
     parser.add_argument('--root', type=Path, default=Path('.'), help='repository root directory')
-    args = parser.parse_args()
+
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    normalized: list[str] = []
+    i = 0
+    while i < len(raw_argv):
+        if raw_argv[i] == '--subject' and i + 1 < len(raw_argv):
+            normalized.append(f'--subject={raw_argv[i + 1]}')
+            i += 2
+        else:
+            normalized.append(raw_argv[i])
+            i += 1
+    args = parser.parse_args(normalized)
+
+    if args.subject is not None and args.rev_range is not None:
+        parser.error('cannot pass both rev_range and --subject')
+    if args.subject is None and args.rev_range is None:
+        parser.error('either rev_range or --subject is required')
+
+    if args.subject is not None:
+        errors = check_subject(args.subject)
+        if errors:
+            print('\n'.join(errors))
+            return 1
+        print('commit subject OK: 1 subject checked')
+        return 0
 
     root = args.root.resolve()
     if not root.is_dir():

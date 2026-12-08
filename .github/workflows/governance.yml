@@ -6,6 +6,7 @@ name: Governance
 
 on:
   pull_request:
+    types: [opened, edited, synchronize, reopened]
   push:
     branches:
       - main
@@ -42,12 +43,13 @@ jobs:
         run: python3 docs/governance/enforcement/scripts/check_protected_paths.py "${{ github.event.pull_request.base.sha }}"
 
       - name: Check protocol golden fixtures
-        if: github.event_name == 'pull_request'
         run: python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py
 
-      - name: Check commit messages against PR base
+      - name: Check PR title against commit message rules
         if: github.event_name == 'pull_request'
-        run: python3 docs/governance/enforcement/scripts/check_commit_messages.py "${{ github.event.pull_request.base.sha }}..HEAD"
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 docs/governance/enforcement/scripts/check_commit_messages.py --subject "$PR_TITLE"
 
   rust-architecture:
     name: Rust crate architecture and cargo-deny
