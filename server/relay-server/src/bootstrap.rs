@@ -14,6 +14,10 @@ use crate::{
     config::{AuthConfig, Config, DatabaseConfig},
     infrastructure::{
         email::smtp::SmtpEmailSender,
+        outbox::{
+            InProcessWakeBus,
+            publisher::{AtomicOutboxMetrics, NoopPushPublisher, OutboxPublisher},
+        },
         postgres::{self, ports::PgAuthPorts},
     },
     modules::auth::{AuthService, PasswordHasherPool, TokenKeyring},
@@ -143,6 +147,14 @@ pub async fn run() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     tracing::info!(bind_addr = %config.bind_addr, "server starting");
     let token = CancellationToken::new();
+    let wake_bus = Arc::new(InProcessWakeBus::default());
+    let publisher = OutboxPublisher::new(
+        postgres::outbox::PgOutboxStore::new(pool.clone()),
+        Arc::clone(&wake_bus),
+        NoopPushPublisher,
+        Arc::new(AtomicOutboxMetrics::default()),
+    );
+    let publisher_task = tokio::spawn(publisher.run(token.clone()));
     let server = http::serve(
         listener,
         http::router_with_conversations(state, conversations),
@@ -160,6 +172,15 @@ pub async fn run() -> anyhow::Result<()> {
             server.await
         }
     };
+    token.cancel();
+    let mut publisher_task = publisher_task;
+    if tokio::time::timeout(std::time::Duration::from_secs(5), &mut publisher_task)
+        .await
+        .is_err()
+    {
+        publisher_task.abort();
+        let _ = publisher_task.await;
+    }
     pool.close().await;
     serve_result?;
     Ok(())

@@ -124,3 +124,5 @@ mod tests {
         assert_eq!(*bus.subscribe(alice).await.unwrap().borrow(), None);
     }
 }
+
+pub mod publisher;

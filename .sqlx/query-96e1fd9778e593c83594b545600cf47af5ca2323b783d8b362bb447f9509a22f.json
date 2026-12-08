@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT GREATEST(0, COALESCE(EXTRACT(EPOCH FROM (now() - MIN(next_attempt))) * 1000, 0))::bigint AS \"lag_ms!\" FROM outbox_events WHERE published_at IS NULL AND NOT dead",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "lag_ms!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "96e1fd9778e593c83594b545600cf47af5ca2323b783d8b362bb447f9509a22f"
+}
