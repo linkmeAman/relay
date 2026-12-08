@@ -64,4 +64,5 @@ impl crate::modules::uow::UnitOfWork for PgUnitOfWork {
 
 pub mod auth;
 pub mod devices;
+pub mod ports;
 pub mod users;

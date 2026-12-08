@@ -1,6 +1,7 @@
 //! Socket-independent connection lifecycle; callers supply authenticated identities and I/O.
 
 mod connection;
+pub mod kicker;
 mod registry;
 
 pub use connection::{
@@ -211,6 +212,24 @@ mod tests {
             assert!(out2.try_recv().is_err());
             f.finish().await;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_user_revocation_closes_all_of_that_users_connections_4002() {
+        let mut f = Fixture::new();
+        let (_, _in1, mut out1) = f.connect(identity(1), false);
+        let (_, _in2, mut out2) = f.connect(identity(2), false);
+        let mut other = identity(3);
+        other.user_id = "00000000-0000-7000-8000-000000000002".parse().unwrap();
+        let (_, _in3, mut out3) = f.connect(other, false);
+        f.registry.revoke_user(identity(1).user_id);
+        assert_eq!(out1.recv().await, Some(WsFrame::Close(Some(4002))));
+        assert_eq!(out2.recv().await, Some(WsFrame::Close(Some(4002))));
+        f.tasks.join_next().await.unwrap().unwrap().unwrap();
+        f.tasks.join_next().await.unwrap().unwrap().unwrap();
+        assert_eq!(f.registry.len(), 1);
+        assert!(out3.try_recv().is_err());
+        f.finish().await;
     }
 
     #[tokio::test(start_paused = true)]
