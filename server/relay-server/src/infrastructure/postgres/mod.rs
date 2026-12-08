@@ -63,3 +63,4 @@ impl crate::modules::uow::UnitOfWork for PgUnitOfWork {
 }
 
 pub mod devices;
+pub mod users;

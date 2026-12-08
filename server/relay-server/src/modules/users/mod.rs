@@ -2,6 +2,10 @@
 
 mod error;
 mod model;
+mod ports;
+mod service;
 
 pub use error::UsersError;
 pub use model::{Email, Handle, Password};
+pub use ports::{CreateUserOutcome, NewUser, UserLookup, UserRecord, UserRepository};
+pub use service::UserService;

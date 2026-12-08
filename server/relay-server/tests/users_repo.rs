@@ -1,0 +1,310 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::time::Duration;
+
+use relay_domain::UserId;
+use relay_server::{
+    config::DatabaseConfig,
+    infrastructure::postgres::{self, PgUnitOfWork, users::PgUserRepository},
+    modules::{
+        uow::UnitOfWork,
+        users::{CreateUserOutcome, Email, Handle, NewUser, UserLookup, UserService},
+    },
+};
+use sqlx::PgPool;
+use testcontainers_modules::{
+    postgres::Postgres,
+    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
+};
+use time::{OffsetDateTime, macros::datetime};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+async fn setup_postgres() -> (ContainerAsync<Postgres>, PgPool) {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let host = container.get_host().await.unwrap();
+    let port = container.get_host_port_ipv4(5432).await.unwrap();
+    let db_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+
+    let db_config = DatabaseConfig::from_env(|key| match key {
+        "RELAY_DATABASE_URL" => Some(db_url.clone()),
+        _ => None,
+    })
+    .unwrap();
+    let pool = postgres::connect_pool(&db_config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+    (container, pool)
+}
+
+#[tokio::test]
+async fn create_find_and_unique_constraint_outcomes() {
+    let (_container, pool) = setup_postgres().await;
+    let uow = PgUnitOfWork::new(pool.clone());
+    let service = UserService::new(PgUserRepository::new(pool.clone()));
+
+    let user_id = UserId(Uuid::now_v7());
+    let handle = Handle::parse("Alice_01").unwrap();
+    let email = Email::parse("Alice.User@Example.COM").unwrap();
+    let phc = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".to_owned();
+
+    let mut tx = uow.begin().await.unwrap();
+    let outcome = service
+        .create_user(
+            &mut tx,
+            NewUser {
+                id: user_id,
+                handle: handle.clone(),
+                email: email.clone(),
+                password_hash: phc.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome, CreateUserOutcome::Created);
+    uow.commit(tx).await.unwrap();
+
+    // Find by handle returns stored user record.
+    let by_handle = service
+        .find(UserLookup::Handle(&handle))
+        .await
+        .unwrap()
+        .expect("user should be found by handle");
+    assert_eq!(by_handle.id, user_id);
+    assert_eq!(by_handle.email.as_str(), "Alice.User@Example.COM");
+    assert_eq!(by_handle.password_hash, phc);
+    assert_eq!(by_handle.email_verified_at, None);
+    assert_eq!(by_handle.deleted_at, None);
+
+    // Find by normalized email matches case-insensitively.
+    let by_email = service
+        .find(UserLookup::NormalizedEmail(&email.normalized()))
+        .await
+        .unwrap()
+        .expect("user should be found by normalized email");
+    assert_eq!(by_email.id, user_id);
+
+    // Unknown handle / email returns None.
+    let missing_handle = Handle::parse("nobody_99").unwrap();
+    assert!(
+        service
+            .find(UserLookup::Handle(&missing_handle))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        service
+            .find(UserLookup::NormalizedEmail("nobody@example.com"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Duplicate handle returns CreateUserOutcome::HandleTaken.
+    let mut tx = uow.begin().await.unwrap();
+    let dup_handle = service
+        .create_user(
+            &mut tx,
+            NewUser {
+                id: UserId(Uuid::now_v7()),
+                handle: handle.clone(),
+                email: Email::parse("other@example.com").unwrap(),
+                password_hash: phc.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_handle, CreateUserOutcome::HandleTaken);
+    drop(tx);
+
+    // Case-variant duplicate email returns CreateUserOutcome::EmailTaken.
+    let mut tx = uow.begin().await.unwrap();
+    let dup_email = service
+        .create_user(
+            &mut tx,
+            NewUser {
+                id: UserId(Uuid::now_v7()),
+                handle: Handle::parse("alice_02").unwrap(),
+                email: Email::parse("alice.user@example.com").unwrap(),
+                password_hash: phc,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_email, CreateUserOutcome::EmailTaken);
+    drop(tx);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn verify_password_update_public_lookup_and_lock_active() {
+    let (_container, pool) = setup_postgres().await;
+    let uow = PgUnitOfWork::new(pool.clone());
+    let service = UserService::new(PgUserRepository::new(pool.clone()));
+
+    let active_id = UserId(Uuid::now_v7());
+    let active_handle = Handle::parse("bob_active").unwrap();
+    let initial_hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdDE$aGFzaDE".to_owned();
+
+    let deleted_id = UserId(Uuid::now_v7());
+    let deleted_handle = Handle::parse("carol_deleted").unwrap();
+
+    let mut tx = uow.begin().await.unwrap();
+    assert_eq!(
+        service
+            .create_user(
+                &mut tx,
+                NewUser {
+                    id: active_id,
+                    handle: active_handle.clone(),
+                    email: Email::parse("bob@example.com").unwrap(),
+                    password_hash: initial_hash.clone(),
+                },
+            )
+            .await
+            .unwrap(),
+        CreateUserOutcome::Created
+    );
+    assert_eq!(
+        service
+            .create_user(
+                &mut tx,
+                NewUser {
+                    id: deleted_id,
+                    handle: deleted_handle.clone(),
+                    email: Email::parse("carol@example.com").unwrap(),
+                    password_hash: initial_hash,
+                },
+            )
+            .await
+            .unwrap(),
+        CreateUserOutcome::Created
+    );
+    uow.commit(tx).await.unwrap();
+
+    // Unverified user is hidden from find_public_by_handle.
+    assert_eq!(
+        service.find_public_by_handle(&active_handle).await.unwrap(),
+        None
+    );
+
+    // Mark email verified and update password hash.
+    let verified_at: OffsetDateTime = datetime!(2026-12-08 10:00:00 UTC);
+    let new_hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdDI$aGFzaDI".to_owned();
+    let mut tx = uow.begin().await.unwrap();
+    assert!(
+        service
+            .mark_email_verified(&mut tx, active_id, verified_at)
+            .await
+            .unwrap()
+    );
+    assert!(
+        service
+            .update_password_hash(&mut tx, active_id, new_hash.clone())
+            .await
+            .unwrap()
+    );
+    uow.commit(tx).await.unwrap();
+
+    let loaded = service
+        .find(UserLookup::Handle(&active_handle))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.email_verified_at, Some(verified_at));
+    assert_eq!(loaded.password_hash, new_hash);
+
+    // Verified, non-deleted user is visible via find_public_by_handle.
+    assert_eq!(
+        service.find_public_by_handle(&active_handle).await.unwrap(),
+        Some((active_id, active_handle.clone()))
+    );
+
+    // Verify carol then tombstone her; verify she disappears from find_public_by_handle
+    // and lock_active/mark_email_verified/update_password_hash return false.
+    let mut tx = uow.begin().await.unwrap();
+    assert!(
+        service
+            .mark_email_verified(&mut tx, deleted_id, verified_at)
+            .await
+            .unwrap()
+    );
+    uow.commit(tx).await.unwrap();
+    assert_eq!(
+        service
+            .find_public_by_handle(&deleted_handle)
+            .await
+            .unwrap(),
+        Some((deleted_id, deleted_handle.clone()))
+    );
+
+    sqlx::query("UPDATE users SET deleted_at = $2 WHERE id = $1")
+        .bind(deleted_id.0)
+        .bind(verified_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        service
+            .find_public_by_handle(&deleted_handle)
+            .await
+            .unwrap(),
+        None
+    );
+
+    let mut tx = uow.begin().await.unwrap();
+    assert!(!service.lock_active(&mut tx, deleted_id).await.unwrap());
+    assert!(
+        !service
+            .mark_email_verified(&mut tx, deleted_id, verified_at)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !service
+            .update_password_hash(&mut tx, deleted_id, "unused".to_owned())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !service
+            .lock_active(&mut tx, UserId(Uuid::now_v7()))
+            .await
+            .unwrap()
+    );
+    drop(tx);
+
+    // Verify lock_active acquires a FOR UPDATE row lock blocking concurrent lock_active until commit.
+    let mut tx1 = uow.begin().await.unwrap();
+    assert!(service.lock_active(&mut tx1, active_id).await.unwrap());
+
+    let (locked_tx, locked_rx) = oneshot::channel();
+    let uow2 = uow.clone();
+    let svc2 = service.clone();
+    let waiter = tokio::spawn(async move {
+        let mut tx2 = uow2.begin().await.unwrap();
+        let ok = svc2.lock_active(&mut tx2, active_id).await.unwrap();
+        let _ = locked_tx.send(ok);
+        uow2.commit(tx2).await.unwrap();
+    });
+
+    // Brief yield to ensure tx2 is blocked waiting on tx1's FOR UPDATE lock.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut locked_rx = locked_rx;
+    assert!(
+        locked_rx.try_recv().is_err(),
+        "second transaction must block on FOR UPDATE row lock"
+    );
+
+    uow.commit(tx1).await.unwrap();
+    assert!(locked_rx.await.unwrap());
+    waiter.await.unwrap();
+
+    pool.close().await;
+}
