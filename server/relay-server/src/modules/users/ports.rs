@@ -59,6 +59,22 @@ impl fmt::Debug for UserRecord {
     }
 }
 
+/// Active user data read while holding its row lock.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LockedUser {
+    pub password_hash: String,
+    pub email_verified: bool,
+}
+
+impl fmt::Debug for LockedUser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LockedUser")
+            .field("password_hash", &"<redacted>")
+            .field("email_verified", &self.email_verified)
+            .finish()
+    }
+}
+
 /// Outcome of inserting a new user row against unique handle/email constraints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateUserOutcome {
@@ -93,7 +109,7 @@ pub trait UserRepository<Tx: Send>: Send + Sync {
         &self,
         tx: &mut Tx,
         user_id: UserId,
-    ) -> impl Future<Output = Result<bool, UsersError>> + Send;
+    ) -> impl Future<Output = Result<Option<LockedUser>, UsersError>> + Send;
 
     /// Marks the user's email verified at `at` if active; returns whether a row matched.
     fn mark_email_verified(

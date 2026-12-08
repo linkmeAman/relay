@@ -226,7 +226,7 @@ async fn verify_password_update_public_lookup_and_lock_active() {
     );
 
     // Verify carol then tombstone her; verify she disappears from find_public_by_handle
-    // and lock_active/mark_email_verified/update_password_hash return false.
+    // and lock_active returns None; mark_email_verified/update_password_hash return false.
     let mut tx = uow.begin().await.unwrap();
     assert!(
         service
@@ -259,7 +259,13 @@ async fn verify_password_update_public_lookup_and_lock_active() {
     );
 
     let mut tx = uow.begin().await.unwrap();
-    assert!(!service.lock_active(&mut tx, deleted_id).await.unwrap());
+    assert!(
+        service
+            .lock_active(&mut tx, deleted_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         !service
             .mark_email_verified(&mut tx, deleted_id, verified_at)
@@ -273,16 +279,23 @@ async fn verify_password_update_public_lookup_and_lock_active() {
             .unwrap()
     );
     assert!(
-        !service
+        service
             .lock_active(&mut tx, UserId(Uuid::now_v7()))
             .await
             .unwrap()
+            .is_none()
     );
     drop(tx);
 
     // Verify lock_active acquires a FOR UPDATE row lock blocking concurrent lock_active until commit.
     let mut tx1 = uow.begin().await.unwrap();
-    assert!(service.lock_active(&mut tx1, active_id).await.unwrap());
+    assert!(
+        service
+            .lock_active(&mut tx1, active_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     let (locked_tx, locked_rx) = oneshot::channel();
     let uow2 = uow.clone();
@@ -303,7 +316,7 @@ async fn verify_password_update_public_lookup_and_lock_active() {
     );
 
     uow.commit(tx1).await.unwrap();
-    assert!(locked_rx.await.unwrap());
+    assert!(locked_rx.await.unwrap().is_some());
     waiter.await.unwrap();
 
     pool.close().await;

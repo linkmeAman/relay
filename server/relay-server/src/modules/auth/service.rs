@@ -231,9 +231,6 @@ impl<P: AuthPorts> AuthService<P> {
             .await
             .map_err(|_| Error::Internal)?;
         let user = user.filter(|_| valid).ok_or(Error::InvalidCredentials)?;
-        if user.email_verified_at.is_none() {
-            return Err(Error::EmailNotVerified);
-        }
         let now = self.now();
         let mut tx = self
             .ports
@@ -241,14 +238,16 @@ impl<P: AuthPorts> AuthService<P> {
             .begin()
             .await
             .map_err(|_| Error::Internal)?;
-        if !self
+        let locked = self
             .ports
             .users()
             .lock_active(&mut tx, user.id)
             .await
             .map_err(|_| Error::Internal)?
-        {
-            return Err(Error::InvalidCredentials);
+            .filter(|locked| locked.password_hash == user.password_hash)
+            .ok_or(Error::InvalidCredentials)?;
+        if !locked.email_verified {
+            return Err(Error::EmailNotVerified);
         }
         let device_id = self
             .ports
@@ -461,6 +460,12 @@ impl<P: AuthPorts> AuthService<P> {
             .await
             .map_err(|_| Error::Internal)?
             .ok_or(Error::InvalidEmailToken)?;
+        self.ports
+            .users()
+            .lock_active(&mut tx, user_id)
+            .await
+            .map_err(|_| Error::Internal)?
+            .ok_or(Error::InvalidEmailToken)?;
         if !self
             .ports
             .users()
@@ -525,7 +530,7 @@ mod service_tests {
         auth::{AuthError, email::RecordingEmailSender},
         devices::{DeviceRow, NewDevice},
         uow::StorageError,
-        users::{UserRecord, UsersError},
+        users::{LockedUser, UserRecord, UsersError},
     };
     use relay_domain::Timestamp;
     use sqlx::types::Uuid;
@@ -627,12 +632,20 @@ mod service_tests {
         ) -> Result<Option<(UserId, Handle)>, UsersError> {
             Ok(None)
         }
-        async fn lock_active(&self, tx: &mut TxFake, id: UserId) -> Result<bool, UsersError> {
+        async fn lock_active(
+            &self,
+            tx: &mut TxFake,
+            id: UserId,
+        ) -> Result<Option<LockedUser>, UsersError> {
             Ok(tx
                 .0
                 .users
                 .iter()
-                .any(|u| u.record.id == id && u.record.deleted_at.is_none()))
+                .find(|u| u.record.id == id && u.record.deleted_at.is_none())
+                .map(|u| LockedUser {
+                    password_hash: u.record.password_hash.clone(),
+                    email_verified: u.record.email_verified_at.is_some(),
+                }))
         }
         async fn mark_email_verified(
             &self,
@@ -1124,8 +1137,13 @@ mod service_tests {
     async fn reset_between_password_verification_and_lock_rejects_login() {
         let s = Arc::new(harness());
         let pass = password("valid password");
-        s.register(handle("alice"), Email::parse("a@example.com").unwrap(), pass.clone())
-            .await.unwrap();
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            pass.clone(),
+        )
+        .await
+        .unwrap();
         s.verify_email(&last_token(&s).await).await.unwrap();
         s.request_password_reset("a@example.com").await.unwrap();
         let reset = last_token(&s).await;
@@ -1134,12 +1152,19 @@ mod service_tests {
         s.ports.fake.0.lock().unwrap().pause_begin = Some((reached.clone(), resume.clone()));
         let login_service = s.clone();
         let login = tokio::spawn(async move {
-            login_service.login(handle("alice"), pass, Platform::Ios, None).await
+            login_service
+                .login(handle("alice"), pass, Platform::Ios, None)
+                .await
         });
         reached.notified().await;
-        s.confirm_password_reset(&reset, password("new valid password")).await.unwrap();
+        s.confirm_password_reset(&reset, password("new valid password"))
+            .await
+            .unwrap();
         resume.notify_one();
-        assert!(matches!(login.await.unwrap(), Err(Error::InvalidCredentials)));
+        assert!(matches!(
+            login.await.unwrap(),
+            Err(Error::InvalidCredentials)
+        ));
         assert!(s.ports.fake.0.lock().unwrap().sessions.is_empty());
     }
     #[tokio::test]

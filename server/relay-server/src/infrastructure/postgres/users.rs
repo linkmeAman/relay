@@ -7,8 +7,8 @@ use time::OffsetDateTime;
 use crate::modules::{
     uow::StorageError,
     users::{
-        CreateUserOutcome, Email, Handle, NewUser, UserLookup, UserRecord, UserRepository,
-        UsersError,
+        CreateUserOutcome, Email, Handle, LockedUser, NewUser, UserLookup, UserRecord,
+        UserRepository, UsersError,
     },
 };
 
@@ -171,10 +171,10 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         &self,
         tx: &mut Transaction<'t, Postgres>,
         user_id: UserId,
-    ) -> Result<bool, UsersError> {
+    ) -> Result<Option<LockedUser>, UsersError> {
         let row = sqlx::query!(
             r#"
-            SELECT id
+            SELECT password_hash, email_verified_at
             FROM users
             WHERE id = $1
               AND deleted_at IS NULL
@@ -186,7 +186,10 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         .await
         .map_err(|_| StorageError)?;
 
-        Ok(row.is_some())
+        Ok(row.map(|r| LockedUser {
+            password_hash: r.password_hash,
+            email_verified: r.email_verified_at.is_some(),
+        }))
     }
 
     async fn mark_email_verified(
