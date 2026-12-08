@@ -1,0 +1,237 @@
+//! Credential DTOs are consumed only by the secure-storage service; identity,
+//! devices, and lookup DTOs are safe to map into feature UI state.
+#![forbid(unsafe_code)]
+use super::{BridgeError, guard_async};
+use crate::frb_generated::StreamSink;
+use flutter_rust_bridge::frb;
+use relay_core::{AccountService, CoreError, EngineRuntime, NetworkAccountApi};
+use std::{fmt, sync::Arc};
+
+/// Persistent credential DTO. Never include it in UI providers or diagnostics.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredSession {
+    pub user_id: String,
+    pub device_id: String,
+    pub session_id: String,
+    pub refresh_token: String,
+}
+
+impl fmt::Debug for StoredSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StoredSession { refresh_token: [REDACTED] }")
+    }
+}
+impl From<relay_core::StoredSession> for StoredSession {
+    fn from(s: relay_core::StoredSession) -> Self {
+        Self {
+            user_id: s.user_id.to_string(),
+            device_id: s.device_id.to_string(),
+            session_id: s.session_id.to_string(),
+            refresh_token: s.refresh_token,
+        }
+    }
+}
+impl TryFrom<StoredSession> for relay_core::StoredSession {
+    type Error = CoreError;
+    fn try_from(s: StoredSession) -> Result<Self, Self::Error> {
+        Ok(Self {
+            user_id: s.user_id.parse().map_err(|_| CoreError::InvalidInput)?,
+            device_id: s.device_id.parse().map_err(|_| CoreError::InvalidInput)?,
+            session_id: s.session_id.parse().map_err(|_| CoreError::InvalidInput)?,
+            refresh_token: s.refresh_token,
+        })
+    }
+}
+
+/// Credential-free identity returned by whoami.
+#[derive(Debug, Clone)]
+pub struct Identity {
+    pub user_id: String,
+    pub device_id: String,
+    pub session_id: String,
+}
+
+/// Active-device information returned by the server.
+#[derive(Debug, Clone)]
+pub struct Device {
+    pub id: String,
+    pub platform: String,
+    pub name: Option<String>,
+    pub created_at: String,
+    pub last_seen_at: Option<String>,
+    pub current: bool,
+}
+
+/// Verified handle lookup; email is deliberately absent.
+#[derive(Debug, Clone)]
+pub struct User {
+    pub user_id: String,
+    pub handle: String,
+}
+
+/// Latest secure-storage state; the stream coalesces to one pending value.
+#[derive(Debug, Clone)]
+pub struct SessionEvent {
+    pub kind: SessionEventKind,
+    pub session: Option<StoredSession>,
+}
+
+/// Discriminant for the flat DTO; avoids an additional Dart codegen dependency.
+#[derive(Debug, Clone, Copy)]
+pub enum SessionEventKind {
+    Rotated,
+    SignedOut,
+}
+
+#[frb(ignore)]
+fn service() -> Result<Arc<AccountService<NetworkAccountApi>>, BridgeError> {
+    Ok(EngineRuntime::global()?.account()?)
+}
+
+/// Register and request the verification email.
+pub async fn account_register(
+    handle: String,
+    email: String,
+    password: String,
+) -> Result<(), BridgeError> {
+    guard_async(async { Ok(service()?.register(handle, email, password).await?) }).await
+}
+/// Verify using the pasted email token.
+pub async fn account_verify_email(token: String) -> Result<(), BridgeError> {
+    guard_async(async { Ok(service()?.verify_email(token).await?) }).await
+}
+/// Authenticate using platform/device configuration supplied at engine start.
+pub async fn account_login(handle: String, password: String) -> Result<StoredSession, BridgeError> {
+    guard_async(async {
+        let (platform, name) = EngineRuntime::global()?.device_info()?;
+        Ok(service()?
+            .login(handle, password, platform, name)
+            .await?
+            .into())
+    })
+    .await
+}
+/// Rotate a credential loaded from platform secure storage.
+pub async fn account_restore(stored: StoredSession) -> Result<StoredSession, BridgeError> {
+    guard_async(async { Ok(service()?.restore(stored.try_into()?).await?.into()) }).await
+}
+/// Read memory-only identity; no token crosses this boundary.
+pub async fn account_whoami() -> Result<Identity, BridgeError> {
+    guard_async(async {
+        let s = service()?.whoami().await?;
+        Ok(Identity {
+            user_id: s.user_id.to_string(),
+            device_id: s.device_id.to_string(),
+            session_id: s.session_id.to_string(),
+        })
+    })
+    .await
+}
+/// List the user's active devices.
+pub async fn account_list_devices() -> Result<Vec<Device>, BridgeError> {
+    guard_async(async {
+        Ok(service()?
+            .list_devices()
+            .await?
+            .devices
+            .into_iter()
+            .map(|d| Device {
+                id: d.id.to_string(),
+                platform: d.platform,
+                name: d.name,
+                created_at: d.created_at,
+                last_seen_at: d.last_seen_at,
+                current: d.current,
+            })
+            .collect())
+    })
+    .await
+}
+/// Revoke an owned device, clearing local state when it is the current device.
+pub async fn account_revoke_device(id: String) -> Result<(), BridgeError> {
+    guard_async(async {
+        Ok(service()?
+            .revoke_device(id.parse().map_err(|_| CoreError::InvalidInput)?)
+            .await?)
+    })
+    .await
+}
+/// Resolve a verified handle.
+pub async fn account_lookup(handle: String) -> Result<User, BridgeError> {
+    guard_async(async {
+        let user = service()?.lookup(handle).await?;
+        Ok(User {
+            user_id: user.user_id.to_string(),
+            handle: user.handle,
+        })
+    })
+    .await
+}
+/// Revoke this device and sign out, including already-revoked sessions.
+pub async fn account_logout() -> Result<(), BridgeError> {
+    guard_async(async { Ok(service()?.logout().await?) }).await
+}
+/// Request a password-reset email without revealing account existence.
+pub async fn account_forgot_password(email: String) -> Result<(), BridgeError> {
+    guard_async(async { Ok(service()?.forgot_password(email).await?) }).await
+}
+/// Confirm a password reset.
+pub async fn account_reset_password(
+    token: String,
+    new_password: String,
+) -> Result<(), BridgeError> {
+    guard_async(async { Ok(service()?.reset_password(token, new_password).await?) }).await
+}
+
+/// The secure-storage service listens once; hot restart replaces the old listener.
+/// It must persist every observed rotation before initiating further app actions.
+pub async fn session_stream(sink: StreamSink<SessionEvent>) -> Result<(), BridgeError> {
+    guard_async(async {
+        let engine = EngineRuntime::global()?;
+        let token = engine.replace_session_listener()?;
+        let mut events = service()?.session_stream();
+        loop {
+            if token.is_cancelled() {
+                return Ok(());
+            }
+            let event = match events.borrow_and_update().clone() {
+                relay_core::SessionEvent::Rotated(s) => SessionEvent {
+                    kind: SessionEventKind::Rotated,
+                    session: Some(s.into()),
+                },
+                _ => SessionEvent {
+                    kind: SessionEventKind::SignedOut,
+                    session: None,
+                },
+            };
+            if sink.add(event).is_err() {
+                return Ok(());
+            }
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => return Ok(()),
+                changed = events.changed() => if changed.is_err() { return Ok(()); },
+            }
+        }
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stored_session_debug_redacts_refresh_and_invalid_ids_are_typed() {
+        let stored = StoredSession {
+            user_id: "invalid".into(),
+            device_id: "invalid".into(),
+            session_id: "invalid".into(),
+            refresh_token: "refresh-secret".into(),
+        };
+        assert!(!format!("{stored:?}").contains("refresh-secret"));
+        assert_eq!(
+            relay_core::StoredSession::try_from(stored),
+            Err(CoreError::InvalidInput)
+        );
+    }
+}

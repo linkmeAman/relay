@@ -1,0 +1,2 @@
+# FRB invokes rustfmt with edition 2018; match the workspace's 2024 style.
+style_edition = "2024"

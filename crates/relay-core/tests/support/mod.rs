@@ -1,0 +1,137 @@
+use relay_core::{AccountApi, CoreError, DeviceId, StoredSession, http::*};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+
+pub fn stored(refresh: &str) -> StoredSession {
+    StoredSession {
+        user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+        device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+        session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+        refresh_token: refresh.into(),
+    }
+}
+
+pub fn other_device() -> DeviceId {
+    "00000000-0000-0000-0000-000000000004".parse().unwrap()
+}
+
+pub fn login_response() -> LoginResponse {
+    let session = stored("refresh-secret");
+    LoginResponse {
+        user_id: session.user_id,
+        device_id: session.device_id,
+        session_id: session.session_id,
+        access_token: "access-secret".into(),
+        refresh_token: session.refresh_token,
+        access_expires_at: "2026-12-08T00:15:00Z".into(),
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Fake(Arc<Mutex<State>>);
+
+#[derive(Default)]
+struct State {
+    calls: Vec<String>,
+    devices: VecDeque<CoreError>,
+    revoke: Option<CoreError>,
+    refresh: Option<CoreError>,
+}
+
+impl Fake {
+    pub fn calls(&self) -> Vec<String> {
+        self.0.lock().unwrap().calls.clone()
+    }
+    pub fn device_errors(&self, errors: impl IntoIterator<Item = CoreError>) {
+        self.0.lock().unwrap().devices.extend(errors);
+    }
+    pub fn revoke_error(&self, error: CoreError) {
+        self.0.lock().unwrap().revoke = Some(error);
+    }
+    pub fn refresh_error(&self, error: CoreError) {
+        self.0.lock().unwrap().refresh = Some(error);
+    }
+    fn record(&self, call: impl Into<String>) {
+        self.0.lock().unwrap().calls.push(call.into());
+    }
+}
+
+impl AccountApi for Fake {
+    async fn register(&self, body: RegisterRequest) -> Result<(), CoreError> {
+        assert_eq!(body.handle, "alice");
+        assert_eq!(body.email, "a@example.org");
+        assert_eq!(body.password, "password123");
+        self.record("register");
+        Ok(())
+    }
+    async fn verify_email(&self, body: VerifyEmailRequest) -> Result<(), CoreError> {
+        assert_eq!(body.token, "verification-secret");
+        self.record("verify");
+        Ok(())
+    }
+    async fn login(&self, body: LoginRequest) -> Result<LoginResponse, CoreError> {
+        assert_eq!(body.handle, "alice");
+        assert_eq!(body.password, "password123");
+        assert_eq!(body.device.platform, "android");
+        assert_eq!(body.device.name.as_deref(), Some("Relay Android"));
+        self.record("login");
+        Ok(login_response())
+    }
+    async fn refresh(&self, body: RefreshRequest) -> Result<RefreshResponse, CoreError> {
+        self.record(format!("refresh:{}", body.refresh_token));
+        tokio::task::yield_now().await;
+        if let Some(error) = self.0.lock().unwrap().refresh.take() {
+            return Err(error);
+        }
+        Ok(RefreshResponse {
+            access_token: "rotated-access".into(),
+            refresh_token: "rotated-refresh".into(),
+            access_expires_at: "2026-12-08T00:15:00Z".into(),
+        })
+    }
+    async fn list_devices(&self, access: String) -> Result<DeviceListResponse, CoreError> {
+        self.record(format!("devices:{access}"));
+        match self.0.lock().unwrap().devices.pop_front() {
+            Some(error) => Err(error),
+            None => Ok(DeviceListResponse { devices: vec![] }),
+        }
+    }
+    async fn revoke_device(&self, access: String, id: DeviceId) -> Result<(), CoreError> {
+        self.record(format!(
+            "revoke:{access}:{}",
+            if id == stored("").device_id {
+                "current"
+            } else {
+                "other"
+            }
+        ));
+        match self.0.lock().unwrap().revoke.take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+    async fn lookup(
+        &self,
+        access: String,
+        handle: String,
+    ) -> Result<UserLookupResponse, CoreError> {
+        self.record(format!("lookup:{access}:{handle}"));
+        Ok(UserLookupResponse {
+            user_id: stored("").user_id,
+            handle,
+        })
+    }
+    async fn forgot_password(&self, body: PasswordResetRequest) -> Result<(), CoreError> {
+        assert_eq!(body.email, "a@example.org");
+        self.record("forgot");
+        Ok(())
+    }
+    async fn reset_password(&self, body: PasswordResetConfirm) -> Result<(), CoreError> {
+        assert_eq!(body.token, "reset-secret");
+        assert_eq!(body.new_password, "new-password123");
+        self.record("reset");
+        Ok(())
+    }
+}

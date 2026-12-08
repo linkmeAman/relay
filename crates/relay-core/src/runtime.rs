@@ -1,0 +1,339 @@
+use crate::{AccountService, CoreError, NetworkAccountApi};
+use relay_network::ApiClient;
+use std::{
+    future::Future,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+use tokio::{
+    runtime::{Builder, Runtime},
+    sync::oneshot,
+    task::{AbortHandle, JoinHandle, JoinSet},
+};
+use tokio_util::sync::CancellationToken;
+
+/// Account-only engine configuration. No storage or socket exists in Increment 2a.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EngineConfig {
+    pub server_url: String,
+    pub platform: String,
+    pub device_name: Option<String>,
+}
+
+/// Explicit lifecycle; Online is reserved for a connected messaging transport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EngineState {
+    Stopped,
+    Starting,
+    Online,
+    Offline,
+    Paused,
+    Stopping,
+}
+
+struct Lifecycle {
+    state: EngineState,
+    config: Option<EngineConfig>,
+    account: Option<Arc<AccountService<NetworkAccountApi>>>,
+}
+
+struct Tasks {
+    root: CancellationToken,
+    joins: JoinSet<()>,
+    aborts: Vec<AbortHandle>,
+}
+
+/// Owns the one two-worker Tokio runtime. Lifecycle locks are never held while
+/// draining tasks; dispatch uses a separate short-lived registry lock.
+pub struct EngineRuntime {
+    runtime: Runtime,
+    lifecycle: Mutex<Lifecycle>,
+    tasks: Mutex<Tasks>,
+    listener: Mutex<CancellationToken>,
+}
+
+static ENGINE: OnceLock<Result<Arc<EngineRuntime>, CoreError>> = OnceLock::new();
+
+impl EngineRuntime {
+    /// Obtain the process runtime, even before account configuration is supplied.
+    /// FRB uses this pool instead of constructing its default runtime.
+    pub fn global() -> Result<Arc<Self>, CoreError> {
+        ENGINE
+            .get_or_init(|| {
+                let runtime = Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .thread_name("relay-engine-worker")
+                    .enable_all()
+                    .build()
+                    .map_err(|_| CoreError::Internal)?;
+                Ok(Arc::new(Self {
+                    runtime,
+                    lifecycle: Mutex::new(Lifecycle {
+                        state: EngineState::Stopped,
+                        config: None,
+                        account: None,
+                    }),
+                    tasks: Mutex::new(Tasks {
+                        root: CancellationToken::new(),
+                        joins: JoinSet::new(),
+                        aborts: Vec::new(),
+                    }),
+                    listener: Mutex::new(CancellationToken::new()),
+                }))
+            })
+            .clone()
+    }
+
+    /// Start or reattach after hot restart. A changed configuration is rejected
+    /// while active so credentials cannot silently move to a different server.
+    pub fn start(config: EngineConfig) -> Result<Arc<Self>, CoreError> {
+        if !matches!(config.platform.as_str(), "android" | "ios") {
+            return Err(CoreError::InvalidInput);
+        }
+        if !cfg!(debug_assertions)
+            && !config
+                .server_url
+                .get(..8)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        {
+            return Err(CoreError::InvalidInput);
+        }
+        let engine = Self::global()?;
+        {
+            let mut life = engine.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+            match life.state {
+                EngineState::Stopped => {}
+                EngineState::Offline | EngineState::Online | EngineState::Paused
+                    if life.config.as_ref() == Some(&config) =>
+                {
+                    return Ok(engine.clone());
+                }
+                _ => return Err(CoreError::InvalidState),
+            }
+            let client =
+                ApiClient::new(config.server_url.clone()).map_err(|_| CoreError::InvalidInput)?;
+            let mut tasks = engine.tasks.lock().map_err(|_| CoreError::Internal)?;
+            if tasks.root.is_cancelled() {
+                tasks.root = CancellationToken::new();
+            }
+            life.state = EngineState::Starting;
+            life.account = Some(Arc::new(AccountService::new(NetworkAccountApi(client))));
+            life.config = Some(config);
+            life.state = EngineState::Offline;
+        }
+        Ok(engine)
+    }
+
+    /// Current lifecycle state, with poison mapped to a sanitized typed error.
+    pub fn state(&self) -> Result<EngineState, CoreError> {
+        Ok(self
+            .lifecycle
+            .lock()
+            .map_err(|_| CoreError::Internal)?
+            .state)
+    }
+
+    /// State transition only until the socket/storage increment (CONTEXT §13a).
+    pub fn pause(&self) -> Result<(), CoreError> {
+        let mut life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+        if !matches!(life.state, EngineState::Online | EngineState::Offline) {
+            return Err(CoreError::InvalidState);
+        }
+        life.state = EngineState::Paused;
+        Ok(())
+    }
+
+    /// Resume the account-only engine; a future socket implementation owns Online.
+    pub fn resume(&self) -> Result<(), CoreError> {
+        let mut life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+        if life.state != EngineState::Paused {
+            return Err(CoreError::InvalidState);
+        }
+        life.state = EngineState::Starting;
+        life.state = EngineState::Offline;
+        Ok(())
+    }
+
+    /// Active account service; shutdown makes it inaccessible to new commands.
+    pub fn account(&self) -> Result<Arc<AccountService<NetworkAccountApi>>, CoreError> {
+        let life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+        if !matches!(
+            life.state,
+            EngineState::Offline | EngineState::Online | EngineState::Paused
+        ) {
+            return Err(CoreError::InvalidState);
+        }
+        life.account.clone().ok_or(CoreError::InvalidState)
+    }
+
+    /// Login platform and optional device label from the active configuration.
+    pub fn device_info(&self) -> Result<(String, Option<String>), CoreError> {
+        let life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+        let config = life.config.as_ref().ok_or(CoreError::InvalidState)?;
+        Ok((config.platform.clone(), config.device_name.clone()))
+    }
+
+    /// Child of the current task generation. Every dispatched command receives
+    /// this token; shutdown cancels it before waiting for tracked completion.
+    pub fn cancellation_token(&self) -> Result<CancellationToken, CoreError> {
+        Ok(self
+            .tasks
+            .lock()
+            .map_err(|_| CoreError::Internal)?
+            .root
+            .child_token())
+    }
+
+    /// Reattach the sole secure-storage listener after Flutter hot restart.
+    /// Replacing a listener cancels the old stream without clearing credentials.
+    pub fn replace_session_listener(&self) -> Result<CancellationToken, CoreError> {
+        let mut listener = self.listener.lock().map_err(|_| CoreError::Internal)?;
+        listener.cancel();
+        *listener = self.cancellation_token()?;
+        Ok(listener.clone())
+    }
+
+    /// FRB requires a native JoinHandle, which JoinSet cannot return. A JoinSet
+    /// supervisor owns abort-on-drop plus completion acknowledgement, so dropping
+    /// the returned handle never detaches work from engine shutdown (CE-007).
+    pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        while tasks.joins.try_join_next().is_some() {}
+        tasks.aborts.retain(|task| !task.is_finished());
+        let token = tasks.root.child_token();
+        let already_cancelled = token.is_cancelled();
+        let (finished, completion) = oneshot::channel::<()>();
+        let task = self.runtime.spawn(async move {
+            let _completion = finished;
+            let _token = token;
+            if already_cancelled {
+                return std::future::pending().await;
+            }
+            future.await
+        });
+        if already_cancelled {
+            task.abort();
+        }
+        let abort = AbortOnDrop(task.abort_handle());
+        tasks.aborts.push(task.abort_handle());
+        tasks.joins.spawn_on(
+            async move {
+                let _abort = abort;
+                let _ = completion.await;
+            },
+            self.runtime.handle(),
+        );
+        task
+    }
+
+    /// Called synchronously by the FFI host thread, never on a Tokio worker.
+    /// Cancels the root, drains for five seconds, then aborts and acknowledges
+    /// stragglers before clearing credentials and entering Stopped.
+    pub fn shutdown(&self) -> Result<(), CoreError> {
+        self.shutdown_with_timeout(Duration::from_secs(5))
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), CoreError> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(CoreError::InvalidState);
+        }
+        let account = {
+            let mut life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+            if life.state == EngineState::Stopping {
+                return Err(CoreError::InvalidState);
+            }
+            life.state = EngineState::Stopping;
+            life.config = None;
+            life.account.take()
+        };
+        let (mut joins, aborts) = {
+            let mut tasks = self.tasks.lock().map_err(|_| CoreError::Internal)?;
+            tasks.root.cancel();
+            (
+                std::mem::take(&mut tasks.joins),
+                std::mem::take(&mut tasks.aborts),
+            )
+        };
+        self.runtime.block_on(async {
+            if tokio::time::timeout(timeout, async {
+                while joins.join_next().await.is_some() {}
+            })
+            .await
+            .is_err()
+            {
+                for task in aborts {
+                    task.abort();
+                }
+                while joins.join_next().await.is_some() {}
+            }
+            if let Some(account) = account {
+                account.clear().await;
+            }
+        });
+        self.lifecycle
+            .lock()
+            .map_err(|_| CoreError::Internal)?
+            .state = EngineState::Stopped;
+        Ok(())
+    }
+}
+
+struct AbortOnDrop(AbortHandle);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shutdown_aborts_stalled_tasks_and_waits_for_future_drop() {
+        let engine = EngineRuntime::global().unwrap();
+        let (started, rx) = std::sync::mpsc::channel();
+        let (dropped, completed) = std::sync::mpsc::channel();
+        struct OnDrop(std::sync::mpsc::Sender<()>);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let task = engine.spawn(async move {
+            let _drop = OnDrop(dropped);
+            started.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        engine
+            .shutdown_with_timeout(Duration::from_millis(10))
+            .unwrap();
+        completed.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(task.is_finished());
+        assert_eq!(engine.state().unwrap(), EngineState::Stopped);
+        assert!(engine.cancellation_token().unwrap().is_cancelled());
+        assert_eq!(engine.runtime.metrics().num_workers(), 2);
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = ran.clone();
+        let cancelled = engine.spawn(async move {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        assert!(
+            engine
+                .runtime
+                .block_on(cancelled)
+                .unwrap_err()
+                .is_cancelled()
+        );
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}
