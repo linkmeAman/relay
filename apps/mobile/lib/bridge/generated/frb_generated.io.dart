@@ -6,170 +6,255 @@
 import 'api.dart';
 import 'api/account.dart';
 import 'api/engine.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
+
 import 'frb_generated.dart';
+
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
+abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
+  RustLibApiImplPlatform({
+    required super.handler,
+    required super.wire,
+    required super.generalizedFrbRustBinding,
+    required super.portManager,
+  });
 
+  @protected
+  AnyhowException dco_decode_AnyhowException(dynamic raw);
 
+  @protected
+  RustStreamSink<SessionEvent> dco_decode_StreamSink_session_event_Sse(
+    dynamic raw,
+  );
 
-                abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
-                  RustLibApiImplPlatform({
-                    required super.handler,
-                    required super.wire,
-                    required super.generalizedFrbRustBinding,
-                    required super.portManager,
-                  });
+  @protected
+  String dco_decode_String(dynamic raw);
 
-                  
+  @protected
+  bool dco_decode_bool(dynamic raw);
 
-                  @protected AnyhowException dco_decode_AnyhowException(dynamic raw);
+  @protected
+  EngineConfig dco_decode_box_autoadd_engine_config(dynamic raw);
 
-@protected RustStreamSink<SessionEvent> dco_decode_StreamSink_session_event_Sse(dynamic raw);
+  @protected
+  StoredSession dco_decode_box_autoadd_stored_session(dynamic raw);
 
-@protected String dco_decode_String(dynamic raw);
+  @protected
+  BridgeError dco_decode_bridge_error(dynamic raw);
 
-@protected bool dco_decode_bool(dynamic raw);
+  @protected
+  Device dco_decode_device(dynamic raw);
 
-@protected EngineConfig dco_decode_box_autoadd_engine_config(dynamic raw);
+  @protected
+  EngineConfig dco_decode_engine_config(dynamic raw);
 
-@protected StoredSession dco_decode_box_autoadd_stored_session(dynamic raw);
+  @protected
+  int dco_decode_i_32(dynamic raw);
 
-@protected BridgeError dco_decode_bridge_error(dynamic raw);
+  @protected
+  Identity dco_decode_identity(dynamic raw);
 
-@protected Device dco_decode_device(dynamic raw);
+  @protected
+  List<Device> dco_decode_list_device(dynamic raw);
 
-@protected EngineConfig dco_decode_engine_config(dynamic raw);
+  @protected
+  Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
-@protected int dco_decode_i_32(dynamic raw);
+  @protected
+  String? dco_decode_opt_String(dynamic raw);
 
-@protected Identity dco_decode_identity(dynamic raw);
+  @protected
+  StoredSession? dco_decode_opt_box_autoadd_stored_session(dynamic raw);
 
-@protected List<Device> dco_decode_list_device(dynamic raw);
+  @protected
+  SessionEvent dco_decode_session_event(dynamic raw);
 
-@protected Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
+  @protected
+  SessionEventKind dco_decode_session_event_kind(dynamic raw);
 
-@protected String? dco_decode_opt_String(dynamic raw);
+  @protected
+  StoredSession dco_decode_stored_session(dynamic raw);
 
-@protected StoredSession? dco_decode_opt_box_autoadd_stored_session(dynamic raw);
+  @protected
+  int dco_decode_u_8(dynamic raw);
 
-@protected SessionEvent dco_decode_session_event(dynamic raw);
+  @protected
+  void dco_decode_unit(dynamic raw);
 
-@protected SessionEventKind dco_decode_session_event_kind(dynamic raw);
+  @protected
+  User dco_decode_user(dynamic raw);
 
-@protected StoredSession dco_decode_stored_session(dynamic raw);
+  @protected
+  AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
 
-@protected int dco_decode_u_8(dynamic raw);
+  @protected
+  RustStreamSink<SessionEvent> sse_decode_StreamSink_session_event_Sse(
+    SseDeserializer deserializer,
+  );
 
-@protected void dco_decode_unit(dynamic raw);
+  @protected
+  String sse_decode_String(SseDeserializer deserializer);
 
-@protected User dco_decode_user(dynamic raw);
+  @protected
+  bool sse_decode_bool(SseDeserializer deserializer);
 
-@protected AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
+  @protected
+  EngineConfig sse_decode_box_autoadd_engine_config(
+    SseDeserializer deserializer,
+  );
 
-@protected RustStreamSink<SessionEvent> sse_decode_StreamSink_session_event_Sse(SseDeserializer deserializer);
+  @protected
+  StoredSession sse_decode_box_autoadd_stored_session(
+    SseDeserializer deserializer,
+  );
 
-@protected String sse_decode_String(SseDeserializer deserializer);
+  @protected
+  BridgeError sse_decode_bridge_error(SseDeserializer deserializer);
 
-@protected bool sse_decode_bool(SseDeserializer deserializer);
+  @protected
+  Device sse_decode_device(SseDeserializer deserializer);
 
-@protected EngineConfig sse_decode_box_autoadd_engine_config(SseDeserializer deserializer);
+  @protected
+  EngineConfig sse_decode_engine_config(SseDeserializer deserializer);
 
-@protected StoredSession sse_decode_box_autoadd_stored_session(SseDeserializer deserializer);
+  @protected
+  int sse_decode_i_32(SseDeserializer deserializer);
 
-@protected BridgeError sse_decode_bridge_error(SseDeserializer deserializer);
+  @protected
+  Identity sse_decode_identity(SseDeserializer deserializer);
 
-@protected Device sse_decode_device(SseDeserializer deserializer);
+  @protected
+  List<Device> sse_decode_list_device(SseDeserializer deserializer);
 
-@protected EngineConfig sse_decode_engine_config(SseDeserializer deserializer);
+  @protected
+  Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
-@protected int sse_decode_i_32(SseDeserializer deserializer);
+  @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer);
 
-@protected Identity sse_decode_identity(SseDeserializer deserializer);
+  @protected
+  StoredSession? sse_decode_opt_box_autoadd_stored_session(
+    SseDeserializer deserializer,
+  );
 
-@protected List<Device> sse_decode_list_device(SseDeserializer deserializer);
+  @protected
+  SessionEvent sse_decode_session_event(SseDeserializer deserializer);
 
-@protected Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+  @protected
+  SessionEventKind sse_decode_session_event_kind(SseDeserializer deserializer);
 
-@protected String? sse_decode_opt_String(SseDeserializer deserializer);
+  @protected
+  StoredSession sse_decode_stored_session(SseDeserializer deserializer);
 
-@protected StoredSession? sse_decode_opt_box_autoadd_stored_session(SseDeserializer deserializer);
+  @protected
+  int sse_decode_u_8(SseDeserializer deserializer);
 
-@protected SessionEvent sse_decode_session_event(SseDeserializer deserializer);
+  @protected
+  void sse_decode_unit(SseDeserializer deserializer);
 
-@protected SessionEventKind sse_decode_session_event_kind(SseDeserializer deserializer);
+  @protected
+  User sse_decode_user(SseDeserializer deserializer);
 
-@protected StoredSession sse_decode_stored_session(SseDeserializer deserializer);
+  @protected
+  void sse_encode_AnyhowException(
+    AnyhowException self,
+    SseSerializer serializer,
+  );
 
-@protected int sse_decode_u_8(SseDeserializer deserializer);
+  @protected
+  void sse_encode_StreamSink_session_event_Sse(
+    RustStreamSink<SessionEvent> self,
+    SseSerializer serializer,
+  );
 
-@protected void sse_decode_unit(SseDeserializer deserializer);
+  @protected
+  void sse_encode_String(String self, SseSerializer serializer);
 
-@protected User sse_decode_user(SseDeserializer deserializer);
+  @protected
+  void sse_encode_bool(bool self, SseSerializer serializer);
 
-@protected void sse_encode_AnyhowException(AnyhowException self, SseSerializer serializer);
+  @protected
+  void sse_encode_box_autoadd_engine_config(
+    EngineConfig self,
+    SseSerializer serializer,
+  );
 
-@protected void sse_encode_StreamSink_session_event_Sse(RustStreamSink<SessionEvent> self, SseSerializer serializer);
+  @protected
+  void sse_encode_box_autoadd_stored_session(
+    StoredSession self,
+    SseSerializer serializer,
+  );
 
-@protected void sse_encode_String(String self, SseSerializer serializer);
+  @protected
+  void sse_encode_bridge_error(BridgeError self, SseSerializer serializer);
 
-@protected void sse_encode_bool(bool self, SseSerializer serializer);
+  @protected
+  void sse_encode_device(Device self, SseSerializer serializer);
 
-@protected void sse_encode_box_autoadd_engine_config(EngineConfig self, SseSerializer serializer);
+  @protected
+  void sse_encode_engine_config(EngineConfig self, SseSerializer serializer);
 
-@protected void sse_encode_box_autoadd_stored_session(StoredSession self, SseSerializer serializer);
+  @protected
+  void sse_encode_i_32(int self, SseSerializer serializer);
 
-@protected void sse_encode_bridge_error(BridgeError self, SseSerializer serializer);
+  @protected
+  void sse_encode_identity(Identity self, SseSerializer serializer);
 
-@protected void sse_encode_device(Device self, SseSerializer serializer);
+  @protected
+  void sse_encode_list_device(List<Device> self, SseSerializer serializer);
 
-@protected void sse_encode_engine_config(EngineConfig self, SseSerializer serializer);
+  @protected
+  void sse_encode_list_prim_u_8_strict(
+    Uint8List self,
+    SseSerializer serializer,
+  );
 
-@protected void sse_encode_i_32(int self, SseSerializer serializer);
+  @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer);
 
-@protected void sse_encode_identity(Identity self, SseSerializer serializer);
+  @protected
+  void sse_encode_opt_box_autoadd_stored_session(
+    StoredSession? self,
+    SseSerializer serializer,
+  );
 
-@protected void sse_encode_list_device(List<Device> self, SseSerializer serializer);
+  @protected
+  void sse_encode_session_event(SessionEvent self, SseSerializer serializer);
 
-@protected void sse_encode_list_prim_u_8_strict(Uint8List self, SseSerializer serializer);
+  @protected
+  void sse_encode_session_event_kind(
+    SessionEventKind self,
+    SseSerializer serializer,
+  );
 
-@protected void sse_encode_opt_String(String? self, SseSerializer serializer);
+  @protected
+  void sse_encode_stored_session(StoredSession self, SseSerializer serializer);
 
-@protected void sse_encode_opt_box_autoadd_stored_session(StoredSession? self, SseSerializer serializer);
+  @protected
+  void sse_encode_u_8(int self, SseSerializer serializer);
 
-@protected void sse_encode_session_event(SessionEvent self, SseSerializer serializer);
+  @protected
+  void sse_encode_unit(void self, SseSerializer serializer);
 
-@protected void sse_encode_session_event_kind(SessionEventKind self, SseSerializer serializer);
-
-@protected void sse_encode_stored_session(StoredSession self, SseSerializer serializer);
-
-@protected void sse_encode_u_8(int self, SseSerializer serializer);
-
-@protected void sse_encode_unit(void self, SseSerializer serializer);
-
-@protected void sse_encode_user(User self, SseSerializer serializer);
-                }
-                
-
+  @protected
+  void sse_encode_user(User self, SseSerializer serializer);
+}
 
 // Section: wire_class
 
+class RustLibWire implements BaseWire {
+  factory RustLibWire.fromExternalLibrary(ExternalLibrary lib) =>
+      RustLibWire(lib.ffiDynamicLibrary);
 
-        class RustLibWire implements BaseWire {
+  /// Holds the symbol lookup function.
+  final ffi.Pointer<T> Function<T extends ffi.NativeType>(String symbolName)
+  _lookup;
 
-            factory RustLibWire.fromExternalLibrary(ExternalLibrary lib) =>
-              RustLibWire(lib.ffiDynamicLibrary);
-        
-            /// Holds the symbol lookup function.
-            final ffi.Pointer<T> Function<T extends ffi.NativeType>(String symbolName)
-                _lookup;
-  
-            /// The symbols are looked up in [dynamicLibrary].
-            RustLibWire(ffi.DynamicLibrary dynamicLibrary)
-                : _lookup = dynamicLibrary.lookup;
-
-            
-        }
-        
+  /// The symbols are looked up in [dynamicLibrary].
+  RustLibWire(ffi.DynamicLibrary dynamicLibrary)
+    : _lookup = dynamicLibrary.lookup;
+}

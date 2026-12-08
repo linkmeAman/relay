@@ -6,832 +6,1142 @@
 import 'api.dart';
 import 'api/account.dart';
 import 'api/engine.dart';
+
 import 'dart:async';
 import 'dart:convert';
+
 import 'frb_generated.dart';
-import 'frb_generated.io.dart' if (dart.library.js_interop) 'frb_generated.web.dart';
+import 'frb_generated.io.dart'
+    if (dart.library.js_interop) 'frb_generated.web.dart';
+
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+/// Main entrypoint of the Rust API
+class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
+  @internal
+  static final instance = RustLib._();
 
-                /// Main entrypoint of the Rust API
-                class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
-                  @internal
-                  static final instance = RustLib._();
+  RustLib._();
 
-                  RustLib._();
+  /// Initialize flutter_rust_bridge
+  static Future<void> init({
+    RustLibApi? api,
+    BaseHandler? handler,
+    ExternalLibrary? externalLibrary,
+    bool forceSameCodegenVersion = true,
+  }) async {
+    await instance.initImpl(
+      api: api,
+      handler: handler,
+      externalLibrary: externalLibrary,
+      forceSameCodegenVersion: forceSameCodegenVersion,
+    );
+  }
 
-                  /// Initialize flutter_rust_bridge
-                  static Future<void> init({
-                    RustLibApi? api,
-                    BaseHandler? handler,
-                    ExternalLibrary? externalLibrary,
-                    bool forceSameCodegenVersion = true,
-                  }) async {
-                    await instance.initImpl(
-                      api: api,
-                      handler: handler,
-                      externalLibrary: externalLibrary,
-                      forceSameCodegenVersion: forceSameCodegenVersion,
-                    );
-                  }
+  /// Initialize flutter_rust_bridge in mock mode.
+  /// No libraries for FFI are loaded.
+  static void initMock({required RustLibApi api}) {
+    instance.initMockImpl(api: api);
+  }
 
-                  /// Initialize flutter_rust_bridge in mock mode.
-                  /// No libraries for FFI are loaded.
-                  static void initMock({
-                    required RustLibApi api,
-                  }) {
-                    instance.initMockImpl(
-                      api: api,
-                    );
-                  }
+  /// Dispose flutter_rust_bridge
+  ///
+  /// The call to this function is optional, since flutter_rust_bridge (and everything else)
+  /// is automatically disposed when the app stops.
+  static void dispose() => instance.disposeImpl();
 
-                  /// Dispose flutter_rust_bridge
-                  ///
-                  /// The call to this function is optional, since flutter_rust_bridge (and everything else)
-                  /// is automatically disposed when the app stops.
-                  static void dispose() => instance.disposeImpl();
+  @override
+  ApiImplConstructor<RustLibApiImpl, RustLibWire> get apiImplConstructor =>
+      RustLibApiImpl.new;
 
-                  @override
-                  ApiImplConstructor<RustLibApiImpl, RustLibWire> get apiImplConstructor => RustLibApiImpl.new;
+  @override
+  WireConstructor<RustLibWire> get wireConstructor =>
+      RustLibWire.fromExternalLibrary;
 
-                  @override
-                  WireConstructor<RustLibWire> get wireConstructor => RustLibWire.fromExternalLibrary;
+  @override
+  Future<void> executeRustInitializers() async {}
 
-                  @override
-                  Future<void> executeRustInitializers() async {
-                    
-                    
-                  }
+  @override
+  ExternalLibraryLoaderConfig get defaultExternalLibraryLoaderConfig =>
+      kDefaultExternalLibraryLoaderConfig;
 
-                  @override
-                  ExternalLibraryLoaderConfig get defaultExternalLibraryLoaderConfig => kDefaultExternalLibraryLoaderConfig;
+  @override
+  String get codegenVersion => '2.13.0';
 
-                  @override
-                  String get codegenVersion => '2.13.0';
+  @override
+  int get rustContentHash => -847872388;
 
-                  @override
-                  int get rustContentHash => -847872388;
+  static const kDefaultExternalLibraryLoaderConfig =
+      ExternalLibraryLoaderConfig(
+        stem: 'relay_bridge',
+        ioDirectory: '../../crates/relay-bridge/target/release/',
+        webPrefix: 'pkg/',
+        wasmBindgenName: 'wasm_bindgen',
+      );
+}
 
-                  static const kDefaultExternalLibraryLoaderConfig = ExternalLibraryLoaderConfig(
-                    stem: 'relay_bridge',
-                    ioDirectory: '../../crates/relay-bridge/target/release/',
-                    webPrefix: 'pkg/',
-                    wasmBindgenName: 'wasm_bindgen',
-                  );
-                }
-                
+abstract class RustLibApi extends BaseApi {
+  Future<void> crateApiAccountAccountForgotPassword({required String email});
 
-                abstract class RustLibApi extends BaseApi {
-                  Future<void> crateApiAccountAccountForgotPassword({required String email });
+  Future<List<Device>> crateApiAccountAccountListDevices();
 
-Future<List<Device>> crateApiAccountAccountListDevices();
+  Future<StoredSession> crateApiAccountAccountLogin({
+    required String handle,
+    required String password,
+  });
 
-Future<StoredSession> crateApiAccountAccountLogin({required String handle , required String password });
+  Future<void> crateApiAccountAccountLogout();
 
-Future<void> crateApiAccountAccountLogout();
+  Future<User> crateApiAccountAccountLookup({required String handle});
 
-Future<User> crateApiAccountAccountLookup({required String handle });
+  Future<void> crateApiAccountAccountRegister({
+    required String handle,
+    required String email,
+    required String password,
+  });
 
-Future<void> crateApiAccountAccountRegister({required String handle , required String email , required String password });
+  Future<void> crateApiAccountAccountResetPassword({
+    required String token,
+    required String newPassword,
+  });
 
-Future<void> crateApiAccountAccountResetPassword({required String token , required String newPassword });
+  Future<StoredSession> crateApiAccountAccountRestore({
+    required StoredSession stored,
+  });
 
-Future<StoredSession> crateApiAccountAccountRestore({required StoredSession stored });
+  Future<void> crateApiAccountAccountRevokeDevice({required String id});
 
-Future<void> crateApiAccountAccountRevokeDevice({required String id });
+  Future<void> crateApiAccountAccountVerifyEmail({required String token});
 
-Future<void> crateApiAccountAccountVerifyEmail({required String token });
+  Future<Identity> crateApiAccountAccountWhoami();
 
-Future<Identity> crateApiAccountAccountWhoami();
+  void crateApiEngineEnginePause();
 
-void crateApiEngineEnginePause();
+  void crateApiEngineEngineResume();
 
-void crateApiEngineEngineResume();
+  void crateApiEngineEngineShutdown();
 
-void crateApiEngineEngineShutdown();
+  void crateApiEngineEngineStart({required EngineConfig config});
 
-void crateApiEngineEngineStart({required EngineConfig config });
+  Stream<SessionEvent> crateApiAccountSessionStream();
+}
 
-Stream<SessionEvent> crateApiAccountSessionStream();
+class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
+  RustLibApiImpl({
+    required super.handler,
+    required super.wire,
+    required super.generalizedFrbRustBinding,
+    required super.portManager,
+  });
 
-
-                }
-                
-
-                class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
-                  RustLibApiImpl({
-                    required super.handler,
-                    required super.wire,
-                    required super.generalizedFrbRustBinding,
-                    required super.portManager,
-                  });
-
-                  @override Future<void> crateApiAccountAccountForgotPassword({required String email })  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(email, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<void> crateApiAccountAccountForgotPassword({required String email}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(email, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 1,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountForgotPasswordConstMeta,
-            argValues: [email],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountForgotPasswordConstMeta,
+        argValues: [email],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountForgotPasswordConstMeta =>
+      const TaskConstMeta(
+        debugName: "account_forgot_password",
+        argNames: ["email"],
+      );
 
-        TaskConstMeta get kCrateApiAccountAccountForgotPasswordConstMeta => const TaskConstMeta(
-            debugName: "account_forgot_password",
-            argNames: ["email"],
-        );
-        
-
-@override Future<List<Device>> crateApiAccountAccountListDevices()  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<List<Device>> crateApiAccountAccountListDevices() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 2,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_list_device,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountListDevicesConstMeta,
-            argValues: [],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountListDevicesConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountListDevicesConstMeta =>
+      const TaskConstMeta(debugName: "account_list_devices", argNames: []);
 
-        TaskConstMeta get kCrateApiAccountAccountListDevicesConstMeta => const TaskConstMeta(
-            debugName: "account_list_devices",
-            argNames: [],
-        );
-        
-
-@override Future<StoredSession> crateApiAccountAccountLogin({required String handle , required String password })  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(handle, serializer);
-sse_encode_String(password, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<StoredSession> crateApiAccountAccountLogin({
+    required String handle,
+    required String password,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(handle, serializer);
+          sse_encode_String(password, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 3,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_stored_session,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountLoginConstMeta,
-            argValues: [handle, password],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountLoginConstMeta,
+        argValues: [handle, password],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountLoginConstMeta =>
+      const TaskConstMeta(
+        debugName: "account_login",
+        argNames: ["handle", "password"],
+      );
 
-        TaskConstMeta get kCrateApiAccountAccountLoginConstMeta => const TaskConstMeta(
-            debugName: "account_login",
-            argNames: ["handle", "password"],
-        );
-        
-
-@override Future<void> crateApiAccountAccountLogout()  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<void> crateApiAccountAccountLogout() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 4,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountLogoutConstMeta,
-            argValues: [],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountLogoutConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountLogoutConstMeta =>
+      const TaskConstMeta(debugName: "account_logout", argNames: []);
 
-        TaskConstMeta get kCrateApiAccountAccountLogoutConstMeta => const TaskConstMeta(
-            debugName: "account_logout",
-            argNames: [],
-        );
-        
-
-@override Future<User> crateApiAccountAccountLookup({required String handle })  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(handle, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<User> crateApiAccountAccountLookup({required String handle}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(handle, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 5,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_user,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountLookupConstMeta,
-            argValues: [handle],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountLookupConstMeta,
+        argValues: [handle],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountLookupConstMeta =>
+      const TaskConstMeta(debugName: "account_lookup", argNames: ["handle"]);
 
-        TaskConstMeta get kCrateApiAccountAccountLookupConstMeta => const TaskConstMeta(
-            debugName: "account_lookup",
-            argNames: ["handle"],
-        );
-        
-
-@override Future<void> crateApiAccountAccountRegister({required String handle , required String email , required String password })  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(handle, serializer);
-sse_encode_String(email, serializer);
-sse_encode_String(password, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<void> crateApiAccountAccountRegister({
+    required String handle,
+    required String email,
+    required String password,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(handle, serializer);
+          sse_encode_String(email, serializer);
+          sse_encode_String(password, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountRegisterConstMeta,
-            argValues: [handle, email, password],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountRegisterConstMeta,
+        argValues: [handle, email, password],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountRegisterConstMeta =>
+      const TaskConstMeta(
+        debugName: "account_register",
+        argNames: ["handle", "email", "password"],
+      );
 
-        TaskConstMeta get kCrateApiAccountAccountRegisterConstMeta => const TaskConstMeta(
-            debugName: "account_register",
-            argNames: ["handle", "email", "password"],
-        );
-        
-
-@override Future<void> crateApiAccountAccountResetPassword({required String token , required String newPassword })  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(token, serializer);
-sse_encode_String(newPassword, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<void> crateApiAccountAccountResetPassword({
+    required String token,
+    required String newPassword,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(token, serializer);
+          sse_encode_String(newPassword, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 7,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountResetPasswordConstMeta,
-            argValues: [token, newPassword],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountResetPasswordConstMeta,
+        argValues: [token, newPassword],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountResetPasswordConstMeta =>
+      const TaskConstMeta(
+        debugName: "account_reset_password",
+        argNames: ["token", "newPassword"],
+      );
 
-        TaskConstMeta get kCrateApiAccountAccountResetPasswordConstMeta => const TaskConstMeta(
-            debugName: "account_reset_password",
-            argNames: ["token", "newPassword"],
-        );
-        
-
-@override Future<StoredSession> crateApiAccountAccountRestore({required StoredSession stored })  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_box_autoadd_stored_session(stored, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<StoredSession> crateApiAccountAccountRestore({
+    required StoredSession stored,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_stored_session(stored, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 8,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_stored_session,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountRestoreConstMeta,
-            argValues: [stored],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountRestoreConstMeta,
+        argValues: [stored],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountRestoreConstMeta =>
+      const TaskConstMeta(debugName: "account_restore", argNames: ["stored"]);
 
-        TaskConstMeta get kCrateApiAccountAccountRestoreConstMeta => const TaskConstMeta(
-            debugName: "account_restore",
-            argNames: ["stored"],
-        );
-        
-
-@override Future<void> crateApiAccountAccountRevokeDevice({required String id })  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(id, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<void> crateApiAccountAccountRevokeDevice({required String id}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(id, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 9,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountRevokeDeviceConstMeta,
-            argValues: [id],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountRevokeDeviceConstMeta,
+        argValues: [id],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountRevokeDeviceConstMeta =>
+      const TaskConstMeta(debugName: "account_revoke_device", argNames: ["id"]);
 
-        TaskConstMeta get kCrateApiAccountAccountRevokeDeviceConstMeta => const TaskConstMeta(
-            debugName: "account_revoke_device",
-            argNames: ["id"],
-        );
-        
-
-@override Future<void> crateApiAccountAccountVerifyEmail({required String token })  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(token, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<void> crateApiAccountAccountVerifyEmail({required String token}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(token, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountVerifyEmailConstMeta,
-            argValues: [token],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountVerifyEmailConstMeta,
+        argValues: [token],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountVerifyEmailConstMeta =>
+      const TaskConstMeta(
+        debugName: "account_verify_email",
+        argNames: ["token"],
+      );
 
-        TaskConstMeta get kCrateApiAccountAccountVerifyEmailConstMeta => const TaskConstMeta(
-            debugName: "account_verify_email",
-            argNames: ["token"],
-        );
-        
-
-@override Future<Identity> crateApiAccountAccountWhoami()  { return handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
+  @override
+  Future<Identity> crateApiAccountAccountWhoami() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_identity,
           decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountAccountWhoamiConstMeta,
-            argValues: [],
-            apiImpl: this,
-        )); }
+        ),
+        constMeta: kCrateApiAccountAccountWhoamiConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
 
+  TaskConstMeta get kCrateApiAccountAccountWhoamiConstMeta =>
+      const TaskConstMeta(debugName: "account_whoami", argNames: []);
 
-        TaskConstMeta get kCrateApiAccountAccountWhoamiConstMeta => const TaskConstMeta(
-            debugName: "account_whoami",
-            argNames: [],
-        );
-        
+  @override
+  void crateApiEngineEnginePause() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiEngineEnginePauseConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
 
-@override void crateApiEngineEnginePause()  { return handler.executeSync(SyncTask(
-            callFfi: () {
-              
+  TaskConstMeta get kCrateApiEngineEnginePauseConstMeta =>
+      const TaskConstMeta(debugName: "engine_pause", argNames: []);
+
+  @override
+  void crateApiEngineEngineResume() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiEngineEngineResumeConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiEngineEngineResumeConstMeta =>
+      const TaskConstMeta(debugName: "engine_resume", argNames: []);
+
+  @override
+  void crateApiEngineEngineShutdown() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiEngineEngineShutdownConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiEngineEngineShutdownConstMeta =>
+      const TaskConstMeta(debugName: "engine_shutdown", argNames: []);
+
+  @override
+  void crateApiEngineEngineStart({required EngineConfig config}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_engine_config(config, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiEngineEngineStartConstMeta,
+        argValues: [config],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiEngineEngineStartConstMeta =>
+      const TaskConstMeta(debugName: "engine_start", argNames: ["config"]);
+
+  @override
+  Stream<SessionEvent> crateApiAccountSessionStream() {
+    final sink = RustStreamSink<SessionEvent>();
+    unawaited(
+      handler.executeNormal(
+        NormalTask(
+          callFfi: (port_) {
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
-            
-            },
-            codec: 
-        SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiEngineEnginePauseConstMeta,
-            argValues: [],
-            apiImpl: this,
-        )); }
-
-
-        TaskConstMeta get kCrateApiEngineEnginePauseConstMeta => const TaskConstMeta(
-            debugName: "engine_pause",
-            argNames: [],
-        );
-        
-
-@override void crateApiEngineEngineResume()  { return handler.executeSync(SyncTask(
-            callFfi: () {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
-            
-            },
-            codec: 
-        SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiEngineEngineResumeConstMeta,
-            argValues: [],
-            apiImpl: this,
-        )); }
-
-
-        TaskConstMeta get kCrateApiEngineEngineResumeConstMeta => const TaskConstMeta(
-            debugName: "engine_resume",
-            argNames: [],
-        );
-        
-
-@override void crateApiEngineEngineShutdown()  { return handler.executeSync(SyncTask(
-            callFfi: () {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
-            
-            },
-            codec: 
-        SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiEngineEngineShutdownConstMeta,
-            argValues: [],
-            apiImpl: this,
-        )); }
-
-
-        TaskConstMeta get kCrateApiEngineEngineShutdownConstMeta => const TaskConstMeta(
-            debugName: "engine_shutdown",
-            argNames: [],
-        );
-        
-
-@override void crateApiEngineEngineStart({required EngineConfig config })  { return handler.executeSync(SyncTask(
-            callFfi: () {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_box_autoadd_engine_config(config, serializer);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
-            
-            },
-            codec: 
-        SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiEngineEngineStartConstMeta,
-            argValues: [config],
-            apiImpl: this,
-        )); }
-
-
-        TaskConstMeta get kCrateApiEngineEngineStartConstMeta => const TaskConstMeta(
-            debugName: "engine_start",
-            argNames: ["config"],
-        );
-        
-
-@override Stream<SessionEvent> crateApiAccountSessionStream()  { 
-            final sink = RustStreamSink<SessionEvent>();
-            unawaited(handler.executeNormal(NormalTask(
-            callFfi: (port_) {
-              
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_session_event_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16, port: port_);
-            
-            },
-            codec: 
-        SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_bridge_error,
-        )
-        ,
-            constMeta: kCrateApiAccountSessionStreamConstMeta,
-            argValues: [sink],
-            apiImpl: this,
-        )));
-            return sink.stream;
-             }
-
-
-        TaskConstMeta get kCrateApiAccountSessionStreamConstMeta => const TaskConstMeta(
-            debugName: "session_stream",
-            argNames: ["sink"],
-        );
-        
-
-
-
-                  @protected AnyhowException dco_decode_AnyhowException(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return AnyhowException(raw as String); }
-
-@protected RustStreamSink<SessionEvent> dco_decode_StreamSink_session_event_Sse(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-throw UnimplementedError(); }
-
-@protected String dco_decode_String(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return raw as String; }
-
-@protected bool dco_decode_bool(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return raw as bool; }
-
-@protected EngineConfig dco_decode_box_autoadd_engine_config(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return dco_decode_engine_config(raw); }
-
-@protected StoredSession dco_decode_box_autoadd_stored_session(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return dco_decode_stored_session(raw); }
-
-@protected BridgeError dco_decode_bridge_error(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-final arr = raw as List<dynamic>;
-                if (arr.length != 2) throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
-                return BridgeError(code: dco_decode_String(arr[0]),
-message: dco_decode_String(arr[1]),); }
-
-@protected Device dco_decode_device(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-final arr = raw as List<dynamic>;
-                if (arr.length != 6) throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
-                return Device(id: dco_decode_String(arr[0]),
-platform: dco_decode_String(arr[1]),
-name: dco_decode_opt_String(arr[2]),
-createdAt: dco_decode_String(arr[3]),
-lastSeenAt: dco_decode_opt_String(arr[4]),
-current: dco_decode_bool(arr[5]),); }
-
-@protected EngineConfig dco_decode_engine_config(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-final arr = raw as List<dynamic>;
-                if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
-                return EngineConfig(serverUrl: dco_decode_String(arr[0]),
-platform: dco_decode_String(arr[1]),
-deviceName: dco_decode_opt_String(arr[2]),); }
-
-@protected int dco_decode_i_32(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return raw as int; }
-
-@protected Identity dco_decode_identity(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-final arr = raw as List<dynamic>;
-                if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
-                return Identity(userId: dco_decode_String(arr[0]),
-deviceId: dco_decode_String(arr[1]),
-sessionId: dco_decode_String(arr[2]),); }
-
-@protected List<Device> dco_decode_list_device(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return (raw as List<dynamic>).map(dco_decode_device).toList(); }
-
-@protected Uint8List dco_decode_list_prim_u_8_strict(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return raw as Uint8List; }
-
-@protected String? dco_decode_opt_String(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return raw == null ? null : dco_decode_String(raw); }
-
-@protected StoredSession? dco_decode_opt_box_autoadd_stored_session(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return raw == null ? null : dco_decode_box_autoadd_stored_session(raw); }
-
-@protected SessionEvent dco_decode_session_event(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-final arr = raw as List<dynamic>;
-                if (arr.length != 2) throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
-                return SessionEvent(kind: dco_decode_session_event_kind(arr[0]),
-session: dco_decode_opt_box_autoadd_stored_session(arr[1]),); }
-
-@protected SessionEventKind dco_decode_session_event_kind(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return SessionEventKind.values[raw as int]; }
-
-@protected StoredSession dco_decode_stored_session(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-final arr = raw as List<dynamic>;
-                if (arr.length != 4) throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
-                return StoredSession(userId: dco_decode_String(arr[0]),
-deviceId: dco_decode_String(arr[1]),
-sessionId: dco_decode_String(arr[2]),
-refreshToken: dco_decode_String(arr[3]),); }
-
-@protected int dco_decode_u_8(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return raw as int; }
-
-@protected void dco_decode_unit(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-return; }
-
-@protected User dco_decode_user(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
-final arr = raw as List<dynamic>;
-                if (arr.length != 2) throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
-                return User(userId: dco_decode_String(arr[0]),
-handle: dco_decode_String(arr[1]),); }
-
-@protected AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var inner = sse_decode_String(deserializer);
-        return AnyhowException(inner); }
-
-@protected RustStreamSink<SessionEvent> sse_decode_StreamSink_session_event_Sse(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-throw UnimplementedError('Unreachable ()'); }
-
-@protected String sse_decode_String(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var inner = sse_decode_list_prim_u_8_strict(deserializer);
-        return utf8.decoder.convert(inner); }
-
-@protected bool sse_decode_bool(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-return deserializer.buffer.getUint8() != 0; }
-
-@protected EngineConfig sse_decode_box_autoadd_engine_config(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-return (sse_decode_engine_config(deserializer)); }
-
-@protected StoredSession sse_decode_box_autoadd_stored_session(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-return (sse_decode_stored_session(deserializer)); }
-
-@protected BridgeError sse_decode_bridge_error(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var var_code = sse_decode_String(deserializer);
-var var_message = sse_decode_String(deserializer);
-return BridgeError(code: var_code, message: var_message); }
-
-@protected Device sse_decode_device(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var var_id = sse_decode_String(deserializer);
-var var_platform = sse_decode_String(deserializer);
-var var_name = sse_decode_opt_String(deserializer);
-var var_createdAt = sse_decode_String(deserializer);
-var var_lastSeenAt = sse_decode_opt_String(deserializer);
-var var_current = sse_decode_bool(deserializer);
-return Device(id: var_id, platform: var_platform, name: var_name, createdAt: var_createdAt, lastSeenAt: var_lastSeenAt, current: var_current); }
-
-@protected EngineConfig sse_decode_engine_config(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var var_serverUrl = sse_decode_String(deserializer);
-var var_platform = sse_decode_String(deserializer);
-var var_deviceName = sse_decode_opt_String(deserializer);
-return EngineConfig(serverUrl: var_serverUrl, platform: var_platform, deviceName: var_deviceName); }
-
-@protected int sse_decode_i_32(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-return deserializer.buffer.getInt32(); }
-
-@protected Identity sse_decode_identity(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var var_userId = sse_decode_String(deserializer);
-var var_deviceId = sse_decode_String(deserializer);
-var var_sessionId = sse_decode_String(deserializer);
-return Identity(userId: var_userId, deviceId: var_deviceId, sessionId: var_sessionId); }
-
-@protected List<Device> sse_decode_list_device(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-
-        var len_ = sse_decode_i_32(deserializer);
-        var ans_ = <Device>[];
-        for (var idx_ = 0; idx_ < len_; ++idx_) { ans_.add(sse_decode_device(deserializer)); }
-        return ans_;
-         }
-
-@protected Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var len_ = sse_decode_i_32(deserializer);
-                return deserializer.buffer.getUint8List(len_); }
-
-@protected String? sse_decode_opt_String(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-
-            if (sse_decode_bool(deserializer)) {
-                return (sse_decode_String(deserializer));
-            } else {
-                return null;
-            }
-             }
-
-@protected StoredSession? sse_decode_opt_box_autoadd_stored_session(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-
-            if (sse_decode_bool(deserializer)) {
-                return (sse_decode_box_autoadd_stored_session(deserializer));
-            } else {
-                return null;
-            }
-             }
-
-@protected SessionEvent sse_decode_session_event(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var var_kind = sse_decode_session_event_kind(deserializer);
-var var_session = sse_decode_opt_box_autoadd_stored_session(deserializer);
-return SessionEvent(kind: var_kind, session: var_session); }
-
-@protected SessionEventKind sse_decode_session_event_kind(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var inner = sse_decode_i_32(deserializer);
-        return SessionEventKind.values[inner]; }
-
-@protected StoredSession sse_decode_stored_session(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var var_userId = sse_decode_String(deserializer);
-var var_deviceId = sse_decode_String(deserializer);
-var var_sessionId = sse_decode_String(deserializer);
-var var_refreshToken = sse_decode_String(deserializer);
-return StoredSession(userId: var_userId, deviceId: var_deviceId, sessionId: var_sessionId, refreshToken: var_refreshToken); }
-
-@protected int sse_decode_u_8(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-return deserializer.buffer.getUint8(); }
-
-@protected void sse_decode_unit(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
- }
-
-@protected User sse_decode_user(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-var var_userId = sse_decode_String(deserializer);
-var var_handle = sse_decode_String(deserializer);
-return User(userId: var_userId, handle: var_handle); }
-
-@protected void sse_encode_AnyhowException(AnyhowException self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_String(self.message, serializer); }
-
-@protected void sse_encode_StreamSink_session_event_Sse(RustStreamSink<SessionEvent> self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_String(self.setupAndSerialize(codec: SseCodec(
-            decodeSuccessData: sse_decode_session_event,
-            decodeErrorData: sse_decode_AnyhowException,
-        )), serializer); }
-
-@protected void sse_encode_String(String self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_list_prim_u_8_strict(utf8.encoder.convert(self), serializer); }
-
-@protected void sse_encode_bool(bool self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-serializer.buffer.putUint8(self ? 1 : 0); }
-
-@protected void sse_encode_box_autoadd_engine_config(EngineConfig self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_engine_config(self, serializer); }
-
-@protected void sse_encode_box_autoadd_stored_session(StoredSession self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_stored_session(self, serializer); }
-
-@protected void sse_encode_bridge_error(BridgeError self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_String(self.code, serializer);
-sse_encode_String(self.message, serializer);
- }
-
-@protected void sse_encode_device(Device self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_String(self.id, serializer);
-sse_encode_String(self.platform, serializer);
-sse_encode_opt_String(self.name, serializer);
-sse_encode_String(self.createdAt, serializer);
-sse_encode_opt_String(self.lastSeenAt, serializer);
-sse_encode_bool(self.current, serializer);
- }
-
-@protected void sse_encode_engine_config(EngineConfig self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_String(self.serverUrl, serializer);
-sse_encode_String(self.platform, serializer);
-sse_encode_opt_String(self.deviceName, serializer);
- }
-
-@protected void sse_encode_i_32(int self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-serializer.buffer.putInt32(self); }
-
-@protected void sse_encode_identity(Identity self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_String(self.userId, serializer);
-sse_encode_String(self.deviceId, serializer);
-sse_encode_String(self.sessionId, serializer);
- }
-
-@protected void sse_encode_list_device(List<Device> self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_i_32(self.length, serializer);
-        for (final item in self) { sse_encode_device(item, serializer); } }
-
-@protected void sse_encode_list_prim_u_8_strict(Uint8List self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_i_32(self.length, serializer);
-                    serializer.buffer.putUint8List(self); }
-
-@protected void sse_encode_opt_String(String? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-
-                sse_encode_bool(self != null, serializer);
-                if (self != null) {
-                    sse_encode_String(self, serializer);
-                }
-                 }
-
-@protected void sse_encode_opt_box_autoadd_stored_session(StoredSession? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-
-                sse_encode_bool(self != null, serializer);
-                if (self != null) {
-                    sse_encode_box_autoadd_stored_session(self, serializer);
-                }
-                 }
-
-@protected void sse_encode_session_event(SessionEvent self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_session_event_kind(self.kind, serializer);
-sse_encode_opt_box_autoadd_stored_session(self.session, serializer);
- }
-
-@protected void sse_encode_session_event_kind(SessionEventKind self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_i_32(self.index, serializer); }
-
-@protected void sse_encode_stored_session(StoredSession self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_String(self.userId, serializer);
-sse_encode_String(self.deviceId, serializer);
-sse_encode_String(self.sessionId, serializer);
-sse_encode_String(self.refreshToken, serializer);
- }
-
-@protected void sse_encode_u_8(int self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-serializer.buffer.putUint8(self); }
-
-@protected void sse_encode_unit(void self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
- }
-
-@protected void sse_encode_user(User self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
-sse_encode_String(self.userId, serializer);
-sse_encode_String(self.handle, serializer);
- }
-                }
-                
+            sse_encode_StreamSink_session_event_Sse(sink, serializer);
+            pdeCallFfi(
+              generalizedFrbRustBinding,
+              serializer,
+              funcId: 16,
+              port: port_,
+            );
+          },
+          codec: SseCodec(
+            decodeSuccessData: sse_decode_unit,
+            decodeErrorData: sse_decode_bridge_error,
+          ),
+          constMeta: kCrateApiAccountSessionStreamConstMeta,
+          argValues: [sink],
+          apiImpl: this,
+        ),
+      ),
+    );
+    return sink.stream;
+  }
+
+  TaskConstMeta get kCrateApiAccountSessionStreamConstMeta =>
+      const TaskConstMeta(debugName: "session_stream", argNames: ["sink"]);
+
+  @protected
+  AnyhowException dco_decode_AnyhowException(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return AnyhowException(raw as String);
+  }
+
+  @protected
+  RustStreamSink<SessionEvent> dco_decode_StreamSink_session_event_Sse(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    throw UnimplementedError();
+  }
+
+  @protected
+  String dco_decode_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as String;
+  }
+
+  @protected
+  bool dco_decode_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as bool;
+  }
+
+  @protected
+  EngineConfig dco_decode_box_autoadd_engine_config(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_engine_config(raw);
+  }
+
+  @protected
+  StoredSession dco_decode_box_autoadd_stored_session(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_stored_session(raw);
+  }
+
+  @protected
+  BridgeError dco_decode_bridge_error(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return BridgeError(
+      code: dco_decode_String(arr[0]),
+      message: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  Device dco_decode_device(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return Device(
+      id: dco_decode_String(arr[0]),
+      platform: dco_decode_String(arr[1]),
+      name: dco_decode_opt_String(arr[2]),
+      createdAt: dco_decode_String(arr[3]),
+      lastSeenAt: dco_decode_opt_String(arr[4]),
+      current: dco_decode_bool(arr[5]),
+    );
+  }
+
+  @protected
+  EngineConfig dco_decode_engine_config(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return EngineConfig(
+      serverUrl: dco_decode_String(arr[0]),
+      platform: dco_decode_String(arr[1]),
+      deviceName: dco_decode_opt_String(arr[2]),
+    );
+  }
+
+  @protected
+  int dco_decode_i_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
+  Identity dco_decode_identity(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return Identity(
+      userId: dco_decode_String(arr[0]),
+      deviceId: dco_decode_String(arr[1]),
+      sessionId: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
+  List<Device> dco_decode_list_device(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_device).toList();
+  }
+
+  @protected
+  Uint8List dco_decode_list_prim_u_8_strict(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as Uint8List;
+  }
+
+  @protected
+  String? dco_decode_opt_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  StoredSession? dco_decode_opt_box_autoadd_stored_session(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_stored_session(raw);
+  }
+
+  @protected
+  SessionEvent dco_decode_session_event(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return SessionEvent(
+      kind: dco_decode_session_event_kind(arr[0]),
+      session: dco_decode_opt_box_autoadd_stored_session(arr[1]),
+    );
+  }
+
+  @protected
+  SessionEventKind dco_decode_session_event_kind(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SessionEventKind.values[raw as int];
+  }
+
+  @protected
+  StoredSession dco_decode_stored_session(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return StoredSession(
+      userId: dco_decode_String(arr[0]),
+      deviceId: dco_decode_String(arr[1]),
+      sessionId: dco_decode_String(arr[2]),
+      refreshToken: dco_decode_String(arr[3]),
+    );
+  }
+
+  @protected
+  int dco_decode_u_8(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
+  void dco_decode_unit(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return;
+  }
+
+  @protected
+  User dco_decode_user(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return User(
+      userId: dco_decode_String(arr[0]),
+      handle: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_String(deserializer);
+    return AnyhowException(inner);
+  }
+
+  @protected
+  RustStreamSink<SessionEvent> sse_decode_StreamSink_session_event_Sse(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    throw UnimplementedError('Unreachable ()');
+  }
+
+  @protected
+  String sse_decode_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_list_prim_u_8_strict(deserializer);
+    return utf8.decoder.convert(inner);
+  }
+
+  @protected
+  bool sse_decode_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getUint8() != 0;
+  }
+
+  @protected
+  EngineConfig sse_decode_box_autoadd_engine_config(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_engine_config(deserializer));
+  }
+
+  @protected
+  StoredSession sse_decode_box_autoadd_stored_session(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_stored_session(deserializer));
+  }
+
+  @protected
+  BridgeError sse_decode_bridge_error(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_code = sse_decode_String(deserializer);
+    var var_message = sse_decode_String(deserializer);
+    return BridgeError(code: var_code, message: var_message);
+  }
+
+  @protected
+  Device sse_decode_device(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_name = sse_decode_opt_String(deserializer);
+    var var_createdAt = sse_decode_String(deserializer);
+    var var_lastSeenAt = sse_decode_opt_String(deserializer);
+    var var_current = sse_decode_bool(deserializer);
+    return Device(
+      id: var_id,
+      platform: var_platform,
+      name: var_name,
+      createdAt: var_createdAt,
+      lastSeenAt: var_lastSeenAt,
+      current: var_current,
+    );
+  }
+
+  @protected
+  EngineConfig sse_decode_engine_config(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_serverUrl = sse_decode_String(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_deviceName = sse_decode_opt_String(deserializer);
+    return EngineConfig(
+      serverUrl: var_serverUrl,
+      platform: var_platform,
+      deviceName: var_deviceName,
+    );
+  }
+
+  @protected
+  int sse_decode_i_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getInt32();
+  }
+
+  @protected
+  Identity sse_decode_identity(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_userId = sse_decode_String(deserializer);
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_sessionId = sse_decode_String(deserializer);
+    return Identity(
+      userId: var_userId,
+      deviceId: var_deviceId,
+      sessionId: var_sessionId,
+    );
+  }
+
+  @protected
+  List<Device> sse_decode_list_device(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <Device>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_device(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var len_ = sse_decode_i_32(deserializer);
+    return deserializer.buffer.getUint8List(len_);
+  }
+
+  @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  StoredSession? sse_decode_opt_box_autoadd_stored_session(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_stored_session(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  SessionEvent sse_decode_session_event(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_kind = sse_decode_session_event_kind(deserializer);
+    var var_session = sse_decode_opt_box_autoadd_stored_session(deserializer);
+    return SessionEvent(kind: var_kind, session: var_session);
+  }
+
+  @protected
+  SessionEventKind sse_decode_session_event_kind(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return SessionEventKind.values[inner];
+  }
+
+  @protected
+  StoredSession sse_decode_stored_session(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_userId = sse_decode_String(deserializer);
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_sessionId = sse_decode_String(deserializer);
+    var var_refreshToken = sse_decode_String(deserializer);
+    return StoredSession(
+      userId: var_userId,
+      deviceId: var_deviceId,
+      sessionId: var_sessionId,
+      refreshToken: var_refreshToken,
+    );
+  }
+
+  @protected
+  int sse_decode_u_8(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getUint8();
+  }
+
+  @protected
+  void sse_decode_unit(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+  }
+
+  @protected
+  User sse_decode_user(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_userId = sse_decode_String(deserializer);
+    var var_handle = sse_decode_String(deserializer);
+    return User(userId: var_userId, handle: var_handle);
+  }
+
+  @protected
+  void sse_encode_AnyhowException(
+    AnyhowException self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.message, serializer);
+  }
+
+  @protected
+  void sse_encode_StreamSink_session_event_Sse(
+    RustStreamSink<SessionEvent> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(
+      self.setupAndSerialize(
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_session_event,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+      ),
+      serializer,
+    );
+  }
+
+  @protected
+  void sse_encode_String(String self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_prim_u_8_strict(utf8.encoder.convert(self), serializer);
+  }
+
+  @protected
+  void sse_encode_bool(bool self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putUint8(self ? 1 : 0);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_engine_config(
+    EngineConfig self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_engine_config(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_stored_session(
+    StoredSession self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_stored_session(self, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_error(BridgeError self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.code, serializer);
+    sse_encode_String(self.message, serializer);
+  }
+
+  @protected
+  void sse_encode_device(Device self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_opt_String(self.name, serializer);
+    sse_encode_String(self.createdAt, serializer);
+    sse_encode_opt_String(self.lastSeenAt, serializer);
+    sse_encode_bool(self.current, serializer);
+  }
+
+  @protected
+  void sse_encode_engine_config(EngineConfig self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.serverUrl, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_opt_String(self.deviceName, serializer);
+  }
+
+  @protected
+  void sse_encode_i_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putInt32(self);
+  }
+
+  @protected
+  void sse_encode_identity(Identity self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.userId, serializer);
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.sessionId, serializer);
+  }
+
+  @protected
+  void sse_encode_list_device(List<Device> self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_device(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_prim_u_8_strict(
+    Uint8List self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    serializer.buffer.putUint8List(self);
+  }
+
+  @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_stored_session(
+    StoredSession? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_stored_session(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_session_event(SessionEvent self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_session_event_kind(self.kind, serializer);
+    sse_encode_opt_box_autoadd_stored_session(self.session, serializer);
+  }
+
+  @protected
+  void sse_encode_session_event_kind(
+    SessionEventKind self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_stored_session(StoredSession self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.userId, serializer);
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.sessionId, serializer);
+    sse_encode_String(self.refreshToken, serializer);
+  }
+
+  @protected
+  void sse_encode_u_8(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putUint8(self);
+  }
+
+  @protected
+  void sse_encode_unit(void self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+  }
+
+  @protected
+  void sse_encode_user(User self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.userId, serializer);
+    sse_encode_String(self.handle, serializer);
+  }
+}

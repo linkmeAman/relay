@@ -5,187 +5,212 @@
 
 import '../api.dart';
 import '../frb_generated.dart';
+
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-
-            // These functions are ignored because they are not marked as `pub`: `service`
+// These functions are ignored because they are not marked as `pub`: `service`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `try_from`
 
-
-            /// Register and request the verification email.
-Future<void>  accountRegister({required String handle , required String email , required String password }) => RustLib.instance.api.crateApiAccountAccountRegister(handle: handle, email: email, password: password);
+/// Register and request the verification email.
+Future<void> accountRegister({
+  required String handle,
+  required String email,
+  required String password,
+}) => RustLib.instance.api.crateApiAccountAccountRegister(
+  handle: handle,
+  email: email,
+  password: password,
+);
 
 /// Verify using the pasted email token.
-Future<void>  accountVerifyEmail({required String token }) => RustLib.instance.api.crateApiAccountAccountVerifyEmail(token: token);
+Future<void> accountVerifyEmail({required String token}) =>
+    RustLib.instance.api.crateApiAccountAccountVerifyEmail(token: token);
 
 /// Authenticate using platform/device configuration supplied at engine start.
-Future<StoredSession>  accountLogin({required String handle , required String password }) => RustLib.instance.api.crateApiAccountAccountLogin(handle: handle, password: password);
+Future<StoredSession> accountLogin({
+  required String handle,
+  required String password,
+}) => RustLib.instance.api.crateApiAccountAccountLogin(
+  handle: handle,
+  password: password,
+);
 
 /// Rotate a credential loaded from platform secure storage.
-Future<StoredSession>  accountRestore({required StoredSession stored }) => RustLib.instance.api.crateApiAccountAccountRestore(stored: stored);
+Future<StoredSession> accountRestore({required StoredSession stored}) =>
+    RustLib.instance.api.crateApiAccountAccountRestore(stored: stored);
 
 /// Read memory-only identity; no token crosses this boundary.
-Future<Identity>  accountWhoami() => RustLib.instance.api.crateApiAccountAccountWhoami();
+Future<Identity> accountWhoami() =>
+    RustLib.instance.api.crateApiAccountAccountWhoami();
 
 /// List the user's active devices.
-Future<List<Device>>  accountListDevices() => RustLib.instance.api.crateApiAccountAccountListDevices();
+Future<List<Device>> accountListDevices() =>
+    RustLib.instance.api.crateApiAccountAccountListDevices();
 
 /// Revoke an owned device, clearing local state when it is the current device.
-Future<void>  accountRevokeDevice({required String id }) => RustLib.instance.api.crateApiAccountAccountRevokeDevice(id: id);
+Future<void> accountRevokeDevice({required String id}) =>
+    RustLib.instance.api.crateApiAccountAccountRevokeDevice(id: id);
 
 /// Resolve a verified handle.
-Future<User>  accountLookup({required String handle }) => RustLib.instance.api.crateApiAccountAccountLookup(handle: handle);
+Future<User> accountLookup({required String handle}) =>
+    RustLib.instance.api.crateApiAccountAccountLookup(handle: handle);
 
 /// Revoke this device and sign out, including already-revoked sessions.
-Future<void>  accountLogout() => RustLib.instance.api.crateApiAccountAccountLogout();
+Future<void> accountLogout() =>
+    RustLib.instance.api.crateApiAccountAccountLogout();
 
 /// Request a password-reset email without revealing account existence.
-Future<void>  accountForgotPassword({required String email }) => RustLib.instance.api.crateApiAccountAccountForgotPassword(email: email);
+Future<void> accountForgotPassword({required String email}) =>
+    RustLib.instance.api.crateApiAccountAccountForgotPassword(email: email);
 
 /// Confirm a password reset.
-Future<void>  accountResetPassword({required String token , required String newPassword }) => RustLib.instance.api.crateApiAccountAccountResetPassword(token: token, newPassword: newPassword);
+Future<void> accountResetPassword({
+  required String token,
+  required String newPassword,
+}) => RustLib.instance.api.crateApiAccountAccountResetPassword(
+  token: token,
+  newPassword: newPassword,
+);
 
 /// The secure-storage service listens once; hot restart replaces the old listener.
 /// It must persist every observed rotation before initiating further app actions.
-Stream<SessionEvent>  sessionStream() => RustLib.instance.api.crateApiAccountSessionStream();
+Stream<SessionEvent> sessionStream() =>
+    RustLib.instance.api.crateApiAccountSessionStream();
 
-            /// Active-device information returned by the server.
-class Device  {
-                final String id;
-final String platform;
-final String? name;
-final String createdAt;
-final String? lastSeenAt;
-final bool current;
+/// Active-device information returned by the server.
+class Device {
+  final String id;
+  final String platform;
+  final String? name;
+  final String createdAt;
+  final String? lastSeenAt;
+  final bool current;
 
-                const Device({required this.id ,required this.platform ,this.name ,required this.createdAt ,this.lastSeenAt ,required this.current ,});
+  const Device({
+    required this.id,
+    required this.platform,
+    this.name,
+    required this.createdAt,
+    this.lastSeenAt,
+    required this.current,
+  });
 
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      platform.hashCode ^
+      name.hashCode ^
+      createdAt.hashCode ^
+      lastSeenAt.hashCode ^
+      current.hashCode;
 
-
-
-
-        @override
-        int get hashCode => id.hashCode^platform.hashCode^name.hashCode^createdAt.hashCode^lastSeenAt.hashCode^current.hashCode;
-
-
-
-        @override
-        bool operator ==(Object other) =>
-            identical(this, other) ||
-            other is Device &&
-                runtimeType == other.runtimeType
-                && id == other.id&& platform == other.platform&& name == other.name&& createdAt == other.createdAt&& lastSeenAt == other.lastSeenAt&& current == other.current;
-
-            }
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Device &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          platform == other.platform &&
+          name == other.name &&
+          createdAt == other.createdAt &&
+          lastSeenAt == other.lastSeenAt &&
+          current == other.current;
+}
 
 /// Credential-free identity returned by whoami.
-class Identity  {
-                final String userId;
-final String deviceId;
-final String sessionId;
+class Identity {
+  final String userId;
+  final String deviceId;
+  final String sessionId;
 
-                const Identity({required this.userId ,required this.deviceId ,required this.sessionId ,});
+  const Identity({
+    required this.userId,
+    required this.deviceId,
+    required this.sessionId,
+  });
 
+  @override
+  int get hashCode => userId.hashCode ^ deviceId.hashCode ^ sessionId.hashCode;
 
-
-
-
-        @override
-        int get hashCode => userId.hashCode^deviceId.hashCode^sessionId.hashCode;
-
-
-
-        @override
-        bool operator ==(Object other) =>
-            identical(this, other) ||
-            other is Identity &&
-                runtimeType == other.runtimeType
-                && userId == other.userId&& deviceId == other.deviceId&& sessionId == other.sessionId;
-
-            }
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Identity &&
+          runtimeType == other.runtimeType &&
+          userId == other.userId &&
+          deviceId == other.deviceId &&
+          sessionId == other.sessionId;
+}
 
 /// Latest secure-storage state; the stream coalesces to one pending value.
-class SessionEvent  {
-                final SessionEventKind kind;
-final StoredSession? session;
+class SessionEvent {
+  final SessionEventKind kind;
+  final StoredSession? session;
 
-                const SessionEvent({required this.kind ,this.session ,});
+  const SessionEvent({required this.kind, this.session});
 
+  @override
+  int get hashCode => kind.hashCode ^ session.hashCode;
 
-
-
-
-        @override
-        int get hashCode => kind.hashCode^session.hashCode;
-
-
-
-        @override
-        bool operator ==(Object other) =>
-            identical(this, other) ||
-            other is SessionEvent &&
-                runtimeType == other.runtimeType
-                && kind == other.kind&& session == other.session;
-
-            }
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SessionEvent &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          session == other.session;
+}
 
 /// Discriminant for the flat DTO; avoids an additional Dart codegen dependency.
-enum SessionEventKind {
-                    rotated,
-signedOut,
-                    ;
-                    
-                }
+enum SessionEventKind { rotated, signedOut }
 
 /// Persistent credential DTO. Never include it in UI providers or diagnostics.
-class StoredSession  {
-                final String userId;
-final String deviceId;
-final String sessionId;
-final String refreshToken;
+class StoredSession {
+  final String userId;
+  final String deviceId;
+  final String sessionId;
+  final String refreshToken;
 
-                const StoredSession({required this.userId ,required this.deviceId ,required this.sessionId ,required this.refreshToken ,});
+  const StoredSession({
+    required this.userId,
+    required this.deviceId,
+    required this.sessionId,
+    required this.refreshToken,
+  });
 
+  @override
+  int get hashCode =>
+      userId.hashCode ^
+      deviceId.hashCode ^
+      sessionId.hashCode ^
+      refreshToken.hashCode;
 
-
-
-
-        @override
-        int get hashCode => userId.hashCode^deviceId.hashCode^sessionId.hashCode^refreshToken.hashCode;
-
-
-
-        @override
-        bool operator ==(Object other) =>
-            identical(this, other) ||
-            other is StoredSession &&
-                runtimeType == other.runtimeType
-                && userId == other.userId&& deviceId == other.deviceId&& sessionId == other.sessionId&& refreshToken == other.refreshToken;
-
-            }
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StoredSession &&
+          runtimeType == other.runtimeType &&
+          userId == other.userId &&
+          deviceId == other.deviceId &&
+          sessionId == other.sessionId &&
+          refreshToken == other.refreshToken;
+}
 
 /// Verified handle lookup; email is deliberately absent.
-class User  {
-                final String userId;
-final String handle;
+class User {
+  final String userId;
+  final String handle;
 
-                const User({required this.userId ,required this.handle ,});
+  const User({required this.userId, required this.handle});
 
+  @override
+  int get hashCode => userId.hashCode ^ handle.hashCode;
 
-
-
-
-        @override
-        int get hashCode => userId.hashCode^handle.hashCode;
-
-
-
-        @override
-        bool operator ==(Object other) =>
-            identical(this, other) ||
-            other is User &&
-                runtimeType == other.runtimeType
-                && userId == other.userId&& handle == other.handle;
-
-            }
-            
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is User &&
+          runtimeType == other.runtimeType &&
+          userId == other.userId &&
+          handle == other.handle;
+}

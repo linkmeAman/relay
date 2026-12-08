@@ -179,7 +179,7 @@ class _Timeline extends StatelessWidget {
           padding: const EdgeInsets.only(bottom: RelaySpacing.sm),
           child: RelayMessageBubble(
             text: message.text,
-            time: relayTimestampLabel(message.sentAt, locale: locale),
+            time: relayClockLabel(message.sentAt, locale: locale),
             outgoing: message.senderIsMe,
             parked: message.parked,
             status: _statusOf(message.state),

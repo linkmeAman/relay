@@ -29,3 +29,9 @@ String relayTimestampLabel(
 String relayDayLabel(DateTime when, {required Locale locale}) {
   return DateFormat.yMMMMEEEEd(locale.toLanguageTag()).format(when.toLocal());
 }
+
+/// The time shown inside a message bubble: always a clock time, even for
+/// messages from earlier days, whose day is already clear from its divider.
+String relayClockLabel(DateTime when, {required Locale locale}) {
+  return DateFormat.jm(locale.toLanguageTag()).format(when.toLocal());
+}

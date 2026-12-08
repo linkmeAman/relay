@@ -27,6 +27,14 @@ void main() {
     expect(label, 'Monday');
   });
 
+  test('a bubble always shows a clock time', () {
+    final label = relayClockLabel(
+      DateTime(2026, 12, 7, 20, 15),
+      locale: locale,
+    );
+    expect(label, '8:15\u202fPM');
+  });
+
   test('older shows a date', () {
     final label = relayTimestampLabel(
       DateTime(2026, 11, 2, 9, 5),
