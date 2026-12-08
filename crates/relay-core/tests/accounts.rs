@@ -188,12 +188,23 @@ async fn refresh_rejection_signs_out_and_non_auth_errors_do_not_refresh() {
     );
     assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
     assert_eq!(*service.session_stream().borrow(), SessionEvent::SignedOut);
+    let mut events = service.session_stream();
+    events.borrow_and_update();
     api.refresh_error(CoreError::Network);
     assert_eq!(
         service.restore(stored("saved-refresh")).await,
         Err(CoreError::Network)
     );
-    assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
+    let saved = stored("saved-refresh");
+    assert_eq!(
+        service.whoami().await,
+        Ok(relay_core::SessionIdentity {
+            user_id: saved.user_id,
+            device_id: saved.device_id,
+            session_id: saved.session_id,
+        })
+    );
+    assert!(!events.has_changed().unwrap());
 }
 
 #[tokio::test]
