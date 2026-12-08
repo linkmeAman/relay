@@ -17,7 +17,9 @@ Canonical `flutter_rust_bridge` codegen configuration lives in `crates/relay-bri
 | `lib/services/engine/` | `EngineService` lifecycle, server-URL switching (`shutdown` + `start`), and `sessionStream` persistence (`UIA-036`, `CE-042`). |
 | `lib/services/secure_storage/` | `flutter_secure_storage` wrapper for `StoredSession` and `serverUrl` (`UIA-036`, `UID-044`). |
 | `lib/features/auth/` | Server URL, login, registration, email verification, forgot/reset password (`data/`, `application/`, `presentation/`). |
-| `lib/features/account/` | Signed-in home screen: `whoami`, active device list + revoke, handle lookup (`data/`, `application/`, `presentation/`). |
+| `lib/features/settings/` | Signed-in settings tab: account card, `whoami`, active device list + revoke, handle lookup, sign out (`data/`, `application/`, `presentation/`). |
+| `lib/features/chat/` | Chats list, new chat and conversation timeline on `ChatRepository`; the default repository throws `UnimplementedError` until the engine is wired (`data/`, `application/`, `presentation/`). |
+| `lib/core/validation/` | Server-matched field rules shared by the auth forms (`APP3` §4). |
 | `test/` | Unit, secure-storage, router, and widget tests mirroring `lib/` (`UIA-042`). |
 | `android/`, `ios/` | Platform shells (`dev.relay.app`, label `Relay`; cleartext HTTP enabled only in `android/app/src/debug/AndroidManifest.xml`, `CE-048`). |
 
