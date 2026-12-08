@@ -10,8 +10,8 @@ use crate::{
     },
 };
 use relay_domain::{ClientMessageId, ConversationId, DeviceId, MessageId, SequenceNumber, UserId};
+use sqlx::types::Uuid;
 use time::OffsetDateTime;
-use uuid::Uuid;
 
 struct MessageRow {
     id: Uuid,
