@@ -22,6 +22,7 @@ Current folders only; planned crates/features are added with their first consume
 | `crates/relay-bridge/src/api/` | Handwritten coarse account/lifecycle API and safe DTOs. |
 | `server/` | Backend applications. |
 | `server/relay-server/` | Axum HTTP/WS server, application modules, and infrastructure adapters. |
+| `server/relay-server/src/infrastructure/outbox/` | Transactional notification pointer models, ports, retry policy, and in-process wake bus. |
 | `docs/` | Evolving architecture, API, operational, test, and folder-map documentation. |
 | `docs/adr/` | Decision records; only owner-accepted ADRs authorize architecture. |
 | `docs/design/` | Backend contracts, acceptance matrix, and durable-send design. |
