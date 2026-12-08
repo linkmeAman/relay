@@ -297,6 +297,19 @@ where
                     )
                     .await
                     .map_err(|_| StorageError)?;
+                if user_id != caller {
+                    self.outbox
+                        .insert_rows(
+                            &mut tx,
+                            &[OutboxRow {
+                                topic: Topic::Push,
+                                user_id,
+                                payload: WakePayload { event_head },
+                            }],
+                        )
+                        .await
+                        .map_err(|_| StorageError)?;
+                }
             }
         }
         let summary = svc
@@ -620,17 +633,28 @@ mod http_service_tests {
         let state = fake.0.lock().unwrap().clone();
         assert_eq!(state.order, vec![user(1), user(2)]);
         assert_eq!(state.events.len(), 2);
-        assert_eq!(state.wakes.len(), 2);
+        assert_eq!(state.wakes.len(), 3);
         assert_eq!(state.commits, 2);
-        for ((user, event), wake) in state.events.iter().zip(&state.wakes) {
+        for (user, event) in &state.events {
             assert_eq!(event.event_type, EventType::ConversationCreated);
             assert_eq!(event.conversation_id, Some(row.id));
             assert_eq!(event.message_id, None);
             assert_eq!(event.sequence_number, None);
-            assert_eq!(wake.user_id, *user);
-            assert_eq!(wake.topic, Topic::Wake);
-            assert_eq!(wake.payload.event_head, EventSeq(1));
+            assert!(state.wakes.contains(&OutboxRow {
+                topic: Topic::Wake,
+                user_id: *user,
+                payload: WakePayload {
+                    event_head: EventSeq(1)
+                },
+            }));
         }
+        assert!(state.wakes.contains(&OutboxRow {
+            topic: Topic::Push,
+            user_id: user(1),
+            payload: WakePayload {
+                event_head: EventSeq(1)
+            },
+        }));
         assert_eq!(
             svc.history(user(3), row.id, None, 50).await,
             Err(ConversationsError::NotFound)

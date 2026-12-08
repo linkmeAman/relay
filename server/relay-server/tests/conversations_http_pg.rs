@@ -131,13 +131,11 @@ async fn create_reverse_open_history_and_activity_cursor_pages() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(wakes.len(), 2);
-    for (wake, member) in wakes.iter().zip(members) {
-        assert_eq!(
-            wake,
-            &(member, "wake".into(), serde_json::json!({"event_head": 1}))
-        );
+    assert_eq!(wakes.len(), 3);
+    for member in members {
+        assert!(wakes.contains(&(member, "wake".into(), serde_json::json!({"event_head": 1}))));
     }
+    assert!(wakes.contains(&(bob.0, "push".into(), serde_json::json!({"event_head": 1}))));
     assert_eq!(
         svc.history(outsider, first.id, None, 50).await,
         Err(ConversationsError::NotFound)
