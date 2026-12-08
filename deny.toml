@@ -61,7 +61,8 @@ allow-wildcard-paths = true
 # of the listed workspace crates) and TLS/crypto bans.
 deny = [
     # Exclusive owners — server only (docs/governance/02_architecture.md, CONTEXT.md §5.1)
-    { crate = "axum", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
+    # tonic reaches axum only through the testcontainers-modules dev-dependency (real-Postgres tests, TST-009).
+    { crate = "axum", wrappers = ["relay-server", "tonic"], reason = "Exclusive owner: relay-server only; tonic reaches it via the testcontainers dev-dependency." },
     { crate = "tower-http", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
     { crate = "sqlx", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
     { crate = "redis", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
