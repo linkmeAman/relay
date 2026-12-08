@@ -502,8 +502,8 @@ mod tests {
             event_seq: EventSeq(7),
             event_type: EventType::MessageNew,
             conversation_id: conv,
-            message_id: msg,
-            sequence_number: SequenceNumber(42),
+            message_id: Some(msg),
+            sequence_number: Some(SequenceNumber(42)),
         };
         assert_eq!(
             format_event_line(&event),
