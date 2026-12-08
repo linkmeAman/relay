@@ -322,3 +322,16 @@ mod tests {
         let _ = router(s);
     }
 }
+
+mod conversation_routes;
+
+/// Adds ADR-027 routes without changing the account-only router's state contract.
+pub fn router_with_conversations<
+    P: AuthPorts,
+    C: crate::modules::conversations::ConversationApi,
+>(
+    state: AppState<P>,
+    service: std::sync::Arc<C>,
+) -> Router {
+    router(state.clone()).merge(conversation_routes::router(state, service))
+}

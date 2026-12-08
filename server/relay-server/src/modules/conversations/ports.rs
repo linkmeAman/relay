@@ -40,3 +40,44 @@ pub trait ConversationRepository<Tx: Send>: Send + Sync {
         limit: i64,
     ) -> impl Future<Output = Result<Vec<ConversationSummary>, StorageError>> + Send;
 }
+
+/// Bounded activity-ordered conversation reads for the HTTP application service.
+pub trait ConversationListing<Tx: Send>: Send + Sync {
+    fn page_for_user(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+        limit: usize,
+        cursor: Option<super::ConversationCursor>,
+    ) -> impl Future<Output = Result<Vec<ConversationSummary>, StorageError>> + Send;
+    fn summary(
+        &self,
+        tx: &mut Tx,
+        id: ConversationId,
+        user: UserId,
+    ) -> impl Future<Output = Result<Option<ConversationSummary>, StorageError>> + Send;
+}
+
+/// Conversation use cases consumed by HTTP; persistence models stay behind the facade.
+pub trait ConversationApi: Send + Sync + 'static {
+    fn open_direct_by_handle(
+        &self,
+        caller: UserId,
+        handle: crate::modules::users::Handle,
+    ) -> impl Future<Output = Result<(ConversationSummary, bool), super::ConversationsError>> + Send;
+    fn page(
+        &self,
+        caller: UserId,
+        limit: usize,
+        cursor: Option<super::ConversationCursor>,
+    ) -> impl Future<Output = Result<super::ConversationPage, super::ConversationsError>> + Send;
+    fn history(
+        &self,
+        caller: UserId,
+        id: ConversationId,
+        before: Option<SequenceNumber>,
+        limit: usize,
+    ) -> impl Future<
+        Output = Result<crate::modules::messaging::HistoryPage, super::ConversationsError>,
+    > + Send;
+}

@@ -124,12 +124,30 @@ pub async fn run() -> anyhow::Result<()> {
     let state = AppState {
         auth: Arc::new(auth),
     };
+    let uow = postgres::PgUnitOfWork::new(pool.clone());
+    let conversations = Arc::new(crate::modules::conversations::ConversationHttpService::new(
+        crate::modules::conversations::ConversationsService::new(
+            uow.clone(),
+            postgres::conversations::PgConversationRepository,
+            relay_domain::UuidV7Generator,
+        ),
+        crate::modules::users::UserService::new(postgres::users::PgUserRepository::new(
+            pool.clone(),
+        )),
+        crate::modules::sync::SyncService::new(uow, postgres::sync::PgSyncRepository),
+        postgres::outbox::PgOutboxWriter,
+        postgres::messaging::PgMessageRepository,
+    ));
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     tracing::info!(bind_addr = %config.bind_addr, "server starting");
     let token = CancellationToken::new();
-    let server = http::serve(listener, http::router(state), token.clone());
+    let server = http::serve(
+        listener,
+        http::router_with_conversations(state, conversations),
+        token.clone(),
+    );
     tokio::pin!(server);
     let serve_result = tokio::select! {
         result = &mut server => result,

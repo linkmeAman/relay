@@ -97,16 +97,88 @@ impl ConversationRepository<PgTx> for PgConversationRepository {
         user: UserId,
         limit: i64,
     ) -> Result<Vec<ConversationSummary>, StorageError> {
-        let rows = sqlx::query!(r#"SELECT c.id, peer.user_id AS peer_user_id, cc.last_sequence, c.created_at FROM conversations c JOIN conversation_members own ON own.conversation_id = c.id AND own.user_id = $1 JOIN conversation_members peer ON peer.conversation_id = c.id AND peer.user_id <> $1 JOIN conversation_counters cc ON cc.conversation_id = c.id WHERE c.kind = 'direct' ORDER BY c.created_at DESC, c.id DESC LIMIT $2"#, user.0, limit)
-            .fetch_all(&mut **tx).await.map_err(|_| StorageError)?;
+        use crate::modules::conversations::ConversationListing;
+        let limit = usize::try_from(limit).map_err(|_| StorageError)?;
+        self.page_for_user(tx, user, limit, None).await
+    }
+}
+
+use crate::modules::conversations::{ConversationCursor, ConversationListing};
+
+impl PgConversationRepository {
+    async fn summaries(
+        &self,
+        tx: &mut PgTx,
+        user: UserId,
+        limit: usize,
+        cursor: Option<ConversationCursor>,
+        id: Option<ConversationId>,
+    ) -> Result<Vec<ConversationSummary>, StorageError> {
+        if !(1..=101).contains(&limit) {
+            return Err(StorageError);
+        }
+        let activity_at = cursor.map(|key| key.activity_at);
+        let cursor_id = cursor.map(|key| key.conversation_id.0);
+        let id = id.map(|id| id.0);
+        let limit = i64::try_from(limit).map_err(|_| StorageError)?;
+        let rows = sqlx::query!(
+            r#"
+            SELECT c.id, peer.user_id AS peer_user_id, u.handle AS peer_handle,
+                   cc.last_sequence, c.created_at,
+                   COALESCE(latest.created_at, c.created_at) AS "activity_at!"
+            FROM conversations c
+            JOIN conversation_members own ON own.conversation_id = c.id AND own.user_id = $1
+            JOIN conversation_members peer ON peer.conversation_id = c.id AND peer.user_id <> $1
+            JOIN users u ON u.id = peer.user_id
+            JOIN conversation_counters cc ON cc.conversation_id = c.id
+            LEFT JOIN LATERAL (
+                SELECT created_at FROM messages WHERE conversation_id = c.id
+                ORDER BY sequence_number DESC LIMIT 1
+            ) latest ON true
+            WHERE c.kind = 'direct' AND ($5::uuid IS NULL OR c.id = $5)
+              AND ($3::timestamptz IS NULL OR
+                   (COALESCE(latest.created_at, c.created_at), c.id) <= ($3, $4::uuid))
+            ORDER BY COALESCE(latest.created_at, c.created_at) DESC, c.id DESC
+            LIMIT $2
+        "#,
+            user.0,
+            limit,
+            activity_at,
+            cursor_id,
+            id
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|_| StorageError)?;
         Ok(rows
             .into_iter()
             .map(|row| ConversationSummary {
                 id: ConversationId(row.id),
                 peer_user_id: UserId(row.peer_user_id),
+                peer_handle: row.peer_handle,
                 last_sequence: row.last_sequence,
                 created_at: row.created_at,
+                activity_at: row.activity_at,
             })
             .collect())
+    }
+}
+impl ConversationListing<PgTx> for PgConversationRepository {
+    async fn page_for_user(
+        &self,
+        tx: &mut PgTx,
+        user: UserId,
+        limit: usize,
+        cursor: Option<ConversationCursor>,
+    ) -> Result<Vec<ConversationSummary>, StorageError> {
+        self.summaries(tx, user, limit, cursor, None).await
+    }
+    async fn summary(
+        &self,
+        tx: &mut PgTx,
+        id: ConversationId,
+        user: UserId,
+    ) -> Result<Option<ConversationSummary>, StorageError> {
+        Ok(self.summaries(tx, user, 1, None, Some(id)).await?.pop())
     }
 }

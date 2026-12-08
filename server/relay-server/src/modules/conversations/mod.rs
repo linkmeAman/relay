@@ -8,3 +8,8 @@ pub use error::{ConversationsError, CreateDirectError};
 pub use model::{Conversation, ConversationKind, ConversationSummary, DirectKey};
 pub use ports::ConversationRepository;
 pub use service::ConversationsService;
+
+/// ADR-027 HTTP application boundary and bounded activity cursor.
+pub use model::{ConversationCursor, ConversationPage};
+pub use ports::{ConversationApi, ConversationListing};
+pub use service::ConversationHttpService;
