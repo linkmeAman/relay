@@ -1,0 +1,527 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/ws.rs"]
+mod ws_support;
+
+use std::{sync::Arc, time::Duration};
+
+use futures_util::{SinkExt, StreamExt};
+use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber};
+use relay_network::ws::{
+    DEAD_CONNECTION_TIMEOUT, HEARTBEAT_INTERVAL, ServerFrame, WsClient, WsError,
+};
+use relay_protocol::{
+    AuthRefresh, CloseCode, ConversationRead, ErrorFrame, Event, EventType, FrameType,
+    MessageAccepted, MessageSend, PROTOCOL_VERSION, SyncAck, SyncCaughtUp, SyncHello,
+    SyncResetRequired, limits,
+};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc};
+use tokio_tungstenite::tungstenite::{
+    Message,
+    protocol::{CloseFrame, frame::coding::CloseCode as WsCloseCode},
+};
+use uuid::Uuid;
+use ws_support::{TestWsServer, UpgradeDecision, UpgradeInfo};
+
+fn uuid(n: u128) -> Uuid {
+    Uuid::from_u128(0x019b_0000_0000_7000_8000_0000_0000_0000 + n)
+}
+
+#[tokio::test]
+async fn upgrade_sends_bearer_header_never_query_string_and_maps_401() {
+    let mut server = TestWsServer::start(
+        |info: &UpgradeInfo| {
+            if info.authorization.as_deref() == Some("Bearer valid-access-token") {
+                UpgradeDecision::Accept
+            } else {
+                UpgradeDecision::RejectUnauthorized
+            }
+        },
+        |mut ws| async move {
+            let _ = ws.next().await;
+        },
+    )
+    .await;
+
+    // Rejected token returns Unauthorized.
+    let err = WsClient::connect(&server.http_origin(), "wrong-token")
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err, WsError::Unauthorized);
+    let rejected_upgrade = server.upgrades.recv().await.unwrap();
+    assert_eq!(rejected_upgrade.path_and_query, "/v1/ws");
+    assert_eq!(
+        rejected_upgrade.authorization.as_deref(),
+        Some("Bearer wrong-token")
+    );
+
+    // Valid token sends Bearer header on /v1/ws with no query string.
+    let (sender, receiver) = WsClient::connect(&server.ws_origin(), "valid-access-token")
+        .await
+        .unwrap();
+    let accepted_upgrade = server.upgrades.recv().await.unwrap();
+    assert_eq!(accepted_upgrade.path_and_query, "/v1/ws");
+    assert!(!accepted_upgrade.path_and_query.contains("token"));
+    assert_eq!(
+        accepted_upgrade.authorization.as_deref(),
+        Some("Bearer valid-access-token")
+    );
+
+    sender.close().await.unwrap();
+    receiver.close().await;
+
+    // URLs with query strings or credentials are rejected locally before dialing.
+    assert_eq!(
+        WsClient::connect("ws://127.0.0.1:8080/v1/ws?token=secret", "tok")
+            .await
+            .err(),
+        Some(WsError::InvalidUrl)
+    );
+    assert_eq!(
+        WsClient::connect("http://user:pass@127.0.0.1:8080", "tok")
+            .await
+            .err(),
+        Some(WsError::InvalidUrl)
+    );
+}
+
+#[tokio::test]
+async fn typed_frames_round_trip() {
+    let (client_seen_tx, mut client_seen_rx) = mpsc::unbounded_channel::<Value>();
+    let server = TestWsServer::start(
+        |_| UpgradeDecision::Accept,
+        move |mut ws| {
+            let client_seen_tx = client_seen_tx.clone();
+            async move {
+                while let Some(Ok(msg)) = ws.next().await {
+                    let Message::Text(text) = msg else {
+                        continue;
+                    };
+                    let raw: Value = serde_json::from_str(&text).unwrap();
+                    client_seen_tx.send(raw.clone()).unwrap();
+
+                    let req_id = raw["request_id"].as_str().unwrap();
+                    let reply = match raw["type"].as_str().unwrap() {
+                        "sync.hello" => json!({
+                            "version": 1,
+                            "type": "sync.caught_up",
+                            "request_id": req_id,
+                            "payload": { "head": 42 }
+                        }),
+                        "message.send" => json!({
+                            "version": 1,
+                            "type": "message.accepted",
+                            "request_id": req_id,
+                            "payload": {
+                                "message_id": uuid(10).to_string(),
+                                "conversation_id": raw["payload"]["conversation_id"],
+                                "sequence_number": 7,
+                                "created_at": "2026-12-08T12:00:00Z"
+                            }
+                        }),
+                        "sync.ack" => json!({
+                            "version": 1,
+                            "type": "event",
+                            "payload": {
+                                "event_seq": 43,
+                                "event_type": "message.new",
+                                "conversation_id": uuid(20).to_string(),
+                                "message_id": uuid(10).to_string(),
+                                "sequence_number": 7
+                            }
+                        }),
+                        "auth.refresh" => json!({
+                            "version": 1,
+                            "type": "sync.reset_required",
+                            "request_id": req_id,
+                            "payload": {}
+                        }),
+                        "conversation.read" => json!({
+                            "version": 1,
+                            "type": "error",
+                            "request_id": req_id,
+                            "payload": {
+                                "code": "rate_limited",
+                                "message": "slow down",
+                                "retryable": true,
+                                "retry_after_ms": 1500
+                            }
+                        }),
+                        _ => return,
+                    };
+                    ws.send(Message::Text(reply.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+            }
+        },
+    )
+    .await;
+
+    let (sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok-1")
+        .await
+        .unwrap();
+
+    let hello_id = sender
+        .send_sync_hello(SyncHello {
+            cursor: EventSeq(40),
+        })
+        .await
+        .unwrap();
+    assert_eq!(hello_id.get_version_num(), 7);
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::SyncCaughtUp {
+            request_id: Some(hello_id),
+            payload: SyncCaughtUp { head: EventSeq(42) },
+        }
+    );
+
+    let conv_id = ConversationId(uuid(20));
+    let send_id = sender
+        .send_message(MessageSend {
+            client_message_id: ClientMessageId(uuid(30)),
+            conversation_id: conv_id,
+            content_type: "text/plain".into(),
+            body: "hello".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::MessageAccepted {
+            request_id: Some(send_id),
+            payload: MessageAccepted {
+                message_id: MessageId(uuid(10)),
+                conversation_id: conv_id,
+                sequence_number: SequenceNumber(7),
+                created_at: "2026-12-08T12:00:00Z".into(),
+            },
+        }
+    );
+
+    let _ack_id = sender
+        .send_sync_ack(SyncAck {
+            cursor: EventSeq(42),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::Event(Event {
+            event_seq: EventSeq(43),
+            event_type: EventType::MessageNew,
+            conversation_id: conv_id,
+            message_id: MessageId(uuid(10)),
+            sequence_number: SequenceNumber(7),
+        })
+    );
+
+    let refresh_id = sender
+        .send_auth_refresh(AuthRefresh {
+            access_token: "fresh-secret-token".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::SyncResetRequired {
+            request_id: Some(refresh_id),
+            payload: SyncResetRequired {},
+        }
+    );
+
+    let read_id = sender
+        .send_conversation_read(ConversationRead {
+            conversation_id: conv_id,
+            last_read_sequence: SequenceNumber(7),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::Error {
+            request_id: Some(read_id),
+            payload: ErrorFrame::rate_limited("slow down", 1500),
+        }
+    );
+
+    // Verify all outgoing wire envelopes carried version=1 and UUIDv7 request_id.
+    for expected_type in [
+        "sync.hello",
+        "message.send",
+        "sync.ack",
+        "auth.refresh",
+        "conversation.read",
+    ] {
+        let frame = client_seen_rx.recv().await.unwrap();
+        assert_eq!(frame["version"], json!(PROTOCOL_VERSION));
+        assert_eq!(frame["type"], json!(expected_type));
+        let req_id: Uuid = frame["request_id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(req_id.get_version_num(), 7);
+    }
+
+    sender.close().await.unwrap();
+    receiver.close().await;
+}
+
+#[tokio::test]
+async fn close_codes_map_4001_4002_and_others() {
+    for (code, expected) in [
+        (CloseCode::Unauthorized.as_u16(), WsError::Unauthorized),
+        (CloseCode::SessionRevoked.as_u16(), WsError::SessionRevoked),
+        (CloseCode::ProtocolViolation.as_u16(), WsError::Closed(4003)),
+        (CloseCode::SlowConsumer.as_u16(), WsError::Closed(4008)),
+        (CloseCode::RateLimited.as_u16(), WsError::Closed(4009)),
+        (CloseCode::ServerDraining.as_u16(), WsError::Closed(4010)),
+        (1000, WsError::Closed(1000)),
+    ] {
+        let server = TestWsServer::start(
+            |_| UpgradeDecision::Accept,
+            move |mut ws| async move {
+                ws.send(Message::Close(Some(CloseFrame {
+                    code: WsCloseCode::from(code),
+                    reason: "closing".into(),
+                })))
+                .await
+                .unwrap();
+            },
+        )
+        .await;
+
+        let (_sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
+            .await
+            .unwrap();
+        assert_eq!(receiver.recv().await, Err(expected));
+        receiver.close().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn silence_marks_connection_dead_after_45_seconds() {
+    let hold = Arc::new(Notify::new());
+    let hold_server = Arc::clone(&hold);
+    let server = TestWsServer::start(
+        |_| UpgradeDecision::Accept,
+        move |ws| {
+            let hold = Arc::clone(&hold_server);
+            async move {
+                // Keep socket open without reading or sending frames (half-open/silent peer).
+                let _ws = ws;
+                hold.notified().await;
+            }
+        },
+    )
+    .await;
+
+    let (_sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
+        .await
+        .unwrap();
+
+    // Still alive just before 45 s.
+    tokio::time::advance(DEAD_CONNECTION_TIMEOUT - Duration::from_secs(1)).await;
+    assert!(
+        tokio::time::timeout(Duration::ZERO, receiver.recv())
+            .await
+            .is_err()
+    );
+
+    // Reaching 45 s of silence triggers Dead error.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(receiver.recv().await, Err(WsError::Dead));
+
+    hold.notify_waiters();
+    receiver.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn heartbeat_pings_and_inbound_frames_reset_silence_timer() {
+    let (ping_seen_tx, mut ping_seen_rx) = mpsc::unbounded_channel::<()>();
+    let server = TestWsServer::start(
+        |_| UpgradeDecision::Accept,
+        move |mut ws| {
+            let ping_seen_tx = ping_seen_tx.clone();
+            async move {
+                while let Some(Ok(msg)) = ws.next().await {
+                    if matches!(msg, Message::Ping(_)) {
+                        let _ = ping_seen_tx.send(());
+                    }
+                }
+            }
+        },
+    )
+    .await;
+
+    let (_sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
+        .await
+        .unwrap();
+
+    // Client emits a heartbeat ping every 20 s; server's automatic pong resets the 45 s timer.
+    tokio::time::advance(HEARTBEAT_INTERVAL).await;
+    assert_eq!(ping_seen_rx.recv().await, Some(()));
+
+    tokio::time::advance(HEARTBEAT_INTERVAL).await;
+    assert_eq!(ping_seen_rx.recv().await, Some(()));
+
+    // Past 45 s total uptime, connection remains alive because pings/pongs occurred.
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(
+        tokio::time::timeout(Duration::ZERO, receiver.recv())
+            .await
+            .is_err()
+    );
+
+    receiver.close().await;
+}
+
+#[tokio::test]
+async fn oversize_outbound_and_inbound_frames_are_rejected() {
+    let (server_rx_tx, mut server_rx_rx) = mpsc::unbounded_channel::<Message>();
+    let send_oversize = Arc::new(Notify::new());
+    let send_oversize_srv = Arc::clone(&send_oversize);
+
+    let server = TestWsServer::start(
+        |_| UpgradeDecision::Accept,
+        move |mut ws| {
+            let server_rx_tx = server_rx_tx.clone();
+            let send_oversize_srv = Arc::clone(&send_oversize_srv);
+            async move {
+                tokio::select! {
+                    _ = send_oversize_srv.notified() => {
+                        let huge = "x".repeat(limits::MAX_FRAME_BYTES + 1);
+                        let frame = json!({
+                            "version": 1,
+                            "type": "error",
+                            "payload": {
+                                "code": "internal",
+                                "message": huge,
+                                "retryable": true
+                            }
+                        });
+                        let _ = ws.send(Message::Text(frame.to_string().into())).await;
+                    }
+                    msg = ws.next() => {
+                        if let Some(Ok(m)) = msg {
+                            let _ = server_rx_tx.send(m);
+                        }
+                    }
+                }
+            }
+        },
+    )
+    .await;
+
+    let (sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
+        .await
+        .unwrap();
+
+    // Outbound message body > 8 KiB is rejected before sending on the wire.
+    let err = sender
+        .send_message(MessageSend {
+            client_message_id: ClientMessageId(uuid(1)),
+            conversation_id: ConversationId(uuid(2)),
+            content_type: "text/plain".into(),
+            body: "a".repeat(limits::MAX_BODY_BYTES + 1),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err, WsError::FrameTooLarge);
+
+    // Outbound frame > 64 KiB (even with empty body) is rejected before sending on the wire.
+    let err = sender
+        .send_auth_refresh(AuthRefresh {
+            access_token: "t".repeat(limits::MAX_FRAME_BYTES + 1),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err, WsError::FrameTooLarge);
+
+    // Nothing was transmitted to the server.
+    assert!(server_rx_rx.try_recv().is_err());
+
+    // Inbound frame > 64 KiB from server is rejected before JSON parsing.
+    send_oversize.notify_one();
+    assert_eq!(receiver.recv().await, Err(WsError::FrameTooLarge));
+
+    receiver.close().await;
+}
+
+#[tokio::test]
+async fn unknown_frame_types_unknown_event_types_and_unknown_fields_are_tolerated() {
+    let server = TestWsServer::start(
+        |_| UpgradeDecision::Accept,
+        |mut ws| async move {
+            // 1. Unknown top-level frame type + extra field.
+            let future_frame = json!({
+                "version": 1,
+                "type": "future.frame",
+                "extra_top": "ignored",
+                "payload": { "anything": [1, 2, 3] }
+            });
+            ws.send(Message::Text(future_frame.to_string().into()))
+                .await
+                .unwrap();
+
+            // 2. Event frame with unknown event_type and extra payload fields.
+            let future_event = json!({
+                "version": 1,
+                "type": "event",
+                "payload": {
+                    "event_seq": 99,
+                    "event_type": "future.event",
+                    "conversation_id": uuid(1).to_string(),
+                    "message_id": uuid(2).to_string(),
+                    "sequence_number": 5,
+                    "extra_payload": true
+                }
+            });
+            ws.send(Message::Text(future_event.to_string().into()))
+                .await
+                .unwrap();
+
+            // 3. Normal sync.caught_up with extra field still parses cleanly afterwards.
+            let caught_up = json!({
+                "version": 1,
+                "type": "sync.caught_up",
+                "request_id": uuid(3).to_string(),
+                "payload": { "head": 99, "extra": "ok" }
+            });
+            ws.send(Message::Text(caught_up.to_string().into()))
+                .await
+                .unwrap();
+        },
+    )
+    .await;
+
+    let (_sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::Unknown {
+            frame_type: FrameType::Unknown
+        }
+    );
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::Event(Event {
+            event_seq: EventSeq(99),
+            event_type: EventType::Unknown,
+            conversation_id: ConversationId(uuid(1)),
+            message_id: MessageId(uuid(2)),
+            sequence_number: SequenceNumber(5),
+        })
+    );
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::SyncCaughtUp {
+            request_id: Some(uuid(3)),
+            payload: SyncCaughtUp { head: EventSeq(99) },
+        }
+    );
+
+    receiver.close().await;
+}
