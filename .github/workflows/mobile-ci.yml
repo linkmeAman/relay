@@ -117,7 +117,8 @@ jobs:
         run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
 
       - name: Regenerate bridge bindings
-        run: flutter_rust_bridge_codegen generate --config-file crates/relay-bridge/flutter_rust_bridge.yaml
+        working-directory: crates/relay-bridge
+        run: flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
 
       - name: Assert no generated drift
         run: git diff --exit-code -- crates/relay-bridge/src/frb_generated.rs apps/mobile/lib/bridge/generated
