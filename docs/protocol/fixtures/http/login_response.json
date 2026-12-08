@@ -1,0 +1,8 @@
+{
+  "access_token": "v4.public.example-access-token",
+  "refresh_token": "opaque-refresh-token-example",
+  "user_id": "019b0000-0000-7000-8000-000000000010",
+  "device_id": "019b0000-0000-7000-8000-000000000020",
+  "session_id": "019b0000-0000-7000-8000-000000000030",
+  "access_expires_at": "2026-12-07T10:15:00Z"
+}

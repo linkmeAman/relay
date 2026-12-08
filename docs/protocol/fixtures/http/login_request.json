@@ -1,0 +1,8 @@
+{
+  "handle": "alice_1",
+  "password": "correct-horse-battery-staple",
+  "device": {
+    "platform": "ios",
+    "name": "Alice iPhone"
+  }
+}
