@@ -8,6 +8,7 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+/// Authenticated identity supplied by the caller before spawning a connection.
 #[derive(Clone, Copy)]
 pub struct ConnectionIdentity {
     pub user_id: UserId,
@@ -15,6 +16,7 @@ pub struct ConnectionIdentity {
     pub session_id: SessionId,
 }
 
+/// Bounded outbound sender; clones share overflow and revocation signals.
 #[derive(Clone)]
 pub struct ConnectionHandle {
     outbound: mpsc::Sender<WsFrame>,
@@ -45,12 +47,16 @@ impl ConnectionHandle {
     }
 }
 
+type Connections = HashMap<(UserId, DeviceId), (SessionId, ConnectionHandle)>;
+
+/// One live connection per user/device pair; locks cover only synchronous operations.
 #[derive(Clone, Default)]
 pub struct ConnectionRegistry {
-    connections: Arc<Mutex<HashMap<(UserId, DeviceId), (SessionId, ConnectionHandle)>>>,
+    connections: Arc<Mutex<Connections>>,
 }
 
 impl ConnectionRegistry {
+    /// Replaces and revokes any previous connection for this user/device pair.
     pub fn register(&self, identity: ConnectionIdentity, handle: ConnectionHandle) {
         let mut connections = self
             .connections
@@ -79,6 +85,7 @@ impl ConnectionRegistry {
         }
     }
 
+    /// Fans out to this user's devices without awaiting; full queues close with 4008.
     pub fn send_to_user(&self, user_id: UserId, frame: WsFrame) {
         let connections = self
             .connections
@@ -92,6 +99,7 @@ impl ConnectionRegistry {
         }
     }
 
+    /// Signals matching live sessions to close with 4002.
     pub fn revoke_session(&self, session_id: SessionId) {
         let connections = self
             .connections
@@ -104,6 +112,7 @@ impl ConnectionRegistry {
         }
     }
 
+    /// Signals matching live devices to close with 4002.
     pub fn revoke_device(&self, device_id: DeviceId) {
         let connections = self
             .connections
@@ -116,6 +125,7 @@ impl ConnectionRegistry {
         }
     }
 
+    /// Returns the number of registered user/device pairs.
     pub fn len(&self) -> usize {
         self.connections
             .lock()
@@ -123,6 +133,7 @@ impl ConnectionRegistry {
             .len()
     }
 
+    /// Returns whether all connections have unregistered.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

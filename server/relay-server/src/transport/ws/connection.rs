@@ -8,9 +8,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// WebSocket ping cadence (PRO-026).
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
+/// Maximum time without an inbound frame (PRO-028).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Transport frames whose payloads are redacted in diagnostics (SEC-001).
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WsFrame {
@@ -42,10 +45,12 @@ pub trait FrameSink: Send + 'static {
     fn close(&mut self, code: CloseCode) -> impl Future<Output = io::Result<()>> + Send;
 }
 
+/// Handles text frames serially and optionally queues a reply; routing belongs to the caller.
 pub trait InboundHandler: Send + 'static {
     fn handle(&mut self, text: String) -> impl Future<Output = io::Result<Option<WsFrame>>> + Send;
 }
 
+/// Registers a connection and tracks its actor in the caller's task set.
 /// The caller must observe task results and cancel `drain` before awaiting shutdown.
 pub fn spawn<S: FrameSource, T: FrameSink, H: InboundHandler>(
     tasks: &mut JoinSet<io::Result<()>>,

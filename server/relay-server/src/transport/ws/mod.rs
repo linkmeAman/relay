@@ -1,3 +1,5 @@
+//! Socket-independent connection lifecycle; callers supply authenticated identities and I/O.
+
 mod connection;
 mod registry;
 
