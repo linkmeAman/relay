@@ -10,14 +10,15 @@ import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_list_tile.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_banner.dart';
-import '../../../../core/ui/components/relay_scaffold.dart';
+import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/home_controller.dart';
 import '../../application/lookup_controller.dart';
 
-class HomeScreen extends ConsumerWidget {
-  const HomeScreen({super.key, this.onSignOut});
+/// Settings tab: account card, devices, user lookup and sign out (UID-025).
+class SettingsScreen extends ConsumerWidget {
+  const SettingsScreen({super.key, this.onSignOut});
 
   final VoidCallback? onSignOut;
 
@@ -25,19 +26,20 @@ class HomeScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final home = ref.watch(homeControllerProvider);
-    return RelayScaffold(
-      title: l10n.appTitle,
-      actions: [
-        IconButton(
-          tooltip: l10n.actionSignOut,
-          icon: const Icon(Icons.logout),
-          onPressed: onSignOut,
+    return SingleChildScrollView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.all(RelaySpacing.lg),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            maxWidth: RelayLayout.maxContentWidth,
+          ),
+          child: home.when(
+            loading: () => RelayLoadingView(label: l10n.homeLoading),
+            error: (error, stackTrace) => _HomeError(error: error),
+            data: (data) => _HomeBody(data: data, onSignOut: onSignOut),
+          ),
         ),
-      ],
-      child: home.when(
-        loading: () => RelayLoadingView(label: l10n.homeLoading),
-        error: (error, stackTrace) => _HomeError(error: error),
-        data: (data) => _HomeBody(data: data),
       ),
     );
   }
@@ -76,13 +78,14 @@ class _HomeError extends ConsumerWidget {
   }
 }
 
-class _HomeBody extends StatelessWidget {
-  const _HomeBody({required this.data});
+class _HomeBody extends ConsumerWidget {
+  const _HomeBody({required this.data, this.onSignOut});
 
   final HomeData data;
+  final VoidCallback? onSignOut;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -121,6 +124,11 @@ class _HomeBody extends StatelessWidget {
               l10n.devicesCount(data.devices.length),
               style: Theme.of(context).textTheme.labelMedium,
             ),
+            IconButton(
+              tooltip: l10n.actionRefresh,
+              onPressed: () => ref.invalidate(homeControllerProvider),
+              icon: const Icon(Icons.refresh),
+            ),
           ],
         ),
         const SizedBox(height: RelaySpacing.sm),
@@ -137,8 +145,43 @@ class _HomeBody extends StatelessWidget {
           ),
         const SizedBox(height: RelaySpacing.xl),
         const _LookupPanel(),
+        if (onSignOut != null) ...[
+          const SizedBox(height: RelaySpacing.xxl),
+          const Divider(),
+          const SizedBox(height: RelaySpacing.sm),
+          RelayButton(
+            label: l10n.actionSignOut,
+            variant: RelayButtonVariant.text,
+            onPressed: () => _confirmSignOut(context, l10n, onSignOut!),
+          ),
+        ],
       ],
     );
+  }
+
+  Future<void> _confirmSignOut(
+    BuildContext context,
+    AppLocalizations l10n,
+    VoidCallback onSignOut,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.signOutTitle),
+        content: Text(l10n.signOutBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.actionCancel),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.actionSignOut),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) onSignOut();
   }
 }
 

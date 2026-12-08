@@ -29,9 +29,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Sign in'), findsWidgets);
-    expect(find.text(SecureSessionStore.defaultServerUrl), findsOneWidget);
     expect(find.text('Handle'), findsOneWidget);
     expect(find.text('Password'), findsOneWidget);
+    await tester.tap(find.text('Server'));
+    await tester.pumpAndSettle();
+    expect(find.text(SecureSessionStore.defaultServerUrl), findsOneWidget);
   });
 
   testWidgets('login busy state shows a spinner', (tester) async {
@@ -92,10 +94,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
     await tester.pumpAndSettle();
 
-    expect(
-      find.text('Enter the server address, your handle and your password.'),
-      findsOneWidget,
-    );
+    expect(find.text('This is required.'), findsNWidgets(2));
   });
 
   testWidgets('login success stores the session', (tester) async {

@@ -304,4 +304,66 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get chatComingSoonBody =>
       'Messages arrive here once the engine is connected.';
+
+  @override
+  String get chatsTitle => 'Chats';
+
+  @override
+  String get settingsTitle => 'Settings';
+
+  @override
+  String get actionRefresh => 'Refresh devices';
+
+  @override
+  String get checkEmailTitle => 'Check your email';
+
+  @override
+  String checkEmailBody(String email) {
+    return 'We sent a verification token to $email. Paste it on the next screen to finish.';
+  }
+
+  @override
+  String get actionContinue => 'Continue';
+
+  @override
+  String get chatsEmpty => 'No chats yet';
+
+  @override
+  String get chatsEmptyBody => 'Start a conversation with someone\'s handle.';
+
+  @override
+  String get newChatTitle => 'New chat';
+
+  @override
+  String get newChatHint =>
+      'Enter the handle of the person you want to talk to.';
+
+  @override
+  String get newChatSelf => 'That is your own handle.';
+
+  @override
+  String get actionStartChat => 'Start chat';
+
+  @override
+  String get actionNewChat => 'New chat';
+
+  @override
+  String get composerHint => 'Message';
+
+  @override
+  String get actionSend => 'Send';
+
+  @override
+  String get chatUnavailable => 'Chat is coming soon';
+
+  @override
+  String get chatUnavailableBody =>
+      'Messages will appear here once the engine is connected.';
+
+  @override
+  String get validationRequired => 'This is required.';
+
+  @override
+  String get fieldServerAddressHint =>
+      'Only change this if you run your own Relay server.';
 }

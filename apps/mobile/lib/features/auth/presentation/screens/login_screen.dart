@@ -10,6 +10,7 @@ import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
+import '../../../../core/validation/relay_validators.dart';
 import '../../application/session_controller.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -19,17 +20,18 @@ class LoginScreen extends ConsumerStatefulWidget {
   ConsumerState<LoginScreen> createState() => _LoginScreenState();
 }
 
-/// Which inline message the form shows; localized when it is rendered so the
-/// text follows the device language (UID-014).
-enum _LoginError { empty }
-
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _serverUrl = TextEditingController(
     text: SessionController.defaultServerUrl,
   );
   final _handle = TextEditingController();
   final _password = TextEditingController();
-  _LoginError? _validation;
+  final _passwordFocus = FocusNode();
+
+  /// Errors are shown once the form has been submitted, then follow each change.
+  bool _submitted = false;
+  RelayFieldError? _handleError;
+  RelayFieldError? _passwordError;
 
   @override
   void initState() {
@@ -50,21 +52,28 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     _serverUrl.dispose();
     _handle.dispose();
     _password.dispose();
+    _passwordFocus.dispose();
     super.dispose();
   }
 
+  void _validate() {
+    setState(() {
+      _handleError = RelayValidators.handle(_handle.text);
+      _passwordError = RelayValidators.password(_password.text);
+    });
+  }
+
   Future<void> _submit() async {
-    final serverUrl = _serverUrl.text.trim();
-    final handle = _handle.text.trim();
-    final password = _password.text;
-    if (serverUrl.isEmpty || handle.isEmpty || password.isEmpty) {
-      setState(() => _validation = _LoginError.empty);
-      return;
-    }
-    setState(() => _validation = null);
+    setState(() => _submitted = true);
+    _validate();
+    if (_handleError != null || _passwordError != null) return;
     await ref
         .read(sessionControllerProvider.notifier)
-        .login(serverUrl: serverUrl, handle: handle, password: password);
+        .login(
+          serverUrl: _serverUrl.text.trim(),
+          handle: _handle.text.trim(),
+          password: _password.text,
+        );
   }
 
   Future<void> _openSignedOutRoute(String routeName) async {
@@ -75,13 +84,23 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     context.goNamed(routeName);
   }
 
+  String? _errorText(RelayFieldError? error, AppLocalizations l10n) {
+    if (error == null) return null;
+    return switch (error) {
+      RelayFieldError.required => l10n.validationRequired,
+      RelayFieldError.handleFormat => l10n.validationHandleInvalid,
+      RelayFieldError.emailFormat => l10n.validationEmailInvalid,
+      RelayFieldError.passwordLength => l10n.validationPasswordLength,
+      RelayFieldError.mismatch => l10n.validationPasswordMismatch,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final session = ref.watch(sessionControllerProvider);
     final busy = session.busy;
     final failure = session.failure;
-    final validation = _validation;
     return RelayScaffold(
       title: l10n.appTitle,
       child: Column(
@@ -90,39 +109,30 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           Text(l10n.signInTitle, style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: RelaySpacing.lg),
           RelayTextField(
-            label: l10n.fieldServerAddress,
-            controller: _serverUrl,
-            keyboardType: TextInputType.url,
-            textInputAction: TextInputAction.next,
-            enabled: !busy,
-          ),
-          const SizedBox(height: RelaySpacing.md),
-          RelayTextField(
             label: l10n.fieldHandle,
             controller: _handle,
+            error: _submitted ? _errorText(_handleError, l10n) : null,
             autofillHints: const [AutofillHints.username],
             textInputAction: TextInputAction.next,
             enabled: !busy,
+            onChanged: _submitted ? (_) => _validate() : null,
+            onSubmitted: (_) => _passwordFocus.requestFocus(),
           ),
           const SizedBox(height: RelaySpacing.md),
           RelayTextField(
             label: l10n.fieldPassword,
             controller: _password,
+            focusNode: _passwordFocus,
             obscureText: true,
             showPasswordLabel: l10n.a11yShowPassword,
             hidePasswordLabel: l10n.a11yHidePassword,
+            error: _submitted ? _errorText(_passwordError, l10n) : null,
             autofillHints: const [AutofillHints.password],
             textInputAction: TextInputAction.done,
             enabled: !busy,
+            onChanged: _submitted ? (_) => _validate() : null,
             onSubmitted: (_) => _submit(),
           ),
-          if (validation != null) ...[
-            const SizedBox(height: RelaySpacing.md),
-            RelayBanner(
-              message: l10n.validationLoginEmpty,
-              kind: RelayBannerKind.error,
-            ),
-          ],
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
             RelayBanner(
@@ -130,7 +140,24 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               kind: RelayBannerKind.error,
             ),
           ],
-          const SizedBox(height: RelaySpacing.lg),
+          const SizedBox(height: RelaySpacing.sm),
+          ExpansionTile(
+            title: Text(l10n.actionOpenAdvanced),
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(bottom: RelaySpacing.md),
+            children: [
+              RelayTextField(
+                label: l10n.fieldServerAddress,
+                controller: _serverUrl,
+                helper: l10n.fieldServerAddressHint,
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.done,
+                enabled: !busy,
+                onSubmitted: (_) => _submit(),
+              ),
+            ],
+          ),
+          const SizedBox(height: RelaySpacing.md),
           RelayButton(
             label: l10n.actionSignIn,
             loading: busy,

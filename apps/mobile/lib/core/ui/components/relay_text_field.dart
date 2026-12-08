@@ -18,6 +18,7 @@ class RelayTextField extends StatefulWidget {
     this.textInputAction,
     this.autofillHints,
     this.inputFormatters,
+    this.focusNode,
     this.onChanged,
     this.onSubmitted,
     this.enabled = true,
@@ -38,6 +39,7 @@ class RelayTextField extends StatefulWidget {
   final TextInputAction? textInputAction;
   final Iterable<String>? autofillHints;
   final List<TextInputFormatter>? inputFormatters;
+  final FocusNode? focusNode;
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
   final bool enabled;
@@ -53,6 +55,7 @@ class _RelayTextFieldState extends State<RelayTextField> {
   Widget build(BuildContext context) {
     return TextField(
       controller: widget.controller,
+      focusNode: widget.focusNode,
       obscureText: _hidden,
       keyboardType: widget.keyboardType,
       textInputAction: widget.textInputAction,

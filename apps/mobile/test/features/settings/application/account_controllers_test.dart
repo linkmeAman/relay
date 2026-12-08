@@ -1,10 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/core/errors/relay_failure.dart';
-import 'package:relay/features/account/application/home_controller.dart';
-import 'package:relay/features/account/application/lookup_controller.dart';
-import 'package:relay/features/account/data/account_models.dart';
-import 'package:relay/features/account/data/account_repository.dart';
+import 'package:relay/features/settings/application/home_controller.dart';
+import 'package:relay/features/settings/application/lookup_controller.dart';
+import 'package:relay/features/settings/data/account_models.dart';
+import 'package:relay/features/settings/data/account_repository.dart';
 
 import '../../../support/fakes.dart';
 

@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -10,6 +11,7 @@ import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
+import '../../../../core/validation/relay_validators.dart';
 import '../../application/verify_email_controller.dart';
 
 class VerifyEmailScreen extends ConsumerStatefulWidget {
@@ -19,11 +21,10 @@ class VerifyEmailScreen extends ConsumerStatefulWidget {
   ConsumerState<VerifyEmailScreen> createState() => _VerifyEmailScreenState();
 }
 
-enum _VerifyError { tokenEmpty }
-
 class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
   final _token = TextEditingController();
-  _VerifyError? _validation;
+  bool _submitted = false;
+  RelayFieldError? _tokenError;
 
   @override
   void dispose() {
@@ -31,14 +32,34 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
     super.dispose();
   }
 
+  void _validate() {
+    setState(() {
+      _tokenError = _token.text.trim().isEmpty
+          ? RelayFieldError.required
+          : null;
+    });
+  }
+
   Future<void> _submit() async {
-    final token = _token.text.trim();
-    if (token.isEmpty) {
-      setState(() => _validation = _VerifyError.tokenEmpty);
-      return;
-    }
-    setState(() => _validation = null);
-    await ref.read(verifyEmailControllerProvider.notifier).verify(token);
+    setState(() => _submitted = true);
+    _validate();
+    if (_tokenError != null) return;
+    await ref
+        .read(verifyEmailControllerProvider.notifier)
+        .verify(_token.text.trim());
+  }
+
+  /// Fills the field from the clipboard, which is how the token arrives.
+  Future<void> _paste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim();
+    if (text == null || text.isEmpty || !mounted) return;
+    setState(() {
+      _token.text = text;
+      if (_submitted) {
+        _tokenError = null;
+      }
+    });
   }
 
   @override
@@ -47,7 +68,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
     final submit = ref.watch(verifyEmailControllerProvider);
     final busy = submit.busy;
     final failure = submit.failure;
-    final validation = _validation;
+    final tokenError = _submitted ? _tokenError : null;
     if (submit.success) {
       return RelayScaffold(
         title: l10n.verifyEmailTitle,
@@ -80,17 +101,26 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
           RelayTextField(
             label: l10n.fieldVerificationToken,
             controller: _token,
+            error: tokenError == null ? null : l10n.validationRequired,
             textInputAction: TextInputAction.done,
             enabled: !busy,
+            onChanged: _submitted
+                ? (_) {
+                    _validate();
+                  }
+                : null,
             onSubmitted: (_) => _submit(),
           ),
-          if (validation != null) ...[
-            const SizedBox(height: RelaySpacing.md),
-            RelayBanner(
-              message: l10n.validationVerifyTokenEmpty,
-              kind: RelayBannerKind.error,
+          const SizedBox(height: RelaySpacing.sm),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: RelayButton(
+              label: l10n.actionPasteFromClipboard,
+              variant: RelayButtonVariant.text,
+              icon: Icons.content_paste,
+              onPressed: busy ? null : _paste,
             ),
-          ],
+          ),
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
             RelayBanner(

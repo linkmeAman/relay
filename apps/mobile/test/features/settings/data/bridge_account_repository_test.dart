@@ -3,7 +3,7 @@ import 'package:relay/bridge/generated/api.dart' as bridge;
 import 'package:relay/bridge/generated/api/account.dart' as bridge_account;
 import 'package:relay/bridge/generated/frb_generated.dart';
 import 'package:relay/core/errors/relay_failure.dart';
-import 'package:relay/features/account/data/bridge_account_repository.dart';
+import 'package:relay/features/settings/data/bridge_account_repository.dart';
 
 import '../../../support/fake_rust_lib_api.dart';
 

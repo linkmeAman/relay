@@ -5,8 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app/app.dart';
 import 'app/frb_engine_bridge.dart';
-import 'features/account/data/account_repository.dart';
-import 'features/account/data/bridge_account_repository.dart';
+import 'features/settings/data/account_repository.dart';
+import 'features/settings/data/bridge_account_repository.dart';
 import 'features/auth/data/auth_repository.dart';
 import 'features/auth/data/bridge_auth_repository.dart';
 import 'services/engine/engine_service.dart';

@@ -630,6 +630,120 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Messages arrive here once the engine is connected.'**
   String get chatComingSoonBody;
+
+  /// Title of the chats tab.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats'**
+  String get chatsTitle;
+
+  /// Title of the settings tab.
+  ///
+  /// In en, this message translates to:
+  /// **'Settings'**
+  String get settingsTitle;
+
+  /// Tooltip of the button that reloads the device list.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh devices'**
+  String get actionRefresh;
+
+  /// Title of the screen shown after creating an account.
+  ///
+  /// In en, this message translates to:
+  /// **'Check your email'**
+  String get checkEmailTitle;
+
+  /// Next step after creating an account.
+  ///
+  /// In en, this message translates to:
+  /// **'We sent a verification token to {email}. Paste it on the next screen to finish.'**
+  String checkEmailBody(String email);
+
+  /// Button that moves to the next step of a flow.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue'**
+  String get actionContinue;
+
+  /// Empty state of the chats list.
+  ///
+  /// In en, this message translates to:
+  /// **'No chats yet'**
+  String get chatsEmpty;
+
+  /// Explains how to get the first chat.
+  ///
+  /// In en, this message translates to:
+  /// **'Start a conversation with someone\'s handle.'**
+  String get chatsEmptyBody;
+
+  /// Title of the new chat screen.
+  ///
+  /// In en, this message translates to:
+  /// **'New chat'**
+  String get newChatTitle;
+
+  /// Explanation on the new chat screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the handle of the person you want to talk to.'**
+  String get newChatHint;
+
+  /// Shown when the handle entered is the signed-in user.
+  ///
+  /// In en, this message translates to:
+  /// **'That is your own handle.'**
+  String get newChatSelf;
+
+  /// Button that opens a direct conversation.
+  ///
+  /// In en, this message translates to:
+  /// **'Start chat'**
+  String get actionStartChat;
+
+  /// Tooltip of the button that opens the new chat screen.
+  ///
+  /// In en, this message translates to:
+  /// **'New chat'**
+  String get actionNewChat;
+
+  /// Placeholder of the message composer.
+  ///
+  /// In en, this message translates to:
+  /// **'Message'**
+  String get composerHint;
+
+  /// Tooltip of the composer send button.
+  ///
+  /// In en, this message translates to:
+  /// **'Send'**
+  String get actionSend;
+
+  /// Shown while the chat engine is not wired to the app.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat is coming soon'**
+  String get chatUnavailable;
+
+  /// Explains the chat placeholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages will appear here once the engine is connected.'**
+  String get chatUnavailableBody;
+
+  /// Inline error when a required field is empty.
+  ///
+  /// In en, this message translates to:
+  /// **'This is required.'**
+  String get validationRequired;
+
+  /// Helper under the server address field.
+  ///
+  /// In en, this message translates to:
+  /// **'Only change this if you run your own Relay server.'**
+  String get fieldServerAddressHint;
 }
 
 class _AppLocalizationsDelegate

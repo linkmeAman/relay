@@ -2,20 +2,22 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../features/account/presentation/screens/home_screen.dart';
 import '../../features/auth/application/session_controller.dart';
 import '../../features/auth/application/session_state.dart';
+import '../../features/auth/presentation/screens/check_email_screen.dart';
 import '../../features/auth/presentation/screens/forgot_password_screen.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
 import '../../features/auth/presentation/screens/register_screen.dart';
 import '../../features/auth/presentation/screens/reset_password_screen.dart';
 import '../../features/auth/presentation/screens/restore_screen.dart';
 import '../../features/auth/presentation/screens/verify_email_screen.dart';
+import '../navigation/home_shell.dart';
 import 'routes.dart';
 
 const Set<String> _signedOutRoutes = {
   AppRoutes.login,
   AppRoutes.register,
+  AppRoutes.checkEmail,
   AppRoutes.verifyEmail,
   AppRoutes.forgotPassword,
   AppRoutes.resetPassword,
@@ -62,6 +64,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => const RegisterScreen(),
       ),
       GoRoute(
+        path: AppRoutes.checkEmail,
+        name: AppRoutes.checkEmailName,
+        builder: (context, state) =>
+            CheckEmailScreen(email: state.uri.queryParameters['email'] ?? ''),
+      ),
+      GoRoute(
         path: AppRoutes.verifyEmail,
         name: AppRoutes.verifyEmailName,
         builder: (context, state) => const VerifyEmailScreen(),
@@ -84,7 +92,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.home,
         name: AppRoutes.homeName,
-        builder: (context, state) => HomeScreen(
+        builder: (context, state) => HomeShell(
           onSignOut: () =>
               ref.read(sessionControllerProvider.notifier).logout(),
         ),

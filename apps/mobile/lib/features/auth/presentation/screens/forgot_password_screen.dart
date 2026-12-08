@@ -10,6 +10,7 @@ import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
+import '../../../../core/validation/relay_validators.dart';
 import '../../application/forgot_password_controller.dart';
 
 class ForgotPasswordScreen extends ConsumerStatefulWidget {
@@ -20,11 +21,10 @@ class ForgotPasswordScreen extends ConsumerStatefulWidget {
       _ForgotPasswordScreenState();
 }
 
-enum _ForgotError { emailEmpty }
-
 class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   final _email = TextEditingController();
-  _ForgotError? _validation;
+  bool _submitted = false;
+  RelayFieldError? _emailError;
 
   @override
   void dispose() {
@@ -32,14 +32,30 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     super.dispose();
   }
 
+  void _validate() {
+    setState(() {
+      _emailError = RelayValidators.email(_email.text.trim());
+    });
+  }
+
   Future<void> _submit() async {
-    final email = _email.text.trim();
-    if (email.isEmpty) {
-      setState(() => _validation = _ForgotError.emailEmpty);
-      return;
-    }
-    setState(() => _validation = null);
-    await ref.read(forgotPasswordControllerProvider.notifier).request(email);
+    setState(() => _submitted = true);
+    _validate();
+    if (_emailError != null) return;
+    await ref
+        .read(forgotPasswordControllerProvider.notifier)
+        .request(_email.text.trim());
+  }
+
+  String? _errorText(RelayFieldError? error, AppLocalizations l10n) {
+    if (error == null) return null;
+    return switch (error) {
+      RelayFieldError.required => l10n.validationEmailEmpty,
+      RelayFieldError.emailFormat => l10n.validationEmailInvalid,
+      RelayFieldError.handleFormat => l10n.validationHandleInvalid,
+      RelayFieldError.passwordLength => l10n.validationPasswordLength,
+      RelayFieldError.mismatch => l10n.validationPasswordMismatch,
+    };
   }
 
   @override
@@ -48,7 +64,6 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     final submit = ref.watch(forgotPasswordControllerProvider);
     final busy = submit.busy;
     final failure = submit.failure;
-    final validation = _validation;
     if (submit.success) {
       return RelayScaffold(
         title: l10n.forgotPasswordTitle,
@@ -88,18 +103,13 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
             label: l10n.fieldEmail,
             controller: _email,
             keyboardType: TextInputType.emailAddress,
+            error: _submitted ? _errorText(_emailError, l10n) : null,
             autofillHints: const [AutofillHints.email],
             textInputAction: TextInputAction.done,
             enabled: !busy,
+            onChanged: _submitted ? (_) => _validate() : null,
             onSubmitted: (_) => _submit(),
           ),
-          if (validation != null) ...[
-            const SizedBox(height: RelaySpacing.md),
-            RelayBanner(
-              message: l10n.validationEmailEmpty,
-              kind: RelayBannerKind.error,
-            ),
-          ],
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
             RelayBanner(

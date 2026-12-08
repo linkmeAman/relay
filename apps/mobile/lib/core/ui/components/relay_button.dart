@@ -39,7 +39,7 @@ class RelayButton extends StatelessWidget {
           Icon(icon, size: RelaySpacing.lg),
           const SizedBox(width: RelaySpacing.sm),
         ],
-        Text(label, textAlign: TextAlign.center),
+        Flexible(child: Text(label, textAlign: TextAlign.center)),
       ],
     );
     final button = switch (variant) {

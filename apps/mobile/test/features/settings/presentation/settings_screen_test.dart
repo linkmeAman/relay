@@ -4,8 +4,8 @@ import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
-import 'package:relay/features/account/data/account_repository.dart';
-import 'package:relay/features/account/presentation/screens/home_screen.dart';
+import 'package:relay/features/settings/data/account_repository.dart';
+import 'package:relay/features/settings/presentation/screens/settings_screen.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../support/fakes.dart';
@@ -17,10 +17,13 @@ void main() {
     sessionStoreProvider.overrideWithValue(FakeSessionStore()),
   ];
 
-  testWidgets('home loading shows the loading state', (tester) async {
+  testWidgets('settings loading shows the loading state', (tester) async {
     final account = FakeAccountRepository()..gate = Completer<void>();
     await tester.pumpWidget(
-      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+      relayTestApp(
+        Scaffold(body: SettingsScreen()),
+        overrides: overrides(account),
+      ),
     );
     await tester.pump();
 
@@ -31,11 +34,14 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('home error shows mapped text and retry', (tester) async {
+  testWidgets('settings error shows mapped text and retry', (tester) async {
     final account = FakeAccountRepository()
       ..failures['whoami'] = failure(RelayErrorCode.network);
     await tester.pumpWidget(
-      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+      relayTestApp(
+        Scaffold(body: SettingsScreen()),
+        overrides: overrides(account),
+      ),
     );
     await tester.pumpAndSettle();
 
@@ -48,12 +54,15 @@ void main() {
     expect(find.widgetWithText(FilledButton, 'Retry'), findsOneWidget);
   });
 
-  testWidgets('home data shows ids, this device badge and revoke others', (
+  testWidgets('settings data shows ids, this device badge and revoke others', (
     tester,
   ) async {
     final account = FakeAccountRepository();
     await tester.pumpWidget(
-      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+      relayTestApp(
+        Scaffold(body: SettingsScreen()),
+        overrides: overrides(account),
+      ),
     );
     await tester.pumpAndSettle();
 
@@ -72,7 +81,10 @@ void main() {
   ) async {
     final account = FakeAccountRepository();
     await tester.pumpWidget(
-      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+      relayTestApp(
+        Scaffold(body: SettingsScreen()),
+        overrides: overrides(account),
+      ),
     );
     await tester.pumpAndSettle();
 
@@ -96,7 +108,10 @@ void main() {
     final account = FakeAccountRepository()
       ..failures['lookup'] = failure(RelayErrorCode.notFound);
     await tester.pumpWidget(
-      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+      relayTestApp(
+        Scaffold(body: SettingsScreen()),
+        overrides: overrides(account),
+      ),
     );
     await tester.pumpAndSettle();
 
@@ -110,10 +125,32 @@ void main() {
     expect(find.text('No user matches that handle.'), findsOneWidget);
   });
 
-  testWidgets('home empty device list shows the empty state', (tester) async {
+  testWidgets('settings fits at 200% text', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      relayTestApp(
+        Scaffold(body: SettingsScreen()),
+        overrides: overrides(FakeAccountRepository()),
+        textScaler: doubleTextScaler,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('settings empty device list shows the empty state', (
+    tester,
+  ) async {
     final account = FakeAccountRepository()..deviceList = const [];
     await tester.pumpWidget(
-      relayTestApp(const HomeScreen(), overrides: overrides(account)),
+      relayTestApp(
+        Scaffold(body: SettingsScreen()),
+        overrides: overrides(account),
+      ),
     );
     await tester.pumpAndSettle();
 
@@ -124,14 +161,25 @@ void main() {
     var signedOut = false;
     await tester.pumpWidget(
       relayTestApp(
-        HomeScreen(onSignOut: () => signedOut = true),
+        Scaffold(body: SettingsScreen(onSignOut: () => signedOut = true)),
         overrides: overrides(FakeAccountRepository()),
       ),
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('Sign out'));
-    await tester.pump();
+    await tester.ensureVisible(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign out?'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(TextButton, 'Sign out'),
+      ),
+    );
+    await tester.pumpAndSettle();
 
     expect(signedOut, isTrue);
   });

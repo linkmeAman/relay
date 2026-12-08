@@ -10,6 +10,7 @@ import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
+import '../../../../core/validation/relay_validators.dart';
 import '../../application/reset_password_controller.dart';
 
 class ResetPasswordScreen extends ConsumerStatefulWidget {
@@ -20,37 +21,63 @@ class ResetPasswordScreen extends ConsumerStatefulWidget {
       _ResetPasswordScreenState();
 }
 
-enum _ResetError { empty, mismatch }
-
 class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
   final _token = TextEditingController();
   final _password = TextEditingController();
   final _confirm = TextEditingController();
-  _ResetError? _validation;
+  final _passwordFocus = FocusNode();
+  final _confirmFocus = FocusNode();
+
+  bool _submitted = false;
+  RelayFieldError? _tokenError;
+  RelayFieldError? _passwordError;
+  RelayFieldError? _confirmError;
 
   @override
   void dispose() {
     _token.dispose();
     _password.dispose();
     _confirm.dispose();
+    _passwordFocus.dispose();
+    _confirmFocus.dispose();
     super.dispose();
   }
 
+  void _validate() {
+    setState(() {
+      _tokenError = _token.text.trim().isEmpty
+          ? RelayFieldError.required
+          : null;
+      _passwordError = RelayValidators.password(_password.text);
+      _confirmError = RelayValidators.confirmation(
+        _confirm.text,
+        _password.text,
+      );
+    });
+  }
+
   Future<void> _submit() async {
-    final token = _token.text.trim();
-    final password = _password.text;
-    if (token.isEmpty || password.isEmpty) {
-      setState(() => _validation = _ResetError.empty);
+    setState(() => _submitted = true);
+    _validate();
+    if (_tokenError != null ||
+        _passwordError != null ||
+        _confirmError != null) {
       return;
     }
-    if (password != _confirm.text) {
-      setState(() => _validation = _ResetError.mismatch);
-      return;
-    }
-    setState(() => _validation = null);
     await ref
         .read(resetPasswordControllerProvider.notifier)
-        .reset(token: token, newPassword: password);
+        .reset(token: _token.text.trim(), newPassword: _password.text);
+  }
+
+  String? _errorText(RelayFieldError? error, AppLocalizations l10n) {
+    if (error == null) return null;
+    return switch (error) {
+      RelayFieldError.required => l10n.validationRequired,
+      RelayFieldError.handleFormat => l10n.validationHandleInvalid,
+      RelayFieldError.emailFormat => l10n.validationEmailInvalid,
+      RelayFieldError.passwordLength => l10n.validationPasswordLength,
+      RelayFieldError.mismatch => l10n.validationPasswordMismatch,
+    };
   }
 
   @override
@@ -59,7 +86,6 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
     final submit = ref.watch(resetPasswordControllerProvider);
     final busy = submit.busy;
     final failure = submit.failure;
-    final validation = _validation;
     if (submit.success) {
       return RelayScaffold(
         title: l10n.resetPasswordTitle,
@@ -92,41 +118,41 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
           RelayTextField(
             label: l10n.fieldResetToken,
             controller: _token,
+            error: _submitted ? _errorText(_tokenError, l10n) : null,
             textInputAction: TextInputAction.next,
             enabled: !busy,
+            onSubmitted: (_) => _passwordFocus.requestFocus(),
           ),
           const SizedBox(height: RelaySpacing.md),
           RelayTextField(
             label: l10n.fieldNewPassword,
             controller: _password,
+            focusNode: _passwordFocus,
             obscureText: true,
             showPasswordLabel: l10n.a11yShowPassword,
             hidePasswordLabel: l10n.a11yHidePassword,
+            helper: l10n.validationPasswordLength,
+            error: _submitted ? _errorText(_passwordError, l10n) : null,
             autofillHints: const [AutofillHints.newPassword],
             textInputAction: TextInputAction.next,
             enabled: !busy,
+            onChanged: _submitted ? (_) => _validate() : null,
+            onSubmitted: (_) => _confirmFocus.requestFocus(),
           ),
           const SizedBox(height: RelaySpacing.md),
           RelayTextField(
             label: l10n.fieldConfirmNewPassword,
             controller: _confirm,
+            focusNode: _confirmFocus,
             obscureText: true,
             showPasswordLabel: l10n.a11yShowPassword,
             hidePasswordLabel: l10n.a11yHidePassword,
+            error: _submitted ? _errorText(_confirmError, l10n) : null,
             textInputAction: TextInputAction.done,
             enabled: !busy,
+            onChanged: _submitted ? (_) => _validate() : null,
             onSubmitted: (_) => _submit(),
           ),
-          if (validation != null) ...[
-            const SizedBox(height: RelaySpacing.md),
-            RelayBanner(
-              message: switch (validation) {
-                _ResetError.empty => l10n.validationResetEmpty,
-                _ResetError.mismatch => l10n.validationPasswordMismatch,
-              },
-              kind: RelayBannerKind.error,
-            ),
-          ],
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
             RelayBanner(

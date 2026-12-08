@@ -383,5 +383,87 @@
   "chatComingSoonBody": "Messages arrive here once the engine is connected.",
   "@chatComingSoonBody": {
     "description": "Explains the chat empty state."
+  },
+  "chatsTitle": "Chats",
+  "@chatsTitle": {
+    "description": "Title of the chats tab."
+  },
+  "settingsTitle": "Settings",
+  "@settingsTitle": {
+    "description": "Title of the settings tab."
+  },
+  "actionRefresh": "Refresh devices",
+  "@actionRefresh": {
+    "description": "Tooltip of the button that reloads the device list."
+  },
+  "checkEmailTitle": "Check your email",
+  "@checkEmailTitle": {
+    "description": "Title of the screen shown after creating an account."
+  },
+  "checkEmailBody": "We sent a verification token to {email}. Paste it on the next screen to finish.",
+  "@checkEmailBody": {
+    "description": "Next step after creating an account.",
+    "placeholders": {
+      "email": {
+        "type": "String",
+        "example": "alice@example.com"
+      }
+    }
+  },
+  "actionContinue": "Continue",
+  "@actionContinue": {
+    "description": "Button that moves to the next step of a flow."
+  },
+  "chatsEmpty": "No chats yet",
+  "@chatsEmpty": {
+    "description": "Empty state of the chats list."
+  },
+  "chatsEmptyBody": "Start a conversation with someone's handle.",
+  "@chatsEmptyBody": {
+    "description": "Explains how to get the first chat."
+  },
+  "newChatTitle": "New chat",
+  "@newChatTitle": {
+    "description": "Title of the new chat screen."
+  },
+  "newChatHint": "Enter the handle of the person you want to talk to.",
+  "@newChatHint": {
+    "description": "Explanation on the new chat screen."
+  },
+  "newChatSelf": "That is your own handle.",
+  "@newChatSelf": {
+    "description": "Shown when the handle entered is the signed-in user."
+  },
+  "actionStartChat": "Start chat",
+  "@actionStartChat": {
+    "description": "Button that opens a direct conversation."
+  },
+  "actionNewChat": "New chat",
+  "@actionNewChat": {
+    "description": "Tooltip of the button that opens the new chat screen."
+  },
+  "composerHint": "Message",
+  "@composerHint": {
+    "description": "Placeholder of the message composer."
+  },
+  "actionSend": "Send",
+  "@actionSend": {
+    "description": "Tooltip of the composer send button."
+  },
+  "chatUnavailable": "Chat is coming soon",
+  "@chatUnavailable": {
+    "description": "Shown while the chat engine is not wired to the app."
+  },
+  "chatUnavailableBody": "Messages will appear here once the engine is connected.",
+  "@chatUnavailableBody": {
+    "description": "Explains the chat placeholder."
+  },
+  "validationRequired": "This is required.",
+  "@validationRequired": {
+    "description": "Inline error when a required field is empty."
+  },
+  "fieldServerAddressHint": "Only change this if you run your own Relay server.",
+  "@fieldServerAddressHint": {
+    "description": "Helper under the server address field."
   }
 }

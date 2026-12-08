@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/app/app.dart';
 import 'package:relay/core/errors/relay_failure.dart';
-import 'package:relay/features/account/data/account_repository.dart';
+import 'package:relay/features/settings/data/account_repository.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/services/engine/engine_service.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
@@ -47,12 +47,24 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
       expect(find.text('Signed in'), findsOneWidget);
       await tester.tap(find.text('Technical details'));
       await tester.pumpAndSettle();
       expect(find.text('user-1'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('Sign out'));
+      await tester.ensureVisible(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      expect(find.text('Sign out?'), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(TextButton, 'Sign out'),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('Sign in'), findsWidgets);
@@ -91,6 +103,8 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Retry'));
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
     expect(find.text('Signed in'), findsOneWidget);
   });
 

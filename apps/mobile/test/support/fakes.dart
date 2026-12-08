@@ -1,8 +1,8 @@
 import 'dart:async';
 
 import 'package:relay/core/errors/relay_failure.dart';
-import 'package:relay/features/account/data/account_models.dart';
-import 'package:relay/features/account/data/account_repository.dart';
+import 'package:relay/features/settings/data/account_models.dart';
+import 'package:relay/features/settings/data/account_repository.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
