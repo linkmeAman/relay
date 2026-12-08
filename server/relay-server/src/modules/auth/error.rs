@@ -1,3 +1,5 @@
+use crate::modules::uow::StorageError;
+
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
     #[error("invalid token key configuration")]
@@ -10,4 +12,6 @@ pub enum AuthError {
     PasswordPolicy,
     #[error("password hashing failed")]
     PasswordHash,
+    #[error(transparent)]
+    Storage(#[from] StorageError),
 }
