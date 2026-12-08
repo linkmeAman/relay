@@ -214,10 +214,10 @@
 
 ### SEC-026 — Device database encryption
 - **Level:** MUST
-- **Rule:** The device database MUST use SQLCipher, with its key generated on first run, stored in Keychain or Keystore and passed to the engine at initialization.
-- **Why:** Protects device data at rest.
-- **Source:** ADR-010; doc 03 §8
-- **Enforced by:** test:device_database_key_storage; review:Is SQLCipher enabled?
+- **Rule:** The device database MUST use SQLCipher, with its key generated on first run, stored in Keychain or Keystore and passed to the engine at initialization. On Apple platforms `relay-storage` MUST use the CommonCrypto-backed `bundled-sqlcipher` build; on Android it MUST use `bundled-sqlcipher-vendored-openssl` (OpenSSL compiled from source and statically linked) as the SQLCipher crypto provider only (ADR-026), while network TLS remains rustls-only (SEC-023, CE-048).
+- **Why:** Protects device data at rest with a verified per-platform SQLCipher crypto provider.
+- **Source:** ADR-010; doc 03 §8; ADR-026
+- **Enforced by:** test:device_database_key_storage; review:Is SQLCipher enabled with the platform-approved crypto provider (ADR-026)?
 - **Gate:** G5
 
 ### SEC-027 — Mobile refresh token

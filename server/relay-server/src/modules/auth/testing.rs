@@ -1,0 +1,531 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use super::ports::{
+    EmailTokenPurpose, EmailTokenRepository, NewEmailToken, NewSession, RotateOutcome,
+    RotatedSession, SessionRepository,
+};
+use super::{AuthError, AuthPorts, AuthService, PasswordHasherPool, SessionKicker, TokenKeyring};
+use crate::modules::devices::{
+    DeviceRepository, DeviceService, DeviceSessionRevoker, DevicesError,
+};
+use crate::modules::uow::UnitOfWork;
+use crate::modules::users::{
+    CreateUserOutcome, Handle, NewUser, UserLookup, UserRepository, UserService,
+};
+use relay_domain::{Clock, DeviceId, IdGenerator, SessionId, UserId};
+use time::OffsetDateTime;
+type Devices<P> = DeviceService<
+    <P as AuthPorts>::Uow,
+    <P as AuthPorts>::Devices,
+    <P as AuthPorts>::Revoker,
+    <P as AuthPorts>::Clock,
+    <P as AuthPorts>::Ids,
+>;
+use crate::modules::{
+    auth::email::RecordingEmailSender,
+    devices::{DeviceRow, NewDevice},
+    uow::StorageError,
+    users::{LockedUser, UserRecord, UsersError},
+};
+use relay_domain::Timestamp;
+use sqlx::types::Uuid;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+
+#[derive(Clone)]
+struct User {
+    handle: Handle,
+    record: UserRecord,
+}
+#[derive(Clone)]
+struct Token {
+    token: NewEmailToken,
+    used: bool,
+}
+#[derive(Clone)]
+struct Session {
+    session: NewSession,
+    user: UserId,
+    rotated: bool,
+    revoked: bool,
+}
+#[derive(Clone, Default)]
+struct State {
+    users: Vec<User>,
+    devices: Vec<(UserId, DeviceRow)>,
+    tokens: Vec<Token>,
+    sessions: Vec<Session>,
+    kicked_sessions: Vec<SessionId>,
+    kicked_users: Vec<UserId>,
+    kicked_devices: Vec<DeviceId>,
+    fail_reads: bool,
+    pause_begin: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+}
+#[derive(Clone, Default)]
+pub struct Fake(Arc<Mutex<State>>);
+pub struct TxFake(State);
+impl UnitOfWork for Fake {
+    type Tx = TxFake;
+    async fn begin(&self) -> Result<TxFake, StorageError> {
+        let pause = self.0.lock().unwrap().pause_begin.take();
+        if let Some((reached, resume)) = pause {
+            reached.notify_one();
+            resume.notified().await;
+        }
+        Ok(TxFake(self.0.lock().unwrap().clone()))
+    }
+    async fn commit(&self, tx: TxFake) -> Result<(), StorageError> {
+        *self.0.lock().unwrap() = tx.0;
+        Ok(())
+    }
+}
+impl UserRepository<TxFake> for Fake {
+    async fn create(
+        &self,
+        tx: &mut TxFake,
+        user: NewUser,
+    ) -> Result<CreateUserOutcome, UsersError> {
+        if tx.0.users.iter().any(|u| u.handle == user.handle) {
+            return Ok(CreateUserOutcome::HandleTaken);
+        }
+        if tx
+            .0
+            .users
+            .iter()
+            .any(|u| u.record.email.normalized() == user.email.normalized())
+        {
+            return Ok(CreateUserOutcome::EmailTaken);
+        }
+        tx.0.users.push(User {
+            handle: user.handle,
+            record: UserRecord {
+                id: user.id,
+                email: user.email,
+                password_hash: user.password_hash,
+                email_verified_at: None,
+                deleted_at: None,
+            },
+        });
+        Ok(CreateUserOutcome::Created)
+    }
+    async fn find(&self, lookup: UserLookup<'_>) -> Result<Option<UserRecord>, UsersError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .users
+            .iter()
+            .find(|u| match lookup {
+                UserLookup::Handle(h) => &u.handle == h,
+                UserLookup::NormalizedEmail(e) => u.record.email.normalized() == e,
+            })
+            .map(|u| u.record.clone()))
+    }
+    async fn find_public_by_handle(
+        &self,
+        handle: &Handle,
+    ) -> Result<Option<(UserId, Handle)>, UsersError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .users
+            .iter()
+            .find(|u| {
+                &u.handle == handle
+                    && u.record.deleted_at.is_none()
+                    && u.record.email_verified_at.is_some()
+            })
+            .map(|u| (u.record.id, u.handle.clone())))
+    }
+    async fn lock_active(
+        &self,
+        tx: &mut TxFake,
+        id: UserId,
+    ) -> Result<Option<LockedUser>, UsersError> {
+        Ok(tx
+            .0
+            .users
+            .iter()
+            .find(|u| u.record.id == id && u.record.deleted_at.is_none())
+            .map(|u| LockedUser {
+                password_hash: u.record.password_hash.clone(),
+                email_verified: u.record.email_verified_at.is_some(),
+            }))
+    }
+    async fn mark_email_verified(
+        &self,
+        tx: &mut TxFake,
+        id: UserId,
+        at: OffsetDateTime,
+    ) -> Result<bool, UsersError> {
+        if let Some(u) =
+            tx.0.users
+                .iter_mut()
+                .find(|u| u.record.id == id && u.record.deleted_at.is_none())
+        {
+            u.record.email_verified_at = Some(at);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+    async fn update_password_hash(
+        &self,
+        tx: &mut TxFake,
+        id: UserId,
+        hash: String,
+    ) -> Result<bool, UsersError> {
+        if let Some(u) =
+            tx.0.users
+                .iter_mut()
+                .find(|u| u.record.id == id && u.record.deleted_at.is_none())
+        {
+            u.record.password_hash = hash;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+}
+impl DeviceRepository<TxFake> for Fake {
+    async fn count_active(&self, tx: &mut TxFake, user: UserId) -> Result<usize, DevicesError> {
+        Ok(tx.0.devices.iter().filter(|(u, _)| *u == user).count())
+    }
+    async fn insert(&self, tx: &mut TxFake, d: NewDevice) -> Result<(), DevicesError> {
+        tx.0.devices.push((
+            d.user_id,
+            DeviceRow {
+                id: d.id,
+                platform: d.platform,
+                name: d.name.map(|n| n.as_str().to_owned()),
+                created_at: d.created_at,
+                last_seen_at: None,
+            },
+        ));
+        Ok(())
+    }
+    async fn list_active(&self, user: UserId) -> Result<Vec<DeviceRow>, DevicesError> {
+        if self.0.lock().unwrap().fail_reads {
+            return Err(DevicesError::Storage(StorageError));
+        }
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .devices
+            .iter()
+            .filter(|(u, _)| *u == user)
+            .map(|(_, d)| d.clone())
+            .collect())
+    }
+    async fn revoke_owned(
+        &self,
+        tx: &mut TxFake,
+        user: UserId,
+        id: DeviceId,
+        _: OffsetDateTime,
+    ) -> Result<bool, DevicesError> {
+        let before = tx.0.devices.len();
+        tx.0.devices
+            .retain(|(owner, device)| *owner != user || device.id != id);
+        Ok(tx.0.devices.len() != before)
+    }
+    async fn touch_last_seen(
+        &self,
+        tx: &mut TxFake,
+        id: DeviceId,
+        at: OffsetDateTime,
+    ) -> Result<(), DevicesError> {
+        if let Some((_, d)) = tx.0.devices.iter_mut().find(|(_, d)| d.id == id) {
+            d.last_seen_at = Some(at);
+        }
+        Ok(())
+    }
+}
+impl DeviceSessionRevoker<TxFake> for Fake {
+    async fn revoke_by_device(
+        &self,
+        tx: &mut TxFake,
+        id: DeviceId,
+        _: OffsetDateTime,
+    ) -> Result<(), DevicesError> {
+        for session in &mut tx.0.sessions {
+            if session.session.device_id == id {
+                session.revoked = true;
+            }
+        }
+        Ok(())
+    }
+}
+impl EmailTokenRepository<TxFake> for Fake {
+    async fn issue(&self, tx: &mut TxFake, token: NewEmailToken) -> Result<(), AuthError> {
+        for t in &mut tx.0.tokens {
+            if t.token.user_id == token.user_id && t.token.purpose == token.purpose {
+                t.used = true;
+            }
+        }
+        tx.0.tokens.push(Token { token, used: false });
+        Ok(())
+    }
+    async fn consume(
+        &self,
+        tx: &mut TxFake,
+        hash: &[u8; 32],
+        purpose: EmailTokenPurpose,
+        now: OffsetDateTime,
+    ) -> Result<Option<UserId>, AuthError> {
+        Ok(tx
+            .0
+            .tokens
+            .iter_mut()
+            .find(|t| {
+                &t.token.token_hash == hash
+                    && t.token.purpose == purpose
+                    && !t.used
+                    && t.token.expires_at > now
+            })
+            .map(|t| {
+                t.used = true;
+                t.token.user_id
+            }))
+    }
+}
+impl SessionRepository<TxFake> for Fake {
+    async fn insert(&self, tx: &mut TxFake, session: NewSession) -> Result<(), AuthError> {
+        let user =
+            tx.0.devices
+                .iter()
+                .find(|(_, d)| d.id == session.device_id)
+                .unwrap()
+                .0;
+        tx.0.sessions.push(Session {
+            session,
+            user,
+            rotated: false,
+            revoked: false,
+        });
+        Ok(())
+    }
+    async fn rotate(
+        &self,
+        tx: &mut TxFake,
+        hash: &[u8; 32],
+        next: RotatedSession,
+        now: OffsetDateTime,
+    ) -> Result<RotateOutcome, AuthError> {
+        let Some(old) =
+            tx.0.sessions
+                .iter()
+                .find(|s| &s.session.refresh_token_hash == hash)
+                .cloned()
+        else {
+            return Ok(RotateOutcome::Invalid);
+        };
+        if old.rotated {
+            for s in &mut tx.0.sessions {
+                if s.session.family_id == old.session.family_id {
+                    s.revoked = true;
+                }
+            }
+            return Ok(RotateOutcome::TokenReused);
+        }
+        if old.revoked || old.session.expires_at <= now {
+            return Ok(RotateOutcome::Invalid);
+        }
+        tx.0.sessions
+            .iter_mut()
+            .find(|s| s.session.id == old.session.id)
+            .unwrap()
+            .rotated = true;
+        let device_id = old.session.device_id;
+        tx.0.sessions.push(Session {
+            user: old.user,
+            rotated: false,
+            revoked: false,
+            session: NewSession {
+                id: next.id,
+                device_id,
+                family_id: old.session.family_id,
+                refresh_token_hash: next.refresh_token_hash,
+                expires_at: next.expires_at,
+                created_at: next.created_at,
+            },
+        });
+        Ok(RotateOutcome::Rotated {
+            user_id: old.user,
+            device_id,
+            session_id: next.id,
+        })
+    }
+    async fn revoke_session(&self, id: SessionId, _: OffsetDateTime) -> Result<(), AuthError> {
+        if self.0.lock().unwrap().fail_reads {
+            return Err(AuthError::Storage(StorageError));
+        }
+        if let Some(s) = self
+            .0
+            .lock()
+            .unwrap()
+            .sessions
+            .iter_mut()
+            .find(|s| s.session.id == id)
+        {
+            s.revoked = true;
+        }
+        Ok(())
+    }
+    async fn revoke_all_for_user(
+        &self,
+        tx: &mut TxFake,
+        id: UserId,
+        _: OffsetDateTime,
+    ) -> Result<(), AuthError> {
+        for s in &mut tx.0.sessions {
+            if s.user == id {
+                s.revoked = true;
+            }
+        }
+        Ok(())
+    }
+    async fn is_active(&self, id: SessionId, now: OffsetDateTime) -> Result<bool, AuthError> {
+        let state = self.0.lock().unwrap();
+        Ok(state.sessions.iter().any(|s| {
+            s.session.id == id
+                && !s.revoked
+                && s.session.expires_at > now
+                && !state
+                    .sessions
+                    .iter()
+                    .any(|other| other.session.family_id == s.session.family_id && other.revoked)
+        }))
+    }
+}
+impl SessionKicker for Fake {
+    fn kick_session(&self, id: SessionId) {
+        self.0.lock().unwrap().kicked_sessions.push(id);
+    }
+    fn kick_device(&self, id: DeviceId) {
+        self.0.lock().unwrap().kicked_devices.push(id);
+    }
+    fn kick_user(&self, id: UserId) {
+        self.0.lock().unwrap().kicked_users.push(id);
+    }
+}
+#[derive(Clone)]
+pub struct FakeClock(Arc<AtomicU64>);
+impl Clock for FakeClock {
+    fn now(&self) -> Timestamp {
+        Timestamp(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(self.0.load(Ordering::SeqCst)),
+        )
+    }
+}
+#[derive(Clone)]
+pub struct FakeIds(Arc<AtomicU64>);
+impl IdGenerator for FakeIds {
+    fn new_id(&self) -> Uuid {
+        Uuid::from_u128(u128::from(self.0.fetch_add(1, Ordering::SeqCst)))
+    }
+}
+pub struct Ports {
+    fake: Fake,
+    users: UserService<Fake, TxFake>,
+    devices: DeviceService<Fake, Fake, Fake, FakeClock, FakeIds>,
+    email: TestEmail,
+    clock: FakeClock,
+    ids: FakeIds,
+}
+impl AuthPorts for Ports {
+    type Uow = Fake;
+    type Users = Fake;
+    type Devices = Fake;
+    type Revoker = Fake;
+    type Sessions = Fake;
+    type EmailTokens = Fake;
+    type Email = TestEmail;
+    type Clock = FakeClock;
+    type Ids = FakeIds;
+    type Kicker = Fake;
+    fn uow(&self) -> &Fake {
+        &self.fake
+    }
+    fn users(&self) -> &UserService<Fake, TxFake> {
+        &self.users
+    }
+    fn devices(&self) -> &Devices<Self> {
+        &self.devices
+    }
+    fn sessions(&self) -> &Fake {
+        &self.fake
+    }
+    fn email_tokens(&self) -> &Fake {
+        &self.fake
+    }
+    fn email(&self) -> &TestEmail {
+        &self.email
+    }
+    fn clock(&self) -> &FakeClock {
+        &self.clock
+    }
+    fn ids(&self) -> &FakeIds {
+        &self.ids
+    }
+    fn kicker(&self) -> &Fake {
+        &self.fake
+    }
+}
+pub fn harness() -> (AuthService<Ports>, TestEmail, Fake) {
+    use pasetors::{
+        keys::{AsymmetricKeyPair, Generate},
+        version4::V4,
+    };
+    let fake = Fake::default();
+    let clock = FakeClock(Arc::new(AtomicU64::new(1_800_000_000)));
+    let ids = FakeIds(Arc::new(AtomicU64::new(1)));
+    let ports = Ports {
+        users: UserService::new(fake.clone()),
+        devices: DeviceService::new(
+            fake.clone(),
+            fake.clone(),
+            fake.clone(),
+            clock.clone(),
+            ids.clone(),
+        ),
+        fake: fake.clone(),
+        email: TestEmail::default(),
+        clock,
+        ids,
+    };
+    let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+    let email = ports.email.clone();
+    let service = AuthService::new(
+        ports,
+        PasswordHasherPool::new(2),
+        TokenKeyring::new("key".into(), vec![("key".into(), pair.secret)]).unwrap(),
+        "https://relay.example".into(),
+    );
+    (service, email, fake)
+}
+
+impl Fake {
+    pub fn fail_reads(&self, value: bool) {
+        self.0.lock().unwrap().fail_reads = value;
+    }
+    pub fn kicked_devices(&self) -> Vec<DeviceId> {
+        self.0.lock().unwrap().kicked_devices.clone()
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct TestEmail(Arc<RecordingEmailSender>);
+impl TestEmail {
+    pub async fn messages(&self) -> Vec<super::email::OutgoingEmail> {
+        self.0.messages().await
+    }
+}
+impl super::email::EmailSender for TestEmail {
+    async fn send(&self, msg: super::email::OutgoingEmail) -> Result<(), super::email::EmailError> {
+        super::email::EmailSender::send(&*self.0, msg).await
+    }
+}

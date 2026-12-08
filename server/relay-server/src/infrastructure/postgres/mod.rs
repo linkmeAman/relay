@@ -1,0 +1,68 @@
+//! PostgreSQL connection pool and embedded forward-only migration runner (BE-040, BE-041).
+
+use std::time::Duration;
+
+use sqlx::{
+    PgPool,
+    migrate::{MigrateError, Migrator},
+    postgres::PgPoolOptions,
+};
+
+use crate::config::DatabaseConfig;
+
+/// Fixed connection acquisition timeout for the PostgreSQL pool.
+pub const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Embedded SQLx migrations owned by `server/relay-server/migrations/` (BE-040).
+pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+
+/// Connects a `PgPool` using validated startup configuration.
+pub async fn connect_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error> {
+    PgPoolOptions::new()
+        .max_connections(config.max_connections)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
+        .connect(config.url())
+        .await
+}
+
+/// Applies pending embedded migrations idempotently (BE-041).
+pub async fn run_migrations(pool: &PgPool) -> Result<(), MigrateError> {
+    MIGRATOR.run(pool).await
+}
+
+/// Transaction type passed through module ports (ARC-024).
+pub type PgTx = sqlx::Transaction<'static, sqlx::Postgres>;
+
+/// PostgreSQL implementation of the shared unit-of-work port.
+#[derive(Clone)]
+pub struct PgUnitOfWork {
+    pool: PgPool,
+}
+
+impl PgUnitOfWork {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+impl crate::modules::uow::UnitOfWork for PgUnitOfWork {
+    type Tx = PgTx;
+
+    async fn begin(&self) -> Result<PgTx, crate::modules::uow::StorageError> {
+        self.pool
+            .begin()
+            .await
+            .map_err(|_| crate::modules::uow::StorageError)
+    }
+
+    async fn commit(&self, tx: PgTx) -> Result<(), crate::modules::uow::StorageError> {
+        tx.commit()
+            .await
+            .map_err(|_| crate::modules::uow::StorageError)
+    }
+}
+
+pub mod auth;
+pub mod devices;
+pub mod ports;
+pub mod users;

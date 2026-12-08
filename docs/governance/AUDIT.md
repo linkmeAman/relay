@@ -5,7 +5,7 @@
 | File | MUST | MUST NOT | SHOULD | SHOULD NOT | Total |
 |---|---:|---:|---:|---:|---:|
 | [01_decision_governance.md](01_decision_governance.md) | 24 | 9 | 0 | 0 | 33 |
-| [02_architecture.md](02_architecture.md) | 33 | 9 | 0 | 0 | 42 |
+| [02_architecture.md](02_architecture.md) | 34 | 9 | 0 | 0 | 43 |
 | [03_solid.md](03_solid.md) | 19 | 11 | 3 | 0 | 33 |
 | [04_backend.md](04_backend.md) | 43 | 6 | 0 | 0 | 49 |
 | [05_protocol.md](05_protocol.md) | 36 | 4 | 0 | 0 | 40 |
@@ -338,3 +338,9 @@ Owner decision still required:
 ## Performance target scan
 
 No other MUST rule requires meeting a doc 01 §7 latency or throughput number. REL-043 requires recording measured results against hypotheses; TST-029 through TST-031 are SHOULD. UID-032 requires measurement and recording of mobile resource metrics.
+
+## Change log
+
+- 2026-12-08 (`ADR-025`): Added `ARC-043` (`relay-cli` boundary, `MUST`, `G2`) and `relay-cli` matrix row; updated `ARC-013`, `ARC-014`, `ARC-017`, `CE-002`, `deny.toml` (both copies), `check_architecture.py` (+ self-tests), and `02_architecture.md` rule count (`34` `MUST`, `9` `MUST NOT`, `43` total).
+
+- 2026-12-08 (`ADR-026`, task A3): Recorded owner-approved Android SQLCipher crypto provider (Apple: `bundled-sqlcipher`/CommonCrypto; Android: `bundled-sqlcipher-vendored-openssl`, OpenSSL compiled from source and statically linked, SQLCipher-only in `relay-storage`; network TLS remains rustls-only per SEC-023/CE-048). Updated `deny.toml` + `docs/governance/enforcement/deny.toml` (openssl/openssl-sys wrappers limited to `openssl-sys`/`libsqlite3-sys` with ADR-026 reason), `SEC-026`, `CE-019`, and `ARC-014` to cite ADR-026. No code/spike changes; `sqlcipher-src` license allow-list remains a G5 item.

@@ -24,7 +24,13 @@
 unmaintained = "all"
 # Fail if Cargo.lock references any yanked crate version.
 yanked = "deny"
-ignore = []
+ignore = [
+    # Owner decision 2026-12-08 (PR #1): informational "unmaintained" advisory, no patched
+    # version exists. Reaches the workspace only through the test-only dev-dependency
+    # testcontainers (0.27/0.28 both depend on it). Not a vulnerability. Revisit and remove
+    # when testcontainers replaces astral-tokio-tar (Astral suggests tar-codec).
+    { id = "RUSTSEC-2026-0440", reason = "unmaintained, test-only via testcontainers; owner-approved 2026-12-08" },
+]
 
 [licenses]
 # Minimum confidence threshold when inferring licenses from text files.
@@ -45,6 +51,10 @@ allow = [
     "Zlib",
     "MPL-2.0",
     "CC0-1.0",
+    # Permissive, no copyleft (WF-019 review 2026-12-07, ADR-024 lettre stack):
+    # 0BSD = quoted_printable (lettre); CDLA-Permissive-2.0 = webpki-roots CA bundle (rustls).
+    "0BSD",
+    "CDLA-Permissive-2.0",
 ]
 
 [bans]
@@ -57,11 +67,14 @@ allow-wildcard-paths = true
 # of the listed workspace crates) and TLS/crypto bans.
 deny = [
     # Exclusive owners — server only (docs/governance/02_architecture.md, CONTEXT.md §5.1)
-    { crate = "axum", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
-    { crate = "tower-http", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
+    # tonic reaches axum only through the testcontainers-modules dev-dependency (real-Postgres tests, TST-009).
+    { crate = "axum", wrappers = ["relay-server", "tonic"], reason = "Exclusive owner: relay-server only; tonic reaches it via the testcontainers dev-dependency." },
+    # reqwest (relay-network, ADR-025) uses tower-http internally; no client crate may use it directly.
+    { crate = "tower-http", wrappers = ["relay-server", "reqwest"], reason = "Exclusive owner: relay-server only; reqwest uses it internally (ADR-025)." },
     { crate = "sqlx", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
     { crate = "redis", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
-    { crate = "reqwest", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
+    # Exclusive owners — server outbound HTTP and client network HTTP only (ADR-025, ARC-013, CE-002)
+    { crate = "reqwest", wrappers = ["relay-server", "relay-network"], reason = "Exclusive owners: relay-server and relay-network only (ADR-025)." },
 
     # Exclusive owner — client SQLite/SQLCipher storage only
     { crate = "rusqlite", wrappers = ["relay-storage"], reason = "Exclusive owner: relay-storage only." },
@@ -77,8 +90,11 @@ deny = [
     { crate = "tokio-tungstenite", wrappers = ["relay-network", "axum"], reason = "Exclusive owner: relay-network only (see comment for transitive axum usage)." },
 
     # TLS policy (GOV; doc 03 §2): use rustls only, never OpenSSL.
-    { crate = "openssl", reason = "Use rustls only (doc 03 §2); OpenSSL is banned." },
-    { crate = "openssl-sys", reason = "Use rustls only (doc 03 §2); OpenSSL C bindings are banned." },
+    # ADR-026: openssl/openssl-sys allowed only as SQLCipher's crypto provider inside
+    # relay-storage on Android (libsqlite3-sys -> openssl-sys/vendored via
+    # rusqlite bundled-sqlcipher-vendored-openssl). Network TLS stays rustls (SEC-023, CE-048).
+    { crate = "openssl", wrappers = ["openssl-sys"], reason = "ADR-026: only via openssl-sys for SQLCipher Android crypto provider; network TLS stays rustls (SEC-023, CE-048)." },
+    { crate = "openssl-sys", wrappers = ["libsqlite3-sys"], reason = "ADR-026: only under libsqlite3-sys for SQLCipher in relay-storage on Android; network TLS stays rustls (SEC-023, CE-048)." },
 ]
 
 [sources]

@@ -1,0 +1,5 @@
+{
+  "access_token": "v4.public.example-rotated-access-token",
+  "refresh_token": "opaque-rotated-refresh-token-example",
+  "access_expires_at": "2026-12-07T10:30:00Z"
+}

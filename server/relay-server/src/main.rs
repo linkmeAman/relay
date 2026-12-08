@@ -1,8 +1,6 @@
-mod bootstrap;
-mod config;
-mod transport;
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    bootstrap::run().await
+    let subcommand = std::env::args().nth(1);
+    let path = std::env::args().nth(2);
+    relay_server::bootstrap::dispatch(subcommand.as_deref(), path.as_deref()).await
 }

@@ -1,27 +1,167 @@
+use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path, sync::Arc};
+
+use pasetors::{
+    keys::{AsymmetricKeyPair, Generate},
+    paserk::FormatAsPaserk,
+    version4::V4,
+};
+use rand::{TryRng, rngs::SysRng};
+use time::OffsetDateTime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
-use crate::{config::Config, transport::http};
+use crate::{
+    config::{AuthConfig, Config, DatabaseConfig},
+    infrastructure::{
+        email::smtp::SmtpEmailSender,
+        postgres::{self, ports::PgAuthPorts},
+    },
+    modules::auth::{AuthService, PasswordHasherPool, TokenKeyring},
+    transport::{
+        http::{self, state::AppState},
+        ws::{ConnectionRegistry, kicker::RegistryKicker},
+    },
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Serve,
+    Migrate,
+    Keygen,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CliError {
+    #[error("unknown subcommand `{0}`; expected no arguments, `migrate`, or `keygen <path>`")]
+    UnknownSubcommand(String),
+    #[error("keygen requires a path")]
+    MissingKeyPath,
+}
+
+impl Command {
+    /// Parses the first CLI argument without clap.
+    pub fn from_arg(arg: Option<&str>) -> Result<Self, CliError> {
+        match arg {
+            None => Ok(Self::Serve),
+            Some("migrate") => Ok(Self::Migrate),
+            Some("keygen") => Ok(Self::Keygen),
+            Some(other) => Err(CliError::UnknownSubcommand(other.to_owned())),
+        }
+    }
+}
+
+pub async fn dispatch(arg: Option<&str>, path: Option<&str>) -> anyhow::Result<()> {
+    match Command::from_arg(arg)? {
+        Command::Serve => run().await,
+        Command::Migrate => migrate().await,
+        Command::Keygen => keygen(Path::new(path.ok_or(CliError::MissingKeyPath)?)),
+    }
+}
+
+fn keygen(path: &Path) -> anyhow::Result<()> {
+    let pair = AsymmetricKeyPair::<V4>::generate()
+        .map_err(|_| anyhow::anyhow!("key generation failed"))?;
+    let mut secret = String::new();
+    pair.secret.fmt(&mut secret)?;
+    let mut random = [0_u8; 4];
+    SysRng
+        .try_fill_bytes(&mut random)
+        .map_err(|_| anyhow::anyhow!("key generation failed"))?;
+    let now = OffsetDateTime::now_utc();
+    let kid = format!(
+        "k-{:04}{:02}{:02}-{:02x}{:02x}{:02x}{:02x}",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        random[0],
+        random[1],
+        random[2],
+        random[3]
+    );
+    let contents = serde_json::to_vec(
+        &serde_json::json!({"active_kid": kid, "keys": [{"kid": kid, "secret": secret}]}),
+    )?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    if let Err(error) = file.write_all(&contents) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error.into());
+    }
+    println!("{} {}", path.display(), kid);
+    Ok(())
+}
+
+pub async fn migrate() -> anyhow::Result<()> {
+    let db_config = DatabaseConfig::from_env(|name| std::env::var(name).ok())?;
+    let _ = tracing_subscriber::fmt().json().try_init();
+    let pool = postgres::connect_pool(&db_config).await?;
+    let result = postgres::run_migrations(&pool).await;
+    pool.close().await;
+    result?;
+    Ok(())
+}
 
 pub async fn run() -> anyhow::Result<()> {
     let config = Config::from_env(|name| std::env::var(name).ok())?;
+    let db_config = DatabaseConfig::from_env(|name| std::env::var(name).ok())?;
+    let auth_config = AuthConfig::from_env(|name| std::env::var(name).ok())?;
+    let email = SmtpEmailSender::from_url(&auth_config.smtp_url, &auth_config.smtp_from)?;
+    let keys = TokenKeyring::from_file(&auth_config.token_keys_file)?;
     tracing_subscriber::fmt().json().init();
+    let pool = postgres::connect_pool(&db_config).await?;
+    let registry = ConnectionRegistry::default();
+    let ports = PgAuthPorts::new(pool.clone(), email, RegistryKicker::new(registry));
+    let auth = AuthService::new(
+        ports,
+        PasswordHasherPool::new(PasswordHasherPool::default_permits()),
+        keys,
+        auth_config.public_base_url,
+    );
+    let state = AppState {
+        auth: Arc::new(auth),
+    };
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
+    tracing::info!(bind_addr = %config.bind_addr, "server starting");
     let token = CancellationToken::new();
-    let server = http::serve(listener, token.clone());
+    let server = http::serve(listener, http::router(state), token.clone());
     tokio::pin!(server);
-    tokio::select! {
-        result = &mut server => result?,
+    let serve_result = tokio::select! {
+        result = &mut server => result,
         _ = interrupt.recv() => {
             token.cancel();
-            server.await?;
+            server.await
         }
         _ = terminate.recv() => {
             token.cancel();
-            server.await?;
+            server.await
         }
-    }
+    };
+    pool.close().await;
+    serve_result?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::{CliError, Command};
+
+    #[test]
+    fn parses_cli_subcommand() {
+        assert_eq!(Command::from_arg(None).unwrap(), Command::Serve);
+        assert_eq!(
+            Command::from_arg(Some("migrate")).unwrap(),
+            Command::Migrate
+        );
+        assert!(matches!(
+            Command::from_arg(Some("unknown")),
+            Err(CliError::UnknownSubcommand(ref s)) if s == "unknown"
+        ));
+    }
 }

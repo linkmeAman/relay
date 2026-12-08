@@ -1,0 +1,232 @@
+//! HTTP error catalogue: fixed codes, HTTP statuses and fixed messages (CONTEXT §8).
+//! Messages never echo user input (SEC-001, SEC-003).
+//!
+//! `ApiError` carries exactly the 10 codes of CONTEXT §8. `Internal` carries no payload
+//! and its message is \"internal error\". Module-error → ApiError mappings are wave-2 work.
+
+use axum::{
+    Json,
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde_json::json;
+
+/// Application-level HTTP errors with a fixed `code`, HTTP status and fixed `message`.
+/// Clients branch on `code`; messages are fixed strings and never contain user input.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ApiError {
+    InvalidRequest,
+    InvalidToken,
+    InvalidCredentials,
+    Unauthorized,
+    TokenReused,
+    EmailNotVerified,
+    NotFound,
+    HandleTaken,
+    DeviceLimit,
+    Internal,
+}
+
+impl From<crate::modules::auth::AuthServiceError> for ApiError {
+    fn from(error: crate::modules::auth::AuthServiceError) -> Self {
+        use crate::modules::auth::AuthServiceError as E;
+        match error {
+            E::InvalidRequest => Self::InvalidRequest,
+            E::InvalidEmailToken => Self::InvalidToken,
+            E::InvalidCredentials => Self::InvalidCredentials,
+            E::Unauthorized => Self::Unauthorized,
+            E::TokenReused => Self::TokenReused,
+            E::EmailNotVerified => Self::EmailNotVerified,
+            E::HandleTaken => Self::HandleTaken,
+            E::DeviceLimit => Self::DeviceLimit,
+            E::Internal => Self::Internal,
+        }
+    }
+}
+
+impl ApiError {
+    /// Stable machine-readable code. This is what clients branch on (CONTEXT §8).
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "invalid_request",
+            Self::InvalidToken => "invalid_token",
+            Self::InvalidCredentials => "invalid_credentials",
+            Self::Unauthorized => "unauthorized",
+            Self::TokenReused => "token_reused",
+            Self::EmailNotVerified => "email_not_verified",
+            Self::NotFound => "not_found",
+            Self::HandleTaken => "handle_taken",
+            Self::DeviceLimit => "device_limit",
+            Self::Internal => "internal",
+        }
+    }
+
+    pub const fn status(&self) -> StatusCode {
+        match self {
+            Self::InvalidRequest | Self::InvalidToken => StatusCode::BAD_REQUEST,
+            Self::InvalidCredentials | Self::Unauthorized | Self::TokenReused => {
+                StatusCode::UNAUTHORIZED
+            }
+            Self::EmailNotVerified => StatusCode::FORBIDDEN,
+            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::HandleTaken | Self::DeviceLimit => StatusCode::CONFLICT,
+            Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    /// Fixed client-safe message. Never contains user input.
+    pub const fn message(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "invalid request",
+            Self::InvalidToken => "invalid token",
+            Self::InvalidCredentials => "invalid credentials",
+            Self::Unauthorized => "unauthorized",
+            Self::TokenReused => "token reused",
+            Self::EmailNotVerified => "email not verified",
+            Self::NotFound => "not found",
+            Self::HandleTaken => "handle taken",
+            Self::DeviceLimit => "device limit",
+            Self::Internal => "internal error",
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut response = (
+            self.status(),
+            Json(json!({
+                "code": self.code(),
+                "message": self.message(),
+            })),
+        )
+            .into_response();
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[test]
+    fn http_auth_errors_map_to_catalog() {
+        use crate::modules::auth::AuthServiceError;
+        assert_eq!(
+            ApiError::from(AuthServiceError::InvalidEmailToken),
+            ApiError::InvalidToken
+        );
+        assert_eq!(
+            ApiError::from(AuthServiceError::Unauthorized),
+            ApiError::Unauthorized
+        );
+    }
+
+    const CASES: &[(ApiError, &str, StatusCode, &str)] = &[
+        (
+            ApiError::InvalidRequest,
+            "invalid_request",
+            StatusCode::BAD_REQUEST,
+            "invalid request",
+        ),
+        (
+            ApiError::InvalidToken,
+            "invalid_token",
+            StatusCode::BAD_REQUEST,
+            "invalid token",
+        ),
+        (
+            ApiError::InvalidCredentials,
+            "invalid_credentials",
+            StatusCode::UNAUTHORIZED,
+            "invalid credentials",
+        ),
+        (
+            ApiError::Unauthorized,
+            "unauthorized",
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+        ),
+        (
+            ApiError::TokenReused,
+            "token_reused",
+            StatusCode::UNAUTHORIZED,
+            "token reused",
+        ),
+        (
+            ApiError::EmailNotVerified,
+            "email_not_verified",
+            StatusCode::FORBIDDEN,
+            "email not verified",
+        ),
+        (
+            ApiError::NotFound,
+            "not_found",
+            StatusCode::NOT_FOUND,
+            "not found",
+        ),
+        (
+            ApiError::HandleTaken,
+            "handle_taken",
+            StatusCode::CONFLICT,
+            "handle taken",
+        ),
+        (
+            ApiError::DeviceLimit,
+            "device_limit",
+            StatusCode::CONFLICT,
+            "device limit",
+        ),
+        (
+            ApiError::Internal,
+            "internal",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal error",
+        ),
+    ];
+
+    #[tokio::test]
+    async fn http_error_catalog_has_exact_code_status_and_body() {
+        for (error, code, status, message) in CASES {
+            let response = (*error).into_response();
+            assert_eq!(response.status(), *status, "{:?}", error);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok()),
+                Some("application/json"),
+                "{:?}",
+                error
+            );
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let expected = format!("{{\"code\":\"{}\",\"message\":\"{}\"}}", code, message);
+            assert_eq!(body.as_ref(), expected.as_bytes(), "{:?}", error);
+        }
+    }
+
+    #[tokio::test]
+    async fn http_error_messages_are_fixed_and_never_echo_input() {
+        let response = ApiError::InvalidRequest.into_response();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(
+            body.as_ref(),
+            br#"{"code":"invalid_request","message":"invalid request"}"#
+        );
+        assert!(
+            !body
+                .as_ref()
+                .windows(b"<script>alert(1)</script>".len())
+                .any(|window| window == b"<script>alert(1)</script>")
+        );
+        assert_eq!(ApiError::Internal.message(), "internal error");
+        assert_eq!(ApiError::Internal.code(), "internal");
+    }
+}

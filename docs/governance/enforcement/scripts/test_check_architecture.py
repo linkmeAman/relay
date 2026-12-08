@@ -56,6 +56,39 @@ class ArchitectureTests(unittest.TestCase):
         self.metadata['workspace_members'] = ['domain', 'protocol']
         self.check(0, 'architecture OK: 2 crates checked')
 
+    def add_member(self, member_id, name, deps=None):
+        self.metadata['workspace_members'].append(member_id)
+        self.metadata['packages'].append({
+            'id': member_id,
+            'name': name,
+            'dependencies': [{'name': dep, 'kind': None} for dep in (deps or [])],
+        })
+
+    def test_relay_cli_depending_on_relay_server_fails(self):
+        self.add_member('cli', 'relay-cli', ['relay-server'])
+        self.check(1, 'relay-cli: forbidden dependency relay-server (not in internal dependency matrix)')
+
+    def test_relay_cli_depending_on_relay_network_passes(self):
+        self.add_member('network', 'relay-network', ['relay-domain', 'relay-protocol'])
+        self.add_member('cli', 'relay-cli', ['relay-domain', 'relay-protocol', 'relay-network'])
+        self.check(0, 'architecture OK: 7 crates checked')
+
+    def test_reqwest_in_relay_core_fails(self):
+        self.add_member('core', 'relay-core', ['reqwest'])
+        self.check(1, 'relay-core: forbidden dependency reqwest (exclusive to relay-network, relay-server)')
+
+    def test_reqwest_in_relay_cli_fails(self):
+        self.add_member('cli', 'relay-cli', ['reqwest'])
+        self.check(1, 'relay-cli: forbidden dependency reqwest (exclusive to relay-network, relay-server)')
+
+    def test_reqwest_in_relay_network_passes(self):
+        self.add_member('network', 'relay-network', ['reqwest'])
+        self.check(0, 'architecture OK: 6 crates checked')
+
+    def test_tokio_tungstenite_remains_relay_network_only(self):
+        self.add_member('cli', 'relay-cli', ['tokio-tungstenite'])
+        self.check(1, 'relay-cli: forbidden dependency tokio-tungstenite (exclusive to relay-network)')
+
 
 if __name__ == '__main__':
     unittest.main()

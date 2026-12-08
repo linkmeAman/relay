@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "../src/transport/http/mod.rs"]
-mod http;
+use relay_server::transport::http;
 
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -12,7 +11,11 @@ async fn health_and_shutdown() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let token = CancellationToken::new();
-    let task = tokio::spawn(http::serve(listener, token.clone()));
+    let task = tokio::spawn(http::serve(
+        listener,
+        axum::Router::new().route("/healthz", axum::routing::get(|| async { "ok" })),
+        token.clone(),
+    ));
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     stream
         .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")

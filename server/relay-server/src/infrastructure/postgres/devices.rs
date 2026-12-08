@@ -1,0 +1,140 @@
+//! PostgreSQL implementation of `DeviceRepository` (ARC-021, ARC-022, BE-035, BE-036, SEC-001).
+
+use relay_domain::{DeviceId, UserId};
+use sqlx::PgPool;
+use time::OffsetDateTime;
+
+use crate::{
+    infrastructure::postgres::PgTx,
+    modules::{
+        devices::{DeviceName, DeviceRepository, DeviceRow, DevicesError, NewDevice, Platform},
+        uow::StorageError,
+    },
+};
+
+/// PostgreSQL-backed device repository using compile-time checked SQLx queries.
+#[derive(Clone)]
+pub struct PgDeviceRepository {
+    pool: PgPool,
+}
+
+impl PgDeviceRepository {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+impl DeviceRepository<PgTx> for PgDeviceRepository {
+    async fn count_active(&self, tx: &mut PgTx, user_id: UserId) -> Result<usize, DevicesError> {
+        let count = sqlx::query_scalar!(
+            r#"
+            SELECT COUNT(*) AS "count!"
+            FROM devices
+            WHERE user_id = $1 AND revoked_at IS NULL
+            "#,
+            user_id.0,
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|_| DevicesError::Storage(StorageError))?;
+
+        usize::try_from(count).map_err(|_| DevicesError::Storage(StorageError))
+    }
+
+    async fn insert(&self, tx: &mut PgTx, device: NewDevice) -> Result<(), DevicesError> {
+        let name = device.name.as_ref().map(DeviceName::as_str);
+        sqlx::query!(
+            r#"
+            INSERT INTO devices (id, user_id, platform, name, created_at)
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+            device.id.0,
+            device.user_id.0,
+            device.platform.as_str(),
+            name,
+            device.created_at,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| DevicesError::Storage(StorageError))?;
+
+        Ok(())
+    }
+
+    async fn list_active(&self, user_id: UserId) -> Result<Vec<DeviceRow>, DevicesError> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT id, platform, name, created_at, last_seen_at
+            FROM devices
+            WHERE user_id = $1 AND revoked_at IS NULL
+            ORDER BY created_at ASC, id ASC
+            "#,
+            user_id.0,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| DevicesError::Storage(StorageError))?;
+
+        rows.into_iter()
+            .map(|row| {
+                let platform = row
+                    .platform
+                    .parse::<Platform>()
+                    .map_err(|_| DevicesError::Storage(StorageError))?;
+                Ok(DeviceRow {
+                    id: DeviceId(row.id),
+                    platform,
+                    name: row.name,
+                    created_at: row.created_at,
+                    last_seen_at: row.last_seen_at,
+                })
+            })
+            .collect()
+    }
+
+    async fn revoke_owned(
+        &self,
+        tx: &mut PgTx,
+        user_id: UserId,
+        device_id: DeviceId,
+        at: OffsetDateTime,
+    ) -> Result<bool, DevicesError> {
+        let result = sqlx::query!(
+            r#"
+            UPDATE devices
+            SET revoked_at = $3
+            WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+            "#,
+            device_id.0,
+            user_id.0,
+            at,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| DevicesError::Storage(StorageError))?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn touch_last_seen(
+        &self,
+        tx: &mut PgTx,
+        device_id: DeviceId,
+        at: OffsetDateTime,
+    ) -> Result<(), DevicesError> {
+        sqlx::query!(
+            r#"
+            UPDATE devices
+            SET last_seen_at = $2
+            WHERE id = $1 AND revoked_at IS NULL
+            "#,
+            device_id.0,
+            at,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| DevicesError::Storage(StorageError))?;
+
+        Ok(())
+    }
+}

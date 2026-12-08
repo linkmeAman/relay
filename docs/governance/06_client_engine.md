@@ -14,9 +14,9 @@
 
 ### CE-002 — Exclusive external I/O and FFI crate ownership
 - **Level:** MUST NOT
-- **Rule:** Client crates MUST NOT leak I/O, UI/Flutter types, or FFI dependencies across boundaries: `rusqlite` MUST appear only in `relay-storage`, `tokio-tungstenite` (client) only in `relay-network`, `flutter_rust_bridge` and Flutter/Dart-specific types only in `relay-bridge`, and no client crate MAY depend on `axum`, `tower-http`, `sqlx`, `redis`, or `reqwest` outside dev-dependencies.
-- **Why:** Prevents transport, storage, and FFI concerns from coupling into core logic or pulling server dependencies into mobile binaries.
-- **Source:** doc 04 §2; doc 04 §3
+- **Rule:** Client crates MUST NOT leak I/O, UI/Flutter types, or FFI dependencies across boundaries: `rusqlite` MUST appear only in `relay-storage`, `tokio-tungstenite` (client) and `reqwest` (`default-features = false`, `rustls`) only in `relay-network` (and `reqwest` MUST NOT appear in any other client crate or `relay-cli`), `flutter_rust_bridge` and Flutter/Dart-specific types only in `relay-bridge`, and no client crate MAY depend on `axum`, `tower-http`, `sqlx`, or `redis` outside dev-dependencies.
+- **Why:** Prevents transport, storage, and FFI concerns from coupling into core logic or pulling server or OpenSSL dependencies into client binaries.
+- **Source:** doc 04 §2; doc 04 §3; ADR-025
 - **Enforced by:** ci:cargo-deny; ci:check_architecture.py
 - **Gate:** G0
 
@@ -156,9 +156,9 @@
 
 ### CE-019 — SQLCipher encryption always enabled
 - **Level:** MUST
-- **Rule:** `relay-storage` MUST compile `rusqlite` with `bundled-sqlcipher` and issue `PRAGMA key` on every opened database; unencrypted plaintext SQLite files MUST NOT be opened in non-test builds.
-- **Why:** Protects cached messages, conversations, and pending sends at rest on mobile devices.
-- **Source:** ADR-010; doc 03 §2; doc 03 §6
+- **Rule:** `relay-storage` MUST compile `rusqlite` with SQLCipher and issue `PRAGMA key` on every opened database; unencrypted plaintext SQLite files MUST NOT be opened in non-test builds. On Apple platforms it MUST use `bundled-sqlcipher` (CommonCrypto); on Android it MUST use `bundled-sqlcipher-vendored-openssl` (OpenSSL compiled from source and statically linked) as the SQLCipher crypto provider only (ADR-026), never as network TLS.
+- **Why:** Protects cached messages, conversations, and pending sends at rest on mobile devices with a verified per-platform SQLCipher crypto provider.
+- **Source:** ADR-010; doc 03 §2; doc 03 §6; ADR-026
 - **Enforced by:** ci:cargo-deny; test:storage-encryption; gate-review:G1
 - **Gate:** G1
 

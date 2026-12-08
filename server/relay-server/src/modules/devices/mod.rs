@@ -1,0 +1,11 @@
+//! Devices module public facade (ARC-019, ARC-020).
+
+mod error;
+mod model;
+mod ports;
+mod service;
+
+pub use error::DevicesError;
+pub use model::{DeviceName, Platform, ensure_below_device_limit};
+pub use ports::{DeviceRepository, DeviceRow, DeviceSessionRevoker, NewDevice};
+pub use service::{DeviceService, DeviceView};

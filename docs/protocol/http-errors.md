@@ -1,0 +1,35 @@
+# HTTP error catalogue
+
+Relay HTTP responses use a fixed error body shape:
+
+```json
+{ "code": "<snake_case>", "message": "..." }
+```
+
+## Error codes
+
+| Code | HTTP status | When | Endpoints |
+|---|---|---|---|
+| `invalid_request` | 400 | Malformed or invalid request body or field | All JSON endpoints (`POST /v1/auth/*`) |
+| `invalid_token` | 400 | Invalid, expired or already used email token | `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset/confirm` |
+| `invalid_credentials` | 401 | Unknown handle or wrong password (uniform response) | `POST /v1/auth/login` |
+| `unauthorized` | 401 | Missing, invalid or expired access token | Bearer endpoints (`POST /v1/auth/logout`, `GET /v1/devices`, `DELETE /v1/devices/{id}`) |
+| `token_reused` | 401 | A rotated refresh token was reused; its family is revoked | `POST /v1/auth/refresh` |
+| `email_not_verified` | 403 | Login attempted with an unverified email | `POST /v1/auth/login` |
+| `not_found` | 404 | The referenced device does not exist | `DELETE /v1/devices/{id}` |
+| `handle_taken` | 409 | The handle is already registered | `POST /v1/auth/register` |
+| `device_limit` | 409 | The user already has the maximum number of active devices | `POST /v1/auth/login` |
+| `internal` | 500 | Unexpected server error | Any endpoint |
+
+## Rules for clients
+
+- The response status is determined by the code (see table above); the body is always
+  `{ "code", "message" }` with `content-type: application/json`.
+- Messages are fixed strings and never echo user input (SEC-001). They may be reworded at any
+  time. **Clients must branch on `code`, never on `message`.**
+- `internal` carries no payload beyond its fixed "internal error" message; the failure cause is
+  logged server-side only and never returned to the client.
+
+This catalogue is implemented by `relay_server::transport::http::error::ApiError` and the
+`ApiJson` extractor (`transport::http::extract`), which maps every body-parsing rejection to
+`invalid_request`.

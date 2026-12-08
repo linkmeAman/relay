@@ -1,4 +1,10 @@
-use std::net::SocketAddr;
+use std::{fmt, net::SocketAddr};
+
+use sqlx::postgres::PgConnectOptions;
+
+pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
+pub const MIN_DB_MAX_CONNECTIONS: u32 = 1;
+pub const MAX_DB_MAX_CONNECTIONS: u32 = 200;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -6,6 +12,16 @@ pub enum ConfigError {
     MissingBindAddress,
     #[error("RELAY_BIND_ADDR must be a valid socket address")]
     InvalidBindAddress,
+    #[error("RELAY_DATABASE_URL is required")]
+    MissingDatabaseUrl,
+    #[error("RELAY_DATABASE_URL must be a valid PostgreSQL connection URL")]
+    InvalidDatabaseUrl,
+    #[error("RELAY_DB_MAX_CONNECTIONS must be an integer in 1..=200")]
+    InvalidDbMaxConnections,
+    #[error("{0} is required")]
+    MissingAuthConfig(&'static str),
+    #[error("{0} is invalid")]
+    InvalidAuthConfig(&'static str),
 }
 
 pub struct Config {
@@ -22,10 +38,159 @@ impl Config {
     }
 }
 
+/// PostgreSQL configuration validated at startup (BE-047, OPS-024).
+#[derive(Clone, PartialEq, Eq)]
+pub struct DatabaseConfig {
+    url: String,
+    pub max_connections: u32,
+}
+
+impl DatabaseConfig {
+    /// Parses and validates `RELAY_DATABASE_URL` (required) and `RELAY_DB_MAX_CONNECTIONS`
+    /// (optional, defaults to 10, valid range `1..=200`).
+    pub fn from_env(mut get: impl FnMut(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let url = get("RELAY_DATABASE_URL")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .ok_or(ConfigError::MissingDatabaseUrl)?;
+        url.parse::<PgConnectOptions>()
+            .map_err(|_| ConfigError::InvalidDatabaseUrl)?;
+
+        let max_connections = match get("RELAY_DB_MAX_CONNECTIONS") {
+            Some(raw) => {
+                let parsed: u32 = raw
+                    .trim()
+                    .parse()
+                    .map_err(|_| ConfigError::InvalidDbMaxConnections)?;
+                if !(MIN_DB_MAX_CONNECTIONS..=MAX_DB_MAX_CONNECTIONS).contains(&parsed) {
+                    return Err(ConfigError::InvalidDbMaxConnections);
+                }
+                parsed
+            }
+            None => DEFAULT_DB_MAX_CONNECTIONS,
+        };
+
+        Ok(Self {
+            url,
+            max_connections,
+        })
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never emit connection URLs containing credentials into logs or debug output (SEC-001).
+        f.debug_struct("DatabaseConfig")
+            .field("url", &"<redacted>")
+            .field("max_connections", &self.max_connections)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthConfig {
+    pub public_base_url: String,
+    pub smtp_url: String,
+    pub smtp_from: String,
+    pub token_keys_file: String,
+}
+
+impl AuthConfig {
+    pub fn from_env(mut get: impl FnMut(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let mut required = |name| {
+            get(name)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .ok_or(ConfigError::MissingAuthConfig(name))
+        };
+        let public_base_url = required("RELAY_PUBLIC_BASE_URL")?;
+        let uri = public_base_url
+            .parse::<axum::http::Uri>()
+            .map_err(|_| ConfigError::InvalidAuthConfig("RELAY_PUBLIC_BASE_URL"))?;
+        if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.host().is_none() {
+            return Err(ConfigError::InvalidAuthConfig("RELAY_PUBLIC_BASE_URL"));
+        }
+        let smtp_url = required("RELAY_SMTP_URL")?;
+        let smtp_from = required("RELAY_SMTP_FROM")?;
+        smtp_from
+            .parse::<lettre::message::Mailbox>()
+            .map_err(|_| ConfigError::InvalidAuthConfig("RELAY_SMTP_FROM"))?;
+        let token_keys_file = required("RELAY_TOKEN_KEYS_FILE")?;
+        Ok(Self {
+            public_base_url: public_base_url.trim_end_matches('/').to_owned(),
+            smtp_url,
+            smtp_from,
+            token_keys_file,
+        })
+    }
+}
+
+impl fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("public_base_url", &"<redacted>")
+            .field("smtp_url", &"<redacted>")
+            .field("smtp_from", &self.smtp_from)
+            .field("token_keys_file", &self.token_keys_file)
+            .finish()
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::Config;
+    use super::{AuthConfig, Config, ConfigError, DEFAULT_DB_MAX_CONNECTIONS, DatabaseConfig};
+
+    #[test]
+    fn auth_config_validates_and_redacts() {
+        let values = [
+            ("RELAY_PUBLIC_BASE_URL", "https://relay.example/"),
+            ("RELAY_SMTP_URL", "smtp://user:secret@localhost:1025"),
+            ("RELAY_SMTP_FROM", "Relay <no-reply@localhost>"),
+            ("RELAY_TOKEN_KEYS_FILE", "/tmp/keys.json"),
+        ];
+        let get = |key: &str| {
+            values
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, v)| (*v).to_owned())
+        };
+        let cfg = AuthConfig::from_env(get).unwrap();
+        assert_eq!(cfg.public_base_url, "https://relay.example");
+        assert!(!format!("{cfg:?}").contains("secret"));
+        for (missing, _) in values {
+            let err = AuthConfig::from_env(|key| if key == missing { None } else { get(key) })
+                .unwrap_err();
+            assert!(err.to_string().contains(missing));
+        }
+        for invalid in [
+            "not a url",
+            "ftp://example.com",
+            "https://",
+            "https://exa mple.com",
+        ] {
+            assert!(
+                AuthConfig::from_env(|key| if key == "RELAY_PUBLIC_BASE_URL" {
+                    Some(invalid.into())
+                } else {
+                    get(key)
+                })
+                .is_err()
+            );
+        }
+        assert!(
+            AuthConfig::from_env(|key| if key == "RELAY_SMTP_FROM" {
+                Some("not a mailbox".into())
+            } else {
+                get(key)
+            })
+            .is_err()
+        );
+    }
 
     #[test]
     fn validates_bind_address() {
@@ -38,5 +203,62 @@ mod tests {
                 .to_string(),
             "127.0.0.1:8080"
         );
+    }
+
+    #[test]
+    fn database_config_requires_valid_url_and_defaults_max_connections() {
+        assert!(matches!(
+            DatabaseConfig::from_env(|_| None),
+            Err(ConfigError::MissingDatabaseUrl)
+        ));
+        assert!(matches!(
+            DatabaseConfig::from_env(|key| match key {
+                "RELAY_DATABASE_URL" => Some("   ".into()),
+                _ => None,
+            }),
+            Err(ConfigError::MissingDatabaseUrl)
+        ));
+        assert!(matches!(
+            DatabaseConfig::from_env(|key| match key {
+                "RELAY_DATABASE_URL" => Some("not-a-postgres-url".into()),
+                _ => None,
+            }),
+            Err(ConfigError::InvalidDatabaseUrl)
+        ));
+
+        let cfg = DatabaseConfig::from_env(|key| match key {
+            "RELAY_DATABASE_URL" => Some("postgres://relay:secret@127.0.0.1:5432/relay".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(cfg.url(), "postgres://relay:secret@127.0.0.1:5432/relay");
+        assert_eq!(cfg.max_connections, DEFAULT_DB_MAX_CONNECTIONS);
+        assert!(!format!("{cfg:?}").contains("secret"));
+    }
+
+    #[test]
+    fn database_config_validates_max_connections_bounds() {
+        for invalid in ["0", "201", "-1", "abc", ""] {
+            let err = DatabaseConfig::from_env(|key| match key {
+                "RELAY_DATABASE_URL" => Some("postgres://relay:secret@127.0.0.1:5432/relay".into()),
+                "RELAY_DB_MAX_CONNECTIONS" => Some(invalid.into()),
+                _ => None,
+            })
+            .unwrap_err();
+            assert!(
+                matches!(err, ConfigError::InvalidDbMaxConnections),
+                "expected InvalidDbMaxConnections for {invalid:?}, got {err:?}"
+            );
+        }
+
+        for valid in [1_u32, 10, 200] {
+            let cfg = DatabaseConfig::from_env(|key| match key {
+                "RELAY_DATABASE_URL" => Some("postgres://relay:secret@127.0.0.1:5432/relay".into()),
+                "RELAY_DB_MAX_CONNECTIONS" => Some(valid.to_string()),
+                _ => None,
+            })
+            .unwrap();
+            assert_eq!(cfg.max_connections, valid);
+        }
     }
 }

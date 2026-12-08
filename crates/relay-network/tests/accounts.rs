@@ -1,0 +1,268 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use relay_network::{ApiClient, Error};
+use relay_protocol::http::*;
+use serde_json::{Value, json};
+use support::{Exchange, server};
+
+const LOGIN: &str = include_str!("../../../docs/protocol/fixtures/http/login_response.json");
+const REFRESH: &str = include_str!("../../../docs/protocol/fixtures/http/refresh_response.json");
+const ID: &str = "019b0000-0000-7000-8000-000000000020";
+
+fn exchange(
+    method: &'static str,
+    path: &str,
+    body: Value,
+    access: Option<&'static str>,
+    status: u16,
+    response: &str,
+) -> Exchange {
+    Exchange {
+        method,
+        path: path.into(),
+        body,
+        access,
+        status,
+        response: response.into(),
+    }
+}
+
+#[tokio::test]
+async fn all_account_calls_use_shared_wire_contract_and_bearer_auth() {
+    let register = RegisterRequest {
+        handle: "alice".into(),
+        email: "alice@example.test".into(),
+        password: "test-password".into(),
+    };
+    let verify = VerifyEmailRequest {
+        token: "test-verification".into(),
+    };
+    let login = LoginRequest {
+        handle: "alice".into(),
+        password: "test-password".into(),
+        device: DeviceInfo {
+            platform: "android".into(),
+            name: Some("relay-cli".into()),
+        },
+    };
+    let refresh = RefreshRequest {
+        refresh_token: "test-refresh".into(),
+    };
+    let reset = PasswordResetRequest {
+        email: "alice@example.test".into(),
+    };
+    let confirm = PasswordResetConfirm {
+        token: "test-reset".into(),
+        new_password: "test-new-password".into(),
+    };
+    let lookup = json!({"user_id": "019b0000-0000-7000-8000-000000000010", "handle": "alice"});
+    let devices = json!({"devices": [{"id": ID, "platform": "android", "name": "relay-cli", "created_at": "2026-12-08T00:00:00Z", "last_seen_at": null, "current": true}]});
+    let (url, thread) = server(vec![
+        exchange("POST", "/v1/auth/register", json!(register), None, 202, ""),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!(verify),
+            None,
+            204,
+            "",
+        ),
+        exchange("POST", "/v1/auth/login", json!(login), None, 200, LOGIN),
+        exchange(
+            "POST",
+            "/v1/auth/refresh",
+            json!(refresh),
+            None,
+            200,
+            REFRESH,
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/logout",
+            Value::Null,
+            Some("test-access"),
+            204,
+            "",
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/password-reset/request",
+            json!(reset),
+            None,
+            202,
+            "",
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/password-reset/confirm",
+            json!(confirm),
+            None,
+            204,
+            "",
+        ),
+        exchange(
+            "GET",
+            "/v1/devices",
+            Value::Null,
+            Some("test-access"),
+            200,
+            &devices.to_string(),
+        ),
+        exchange(
+            "DELETE",
+            &format!("/v1/devices/{ID}"),
+            Value::Null,
+            Some("test-access"),
+            204,
+            "",
+        ),
+        exchange(
+            "GET",
+            "/v1/users/by-handle/alice",
+            Value::Null,
+            Some("test-access"),
+            200,
+            &lookup.to_string(),
+        ),
+    ]);
+    let api = ApiClient::new(url).unwrap();
+    api.register(&register).await.unwrap();
+    api.verify_email(&verify).await.unwrap();
+    assert_eq!(
+        api.login(&login).await.unwrap(),
+        serde_json::from_str::<LoginResponse>(LOGIN).unwrap()
+    );
+    assert_eq!(
+        api.refresh(&refresh).await.unwrap(),
+        serde_json::from_str::<RefreshResponse>(REFRESH).unwrap()
+    );
+    api.logout("test-access").await.unwrap();
+    api.request_password_reset(&reset).await.unwrap();
+    api.confirm_password_reset(&confirm).await.unwrap();
+    assert_eq!(
+        api.list_devices("test-access").await.unwrap(),
+        serde_json::from_value::<DeviceListResponse>(devices).unwrap()
+    );
+    api.revoke_device("test-access", ID.parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        api.lookup_user("test-access", "alice").await.unwrap(),
+        serde_json::from_value::<UserLookupResponse>(lookup).unwrap()
+    );
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn errors_decode_catalog_codes_and_discard_untrusted_bodies() {
+    let cases = [
+        (
+            401,
+            r#"{"code":"invalid_credentials","message":"secret-server-body"}"#,
+            Some(HttpErrorCode::InvalidCredentials),
+        ),
+        (
+            409,
+            r#"{"code":"device_limit","message":"secret-server-body"}"#,
+            Some(HttpErrorCode::DeviceLimit),
+        ),
+        (500, "secret-server-body", None),
+        (
+            401,
+            r#"{"code":"future_code","message":"secret-server-body"}"#,
+            None,
+        ),
+        (200, r#"{"access_token":"secret-server-body"}"#, None),
+    ];
+    let (url, thread) = server(
+        cases
+            .iter()
+            .map(|(status, body, _)| {
+                exchange(
+                    "GET",
+                    "/v1/devices",
+                    Value::Null,
+                    Some("test-access"),
+                    *status,
+                    body,
+                )
+            })
+            .collect(),
+    );
+    let api = ApiClient::new(url.clone()).unwrap();
+    for (status, _, code) in cases {
+        let error = api.list_devices("test-access").await.unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("secret"));
+        assert!(!format!("{error:?} {error}").contains(&url));
+        if let Some(code) = code {
+            assert!(matches!(error, Error::Api(e) if e.status == status && e.code == code));
+        } else {
+            assert!(matches!(error, Error::Decode));
+        }
+    }
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn lookup_cannot_inject_path_query_or_fragment() {
+    let (url, thread) = server(vec![exchange(
+        "GET",
+        "/v1/users/by-handle/alice%2Fbob%3Ftoken=secret%23fragment",
+        Value::Null,
+        Some("test-access"),
+        404,
+        r#"{"code":"not_found","message":"not found"}"#,
+    )]);
+    let result = ApiClient::new(url)
+        .unwrap()
+        .lookup_user("test-access", "alice/bob?token=secret#fragment")
+        .await;
+    assert!(matches!(result, Err(Error::Api(e)) if e.code == HttpErrorCode::NotFound));
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed_and_transport_errors_are_redacted() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let location = format!("http://{}/secret-redirect", target.local_addr().unwrap());
+    let thread = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&mut socket);
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        write!(socket, "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    let result = ApiClient::new(url.clone())
+        .unwrap()
+        .list_devices("test-access")
+        .await;
+    assert!(matches!(result, Err(Error::Decode)));
+    target.set_nonblocking(true).unwrap();
+    assert_eq!(
+        target.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    thread.join().unwrap();
+    let error = ApiClient::new(url.clone())
+        .unwrap()
+        .list_devices("secret-access")
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Transport));
+    assert!(!format!("{error:?} {error}").contains(&url));
+    assert!(!format!("{error:?} {error}").contains("secret-access"));
+}

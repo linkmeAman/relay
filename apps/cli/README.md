@@ -1,0 +1,91 @@
+# Relay account CLI (development only)
+
+Run from the workspace with `cargo run --offline -p relay-cli -- <command>`,
+or build with `cargo build --offline -p relay-cli` and use `./target/debug/relay`
+from the repository root (`relay` alone needs that binary on your `PATH`).
+`relay help` lists every command. The default server is `http://127.0.0.1:8080`.
+
+```sh
+relay server http://127.0.0.1:8080
+relay register alice alice@example.test
+relay verify <verification-token-from-Mailpit>
+relay login alice
+relay whoami
+relay devices
+relay lookup bob
+relay revoke-device <device-id>
+relay forgot-password alice@example.test
+relay reset-password <reset-token-from-Mailpit>
+relay refresh
+relay logout
+```
+
+Register and login read one password line from stdin (LF or CRLF is removed;
+other whitespace is preserved). Do not put passwords in arguments. The terminal
+may echo interactive stdin; use a pipe from a secret source when needed.
+Login takes the handle, not the email. `reset-password` reads the new password
+from stdin the same way. `forgot-password` always prints the same message and
+`reset-password` uses the token from the Mailpit reset link.
+Login sends platform `android` and name `relay-cli`, as required by N1 because
+the server accepts only Android and iOS platforms.
+
+Sessions live at `$RELAY_CONFIG_DIR/session.json` when overridden, otherwise
+`$XDG_CONFIG_HOME/relay/session.json`, falling back to
+`$HOME/.config/relay/session.json`. Unix directories are 0700 and files are 0600;
+insecure existing files/directories and session-file symlinks are rejected.
+Writes replace the file atomically. Changing servers clears saved credentials.
+Use one command at a time: refresh tokens rotate, and concurrent invocations
+are not coordinated. A crash or disk failure after server-side rotation but
+before persistence can require another login.
+
+Authenticated commands refresh access within 60 seconds of expiry and save the
+new tokens before proceeding. Explicit `refresh` always rotates once. `whoami`
+shows the identifiers recorded at login; the shared refresh response contains
+only a token pair and expiry, so it cannot update the saved session identifier.
+`logout` signs this device out: it revokes the current device and its sessions
+on the server, then clears local credentials. If the server answers
+`unauthorized` or `not_found` the session had already ended, so local
+credentials are still cleared; any other failure keeps them. `reset-password`
+also ends every session of the account.
+Diagnostics print catalogued error codes with fixed friendly text; they never
+print server messages, URLs containing credentials, passwords, or tokens.
+
+Only local development on a trusted LAN uses HTTP. Use HTTPS for deployed
+environments. This credential file is not production or mobile secure storage.
+
+## Contract and evidence
+
+The client boundary, transport stack, private dev session file and argument
+parsing follow `docs/adr/ADR-025-mvp-increments-and-cli-client.md:28–44`
+(ARC-007, ARC-014, ARC-043, CE-002, CE-003, SEC-001). The paths and wire types
+come only from `crates/relay-protocol/src/http.rs:11–257`; captain
+`g2/tasks/N1.md:5–9` and `g2/CONTEXT.md:106–113` specify the ten-second timeout, exact crate
+features, CLI commands/platform, configuration paths and refresh window.
+
+| Behavior | Automated evidence |
+| --- | --- |
+| All ten HTTP methods, paths, JSON bodies, bearer headers and responses | `relay-network/tests/accounts.rs::all_account_calls_use_shared_wire_contract_and_bearer_auth` |
+| Error catalog, malformed/unknown bodies and redaction | `errors_decode_catalog_codes_and_discard_untrusted_bodies` |
+| Escaped handle, no credential forwarding by redirects, safe transport errors | `lookup_cannot_inject_path_query_or_fragment`, `redirects_are_not_followed_and_transport_errors_are_redacted` |
+| Strict argument counts, no password argv | `args::tests::parses_all_commands`, `rejects_extra_missing_and_secret_arguments_without_echoing_them` |
+| File creation/replacement modes, round-trip and symlink rejection | `session::tests::session_is_private_on_creation_and_replacement`, `round_trips_and_rejects_insecure_files_and_symlinks` |
+| Refresh boundary and server switching | `refreshes_at_sixty_seconds_including_expired_sessions`, `switching_servers_clears_credentials_but_same_origin_keeps_them` |
+| CLI lifecycle and output redaction | `relay-cli/tests/accounts.rs::account_commands_persist_rotate_and_clear_without_printing_secrets` |
+| Rotation saved before a later request fails | `automatic_refresh_is_saved_before_a_failing_authenticated_request` |
+| Logout revokes this device; an ended session still clears; other errors keep it | `relay-cli/tests/accounts.rs::logout_frees_this_device_and_survives_an_already_ended_session`, `logout_keeps_the_local_session_when_the_device_revoke_fails` |
+| Forgot/reset password wire bodies and fixed messages | `relay-cli/tests/accounts.rs::forgot_and_reset_password_use_the_shared_wire_contract` |
+| Login/register argument-count errors name that command | `relay-cli/tests/accounts.rs::login_and_register_errors_name_that_command` |
+| Config override, help, missing session and input errors without sockets | `config_override_help_and_invalid_input_need_no_network` |
+
+The initial parser, origin-validation and file-permission tests were run red
+before implementation. Socket-backed tests use only a tiny standard-library
+HTTP fake, shared between both test suites; no HTTP mock dependency was added.
+
+WF-009 / SOL-007 review note: this single authorized account slice exceeds 400
+changed lines because it includes two new consumers, secure file persistence,
+and request/CLI contract tests. The sequential account tests exceed 60 lines
+to verify each complete lifecycle without duplicating setup or weakening
+assertions. Production functions and handwritten files remain within the
+60/400-line guidelines. WebSockets, chat and mobile secure storage are deferred
+to their approved increments; `tokio-tungstenite` is only the mandated workspace
+dependency, so Cargo reports it unused until Increment 1b.
