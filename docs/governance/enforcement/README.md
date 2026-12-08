@@ -65,9 +65,16 @@ Run commands from the repository root.
    ```sh
    python3 docs/governance/enforcement/scripts/check_sqlx_offline.py
    ```
-   **Authoritative SQLx offline verification** (requires a running PostgreSQL instance with migrations applied and `DATABASE_URL` exported):
+   **Authoritative SQLx offline and migration verification** (requires a running PostgreSQL instance and `DATABASE_URL` exported; run automatically in `.github/workflows/rust-ci.yml` job `postgres-migrations` for `REL-017`, `TST-036`, `TST-037`, `BE-035`, `WF-025`):
    ```sh
-   cargo sqlx prepare --workspace --check
+   # Fresh database migration + SQLx offline verification
+   cargo sqlx migrate run --source server/relay-server/migrations
+   cargo sqlx prepare --workspace --check -- --all-targets
+
+   # N-1 schema upgrade check on a second database (compute <N-1> from server/relay-server/migrations/*.sql)
+   cargo sqlx migrate run --source server/relay-server/migrations --target-version <N-1>
+   cargo sqlx migrate run --source server/relay-server/migrations
+   cargo sqlx prepare --workspace --check -- --all-targets
    ```
 
 ### Once the Flutter app (`apps/mobile/lib`) exists (`G1` spike / Week 12+)

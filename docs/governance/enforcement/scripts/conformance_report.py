@@ -197,6 +197,12 @@ def collect_ci_evidence(root: Path) -> tuple[set[str], list[str], set[str], set[
         if script_stem in ci_exact and ci_token_exists(script_stem, set(), workflow_lines):
             wired_test_tokens.update(t.lower().replace('-', '_') for t in tokens)
 
+    joined_wf = '\n'.join(workflow_lines)
+    if re.search(r'\bcargo\s+sqlx\s+migrate\s+run\b', joined_wf) and '--target-version' in joined_wf:
+        ci_exact.add('postgres-migration-check')
+    if re.search(r'\bcargo\s+sqlx\s+prepare\b', joined_wf) and '--check' in joined_wf:
+        ci_exact.update(('sqlx-offline-query-check', 'sqlx-offline-check', 'sqlx-prepare-check'))
+
     return ci_exact, workflow_lines, _extract_workflow_commands(workflow_lines), wired_test_tokens
 
 

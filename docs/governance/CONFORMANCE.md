@@ -20,11 +20,11 @@
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
 | `09_security_privacy.md` | 31 | 2 | 0 | 19 | 10 | 18 | 49 |
-| `10_testing_quality.md` | 18 | 6 | 4 | 2 | 6 | 26 | 44 |
+| `10_testing_quality.md` | 18 | 7 | 4 | 1 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
-| `12_release_gates.md` | 16 | 2 | 3 | 2 | 9 | 32 | 48 |
+| `12_release_gates.md` | 16 | 3 | 2 | 2 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 12 | 4 | 6 | 11 | 3 | 36 |
-| **Total** | **242** | **50** | **17** | **48** | **127** | **309** | **551** |
+| **Total** | **242** | **52** | **16** | **47** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -63,10 +63,6 @@
 #### `ci:mobile-cross-compile` (2 rules)
 - **REL-012** (MUST, G1, MISSING) — Android and iOS cross-compilation with SQLCipher green in CI
 - **TST-039** (MUST, G1, MISSING) — Rust cross-compilation for Android and iOS in CI
-
-#### `ci:postgres-migration-check` (2 rules)
-- **REL-017** (MUST, G2, PARTIAL) — Server migrations and SQLx offline verification green in CI
-- **TST-037** (MUST, G2, MISSING) — Server migration verification on fresh and N-1 schemas
 
 #### `test:server-integration` (2 rules)
 - **REL-016** (MUST, G2, PARTIAL) — Two authenticated test clients exchange a message

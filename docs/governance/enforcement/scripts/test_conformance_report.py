@@ -261,6 +261,48 @@ class ConformanceReportTests(unittest.TestCase):
             self.assertIn('| `05_protocol.md` | 1 | 1 | 0 | 0 | 0 | 0 | 1 |', report2)
             self.assertIn('| `13_workflow.md` | 2 | 1 | 0 | 1 | 0 | 0 | 2 |', report2)
 
+    def test_postgres_migrations_and_sqlx_prepare_workflow_mapping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, {
+                '04_backend.md': make_rule('BE-035', 'MUST', 'review:ok; ci:sqlx-offline-query-check', 'G2'),
+                '10_testing_quality.md': (
+                    make_rule('TST-036', 'MUST', 'ci:sqlx-offline-check', 'G2')
+                    + make_rule('TST-037', 'MUST', 'ci:postgres-migration-check', 'G2')
+                ),
+                '12_release_gates.md': make_rule('REL-017', 'MUST', 'gate-review:G2; ci:postgres-migration-check; ci:sqlx-offline-check', 'G2'),
+                '13_workflow.md': make_rule('WF-025', 'MUST', 'ci:sqlx-prepare-check; ci:rust-ci.yml', 'G2'),
+            })
+            # Without --target-version (no N-1 run) or cargo sqlx prepare --check, REL-017 and TST-037 stay non-enforced.
+            (root / '.github' / 'workflows' / 'rust-ci.yml').write_text(
+                'name: Rust CI\njobs:\n  postgres-migrations:\n    steps:\n'
+                '      - run: cargo sqlx migrate run --source server/relay-server/migrations\n',
+                encoding='utf-8',
+            )
+            res, report = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res.returncode, 0)
+            backlog = report.split('## Build backlog')[1].split('## Code-level')[0]
+            self.assertIn('TST-037', backlog)
+            self.assertIn('REL-017', backlog)
+            self.assertIn('BE-035', backlog)
+
+            # With fresh + --target-version N-1 migration and cargo sqlx prepare --workspace --check, all enforce.
+            (root / '.github' / 'workflows' / 'rust-ci.yml').write_text(
+                'name: Rust CI\njobs:\n  postgres-migrations:\n    steps:\n'
+                '      - run: cargo sqlx migrate run --source server/relay-server/migrations\n'
+                '      - run: cargo sqlx migrate run --source server/relay-server/migrations --target-version "$prev"\n'
+                '      - run: cargo sqlx prepare --workspace --check -- --all-targets\n',
+                encoding='utf-8',
+            )
+            res2, report2 = self.run_script(root, '--gate', 'G2', '--strict')
+            self.assertEqual(res2.returncode, 0, report2)
+            backlog2 = report2.split('## Build backlog')[1].split('## Code-level')[0]
+            self.assertNotIn('BE-035', backlog2)
+            self.assertNotIn('TST-036', backlog2)
+            self.assertNotIn('TST-037', backlog2)
+            self.assertNotIn('REL-017', backlog2)
+            self.assertNotIn('WF-025', backlog2)
+
 
 if __name__ == '__main__':
     unittest.main()
