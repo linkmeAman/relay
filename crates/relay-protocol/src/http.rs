@@ -1,14 +1,18 @@
-//! Shared HTTP API wire types, path constants, and error codes (CONTEXT §6, §8, §11h).
+//! Shared HTTP API wire types, path constants, and error codes (CONTEXT §6, §8, §11h; ADR-027).
 
 use std::fmt;
 
-use relay_domain::{DeviceId, SessionId, UserId};
+use relay_domain::{
+    ClientMessageId, ConversationId, DeviceId, MessageId, SequenceNumber, SessionId, UserId,
+};
 use serde::{Deserialize, Serialize};
 
 const REDACTED: &str = "[REDACTED]";
 
 /// HTTP and WebSocket endpoint paths for API v1.
 pub mod paths {
+    use relay_domain::ConversationId;
+
     pub const REGISTER: &str = "/v1/auth/register";
     pub const VERIFY_EMAIL: &str = "/v1/auth/verify-email";
     pub const LOGIN: &str = "/v1/auth/login";
@@ -19,7 +23,16 @@ pub mod paths {
     pub const DEVICES: &str = "/v1/devices";
     pub const DEVICE_PREFIX: &str = "/v1/devices/";
     pub const USER_BY_HANDLE: &str = "/v1/users/by-handle/";
+    pub const DIRECT_CONVERSATIONS: &str = "/v1/conversations/direct";
+    pub const CONVERSATIONS: &str = "/v1/conversations";
+    pub const CONVERSATION_PREFIX: &str = "/v1/conversations/";
+    pub const CONVERSATION_MESSAGES_SUFFIX: &str = "/messages";
     pub const WS: &str = "/v1/ws";
+
+    /// Builds the history path `/v1/conversations/{id}/messages`.
+    pub fn conversation_messages_path(id: ConversationId) -> String {
+        format!("{CONVERSATION_PREFIX}{id}{CONVERSATION_MESSAGES_SUFFIX}")
+    }
 }
 
 /// Request body for `POST /v1/auth/register`.
@@ -190,6 +203,122 @@ pub struct DeviceListResponse {
 pub struct UserLookupResponse {
     pub user_id: UserId,
     pub handle: String,
+}
+
+/// Default page size for `GET /v1/conversations`.
+pub const CONVERSATION_LIST_DEFAULT_LIMIT: u32 = 50;
+
+/// Maximum page size for `GET /v1/conversations`.
+pub const CONVERSATION_LIST_MAX_LIMIT: u32 = 100;
+
+/// Default page size for `GET /v1/conversations/{id}/messages`.
+pub const HISTORY_DEFAULT_LIMIT: u32 = 50;
+
+/// Maximum page size for `GET /v1/conversations/{id}/messages`.
+pub const HISTORY_MAX_LIMIT: u32 = 100;
+
+/// Query parameters for `GET /v1/conversations`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationListQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// Query parameters for `GET /v1/conversations/{id}/messages`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<SequenceNumber>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// Conversation kind discriminant (ADR-027 §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ConversationKind {
+    Direct,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Request body for `POST /v1/conversations/direct`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectConversationRequest {
+    pub handle: String,
+}
+
+/// Peer identity summary embedded in a direct `ConversationSummary`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationPeer {
+    pub user_id: UserId,
+    pub handle: String,
+}
+
+/// Conversation summary returned by direct-open and list endpoints (ADR-027 §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationSummary {
+    pub id: ConversationId,
+    pub kind: ConversationKind,
+    pub peer: ConversationPeer,
+    pub last_sequence: SequenceNumber,
+    pub created_at: String,
+}
+
+/// Response body for `POST /v1/conversations/direct` (`200` and `201`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectConversationResponse {
+    pub conversation: ConversationSummary,
+}
+
+/// Response body for `GET /v1/conversations`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationListResponse {
+    pub conversations: Vec<ConversationSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// Message history entry returned by `GET /v1/conversations/{id}/messages` (ADR-027 §6).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSummary {
+    pub id: MessageId,
+    pub sequence_number: SequenceNumber,
+    pub sender_id: UserId,
+    pub sender_device_id: DeviceId,
+    pub client_message_id: ClientMessageId,
+    pub content_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub created_at: String,
+    pub parked: bool,
+}
+
+impl fmt::Debug for MessageSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageSummary")
+            .field("id", &self.id)
+            .field("sequence_number", &self.sequence_number)
+            .field("sender_id", &self.sender_id)
+            .field("sender_device_id", &self.sender_device_id)
+            .field("client_message_id", &self.client_message_id)
+            .field("content_type", &self.content_type)
+            .field("body", &self.body.as_ref().map(|_| REDACTED))
+            .field("created_at", &self.created_at)
+            .field("parked", &self.parked)
+            .finish()
+    }
+}
+
+/// Response body for `GET /v1/conversations/{id}/messages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMessagesResponse {
+    pub messages: Vec<MessageSummary>,
+    #[serde(default)]
+    pub next_before: Option<SequenceNumber>,
 }
 
 /// Machine-readable HTTP error codes documented in `docs/protocol/http-errors.md`.
@@ -490,5 +619,167 @@ mod tests {
         assert_eq!(paths::DEVICE_PREFIX, "/v1/devices/");
         assert_eq!(paths::USER_BY_HANDLE, "/v1/users/by-handle/");
         assert_eq!(paths::WS, "/v1/ws");
+    }
+
+    #[test]
+    fn chat_golden_fixtures_round_trip() {
+        round_trip::<DirectConversationRequest>(include_str!(
+            "../../../docs/protocol/fixtures/http/direct_conversation_request.json"
+        ));
+        round_trip::<DirectConversationResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/direct_conversation_response.json"
+        ));
+        round_trip::<ConversationListResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/conversation_list_response.json"
+        ));
+        round_trip::<ConversationMessagesResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/conversation_messages_response.json"
+        ));
+    }
+
+    #[test]
+    fn chat_forward_compat_and_optional_fields() {
+        let _: DirectConversationRequest = parse_with_extra_field(include_str!(
+            "../../../docs/protocol/fixtures/http/direct_conversation_request.json"
+        ));
+
+        let mut direct_val: Value = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/http/direct_conversation_response.json"
+        ))
+        .unwrap();
+        direct_val["extra"] = json!(true);
+        direct_val["conversation"]["extra"] = json!(1);
+        direct_val["conversation"]["peer"]["extra"] = json!("ignored");
+        direct_val["conversation"]["kind"] = json!("future_group");
+        let parsed_direct: DirectConversationResponse = serde_json::from_value(direct_val).unwrap();
+        assert_eq!(parsed_direct.conversation.kind, ConversationKind::Unknown);
+
+        let mut list_val: Value = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/http/conversation_list_response.json"
+        ))
+        .unwrap();
+        list_val["extra"] = json!(true);
+        list_val["conversations"][0]["extra"] = json!(1);
+        let parsed_list: ConversationListResponse = serde_json::from_value(list_val).unwrap();
+        assert_eq!(parsed_list.next_cursor, None);
+        assert!(
+            serde_json::to_value(&parsed_list)
+                .unwrap()
+                .get("next_cursor")
+                .is_none()
+        );
+
+        let paged_list = ConversationListResponse {
+            conversations: parsed_list.conversations,
+            next_cursor: Some("cursor-abc".into()),
+        };
+        let paged_json = serde_json::to_value(&paged_list).unwrap();
+        assert_eq!(paged_json["next_cursor"], json!("cursor-abc"));
+        assert_eq!(
+            serde_json::from_value::<ConversationListResponse>(paged_json).unwrap(),
+            paged_list
+        );
+
+        let mut msgs_val: Value = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/http/conversation_messages_response.json"
+        ))
+        .unwrap();
+        msgs_val["extra"] = json!(true);
+        msgs_val["messages"][0]["extra"] = json!("ignored");
+        let parsed_msgs: ConversationMessagesResponse = serde_json::from_value(msgs_val).unwrap();
+        assert_eq!(parsed_msgs.next_before, Some(SequenceNumber(41)));
+
+        let parked_msg: MessageSummary = serde_json::from_value(json!({
+            "id": "019b0000-0000-7000-8000-000000000201",
+            "sequence_number": 40,
+            "sender_id": "019b0000-0000-7000-8000-000000000010",
+            "sender_device_id": "019b0000-0000-7000-8000-000000000020",
+            "client_message_id": "019b0000-0000-7000-8000-000000000031",
+            "content_type": "text/plain",
+            "created_at": "2026-12-08T12:00:01Z",
+            "parked": true
+        }))
+        .unwrap();
+        assert!(parked_msg.parked);
+        assert_eq!(parked_msg.body, None);
+        let parked_json = serde_json::to_value(&parked_msg).unwrap();
+        assert!(parked_json.get("body").is_none());
+
+        let end_page = ConversationMessagesResponse {
+            messages: vec![parked_msg],
+            next_before: None,
+        };
+        let end_json = serde_json::to_value(&end_page).unwrap();
+        assert_eq!(end_json["next_before"], Value::Null);
+        assert_eq!(
+            serde_json::from_value::<ConversationMessagesResponse>(end_json).unwrap(),
+            end_page
+        );
+    }
+
+    #[test]
+    fn debug_redacts_message_summary_body() {
+        let msgs: ConversationMessagesResponse = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/http/conversation_messages_response.json"
+        ))
+        .unwrap();
+        let dbg = format!("{:?}", msgs.messages[0]);
+        assert!(!dbg.contains("Hello"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let mut parked = msgs.messages[0].clone();
+        parked.body = None;
+        parked.parked = true;
+        let parked_dbg = format!("{parked:?}");
+        assert!(!parked_dbg.contains("Hello"));
+    }
+
+    #[test]
+    fn chat_paths_and_query_bounds_match_contract() {
+        assert_eq!(paths::DIRECT_CONVERSATIONS, "/v1/conversations/direct");
+        assert_eq!(paths::CONVERSATIONS, "/v1/conversations");
+        assert_eq!(paths::CONVERSATION_PREFIX, "/v1/conversations/");
+        assert_eq!(paths::CONVERSATION_MESSAGES_SUFFIX, "/messages");
+        let id: relay_domain::ConversationId =
+            "019b0000-0000-7000-8000-000000000100".parse().unwrap();
+        assert_eq!(
+            paths::conversation_messages_path(id),
+            "/v1/conversations/019b0000-0000-7000-8000-000000000100/messages"
+        );
+
+        assert_eq!(CONVERSATION_LIST_DEFAULT_LIMIT, 50);
+        assert_eq!(CONVERSATION_LIST_MAX_LIMIT, 100);
+        assert_eq!(HISTORY_DEFAULT_LIMIT, 50);
+        assert_eq!(HISTORY_MAX_LIMIT, 100);
+
+        let empty_list = ConversationListQuery::default();
+        assert_eq!(serde_json::to_value(&empty_list).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::from_value::<ConversationListQuery>(json!({"extra": 1})).unwrap(),
+            empty_list
+        );
+        let full_list = ConversationListQuery {
+            limit: Some(25),
+            cursor: Some("cur-1".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&full_list).unwrap(),
+            json!({"limit": 25, "cursor": "cur-1"})
+        );
+
+        let empty_history = HistoryQuery::default();
+        assert_eq!(serde_json::to_value(&empty_history).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::from_value::<HistoryQuery>(json!({"extra": 1})).unwrap(),
+            empty_history
+        );
+        let full_history = HistoryQuery {
+            before: Some(SequenceNumber(42)),
+            limit: Some(10),
+        };
+        assert_eq!(
+            serde_json::to_value(&full_history).unwrap(),
+            json!({"before": 42, "limit": 10})
+        );
     }
 }
