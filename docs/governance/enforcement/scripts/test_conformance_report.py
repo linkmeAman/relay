@@ -230,6 +230,79 @@ class ConformanceReportTests(unittest.TestCase):
             strict_res, _ = self.run_script(root, '--gate', 'G2', '--base-ref', 'main', '--strict')
             self.assertEqual(strict_res.returncode, 1)
 
+    def test_wired_script_enforcement_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, {
+                '05_protocol.md': make_rule('PRO-004', 'MUST', 'test:protocol-golden-fixtures', 'G2'),
+                '13_workflow.md': (
+                    make_rule('WF-005', 'MUST', 'ci:commit-lint', 'G0')
+                    + make_rule('WF-031', 'MUST', 'ci:prj-docs-readonly', 'G0')
+                ),
+            })
+            scripts_dir = root / 'docs' / 'governance' / 'enforcement' / 'scripts'
+            (scripts_dir / 'check_commit_messages.py').write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+            (scripts_dir / 'check_protocol_fixtures.py').write_text('#!/usr/bin/env python3\n', encoding='utf-8')
+            # Not wired in workflows yet -> WF-005, WF-031, PRO-004 remain MISSING
+            res, report = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res.returncode, 0)
+            self.assertIn('| `05_protocol.md` | 1 | 0 | 0 | 1 | 0 | 0 | 1 |', report)
+            self.assertIn('| `13_workflow.md` | 2 | 0 | 0 | 2 | 0 | 0 | 2 |', report)
+
+            # Wire check_commit_messages.py and check_protocol_fixtures.py (but not check_protected_paths.py)
+            (root / '.github' / 'workflows' / 'governance.yml').write_text(
+                'jobs:\n  gov:\n    steps:\n'
+                '      - run: python3 docs/governance/enforcement/scripts/check_commit_messages.py main..HEAD\n'
+                '      - run: python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py\n',
+                encoding='utf-8',
+            )
+            res2, report2 = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res2.returncode, 0)
+            self.assertIn('| `05_protocol.md` | 1 | 1 | 0 | 0 | 0 | 0 | 1 |', report2)
+            self.assertIn('| `13_workflow.md` | 2 | 1 | 0 | 1 | 0 | 0 | 2 |', report2)
+
+    def test_postgres_migrations_and_sqlx_prepare_workflow_mapping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, {
+                '04_backend.md': make_rule('BE-035', 'MUST', 'review:ok; ci:sqlx-offline-query-check', 'G2'),
+                '10_testing_quality.md': (
+                    make_rule('TST-036', 'MUST', 'ci:sqlx-offline-check', 'G2')
+                    + make_rule('TST-037', 'MUST', 'ci:postgres-migration-check', 'G2')
+                ),
+                '12_release_gates.md': make_rule('REL-017', 'MUST', 'gate-review:G2; ci:postgres-migration-check; ci:sqlx-offline-check', 'G2'),
+                '13_workflow.md': make_rule('WF-025', 'MUST', 'ci:sqlx-prepare-check; ci:rust-ci.yml', 'G2'),
+            })
+            # Without --target-version (no N-1 run) or cargo sqlx prepare --check, REL-017 and TST-037 stay non-enforced.
+            (root / '.github' / 'workflows' / 'rust-ci.yml').write_text(
+                'name: Rust CI\njobs:\n  postgres-migrations:\n    steps:\n'
+                '      - run: cargo sqlx migrate run --source server/relay-server/migrations\n',
+                encoding='utf-8',
+            )
+            res, report = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res.returncode, 0)
+            backlog = report.split('## Build backlog')[1].split('## Code-level')[0]
+            self.assertIn('TST-037', backlog)
+            self.assertIn('REL-017', backlog)
+            self.assertIn('BE-035', backlog)
+
+            # With fresh + --target-version N-1 migration and cargo sqlx prepare --workspace --check, all enforce.
+            (root / '.github' / 'workflows' / 'rust-ci.yml').write_text(
+                'name: Rust CI\njobs:\n  postgres-migrations:\n    steps:\n'
+                '      - run: cargo sqlx migrate run --source server/relay-server/migrations\n'
+                '      - run: cargo sqlx migrate run --source server/relay-server/migrations --target-version "$prev"\n'
+                '      - run: cargo sqlx prepare --workspace --check -- --all-targets\n',
+                encoding='utf-8',
+            )
+            res2, report2 = self.run_script(root, '--gate', 'G2', '--strict')
+            self.assertEqual(res2.returncode, 0, report2)
+            backlog2 = report2.split('## Build backlog')[1].split('## Code-level')[0]
+            self.assertNotIn('BE-035', backlog2)
+            self.assertNotIn('TST-036', backlog2)
+            self.assertNotIn('TST-037', backlog2)
+            self.assertNotIn('REL-017', backlog2)
+            self.assertNotIn('WF-025', backlog2)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,4 +1,4 @@
-# Relay Rust CI workflow (TST-034, WF-022, WF-027, REL-007, REL-008).
+# Relay Rust CI workflow (TST-034, TST-036, TST-037, BE-035, REL-007, REL-008, REL-017, WF-022, WF-025, WF-027).
 name: Rust CI
 
 on:
@@ -14,6 +14,8 @@ jobs:
   rust-ci:
     name: Format, Clippy, and Test
     runs-on: ubuntu-latest
+    env:
+      SQLX_OFFLINE: "true"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -40,3 +42,62 @@ jobs:
       - name: Run workspace tests
         if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace
+
+  postgres-migrations:
+    name: PostgreSQL Migrations and SQLx Offline Check
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: relay
+          POSTGRES_PASSWORD: relay-ci
+          POSTGRES_DB: relay_ci_fresh
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U relay -d relay_ci_fresh"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install sqlx-cli
+        run: cargo install sqlx-cli --version 0.9.1 --no-default-features --features postgres,rustls --locked
+
+      - name: Apply migrations to fresh database
+        env:
+          DATABASE_URL: postgres://relay:relay-ci@127.0.0.1:5432/relay_ci_fresh
+        run: cargo sqlx migrate run --source server/relay-server/migrations
+
+      - name: Verify SQLx offline metadata (fresh schema)
+        env:
+          DATABASE_URL: postgres://relay:relay-ci@127.0.0.1:5432/relay_ci_fresh
+        run: cargo sqlx prepare --workspace --check -- --all-targets
+
+      - name: Apply N-1 migrations then newest and verify SQLx offline metadata
+        env:
+          DATABASE_URL: postgres://relay:relay-ci@127.0.0.1:5432/relay_ci_n_minus_1
+        run: |
+          set -euo pipefail
+          versions=$(for f in server/relay-server/migrations/*.sql; do b=${f##*/}; v=${b%%_*}; echo "$((10#$v))"; done | sort -n)
+          count=$(printf '%s\n' "$versions" | wc -l | tr -d ' ')
+          if [ "$count" -lt 2 ]; then
+            echo "Expected at least 2 migrations for N-1 check, found $count" >&2
+            exit 1
+          fi
+          prev_version=$(printf '%s\n' "$versions" | tail -n 2 | head -n 1)
+          cargo sqlx database create
+          cargo sqlx migrate run --source server/relay-server/migrations --target-version "$prev_version"
+          cargo sqlx migrate run --source server/relay-server/migrations
+          cargo sqlx prepare --workspace --check -- --all-targets

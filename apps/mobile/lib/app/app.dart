@@ -1,11 +1,13 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/ui/theme/app_theme.dart';
 import '../features/auth/application/session_controller.dart';
+import '../services/engine/engine_service.dart';
 import 'router/app_router.dart';
 
-/// App composition (UIA-001): theme, router and the one-time session restore.
+/// App composition (UIA-001, UIA-037): theme, router, lifecycle observer, and
+/// the one-time session restore.
 class RelayApp extends ConsumerStatefulWidget {
   const RelayApp({super.key});
 
@@ -14,12 +16,24 @@ class RelayApp extends ConsumerStatefulWidget {
 }
 
 class _RelayAppState extends ConsumerState<RelayApp> {
+  late final AppLifecycleListener _lifecycleListener;
+
   @override
   void initState() {
     super.initState();
+    _lifecycleListener = AppLifecycleListener(
+      onPause: () => ref.read(engineServiceProvider)?.pause(),
+      onResume: () => ref.read(engineServiceProvider)?.resume(),
+    );
     Future<void>.microtask(
       () => ref.read(sessionControllerProvider.notifier).restore(),
     );
+  }
+
+  @override
+  void dispose() {
+    _lifecycleListener.dispose();
+    super.dispose();
   }
 
   @override
