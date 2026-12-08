@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/errors/relay_failure.dart';
+import '../../../services/engine/engine_service.dart';
 import '../../../services/secure_storage/session_store.dart';
 import '../data/auth_repository.dart';
 import 'session_state.dart';
@@ -13,13 +14,37 @@ final sessionControllerProvider =
 class SessionController extends Notifier<SessionState> {
   static const String defaultServerUrl = SecureSessionStore.defaultServerUrl;
 
+  bool _loggingOut = false;
+
   @override
-  SessionState build() => const SessionState(status: SessionStatus.unknown);
+  SessionState build() {
+    final engine = ref.watch(engineServiceProvider);
+    if (engine != null) {
+      final sub = engine.signedOutStream.listen((_) {
+        if (!_loggingOut && state.status == SessionStatus.signedIn) {
+          state = const SessionState(
+            status: SessionStatus.signedOut,
+            failure: RelayFailure(RelayErrorCode.unauthorized),
+          );
+        }
+      });
+      ref.onDispose(sub.cancel);
+    }
+    return const SessionState(status: SessionStatus.unknown);
+  }
 
   Future<String> savedServerUrl() async =>
       await ref.read(sessionStoreProvider).readServerUrl() ?? defaultServerUrl;
 
+  Future<void> saveServerUrl(String serverUrl) async {
+    final trimmed = serverUrl.trim();
+    if (trimmed.isEmpty) return;
+    await ref.read(sessionStoreProvider).writeServerUrl(trimmed);
+  }
+
   /// Reads the stored session and refreshes it on app start (CONTEXT §13b).
+  /// Rejected credentials clear storage and return to login; transient errors
+  /// retain the stored session and expose retry UI.
   Future<void> restore() async {
     final store = ref.read(sessionStoreProvider);
     StoredSession? stored;
@@ -32,6 +57,7 @@ class SessionController extends Notifier<SessionState> {
       state = const SessionState(status: SessionStatus.signedOut);
       return;
     }
+    state = state.copyWith(busy: true, clearFailure: true);
     final serverUrl =
         await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
     try {
@@ -40,11 +66,32 @@ class SessionController extends Notifier<SessionState> {
           .restore(serverUrl: serverUrl, session: stored);
       await store.writeSession(rotated);
       state = SessionState(status: SessionStatus.signedIn, session: rotated);
+    } on RelayFailure catch (failure) {
+      if (_isRejectedCredentials(failure.code)) {
+        await store.clearSession();
+        state = SessionState(status: SessionStatus.signedOut, failure: failure);
+      } else {
+        state = SessionState(
+          status: SessionStatus.restoreFailed,
+          failure: failure,
+        );
+      }
     } on Object {
-      await store.clearSession();
-      state = const SessionState(status: SessionStatus.signedOut);
+      state = const SessionState(
+        status: SessionStatus.restoreFailed,
+        failure: RelayFailure(RelayErrorCode.internal),
+      );
     }
   }
+
+  static bool _isRejectedCredentials(RelayErrorCode code) => switch (code) {
+    RelayErrorCode.unauthorized ||
+    RelayErrorCode.tokenReused ||
+    RelayErrorCode.invalidToken ||
+    RelayErrorCode.notSignedIn ||
+    RelayErrorCode.invalidInput => true,
+    _ => false,
+  };
 
   Future<bool> login({
     required String serverUrl,
@@ -81,21 +128,26 @@ class SessionController extends Notifier<SessionState> {
 
   /// Revokes this device on the server, then always clears local storage.
   Future<void> logout() async {
-    final session = state.session;
-    final store = ref.read(sessionStoreProvider);
-    if (session != null) {
-      final serverUrl =
-          await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
-      try {
-        await ref
-            .read(authRepositoryProvider)
-            .logout(serverUrl: serverUrl, session: session);
-      } on Object {
-        // Local sign-out proceeds even when the server is unreachable.
+    _loggingOut = true;
+    try {
+      final session = state.session;
+      final store = ref.read(sessionStoreProvider);
+      if (session != null) {
+        final serverUrl =
+            await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
+        try {
+          await ref
+              .read(authRepositoryProvider)
+              .logout(serverUrl: serverUrl, session: session);
+        } on Object {
+          // Local sign-out proceeds even when the server is unreachable.
+        }
       }
+      await store.clearSession();
+      state = const SessionState(status: SessionStatus.signedOut);
+    } finally {
+      _loggingOut = false;
     }
-    await store.clearSession();
-    state = const SessionState(status: SessionStatus.signedOut);
   }
 
   String get _platformName =>

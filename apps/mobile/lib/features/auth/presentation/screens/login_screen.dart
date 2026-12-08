@@ -65,6 +65,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         .login(serverUrl: serverUrl, handle: handle, password: password);
   }
 
+  Future<void> _openSignedOutRoute(String routeName) async {
+    await ref
+        .read(sessionControllerProvider.notifier)
+        .saveServerUrl(_serverUrl.text);
+    if (!mounted) return;
+    context.goNamed(routeName);
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(sessionControllerProvider);
@@ -123,19 +131,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               TextButton(
                 onPressed: busy
                     ? null
-                    : () => context.goNamed(AppRoutes.registerName),
+                    : () => _openSignedOutRoute(AppRoutes.registerName),
                 child: const Text('Create account'),
               ),
               TextButton(
                 onPressed: busy
                     ? null
-                    : () => context.goNamed(AppRoutes.verifyEmailName),
+                    : () => _openSignedOutRoute(AppRoutes.verifyEmailName),
                 child: const Text('Verify email'),
               ),
               TextButton(
                 onPressed: busy
                     ? null
-                    : () => context.goNamed(AppRoutes.forgotPasswordName),
+                    : () => _openSignedOutRoute(AppRoutes.forgotPasswordName),
                 child: const Text('Forgot password'),
               ),
             ],
