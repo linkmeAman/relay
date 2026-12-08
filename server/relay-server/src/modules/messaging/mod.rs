@@ -7,5 +7,5 @@ pub use error::{InsertMessageError, MessagingError};
 pub use model::{ContentType, HistoryPage, MessageBody, NewMessage, StoredMessage};
 pub use ports::MessageRepository;
 
-#[cfg(test)]
 mod service;
+pub use service::{MessagingPorts, MessagingService, SendCommand, SendOutcome};
