@@ -112,6 +112,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+          components: rustfmt  # codegen runs rustfmt (rust_format: true); without it output differs
 
       - name: Install flutter_rust_bridge_codegen
         run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
