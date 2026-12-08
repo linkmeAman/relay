@@ -27,6 +27,8 @@ use testcontainers_modules::{
 };
 use uuid::Uuid;
 
+type EventRow = (Uuid, i64, String, Option<Uuid>, Option<Uuid>, Option<i64>);
+
 fn service(pool: &PgPool) -> impl ConversationApi {
     let uow = PgUnitOfWork::new(pool.clone());
     ConversationHttpService::new(
@@ -108,7 +110,7 @@ async fn create_reverse_open_history_and_activity_cursor_pages() {
     assert!(!created);
     assert_eq!(first.id, reverse.id);
     assert_eq!(reverse.peer_user_id, alice);
-    let events: Vec<(Uuid, i64, String, Option<Uuid>, Option<Uuid>, Option<i64>)> = sqlx::query_as("SELECT user_id, event_seq, event_type, conversation_id, message_id, sequence_number FROM user_events ORDER BY user_id")
+    let events: Vec<EventRow> = sqlx::query_as("SELECT user_id, event_seq, event_type, conversation_id, message_id, sequence_number FROM user_events ORDER BY user_id")
         .fetch_all(&pool).await.unwrap();
     let mut members = [alice.0, bob.0];
     members.sort();
