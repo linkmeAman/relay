@@ -16,15 +16,15 @@
 | `03_solid.md` | 21 | 0 | 0 | 0 | 21 | 12 | 33 |
 | `04_backend.md` | 17 | 2 | 0 | 0 | 15 | 32 | 49 |
 | `05_protocol.md` | 25 | 5 | 3 | 14 | 3 | 15 | 40 |
-| `06_client_engine.md` | 14 | 5 | 3 | 5 | 1 | 34 | 48 |
+| `06_client_engine.md` | 14 | 8 | 2 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
 | `09_security_privacy.md` | 31 | 2 | 0 | 19 | 10 | 18 | 49 |
-| `10_testing_quality.md` | 18 | 6 | 4 | 2 | 6 | 26 | 44 |
+| `10_testing_quality.md` | 18 | 7 | 3 | 2 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
-| `12_release_gates.md` | 16 | 2 | 3 | 2 | 9 | 32 | 48 |
+| `12_release_gates.md` | 16 | 3 | 3 | 1 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 12 | 4 | 6 | 11 | 3 | 36 |
-| **Total** | **242** | **50** | **17** | **48** | **127** | **309** | **551** |
+| **Total** | **242** | **55** | **15** | **45** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -43,13 +43,6 @@
 ## Build backlog (Gate <= G2)
 
 ### Missing / partial automated checks (MUST / MUST NOT, Gate <= G2)
-
-#### `test:runtime-lifecycle` (5 rules)
-- **CE-005** (MUST, G1, PARTIAL) — Single Tokio runtime per process behind EngineRuntime
-- **CE-010** (MUST, G1, MISSING) — Idempotent start for Flutter hot restart
-- **CE-013** (MUST, G1, MISSING) — Shutdown cancels tasks and drains with bounded timeout
-- **REL-010** (MUST, G1, MISSING) — Bridge spike proven on Android and iOS with written notes
-- **TST-025** (MUST, G1, PARTIAL) — Bridge spike and runtime lifecycle tests
 
 #### `ci:branch-protection` (3 rules)
 - **WF-002** (MUST NOT, G0, MISSING) — No direct pushes to main
