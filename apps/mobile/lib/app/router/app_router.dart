@@ -9,6 +9,7 @@ import '../../features/auth/presentation/screens/forgot_password_screen.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
 import '../../features/auth/presentation/screens/register_screen.dart';
 import '../../features/auth/presentation/screens/reset_password_screen.dart';
+import '../../features/auth/presentation/screens/restore_screen.dart';
 import '../../features/auth/presentation/screens/verify_email_screen.dart';
 import 'routes.dart';
 
@@ -37,7 +38,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       final location = state.matchedLocation;
       final signedOutRoute = _signedOutRoutes.contains(location);
       if (status == SessionStatus.signedIn) {
-        return signedOutRoute ? AppRoutes.home : null;
+        return (signedOutRoute || location == AppRoutes.restore)
+            ? AppRoutes.home
+            : null;
+      }
+      if (status == SessionStatus.restoreFailed) {
+        return location == AppRoutes.restore ? null : AppRoutes.restore;
       }
       if (status == SessionStatus.unknown) {
         return null;
@@ -69,6 +75,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.resetPassword,
         name: AppRoutes.resetPasswordName,
         builder: (context, state) => const ResetPasswordScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.restore,
+        name: AppRoutes.restoreName,
+        builder: (context, state) => const RestoreScreen(),
       ),
       GoRoute(
         path: AppRoutes.home,

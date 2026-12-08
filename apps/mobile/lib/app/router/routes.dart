@@ -5,6 +5,7 @@ abstract final class AppRoutes {
   static const String verifyEmailName = 'verifyEmail';
   static const String forgotPasswordName = 'forgotPassword';
   static const String resetPasswordName = 'resetPassword';
+  static const String restoreName = 'restore';
   static const String homeName = 'home';
 
   static const String login = '/login';
@@ -12,5 +13,6 @@ abstract final class AppRoutes {
   static const String verifyEmail = '/verify-email';
   static const String forgotPassword = '/forgot-password';
   static const String resetPassword = '/reset-password';
+  static const String restore = '/restore';
   static const String home = '/home';
 }

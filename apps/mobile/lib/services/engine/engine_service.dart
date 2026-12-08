@@ -1,0 +1,212 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/errors/relay_failure.dart';
+import '../secure_storage/session_store.dart';
+
+enum EngineSessionEventKind { rotated, signedOut }
+
+/// Bridge-free session event consumed by [EngineService] (UIA-015, UIA-036).
+class EngineSessionEvent {
+  const EngineSessionEvent.rotated(StoredSession this.session)
+    : kind = EngineSessionEventKind.rotated;
+
+  const EngineSessionEvent.signedOut()
+    : kind = EngineSessionEventKind.signedOut,
+      session = null;
+
+  final EngineSessionEventKind kind;
+  final StoredSession? session;
+}
+
+/// Platform/FFI seam for the Rust engine lifecycle and session stream.
+abstract class EngineBridge {
+  Future<void> init();
+
+  void start({
+    required String serverUrl,
+    required String platform,
+    String? deviceName,
+  });
+
+  void pause();
+
+  void resume();
+
+  void shutdown();
+
+  Stream<EngineSessionEvent> sessionStream();
+}
+
+/// Coordinates Rust engine startup, server URL switching, lifecycle hooks, and
+/// `sessionStream` persistence (CONTEXT §13b, §20).
+class EngineService {
+  EngineService({
+    required EngineBridge bridge,
+    required SessionStore sessionStore,
+    required String platform,
+    String? deviceName,
+  }) : this._(bridge, sessionStore, platform, deviceName);
+
+  EngineService._(
+    this._bridge,
+    this._sessionStore,
+    this._platform,
+    this._deviceName,
+  );
+
+  final EngineBridge _bridge;
+  final SessionStore _sessionStore;
+  final String _platform;
+  final String? _deviceName;
+  final StreamController<void> _signedOutController =
+      StreamController<void>.broadcast();
+
+  bool _initialized = false;
+  bool _paused = false;
+  bool _restarting = false;
+  bool _hasActiveSession = false;
+  String? _startedServerUrl;
+  StreamSubscription<EngineSessionEvent>? _sessionSub;
+  Future<void> _startQueue = Future<void>.value();
+  Future<void> _eventQueue = Future<void>.value();
+
+  /// Emits when an active session is signed out or revoked by the engine.
+  Stream<void> get signedOutStream => _signedOutController.stream;
+
+  String? get currentServerUrl => _startedServerUrl;
+
+  Future<void> init() async {
+    if (_initialized) return;
+    await _bridge.init();
+    _initialized = true;
+  }
+
+  /// Starts the engine if stopped, or shuts down and restarts it if [serverUrl]
+  /// differs from the active configuration (CONTEXT §20).
+  Future<void> ensureStarted([String? serverUrl]) {
+    final next = _startQueue.then((_) => _ensureStartedImpl(serverUrl));
+    _startQueue = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> _ensureStartedImpl(String? serverUrl) async {
+    await init();
+    final targetUrl =
+        serverUrl ??
+        await _sessionStore.readServerUrl() ??
+        SecureSessionStore.defaultServerUrl;
+    if (_startedServerUrl == targetUrl) {
+      return;
+    }
+
+    if (_startedServerUrl != null) {
+      _restarting = true;
+      _hasActiveSession = false;
+      _paused = false;
+      await _sessionSub?.cancel();
+      _sessionSub = null;
+      _startedServerUrl = null;
+      try {
+        _bridge.shutdown();
+      } finally {
+        _restarting = false;
+      }
+    }
+
+    var activeUrl = targetUrl;
+    try {
+      _bridge.start(
+        serverUrl: activeUrl,
+        platform: _platform,
+        deviceName: _deviceName,
+      );
+    } on RelayFailure {
+      // If a previously stored URL is invalid on cold start, fall back to
+      // default so the app can still render LoginScreen.
+      if (serverUrl != null ||
+          activeUrl == SecureSessionStore.defaultServerUrl) {
+        rethrow;
+      }
+      activeUrl = SecureSessionStore.defaultServerUrl;
+      _bridge.start(
+        serverUrl: activeUrl,
+        platform: _platform,
+        deviceName: _deviceName,
+      );
+    }
+
+    _startedServerUrl = activeUrl;
+    _paused = false;
+    if (serverUrl != null) {
+      await _sessionStore.writeServerUrl(activeUrl);
+    }
+    _attachSessionStream();
+  }
+
+  void _attachSessionStream() {
+    _sessionSub = _bridge.sessionStream().listen(
+      (event) {
+        _eventQueue = _eventQueue
+            .then((_) => _handleSessionEvent(event))
+            .catchError((Object _) {});
+      },
+      onError: (Object _) {
+        // Stream shutdown or cancellation during restart is handled by lifecycle.
+      },
+    );
+  }
+
+  Future<void> _handleSessionEvent(EngineSessionEvent event) async {
+    if (_restarting) return;
+    if (event.kind == EngineSessionEventKind.rotated && event.session != null) {
+      _hasActiveSession = true;
+      await _sessionStore.writeSession(event.session!);
+      return;
+    }
+    if (event.kind == EngineSessionEventKind.signedOut) {
+      // AccountService's watch channel initializes to SignedOut before any login
+      // or restore; do not wipe stored credentials before restore runs.
+      if (!_hasActiveSession) return;
+      _hasActiveSession = false;
+      await _sessionStore.clearSession();
+      if (!_signedOutController.isClosed) {
+        _signedOutController.add(null);
+      }
+    }
+  }
+
+  void pause() {
+    if (_startedServerUrl == null || _paused) return;
+    try {
+      _bridge.pause();
+      _paused = true;
+    } on RelayFailure catch (failure) {
+      if (failure.code != RelayErrorCode.invalidInput) rethrow;
+    }
+  }
+
+  void resume() {
+    if (_startedServerUrl == null || !_paused) return;
+    try {
+      _bridge.resume();
+      _paused = false;
+    } on RelayFailure catch (failure) {
+      if (failure.code != RelayErrorCode.invalidInput) rethrow;
+      _paused = false;
+    }
+  }
+
+  Future<void> flushEvents() => _eventQueue;
+
+  Future<void> dispose() async {
+    await _sessionSub?.cancel();
+    _sessionSub = null;
+    await _signedOutController.close();
+  }
+}
+
+/// Overridden in `main.dart` with the real engine service; `null` in unit tests
+/// that use repository fakes without an engine.
+final engineServiceProvider = Provider<EngineService?>((ref) => null);

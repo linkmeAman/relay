@@ -4,15 +4,22 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
+import 'package:relay/services/engine/engine_service.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
+import '../../../services/engine/engine_service_test.dart';
 import '../../../support/fakes.dart';
 
-ProviderContainer _container(FakeAuthRepository auth, FakeSessionStore store) {
+ProviderContainer _container(
+  FakeAuthRepository auth,
+  FakeSessionStore store, {
+  EngineService? engine,
+}) {
   final container = ProviderContainer(
     overrides: [
       authRepositoryProvider.overrideWithValue(auth),
       sessionStoreProvider.overrideWithValue(store),
+      if (engine != null) engineServiceProvider.overrideWithValue(engine),
     ],
   );
   addTearDown(container.dispose);
@@ -153,5 +160,83 @@ void main() {
       container.read(sessionControllerProvider).status,
       SessionStatus.signedOut,
     );
+  });
+
+  test(
+    'restore with rejected credentials clears storage and signs out',
+    () async {
+      for (final code in [
+        RelayErrorCode.unauthorized,
+        RelayErrorCode.tokenReused,
+        RelayErrorCode.invalidToken,
+      ]) {
+        final auth = FakeAuthRepository()..failures['restore'] = failure(code);
+        final store = FakeSessionStore()..session = sampleSession();
+        final container = _container(auth, store);
+
+        await container.read(sessionControllerProvider.notifier).restore();
+
+        final state = container.read(sessionControllerProvider);
+        expect(state.status, SessionStatus.signedOut);
+        expect(state.failure?.code, code);
+        expect(store.session, isNull);
+      }
+    },
+  );
+
+  test('restore with transient network error keeps stored session and sets restoreFailed', () async {
+    final auth = FakeAuthRepository()
+      ..failures['restore'] = failure(RelayErrorCode.network);
+    final stored = sampleSession();
+    final store = FakeSessionStore()..session = stored;
+    final container = _container(auth, store);
+
+    await container.read(sessionControllerProvider.notifier).restore();
+
+    final state = container.read(sessionControllerProvider);
+    expect(state.status, SessionStatus.restoreFailed);
+    expect(state.failure?.code, RelayErrorCode.network);
+    expect(store.session, stored);
+    expect(store.clearCalls, 0);
+  });
+
+  test('engine signedOutStream event signs out an active session', () async {
+    final bridge = FakeEngineBridge();
+    final store = FakeSessionStore();
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+    );
+    addTearDown(engine.dispose);
+    await engine.ensureStarted();
+
+    final auth = FakeAuthRepository();
+    final container = _container(auth, store, engine: engine);
+    await container
+        .read(sessionControllerProvider.notifier)
+        .login(
+          serverUrl: 'http://127.0.0.1:8080',
+          handle: 'alice',
+          password: 'password123',
+        );
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedIn,
+    );
+
+    bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+    await Future<void>.delayed(Duration.zero);
+    await engine.flushEvents();
+
+    bridge.emit(const EngineSessionEvent.signedOut());
+    await Future<void>.delayed(Duration.zero);
+    await engine.flushEvents();
+    await Future<void>.delayed(Duration.zero);
+
+    final state = container.read(sessionControllerProvider);
+    expect(state.status, SessionStatus.signedOut);
+    expect(state.failure?.code, RelayErrorCode.unauthorized);
+    expect(store.session, isNull);
   });
 }

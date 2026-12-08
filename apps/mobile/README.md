@@ -8,11 +8,12 @@ Canonical `flutter_rust_bridge` codegen configuration lives in `crates/relay-bri
 
 | Path | Responsibility |
 |---|---|
-| `lib/main.dart` | Bootstrap only (`ProviderScope` + `runApp`, `UIA-001`). |
-| `lib/app/` | App composition (`app.dart`) and single `go_router` instance with named route constants and session redirect guard (`router/`, `UIA-030`–`UIA-033`). |
-| `lib/core/errors/` | Typed `RelayFailure` / `RelayErrorCode` and user-facing error text mapping (`UID-041`). |
+| `lib/main.dart` | Bootstrap only (`EngineService` startup, `ProviderScope` overrides, `runApp`, `UIA-001`, `UIA-025`). |
+| `lib/app/` | App composition (`app.dart`, `frb_engine_bridge.dart`, lifecycle observer) and single `go_router` instance with named route constants and session redirect guard (`router/`, `UIA-030`–`UIA-033`, `UIA-037`). |
+| `lib/core/errors/` | Typed `RelayFailure` / `RelayErrorCode`, bridge error mapper, and user-facing error text mapping (`UID-041`). |
 | `lib/core/ui/` | Design tokens (`tokens/`), Material 3 light/dark `ThemeData` (`theme/`), and shared `Relay*` widgets (`components/`, `UID-001`–`UID-006`). |
 | `lib/bridge/generated/` | Generated `flutter_rust_bridge` Dart bindings (owned by `APP1`; never hand-edited, `UIA-016`). |
+| `lib/services/engine/` | `EngineService` lifecycle, server-URL switching (`shutdown` + `start`), and `sessionStream` persistence (`UIA-036`, `CE-042`). |
 | `lib/services/secure_storage/` | `flutter_secure_storage` wrapper for `StoredSession` and `serverUrl` (`UIA-036`, `UID-044`). |
 | `lib/features/auth/` | Server URL, login, registration, email verification, forgot/reset password (`data/`, `application/`, `presentation/`). |
 | `lib/features/account/` | Signed-in home screen: `whoami`, active device list + revoke, handle lookup (`data/`, `application/`, `presentation/`). |
@@ -26,9 +27,10 @@ Run from `apps/mobile` (or pass `--pub-cache` / `PUB_CACHE` if your `$HOME` diff
 ```sh
 flutter pub get --offline
 flutter analyze
-dart format --output=none --set-exit-if-changed lib test
+dart format --output=none --set-exit-if-changed lib/app lib/core lib/features lib/services lib/main.dart test
 flutter test
 flutter build apk --debug
+./scripts/mobile-android.sh   # from repo root: builds jniLibs + APK, installs, reverses 8080, launches dev.relay.app
 ```
 
 Run from repo root to verify Dart layer/token boundaries (`UIA-003`–`UIA-015`, `UID-006`):
