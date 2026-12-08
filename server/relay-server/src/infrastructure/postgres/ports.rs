@@ -7,12 +7,17 @@ use crate::{
     infrastructure::postgres::{
         PgTx, PgUnitOfWork,
         auth::{PgDeviceSessionRevoker, PgEmailTokenRepository, PgSessionRepository},
+        conversations::PgConversationRepository,
         devices::PgDeviceRepository,
+        messaging::PgMessageRepository,
+        outbox::PgOutboxWriter,
+        sync::PgSyncRepository,
         users::PgUserRepository,
     },
     modules::{
         auth::{AuthPorts, SessionKicker, email::EmailSender},
         devices::DeviceService,
+        messaging::MessagingPorts,
         users::UserService,
     },
 };
@@ -107,5 +112,68 @@ impl<E: EmailSender + 'static, K: SessionKicker + 'static> AuthPorts for PgAuthP
 
     fn kicker(&self) -> &Self::Kicker {
         &self.kicker
+    }
+}
+
+/// Production `MessagingPorts` over PostgreSQL.
+pub struct PgMessagingPorts {
+    uow: PgUnitOfWork,
+    messages: PgMessageRepository,
+    conversations: PgConversationRepository,
+    sync: PgSyncRepository,
+    outbox: PgOutboxWriter,
+    ids: UuidV7Generator,
+    clock: SystemClock,
+}
+
+impl PgMessagingPorts {
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            uow: PgUnitOfWork::new(pool),
+            messages: PgMessageRepository,
+            conversations: PgConversationRepository,
+            sync: PgSyncRepository,
+            outbox: PgOutboxWriter,
+            ids: UuidV7Generator,
+            clock: SystemClock,
+        }
+    }
+}
+
+impl MessagingPorts for PgMessagingPorts {
+    type Uow = PgUnitOfWork;
+    type Messages = PgMessageRepository;
+    type Conversations = PgConversationRepository;
+    type Sync = PgSyncRepository;
+    type Outbox = PgOutboxWriter;
+    type Ids = UuidV7Generator;
+    type Clock = SystemClock;
+
+    fn uow(&self) -> &Self::Uow {
+        &self.uow
+    }
+
+    fn messages(&self) -> &Self::Messages {
+        &self.messages
+    }
+
+    fn conversations(&self) -> &Self::Conversations {
+        &self.conversations
+    }
+
+    fn sync(&self) -> &Self::Sync {
+        &self.sync
+    }
+
+    fn outbox(&self) -> &Self::Outbox {
+        &self.outbox
+    }
+
+    fn ids(&self) -> &Self::Ids {
+        &self.ids
+    }
+
+    fn clock(&self) -> &Self::Clock {
+        &self.clock
     }
 }
