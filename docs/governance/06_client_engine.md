@@ -14,9 +14,9 @@
 
 ### CE-002 — Exclusive external I/O and FFI crate ownership
 - **Level:** MUST NOT
-- **Rule:** Client crates MUST NOT leak I/O, UI/Flutter types, or FFI dependencies across boundaries: `rusqlite` MUST appear only in `relay-storage`, `tokio-tungstenite` (client) only in `relay-network`, `flutter_rust_bridge` and Flutter/Dart-specific types only in `relay-bridge`, and no client crate MAY depend on `axum`, `tower-http`, `sqlx`, `redis`, or `reqwest` outside dev-dependencies.
-- **Why:** Prevents transport, storage, and FFI concerns from coupling into core logic or pulling server dependencies into mobile binaries.
-- **Source:** doc 04 §2; doc 04 §3
+- **Rule:** Client crates MUST NOT leak I/O, UI/Flutter types, or FFI dependencies across boundaries: `rusqlite` MUST appear only in `relay-storage`, `tokio-tungstenite` (client) and `reqwest` (`default-features = false`, `rustls`) only in `relay-network` (and `reqwest` MUST NOT appear in any other client crate or `relay-cli`), `flutter_rust_bridge` and Flutter/Dart-specific types only in `relay-bridge`, and no client crate MAY depend on `axum`, `tower-http`, `sqlx`, or `redis` outside dev-dependencies.
+- **Why:** Prevents transport, storage, and FFI concerns from coupling into core logic or pulling server or OpenSSL dependencies into client binaries.
+- **Source:** doc 04 §2; doc 04 §3; ADR-025
 - **Enforced by:** ci:cargo-deny; ci:check_architecture.py
 - **Gate:** G0
 

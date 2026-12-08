@@ -66,7 +66,8 @@ deny = [
     { crate = "tower-http", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
     { crate = "sqlx", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
     { crate = "redis", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
-    { crate = "reqwest", wrappers = ["relay-server"], reason = "Exclusive owner: relay-server only." },
+    # Exclusive owners — server outbound HTTP and client network HTTP only (ADR-025, ARC-013, CE-002)
+    { crate = "reqwest", wrappers = ["relay-server", "relay-network"], reason = "Exclusive owners: relay-server and relay-network only (ADR-025)." },
 
     # Exclusive owner — client SQLite/SQLCipher storage only
     { crate = "rusqlite", wrappers = ["relay-storage"], reason = "Exclusive owner: relay-storage only." },

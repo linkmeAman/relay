@@ -3,7 +3,7 @@
 import json
 import sys
 
-# docs/governance/02_architecture.md, crate dependency matrix and ARC-013/014.
+# docs/governance/02_architecture.md, crate dependency matrix and ARC-013/014/043 (ADR-025).
 ALLOWED = {
     'relay-domain': set(),
     'relay-protocol': {'relay-domain'},
@@ -15,11 +15,17 @@ ALLOWED = {
     'relay-bridge': {'relay-core'},
     'relay-crypto': {'relay-domain'},
     'relay-server': {'relay-domain', 'relay-protocol', 'relay-observability'},
+    'relay-cli': {'relay-domain', 'relay-protocol', 'relay-network'},
 }
 OWNERS = {
-    'axum': 'relay-server', 'tower-http': 'relay-server', 'sqlx': 'relay-server',
-    'redis': 'relay-server', 'reqwest': 'relay-server', 'rusqlite': 'relay-storage',
-    'flutter_rust_bridge': 'relay-bridge', 'tokio-tungstenite': 'relay-network',
+    'axum': {'relay-server'},
+    'tower-http': {'relay-server'},
+    'sqlx': {'relay-server'},
+    'redis': {'relay-server'},
+    'reqwest': {'relay-server', 'relay-network'},
+    'rusqlite': {'relay-storage'},
+    'flutter_rust_bridge': {'relay-bridge'},
+    'tokio-tungstenite': {'relay-network'},
 }
 FORBIDDEN = {
     'relay-domain': {'tokio', 'tower', 'tauri'},
@@ -47,8 +53,9 @@ def check(metadata):
             if name in ALLOWED and (target in ALLOWED or target in names or target.startswith('relay-')):
                 if target not in ALLOWED[name]:
                     errors.append(f'{name}: forbidden dependency {target} (not in internal dependency matrix)')
-            elif target in OWNERS and OWNERS[target] != name:
-                errors.append(f'{name}: forbidden dependency {target} (exclusive to {OWNERS[target]})')
+            elif target in OWNERS and name not in OWNERS[target]:
+                owners = ', '.join(sorted(OWNERS[target]))
+                errors.append(f'{name}: forbidden dependency {target} (exclusive to {owners})')
             elif target in FORBIDDEN.get(name, set()):
                 errors.append(f'{name}: forbidden dependency {target} (forbidden external dependency)')
 

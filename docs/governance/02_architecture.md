@@ -35,6 +35,7 @@ Internal dependencies not listed are forbidden. External examples are non-exhaus
 | relay-bridge | relay-core only | axum, sqlx, redis, rusqlite (direct) |
 | relay-crypto (E2EE phase only) | relay-domain | axum, sqlx, flutter_rust_bridge |
 | relay-server | relay-domain, relay-protocol, relay-observability | rusqlite, flutter_rust_bridge, relay-storage/sync/network/core/bridge (internal) |
+| relay-cli | relay-domain, relay-protocol, relay-network | relay-server, relay-storage, relay-sync, relay-core, relay-bridge, axum, tower-http, sqlx, redis, rusqlite, reqwest, tokio-tungstenite, flutter_rust_bridge |
 
 ## Dependency direction
 
@@ -136,17 +137,17 @@ Internal dependencies not listed are forbidden. External examples are non-exhaus
 
 ### ARC-013 — Server library ownership
 - **Level:** MUST
-- **Rule:** Only `relay-server` MUST use axum, tower-http, sqlx, redis or reqwest as production dependencies.
-- **Why:** Keeps server technology at its boundary.
-- **Source:** GOV
+- **Rule:** Only `relay-server` MUST use axum, tower-http, sqlx or redis as production dependencies, and `reqwest` production usage MUST be limited exclusively to `relay-server` (server outbound HTTP) and `relay-network` (client HTTP with `rustls`, no default features).
+- **Why:** Keeps server technology at its boundary while confining client HTTP transport to `relay-network`.
+- **Source:** GOV; ADR-025
 - **Enforced by:** ci:check_architecture.py; ci:cargo-deny
 - **Gate:** G0
 
 ### ARC-014 — Client library ownership
 - **Level:** MUST
-- **Rule:** Only `relay-storage` MUST use rusqlite, only `relay-bridge` MUST use flutter_rust_bridge, and only `relay-network` MUST use client tokio-tungstenite as production dependencies.
+- **Rule:** Only `relay-storage` MUST use rusqlite, only `relay-bridge` MUST use flutter_rust_bridge, and among client crates only `relay-network` MUST use tokio-tungstenite and `reqwest` (`default-features = false`, `rustls`) as production dependencies.
 - **Why:** Keeps client technology in its owning adapter.
-- **Source:** GOV
+- **Source:** GOV; ADR-025
 - **Enforced by:** ci:check_architecture.py; ci:cargo-deny
 - **Gate:** G0
 
@@ -170,10 +171,10 @@ Internal dependencies not listed are forbidden. External examples are non-exhaus
 
 ### ARC-017 — Creation order
 - **Level:** MUST
-- **Rule:** The initial workspace MUST follow this order as features arrive: skeleton and CI, domain, protocol, server, spikes then bridge and core, storage, sync, network, Flutter, shared observability, then E2EE crypto.
-- **Why:** Grows the workspace around actual use.
-- **Source:** doc 04 §5
-- **Enforced by:** review:Does the creation sequence follow the initial order?
+- **Rule:** The workspace MUST follow the incremental creation order: skeleton and CI, domain, protocol, server, `relay-network` and `apps/cli` (`relay-cli`) alongside Increment 1, then spikes, `relay-bridge`, `relay-core`, `relay-storage`, `relay-sync`, Flutter, shared observability, and finally E2EE crypto.
+- **Why:** Grows the workspace around actual use while enabling end-to-end Increment 1 CLI validation.
+- **Source:** doc 04 §5; ADR-025
+- **Enforced by:** review:Does the creation sequence follow the settled incremental order?
 - **Gate:** G0
 
 ### ARC-018 — Deferred crates
@@ -395,6 +396,16 @@ Internal dependencies not listed are forbidden. External examples are non-exhaus
 - **Source:** doc 04 §4
 - **Enforced by:** review:Does the change document observed friction and review the boundary?
 - **Gate:** G0
+
+## CLI client boundary
+
+### ARC-043 — relay-cli dependency boundary
+- **Level:** MUST
+- **Rule:** `relay-cli` MUST limit its internal dependencies to `relay-domain`, `relay-protocol`, and `relay-network`; it MUST NOT depend on `relay-server`, `relay-storage`, `relay-sync`, `relay-core`, `relay-bridge`, `axum`, `tower-http`, `sqlx`, `redis`, `rusqlite`, `reqwest`, `tokio-tungstenite`, or `flutter_rust_bridge`.
+- **Why:** Ensures the terminal client exercises the shared domain, protocol, and `relay-network` transport boundary without duplicating transport code or pulling server or storage dependencies.
+- **Source:** ADR-025
+- **Enforced by:** ci:check_architecture.py
+- **Gate:** G2
 
 ## New decisions introduced by this file
 
