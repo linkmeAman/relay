@@ -21,10 +21,16 @@ else
   exit 1
 fi
 
-"${COMPOSE_CMD[@]}" -f "$ROOT_DIR/infrastructure/docker/compose.yml" up -d
+"${COMPOSE_CMD[@]}" -f "$ROOT_DIR/infrastructure/docker/compose.yml" up -d --wait postgres mailpit
 
 # Default bind address is for LOCAL DEV ONLY (BE-047 requires explicit env in non-dev environments).
 export RELAY_BIND_ADDR="${RELAY_BIND_ADDR:-127.0.0.1:8080}"
+
+mkdir -p .scratch
+if [[ ! -f "$RELAY_TOKEN_KEYS_FILE" ]]; then
+  cargo run -p relay-server -- keygen "$RELAY_TOKEN_KEYS_FILE"
+fi
+cargo run -p relay-server -- migrate
 
 echo "Starting relay-server on RELAY_BIND_ADDR=${RELAY_BIND_ADDR}"
 exec cargo run -p relay-server
