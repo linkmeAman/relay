@@ -258,7 +258,11 @@ class _DeviceCard extends ConsumerWidget {
         child: RelayListTile(
           leadingIcon: icon,
           title: label,
-          subtitle: current ? l10n.devicesThisDevice : platform,
+          subtitle: current
+              ? l10n.devicesThisDevice
+              : platform == 'ios'
+              ? l10n.devicesPlatformIos
+              : l10n.devicesPlatformAndroid,
           trailing: current
               ? null
               : RelayButton(

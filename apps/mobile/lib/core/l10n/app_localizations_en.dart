@@ -380,4 +380,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appTagline => 'Private one-to-one messaging.';
+
+  @override
+  String get devicesPlatformIos => 'iPhone';
+
+  @override
+  String get devicesPlatformAndroid => 'Android';
 }

@@ -479,5 +479,13 @@
   "appTagline": "Private one-to-one messaging.",
   "@appTagline": {
     "description": "Short line under the app name on the sign-in screens."
+  },
+  "devicesPlatformIos": "iPhone",
+  "@devicesPlatformIos": {
+    "description": "Platform label for an iOS device in the list."
+  },
+  "devicesPlatformAndroid": "Android",
+  "@devicesPlatformAndroid": {
+    "description": "Platform label for an Android device in the list."
   }
 }

@@ -756,6 +756,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Private one-to-one messaging.'**
   String get appTagline;
+
+  /// Platform label for an iOS device in the list.
+  ///
+  /// In en, this message translates to:
+  /// **'iPhone'**
+  String get devicesPlatformIos;
+
+  /// Platform label for an Android device in the list.
+  ///
+  /// In en, this message translates to:
+  /// **'Android'**
+  String get devicesPlatformAndroid;
 }
 
 class _AppLocalizationsDelegate
