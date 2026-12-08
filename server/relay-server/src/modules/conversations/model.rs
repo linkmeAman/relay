@@ -40,6 +40,7 @@ pub struct ConversationSummary {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::DirectKey;
     use relay_domain::UserId;
