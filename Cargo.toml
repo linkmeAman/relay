@@ -9,6 +9,12 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+argon2 = "0.6.0"
+pasetors = "0.8.1"
+rand = "0.10.4"
+base64 = "0.23.1"
+time = { version = "0.3.55", features = ["serde"] }
+sha2 = "0.11.3"
 relay-domain = { path = "crates/relay-domain" }
 relay-protocol = { path = "crates/relay-protocol" }
 serde = { version = "1.0.229", features = ["derive"] }
