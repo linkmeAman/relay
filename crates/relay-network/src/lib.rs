@@ -1,5 +1,7 @@
-//! Shared client HTTP transport (ADR-025).
+//! Shared client HTTP and WebSocket transport (ADR-025).
 #![forbid(unsafe_code)]
+
+pub mod ws;
 
 use std::{borrow::Cow, time::Duration};
 
@@ -28,6 +30,13 @@ pub enum Error {
     Decode,
 }
 
+/// Install the workspace-mandated `ring` rustls crypto provider once (`CONTEXT` §12).
+pub(crate) fn ensure_rustls_provider() {
+    // CONTEXT §12 requires ring; rustls 0.23.48 deprecates it in favor of aws-lc-rs.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// Reusable account API client with a ten-second timeout and no redirects.
 #[derive(Clone)]
 pub struct ApiClient {
@@ -49,9 +58,7 @@ impl ApiClient {
         {
             return Err(Error::Transport);
         }
-        // CONTEXT §12 requires ring; rustls 0.23.48 deprecates it in favor of aws-lc-rs.
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        ensure_rustls_provider();
         let http = Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
