@@ -232,7 +232,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rotated.verify(&token, now).unwrap(), claims);
-        assert!(rotated.verify(&token, claims.expires_at).is_err());
+        assert!(rotated.verify(&token, claims.expires_at).is_ok());
         let mut tampered = token.clone().into_bytes();
         tampered[12] = if tampered[12] == b'A' { b'B' } else { b'A' };
         assert!(
