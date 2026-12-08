@@ -13,6 +13,12 @@ pub(crate) enum Command {
     Refresh,
     ForgotPassword(String),
     ResetPassword(String),
+    Open(String),
+    Chats(Option<String>),
+    History(
+        relay_domain::ConversationId,
+        Option<relay_domain::SequenceNumber>,
+    ),
 }
 
 const INVALID: &str = "invalid command; run relay help";
@@ -39,6 +45,23 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, &
         ["refresh"] => Command::Refresh,
         ["forgot-password", email] => Command::ForgotPassword((*email).into()),
         ["reset-password", token] => Command::ResetPassword((*token).into()),
+        ["open", handle] => Command::Open((*handle).into()),
+        ["open", ..] => return Err(invalid),
+        ["chats"] => Command::Chats(None),
+        ["chats", cursor] => Command::Chats(Some((*cursor).into())),
+        ["chats", ..] => return Err(invalid),
+        ["history", id] => Command::History(id.parse().map_err(|_| invalid)?, None),
+        ["history", id, before] => {
+            let before: u64 = before.parse().map_err(|_| invalid)?;
+            if before == 0 {
+                return Err(invalid);
+            }
+            Command::History(
+                id.parse().map_err(|_| invalid)?,
+                Some(relay_domain::SequenceNumber(before)),
+            )
+        }
+        ["history", ..] => return Err(invalid),
         _ => return Err(invalid),
     })
 }
@@ -93,6 +116,25 @@ mod tests {
             command(&["reset-password", "test-token"]).unwrap(),
             Command::ResetPassword("test-token".into())
         );
+        assert_eq!(
+            command(&["open", "alice"]).unwrap(),
+            Command::Open("alice".into())
+        );
+        assert_eq!(command(&["chats"]).unwrap(), Command::Chats(None));
+        assert_eq!(
+            command(&["chats", "cursor-1"]).unwrap(),
+            Command::Chats(Some("cursor-1".into()))
+        );
+        let chat = "00000000-0000-0000-0000-000000000002";
+        assert_eq!(
+            command(&["history", chat]).unwrap(),
+            Command::History(chat.parse().unwrap(), None)
+        );
+        let sequence = relay_domain::SequenceNumber(5);
+        assert_eq!(
+            command(&["history", chat, "5"]).unwrap(),
+            Command::History(chat.parse().unwrap(), Some(sequence))
+        );
     }
 
     #[test]
@@ -110,6 +152,18 @@ mod tests {
             (vec!["verify"], INVALID),
             (vec!["devices", "extra"], INVALID),
             (vec!["secret-command"], INVALID),
+            (vec!["open"], INVALID),
+            (vec!["open", "alice", "alice@example.test"], INVALID),
+            (vec!["chats", "cursor-1", "extra"], INVALID),
+            (vec!["history", "not-a-uuid"], INVALID),
+            (
+                vec!["history", "00000000-0000-0000-0000-000000000002", "abc"],
+                INVALID,
+            ),
+            (
+                vec!["history", "00000000-0000-0000-0000-000000000002", "0"],
+                INVALID,
+            ),
         ] {
             let message = command(&args).unwrap_err();
             assert_eq!(message, error);

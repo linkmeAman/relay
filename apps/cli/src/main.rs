@@ -91,7 +91,7 @@ fn friendly_error(code: relay_protocol::http::HttpErrorCode) -> &'static str {
         InvalidCredentials => "Check your handle and password.",
         Unauthorized | TokenReused => "Your session is no longer valid; log in again.",
         EmailNotVerified => "Verify your email before logging in.",
-        NotFound => "The requested user or device was not found.",
+        NotFound => "The requested user, device or chat was not found.",
         HandleTaken => "Choose another handle.",
         DeviceLimit => "Revoke an existing device before logging in.",
         _ => "The server could not complete the request; try again later.",

@@ -187,7 +187,9 @@ fn open_with_an_unknown_handle_fails_with_the_friendly_message() {
     let output = cli.run(&["open", "missing"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("user, device or chat was not found."));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("user, device or chat was not found.")
+    );
     thread.join().unwrap();
 }
 
@@ -284,7 +286,10 @@ fn history_prints_the_oldest_page_first_with_senders_parked_and_escaped_bodies()
              more: relay history {CONVERSATION} 1\n"
         )
     );
-    assert!(!output.contains('\u{1b}'), "raw escape reached the terminal");
+    assert!(
+        !output.contains('\u{1b}'),
+        "raw escape reached the terminal"
+    );
     thread.join().unwrap();
 }
 
@@ -330,10 +335,8 @@ fn history_without_a_body_shows_a_placeholder_and_pages_backwards_with_before() 
     );
     assert_eq!(
         cli.ok(&["history", CONVERSATION, "4"]),
-        format!(
-            "#1\t2026-12-08T12:00:01Z\tthem\tHello\n\
-             #2\t2026-12-08T12:00:02Z\tthem\tHi\n"
-        )
+        "#1\t2026-12-08T12:00:01Z\tthem\tHello\n\
+         #2\t2026-12-08T12:00:02Z\tthem\tHi\n"
     );
     thread.join().unwrap();
 }

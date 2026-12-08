@@ -13,6 +13,11 @@ relay login alice
 relay whoami
 relay devices
 relay lookup bob
+relay open bob
+relay chats
+relay chats <cursor-from-the-more-line>
+relay history <chat-id>
+relay history <chat-id> <seq>
 relay revoke-device <device-id>
 relay forgot-password alice@example.test
 relay reset-password <reset-token-from-Mailpit>

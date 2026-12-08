@@ -17,6 +17,9 @@ pub(crate) const HELP: &str = "Relay development account client
   relay devices                 List active devices
   relay revoke-device <id>       Revoke a device
   relay lookup <handle>          Look up a user
+  relay open <handle>            Open (or find) a 1:1 chat
+  relay chats [cursor]           List your chats
+  relay history <chat-id> [seq]  Show messages (older pages with seq)
   relay forgot-password <email>  Request a password reset email
   relay reset-password <token>   Read the new password from stdin
   relay logout                  Sign this device out and clear the session
@@ -148,6 +151,84 @@ async fn execute_authenticated(
         Command::Lookup(handle) => {
             let user = api.lookup_user(&session.access_token, &handle).await?;
             println!("{}\t{}", user.user_id, user.handle.escape_default());
+        }
+        Command::Open(handle) => {
+            let (conversation, created) = api.open_direct(&session.access_token, &handle).await?;
+            println!(
+                "{}\t{}\t{}",
+                conversation.id,
+                conversation.peer.handle,
+                if created { "new" } else { "existing" }
+            );
+        }
+        Command::Chats(cursor) => {
+            let page = api
+                .list_conversations(
+                    &session.access_token,
+                    &ConversationListQuery {
+                        limit: Some(50),
+                        cursor,
+                    },
+                )
+                .await?;
+            if page.conversations.is_empty() {
+                println!("No chats yet. Start one with: relay open <handle>");
+            }
+            for conversation in &page.conversations {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    conversation.id,
+                    conversation.peer.handle.escape_default(),
+                    conversation.last_sequence.0,
+                    conversation.created_at
+                );
+            }
+            if let Some(cursor) = page.next_cursor {
+                println!("more: relay chats {cursor}");
+            }
+        }
+        Command::History(id, before) => {
+            let page = api
+                .history(
+                    &session.access_token,
+                    id,
+                    &HistoryQuery {
+                        before,
+                        limit: Some(50),
+                    },
+                )
+                .await?;
+            let mut messages = page.messages;
+            messages.sort_by_key(|message| message.sequence_number);
+            if messages.is_empty() {
+                println!("No messages yet.");
+            }
+            for message in &messages {
+                let text = if message.parked {
+                    "[removed]".to_owned()
+                } else {
+                    message
+                        .body
+                        .as_deref()
+                        .unwrap_or("[no content]")
+                        .escape_default()
+                        .to_string()
+                };
+                println!(
+                    "#{}\t{}\t{}\t{}",
+                    message.sequence_number.0,
+                    message.created_at,
+                    if message.sender_id == session.user_id {
+                        "me"
+                    } else {
+                        "them"
+                    },
+                    text
+                );
+            }
+            if let Some(next_before) = page.next_before {
+                println!("more: relay history {id} {}", next_before.0);
+            }
         }
         Command::Logout => {
             match api
