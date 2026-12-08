@@ -37,11 +37,11 @@ jobs:
 
       - name: Run Clippy
         if: hashFiles('Cargo.toml') != ''
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run workspace tests
         if: hashFiles('Cargo.toml') != ''
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
   postgres-migrations:
     name: PostgreSQL Migrations and SQLx Offline Check
