@@ -1,9 +1,14 @@
 use super::{Conversation, ConversationSummary, CreateDirectError, DirectKey};
 use crate::modules::uow::StorageError;
-use relay_domain::{ConversationId, UserId};
+use relay_domain::{ConversationId, SequenceNumber, UserId};
 use std::future::Future;
 
 pub trait ConversationRepository<Tx: Send>: Send + Sync {
+    fn next_sequence(
+        &self,
+        tx: &mut Tx,
+        conversation: ConversationId,
+    ) -> impl Future<Output = Result<SequenceNumber, StorageError>> + Send;
     fn find_direct(
         &self,
         tx: &mut Tx,

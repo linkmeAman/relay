@@ -100,6 +100,13 @@ mod tests {
         race: bool,
     }
     impl ConversationRepository<()> for Repo {
+        async fn next_sequence(
+            &self,
+            _: &mut (),
+            _: ConversationId,
+        ) -> Result<relay_domain::SequenceNumber, StorageError> {
+            Err(StorageError)
+        }
         async fn find_direct(
             &self,
             _: &mut (),

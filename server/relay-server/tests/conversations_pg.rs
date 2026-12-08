@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use relay_domain::{UserId, UuidV7Generator};
+use relay_domain::{SequenceNumber, UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
     infrastructure::postgres::{self, PgUnitOfWork, conversations::PgConversationRepository},
@@ -80,6 +80,12 @@ async fn direct_conversation_is_unique_and_lists_members() {
     assert_eq!(rows[0].id, first.id);
     assert_eq!(rows[0].peer_user_id, b);
     assert_eq!(rows[0].last_sequence, 0);
+    for n in 1..=3 {
+        assert_eq!(
+            repo.next_sequence(&mut tx, first.id).await.unwrap(),
+            SequenceNumber(n)
+        );
+    }
     uow.commit(tx).await.unwrap();
     pool.close().await;
 }
