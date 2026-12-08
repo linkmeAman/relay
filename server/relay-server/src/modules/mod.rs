@@ -3,3 +3,7 @@ pub mod auth;
 pub mod devices;
 pub mod uow;
 pub mod users;
+
+pub mod conversations;
+pub mod messaging;
+pub mod sync;

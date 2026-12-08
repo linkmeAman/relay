@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE outbox_events SET attempts = attempts + 1, next_attempt = $2 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "51d9c8374b5f04e4a9f43cf58c51ac28d8fc9128da21a3d8dd3010b76a29dd8a"
+}

@@ -66,3 +66,8 @@ pub mod auth;
 pub mod devices;
 pub mod ports;
 pub mod users;
+
+pub mod conversations;
+pub mod messaging;
+pub mod outbox;
+pub mod sync;

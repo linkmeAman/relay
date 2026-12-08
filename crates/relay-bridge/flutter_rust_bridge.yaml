@@ -1,0 +1,13 @@
+rust_input: crate::api,crate::handler
+rust_root: .
+rust_output: src/frb_generated.rs
+dart_output: ../../apps/mobile/lib/bridge/generated
+dart_root: ../../apps/mobile
+web: false
+deps_check: false
+build_runner: false
+dart_fix: false
+auto_upgrade_dependency: false
+rust_format: true
+dart_format: false
+add_mod_to_lib: false
