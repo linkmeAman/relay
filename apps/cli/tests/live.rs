@@ -394,7 +394,12 @@ fn listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor
     let status = child2.wait().unwrap();
     assert!(status.success());
     let mut stderr = Vec::new();
-    child2.stderr.take().unwrap().read_to_end(&mut stderr).unwrap();
+    child2
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut stderr)
+        .unwrap();
     assert_no_secrets(line.as_bytes(), &stderr);
     thread2.join().unwrap();
 }
@@ -474,7 +479,12 @@ fn listen_refreshes_once_on_4001_and_reconnects() {
     let status = child.wait().unwrap();
     assert!(status.success());
     let mut stderr = Vec::new();
-    child.stderr.take().unwrap().read_to_end(&mut stderr).unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut stderr)
+        .unwrap();
     assert_no_secrets(line.as_bytes(), &stderr);
     assert_eq!(cli.state()["session"]["refresh_token"], "rotated-refresh");
     thread.join().unwrap();
@@ -524,7 +534,12 @@ fn listen_handles_sync_reset_required_and_reconnects_at_zero() {
     let status = child.wait().unwrap();
     assert!(status.success());
     let mut stderr = Vec::new();
-    child.stderr.take().unwrap().read_to_end(&mut stderr).unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut stderr)
+        .unwrap();
     assert_no_secrets(out.as_bytes(), &stderr);
     assert_eq!(cli.state()["event_cursor"], 0);
     thread.join().unwrap();

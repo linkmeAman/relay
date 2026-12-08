@@ -71,9 +71,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, &
             )
         }
         ["history", ..] => return Err(invalid),
-        ["send", id, "-"] => {
-            Command::Send(id.parse().map_err(|_| invalid)?, SendBody::Stdin)
-        }
+        ["send", id, "-"] => Command::Send(id.parse().map_err(|_| invalid)?, SendBody::Stdin),
         ["send", id, rest @ ..] if !rest.is_empty() => {
             let conv_id = id.parse().map_err(|_| invalid)?;
             let body = rest.join(" ");

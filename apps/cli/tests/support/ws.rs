@@ -21,10 +21,7 @@ pub struct RequestInfo {
 }
 
 pub enum ServerAction {
-    Http {
-        status: u16,
-        body: String,
-    },
+    Http { status: u16, body: String },
     Ws(Box<dyn FnOnce(WsConn) + Send>),
 }
 
@@ -120,7 +117,11 @@ fn send_ws_frame(stream: &mut TcpStream, first_byte: u8, payload: &[u8]) {
     send_ws_frame_res(stream, first_byte, payload).unwrap();
 }
 
-fn send_ws_frame_res(stream: &mut TcpStream, first_byte: u8, payload: &[u8]) -> std::io::Result<()> {
+fn send_ws_frame_res(
+    stream: &mut TcpStream,
+    first_byte: u8,
+    payload: &[u8],
+) -> std::io::Result<()> {
     let mut header = vec![first_byte];
     let len = payload.len();
     if len < 126 {

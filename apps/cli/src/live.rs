@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use relay_domain::{ClientMessageId, ConversationId, EventSeq, IdGenerator, SequenceNumber, UuidV7Generator};
+use relay_domain::{
+    ClientMessageId, ConversationId, EventSeq, IdGenerator, SequenceNumber, UuidV7Generator,
+};
 use relay_network::{
     ApiClient,
     ws::{
@@ -75,29 +77,31 @@ async fn send_with_timeout(
     loop {
         ensure_fresh_session(api, store, state).await?;
         let token = access_token(state)?;
-        let (sender, mut receiver) =
-            match tokio::time::timeout(timeout_duration, WsClient::connect(&state.server_url, &token))
-                .await
-            {
-                Err(_) => {
-                    timeout_attempts += 1;
-                    if timeout_attempts >= SEND_MAX_ATTEMPTS {
-                        return Err(Error::SendTimeout);
-                    }
-                    continue;
+        let (sender, mut receiver) = match tokio::time::timeout(
+            timeout_duration,
+            WsClient::connect(&state.server_url, &token),
+        )
+        .await
+        {
+            Err(_) => {
+                timeout_attempts += 1;
+                if timeout_attempts >= SEND_MAX_ATTEMPTS {
+                    return Err(Error::SendTimeout);
                 }
-                Ok(Ok(pair)) => pair,
-                Ok(Err(WsError::Unauthorized)) if !refreshed_for_4001 => {
-                    refresh(api, store, state).await?;
-                    refreshed_for_4001 = true;
-                    continue;
-                }
-                Ok(Err(WsError::SessionRevoked)) => {
-                    clear_session(store, state)?;
-                    return Err(Error::Ws(WsError::SessionRevoked));
-                }
-                Ok(Err(err)) => return Err(Error::Ws(err)),
-            };
+                continue;
+            }
+            Ok(Ok(pair)) => pair,
+            Ok(Err(WsError::Unauthorized)) if !refreshed_for_4001 => {
+                refresh(api, store, state).await?;
+                refreshed_for_4001 = true;
+                continue;
+            }
+            Ok(Err(WsError::SessionRevoked)) => {
+                clear_session(store, state)?;
+                return Err(Error::Ws(WsError::SessionRevoked));
+            }
+            Ok(Err(err)) => return Err(Error::Ws(err)),
+        };
 
         let request_id = match sender
             .send_message(MessageSend {
@@ -206,7 +210,9 @@ async fn listen_with_schedule(
     explicit_cursor: Option<EventSeq>,
     schedule: ReconnectSchedule,
 ) -> Result<(), Error> {
-    let mut cursor = explicit_cursor.or(state.event_cursor).unwrap_or(EventSeq(0));
+    let mut cursor = explicit_cursor
+        .or(state.event_cursor)
+        .unwrap_or(EventSeq(0));
     let mut reconnector = Reconnector::new(schedule);
     let mut refreshed_for_4001 = false;
     let mut reset_retried = false;
@@ -540,7 +546,10 @@ mod tests {
                     .as_str()
                     .unwrap()
                     .to_owned();
-                seen_srv.lock().unwrap().push((client_msg_id, req_id.clone()));
+                seen_srv
+                    .lock()
+                    .unwrap()
+                    .push((client_msg_id, req_id.clone()));
                 if idx == 0 {
                     // First attempt times out without responding; drain until closed.
                     let _ = conn.recv();

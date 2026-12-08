@@ -124,7 +124,11 @@ enum StdinError {
 
 fn read_stdin_line() -> Result<String, StdinError> {
     let mut line = String::new();
-    if io::stdin().read_line(&mut line).map_err(|_| StdinError::Io)? == 0 {
+    if io::stdin()
+        .read_line(&mut line)
+        .map_err(|_| StdinError::Io)?
+        == 0
+    {
         return Err(StdinError::Eof);
     }
     if line.ends_with('\n') {
