@@ -1,7 +1,8 @@
 # Relay account CLI (development only)
 
 Run from the workspace with `cargo run --offline -p relay-cli -- <command>`,
-or build with `cargo build --offline -p relay-cli` and use `target/debug/relay`.
+or build with `cargo build --offline -p relay-cli` and use `./target/debug/relay`
+from the repository root (`relay` alone needs that binary on your `PATH`).
 `relay help` lists every command. The default server is `http://127.0.0.1:8080`.
 
 ```sh
