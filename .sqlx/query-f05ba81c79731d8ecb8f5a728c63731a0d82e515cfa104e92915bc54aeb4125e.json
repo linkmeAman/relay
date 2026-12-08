@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id, peer.user_id AS peer_user_id, cc.last_sequence, c.created_at FROM conversations c JOIN conversation_members own ON own.conversation_id = c.id AND own.user_id = $1 JOIN conversation_members peer ON peer.conversation_id = c.id AND peer.user_id <> $1 JOIN conversation_counters cc ON cc.conversation_id = c.id WHERE c.kind = 'direct' ORDER BY c.created_at DESC, c.id DESC LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "conversations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "peer_user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "last_sequence",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "conversation_counters",
+            "name": "last_sequence"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "conversations",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f05ba81c79731d8ecb8f5a728c63731a0d82e515cfa104e92915bc54aeb4125e"
+}
