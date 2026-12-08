@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "type": "error",
+  "request_id": "019b0000-0000-7000-8000-000000000015",
+  "payload": {
+    "code": "invalid_frame",
+    "message": "malformed frame",
+    "retryable": false
+  }
+}

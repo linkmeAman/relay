@@ -1,5 +1,6 @@
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use uuid::Uuid;
 
 pub mod http;
@@ -68,6 +69,81 @@ pub struct Event {
     pub conversation_id: ConversationId,
     pub message_id: MessageId,
     pub sequence_number: SequenceNumber,
+}
+
+/// Payload for client `auth.refresh` frames (`ADR-017`, `PRO-032`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthRefresh {
+    pub access_token: String,
+}
+
+impl fmt::Debug for AuthRefresh {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthRefresh")
+            .field("access_token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Payload for client `sync.hello` frames (`ADR-015`, `PRO-034`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncHello {
+    pub cursor: EventSeq,
+}
+
+/// Payload for server `sync.caught_up` frames (`ADR-015`, `PRO-035`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncCaughtUp {
+    pub head: EventSeq,
+}
+
+/// Payload for server `sync.reset_required` frames (`ADR-015`, `PRO-038`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SyncResetRequired {}
+
+/// Payload for client `sync.ack` frames (`ADR-015`, `ADR-016`, `PRO-036`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncAck {
+    pub cursor: EventSeq,
+}
+
+/// Payload for client `conversation.read` frames (`ADR-016`, `PRO-040`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationRead {
+    pub conversation_id: ConversationId,
+    pub last_read_sequence: SequenceNumber,
+}
+
+/// Payload for server `error` frames (`PRO-017`, `BE-046`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorFrame {
+    pub code: ErrorCode,
+    pub message: String,
+    pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+}
+
+impl ErrorFrame {
+    /// Construct a catalog error frame with `retryable` derived from `code`.
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            retryable: code.retryable(),
+            retry_after_ms: None,
+        }
+    }
+
+    /// Construct a `rate_limited` error frame with the required `retry_after_ms` hint (`PRO-017`).
+    pub fn rate_limited(message: impl Into<String>, retry_after_ms: u64) -> Self {
+        Self {
+            code: ErrorCode::RateLimited,
+            message: message.into(),
+            retryable: true,
+            retry_after_ms: Some(retry_after_ms),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,5 +287,75 @@ mod tests {
             assert_eq!(code.as_u16(), number);
         }
         assert_eq!(PROTOCOL_VERSION, 1);
+    }
+
+    #[test]
+    fn ws_golden_frames_round_trip() {
+        round_trip::<AuthRefresh>(include_str!(
+            "../../../docs/protocol/fixtures/ws/auth_refresh.json"
+        ));
+        round_trip::<SyncHello>(include_str!(
+            "../../../docs/protocol/fixtures/ws/sync_hello.json"
+        ));
+        round_trip::<SyncCaughtUp>(include_str!(
+            "../../../docs/protocol/fixtures/ws/sync_caught_up.json"
+        ));
+        round_trip::<SyncResetRequired>(include_str!(
+            "../../../docs/protocol/fixtures/ws/sync_reset_required.json"
+        ));
+        round_trip::<SyncAck>(include_str!(
+            "../../../docs/protocol/fixtures/ws/sync_ack.json"
+        ));
+        round_trip::<ConversationRead>(include_str!(
+            "../../../docs/protocol/fixtures/ws/conversation_read.json"
+        ));
+        round_trip::<ErrorFrame>(include_str!(
+            "../../../docs/protocol/fixtures/ws/error_rate_limited.json"
+        ));
+        round_trip::<ErrorFrame>(include_str!(
+            "../../../docs/protocol/fixtures/ws/error_invalid_frame.json"
+        ));
+    }
+
+    #[test]
+    fn ws_tolerant_readers_ignore_unknown_fields_and_unknown_frame_types() {
+        let mut hello: Value = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/ws/sync_hello.json"
+        ))
+        .unwrap();
+        hello["extra"] = json!(1);
+        hello["payload"]["extra_field"] = json!("ignored");
+        let parsed: Envelope<SyncHello> = serde_json::from_value(hello).unwrap();
+        assert_eq!(parsed.payload.cursor, EventSeq(1000));
+
+        let unknown_frame = json!({
+            "version": 1,
+            "type": "future.frame",
+            "payload": { "anything": [1, 2, 3] }
+        });
+        let parsed_unknown: Envelope<Value> = serde_json::from_value(unknown_frame).unwrap();
+        assert_eq!(parsed_unknown.frame_type, FrameType::Unknown);
+    }
+
+    #[test]
+    fn auth_refresh_debug_redacts_access_token() {
+        let frame = AuthRefresh {
+            access_token: "super-secret-paseto-token".into(),
+        };
+        let rendered = format!("{frame:?}");
+        assert!(!rendered.contains("super-secret-paseto-token"));
+        assert!(rendered.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn error_frame_constructors_match_catalog_retryable() {
+        let non_retryable = ErrorFrame::new(ErrorCode::Forbidden, "not a member");
+        assert!(!non_retryable.retryable);
+        assert_eq!(non_retryable.retry_after_ms, None);
+
+        let limited = ErrorFrame::rate_limited("slow down", 2500);
+        assert_eq!(limited.code, ErrorCode::RateLimited);
+        assert!(limited.retryable);
+        assert_eq!(limited.retry_after_ms, Some(2500));
     }
 }

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "type": "conversation.read",
+  "request_id": "019b0000-0000-7000-8000-000000000013",
+  "payload": {
+    "conversation_id": "019b0000-0000-7000-8000-000000000003",
+    "last_read_sequence": 42
+  }
+}
