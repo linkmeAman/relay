@@ -149,11 +149,35 @@ async fn send_is_atomic_idempotent_and_gapless_under_concurrency() {
     for (query, expected) in [
         ("SELECT count(*) FROM messages", 1),
         ("SELECT count(*) FROM user_events", 2),
-        ("SELECT count(*) FROM outbox_events", 2),
+        ("SELECT count(*) FROM outbox_events", 3),
     ] {
         let count: i64 = sqlx::query_scalar(query).fetch_one(&pool).await.unwrap();
         assert_eq!(count, expected);
     }
+    let rows: Vec<(String, Uuid, serde_json::Value)> =
+        sqlx::query_as("SELECT topic, user_id, payload FROM outbox_events ORDER BY topic, user_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let mut expected = vec![
+        (
+            "wake".to_string(),
+            alice.0,
+            serde_json::json!({"event_head": 1}),
+        ),
+        (
+            "wake".to_string(),
+            bob.0,
+            serde_json::json!({"event_head": 1}),
+        ),
+        (
+            "push".to_string(),
+            bob.0,
+            serde_json::json!({"event_head": 1}),
+        ),
+    ];
+    expected.sort_by_key(|row| (row.0.clone(), row.1));
+    assert_eq!(rows, expected);
     let concurrent_conversation = ConversationId(Uuid::now_v7());
     sqlx::query(
         "INSERT INTO conversations (id, kind, direct_key) VALUES ($1, 'direct', 'parallel')",

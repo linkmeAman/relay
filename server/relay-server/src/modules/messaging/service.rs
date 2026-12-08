@@ -164,6 +164,13 @@ impl<P: MessagingPorts> MessagingService<P> {
                 user_id: user,
                 payload: WakePayload { event_head: head },
             });
+            if user != caller {
+                rows.push(OutboxRow {
+                    topic: Topic::Push,
+                    user_id: user,
+                    payload: WakePayload { event_head: head },
+                });
+            }
         }
         self.ports
             .outbox()
@@ -437,14 +444,28 @@ mod send_tests {
             let state = fake.0.lock().unwrap();
             assert_eq!(state.events, vec![user(1), user(2)]);
             assert_eq!(
-                state.rows.iter().map(|r| r.user_id).collect::<Vec<_>>(),
+                state
+                    .rows
+                    .iter()
+                    .filter(|r| r.topic == Topic::Wake)
+                    .map(|r| r.user_id)
+                    .collect::<Vec<_>>(),
                 state.events
             );
             assert!(
                 state
                     .rows
                     .iter()
-                    .all(|r| r.topic == Topic::Wake && r.payload.event_head == EventSeq(1))
+                    .all(|r| r.payload.event_head == EventSeq(1))
+            );
+            assert_eq!(
+                state
+                    .rows
+                    .iter()
+                    .filter(|r| r.topic == Topic::Push)
+                    .map(|r| r.user_id)
+                    .collect::<Vec<_>>(),
+                vec![user(2)]
             );
         }
         let duplicate = send(&fake, cmd.clone()).await.unwrap();
@@ -458,7 +479,7 @@ mod send_tests {
         );
         let state = fake.0.lock().unwrap();
         assert_eq!(state.sequence, 1);
-        assert_eq!(state.rows.len(), 2);
+        assert_eq!(state.rows.len(), 3);
     }
     #[tokio::test]
     async fn nonmember_and_write_failure_leave_no_effects() {
