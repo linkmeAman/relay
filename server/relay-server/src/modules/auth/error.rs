@@ -1,5 +1,7 @@
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
+    #[error("invalid token key configuration")]
+    KeyConfig,
     #[error("invalid authentication token or key")]
     InvalidToken,
     #[error("random token generation failed")]

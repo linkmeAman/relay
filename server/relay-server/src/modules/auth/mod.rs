@@ -10,4 +10,4 @@ pub use password::{
     verify_password_blocking,
 };
 pub use secrets::{OpaqueToken, hash_token};
-pub use tokens::{ACCESS_TOKEN_LIFETIME, AccessClaims, TokenKeyring};
+pub use tokens::{ACCESS_TOKEN_LEEWAY, ACCESS_TOKEN_LIFETIME, AccessClaims, TokenKeyring};

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
 use pasetors::{
     Public,
@@ -13,6 +13,7 @@ use time::{Duration, OffsetDateTime};
 use super::AuthError;
 
 pub const ACCESS_TOKEN_LIFETIME: Duration = Duration::minutes(15);
+pub const ACCESS_TOKEN_LEEWAY: Duration = Duration::seconds(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessClaims {
@@ -33,6 +34,18 @@ struct Footer {
     kid: String,
 }
 
+#[derive(Deserialize)]
+struct KeyFile {
+    active_kid: String,
+    keys: Vec<KeyFileEntry>,
+}
+
+#[derive(Deserialize)]
+struct KeyFileEntry {
+    kid: String,
+    secret: String,
+}
+
 pub struct TokenKeyring {
     active_kid: String,
     keys: HashMap<String, (AsymmetricSecretKey<V4>, AsymmetricPublicKey<V4>)>,
@@ -45,14 +58,14 @@ impl TokenKeyring {
     ) -> Result<Self, AuthError> {
         let mut ring = HashMap::new();
         for (kid, secret) in keys {
-            let public = AsymmetricPublicKey::<V4>::try_from(&secret)
-                .map_err(|_| AuthError::InvalidToken)?;
+            let public =
+                AsymmetricPublicKey::<V4>::try_from(&secret).map_err(|_| AuthError::KeyConfig)?;
             if kid.is_empty() || ring.insert(kid, (secret, public)).is_some() {
-                return Err(AuthError::InvalidToken);
+                return Err(AuthError::KeyConfig);
             }
         }
         if !ring.contains_key(&active_kid) {
-            return Err(AuthError::InvalidToken);
+            return Err(AuthError::KeyConfig);
         }
         Ok(Self {
             active_kid,
@@ -66,12 +79,22 @@ impl TokenKeyring {
             .map(|(kid, key)| {
                 Ok((
                     (*kid).to_owned(),
-                    AsymmetricSecretKey::<V4>::try_from(*key)
-                        .map_err(|_| AuthError::InvalidToken)?,
+                    AsymmetricSecretKey::<V4>::try_from(*key).map_err(|_| AuthError::KeyConfig)?,
                 ))
             })
             .collect::<Result<Vec<_>, AuthError>>()?;
         Self::new(active_kid, keys)
+    }
+
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, AuthError> {
+        let contents = std::fs::read(path).map_err(|_| AuthError::KeyConfig)?;
+        let file: KeyFile = serde_json::from_slice(&contents).map_err(|_| AuthError::KeyConfig)?;
+        let keys: Vec<_> = file
+            .keys
+            .iter()
+            .map(|key| (key.kid.as_str(), key.secret.as_str()))
+            .collect();
+        Self::from_paserk(file.active_kid, &keys)
     }
 
     pub fn issue(&self, claims: &AccessClaims) -> Result<String, AuthError> {
@@ -101,8 +124,8 @@ impl TokenKeyring {
             PublicToken::verify(public, &token, None, None).map_err(|_| AuthError::InvalidToken)?;
         let claims: AccessClaims =
             serde_json::from_str(token.payload()).map_err(|_| AuthError::InvalidToken)?;
-        if claims.expires_at <= now
-            || claims.issued_at > now
+        if now - claims.expires_at > ACCESS_TOKEN_LEEWAY
+            || claims.issued_at - now > ACCESS_TOKEN_LEEWAY
             || claims.expires_at - claims.issued_at != ACCESS_TOKEN_LIFETIME
         {
             return Err(AuthError::InvalidToken);
@@ -119,6 +142,73 @@ mod tests {
         keys::{AsymmetricKeyPair, Generate},
         paserk::FormatAsPaserk,
     };
+
+    #[test]
+    fn access_token_clock_leeway() {
+        let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+        let ring = TokenKeyring::new("key".into(), vec![("key".into(), pair.secret)]).unwrap();
+        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+        let claims = AccessClaims {
+            user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+            issued_at: now,
+            expires_at: now + ACCESS_TOKEN_LIFETIME,
+        };
+        let token = ring.issue(&claims).unwrap();
+        assert!(
+            ring.verify(&token, claims.expires_at + Duration::seconds(29))
+                .is_ok()
+        );
+        assert!(
+            ring.verify(&token, claims.expires_at + Duration::seconds(31))
+                .is_err()
+        );
+        assert!(ring.verify(&token, now - Duration::seconds(31)).is_err());
+    }
+
+    #[test]
+    fn key_file_loading() {
+        let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+        let mut encoded = String::new();
+        pair.secret.fmt(&mut encoded).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "relay-keys-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(matches!(
+            TokenKeyring::from_file(&path),
+            Err(AuthError::KeyConfig)
+        ));
+        std::fs::write(&path, "invalid secret json").unwrap();
+        assert!(matches!(
+            TokenKeyring::from_file(&path),
+            Err(AuthError::KeyConfig)
+        ));
+        let mut json =
+            serde_json::json!({"active_kid": "key", "keys": [{"kid": "key", "secret": encoded}]});
+        std::fs::write(&path, json.to_string()).unwrap();
+        assert!(TokenKeyring::from_file(&path).is_ok());
+        json["active_kid"] = "missing".into();
+        std::fs::write(&path, json.to_string()).unwrap();
+        assert!(matches!(
+            TokenKeyring::from_file(&path),
+            Err(AuthError::KeyConfig)
+        ));
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            AuthError::KeyConfig.to_string(),
+            "invalid token key configuration"
+        );
+        assert!(matches!(
+            TokenKeyring::from_paserk("bad".into(), &[("bad", "invalid")]),
+            Err(AuthError::KeyConfig)
+        ));
+    }
 
     #[test]
     fn access_tokens_rotation_and_validation() {

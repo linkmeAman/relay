@@ -18,6 +18,10 @@ pub enum ConfigError {
     InvalidDatabaseUrl,
     #[error("RELAY_DB_MAX_CONNECTIONS must be an integer in 1..=200")]
     InvalidDbMaxConnections,
+    #[error("{0} is required")]
+    MissingAuthConfig(&'static str),
+    #[error("{0} is invalid")]
+    InvalidAuthConfig(&'static str),
 }
 
 pub struct Config {
@@ -87,10 +91,106 @@ impl fmt::Debug for DatabaseConfig {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct AuthConfig {
+    pub public_base_url: String,
+    pub smtp_url: String,
+    pub smtp_from: String,
+    pub token_keys_file: String,
+}
+
+impl AuthConfig {
+    pub fn from_env(mut get: impl FnMut(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let mut required = |name| {
+            get(name)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .ok_or(ConfigError::MissingAuthConfig(name))
+        };
+        let public_base_url = required("RELAY_PUBLIC_BASE_URL")?;
+        let uri = public_base_url
+            .parse::<axum::http::Uri>()
+            .map_err(|_| ConfigError::InvalidAuthConfig("RELAY_PUBLIC_BASE_URL"))?;
+        if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.host().is_none() {
+            return Err(ConfigError::InvalidAuthConfig("RELAY_PUBLIC_BASE_URL"));
+        }
+        let smtp_url = required("RELAY_SMTP_URL")?;
+        let smtp_from = required("RELAY_SMTP_FROM")?;
+        smtp_from
+            .parse::<lettre::message::Mailbox>()
+            .map_err(|_| ConfigError::InvalidAuthConfig("RELAY_SMTP_FROM"))?;
+        let token_keys_file = required("RELAY_TOKEN_KEYS_FILE")?;
+        Ok(Self {
+            public_base_url: public_base_url.trim_end_matches('/').to_owned(),
+            smtp_url,
+            smtp_from,
+            token_keys_file,
+        })
+    }
+}
+
+impl fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("public_base_url", &"<redacted>")
+            .field("smtp_url", &"<redacted>")
+            .field("smtp_from", &self.smtp_from)
+            .field("token_keys_file", &self.token_keys_file)
+            .finish()
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{Config, ConfigError, DEFAULT_DB_MAX_CONNECTIONS, DatabaseConfig};
+    use super::{AuthConfig, Config, ConfigError, DEFAULT_DB_MAX_CONNECTIONS, DatabaseConfig};
+
+    #[test]
+    fn auth_config_validates_and_redacts() {
+        let values = [
+            ("RELAY_PUBLIC_BASE_URL", "https://relay.example/"),
+            ("RELAY_SMTP_URL", "smtp://user:secret@localhost:1025"),
+            ("RELAY_SMTP_FROM", "Relay <no-reply@localhost>"),
+            ("RELAY_TOKEN_KEYS_FILE", "/tmp/keys.json"),
+        ];
+        let get = |key: &str| {
+            values
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, v)| (*v).to_owned())
+        };
+        let cfg = AuthConfig::from_env(get).unwrap();
+        assert_eq!(cfg.public_base_url, "https://relay.example");
+        assert!(!format!("{cfg:?}").contains("secret"));
+        for (missing, _) in values {
+            let err = AuthConfig::from_env(|key| if key == missing { None } else { get(key) })
+                .unwrap_err();
+            assert!(err.to_string().contains(missing));
+        }
+        for invalid in [
+            "not a url",
+            "ftp://example.com",
+            "https://",
+            "https://exa mple.com",
+        ] {
+            assert!(
+                AuthConfig::from_env(|key| if key == "RELAY_PUBLIC_BASE_URL" {
+                    Some(invalid.into())
+                } else {
+                    get(key)
+                })
+                .is_err()
+            );
+        }
+        assert!(
+            AuthConfig::from_env(|key| if key == "RELAY_SMTP_FROM" {
+                Some("not a mailbox".into())
+            } else {
+                get(key)
+            })
+            .is_err()
+        );
+    }
 
     #[test]
     fn validates_bind_address() {
