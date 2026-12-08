@@ -147,16 +147,17 @@ pub async fn run() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     tracing::info!(bind_addr = %config.bind_addr, "server starting");
     let token = CancellationToken::new();
+    let wake_bus = InProcessWakeBus::default();
     let publisher = OutboxPublisher::new(
         postgres::outbox::PgOutboxStore::new(pool.clone()),
-        InProcessWakeBus::default(),
+        wake_bus.clone(),
         NoopPushPublisher,
         Arc::new(AtomicOutboxMetrics::default()),
     );
     let publisher_task = tokio::spawn(publisher.run(token.clone()));
     let server = http::serve(
         listener,
-        http::router_with_conversations(state, conversations),
+        http::router_with_conversations(state, conversations).layer(axum::Extension(wake_bus)),
         token.clone(),
     );
     tokio::pin!(server);

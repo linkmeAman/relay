@@ -37,7 +37,16 @@ pub trait OutboxStore: Send {
         &mut self,
         cutoff: OffsetDateTime,
     ) -> impl Future<Output = Result<u64, OutboxError>> + Send {
-        self.delete_published_batch(cutoff, 1000)
+        async move {
+            let mut total = 0;
+            loop {
+                let count = self.delete_published_batch(cutoff, 1000).await?;
+                total += count;
+                if count < 1000 {
+                    return Ok(total);
+                }
+            }
+        }
     }
 }
 

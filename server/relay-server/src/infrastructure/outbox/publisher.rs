@@ -196,6 +196,7 @@ mod behavior_tests {
     struct Store {
         rows: Vec<ClaimedRow>,
         outcomes: Vec<(i64, &'static str)>,
+        purge_counts: Vec<u64>,
     }
     impl OutboxStore for Store {
         async fn claim_batch(&mut self, _: u32) -> Result<Vec<ClaimedRow>, OutboxError> {
@@ -219,7 +220,7 @@ mod behavior_tests {
             _: OffsetDateTime,
             _: u32,
         ) -> Result<u64, OutboxError> {
-            Ok(0)
+            Ok(self.purge_counts.pop().unwrap_or(0))
         }
     }
     struct FailingPush;
@@ -251,6 +252,7 @@ mod behavior_tests {
                 row(3, Topic::Push, MAX_ATTEMPTS - 1, user),
             ],
             outcomes: vec![],
+            purge_counts: vec![],
         };
         let metrics = Arc::new(AtomicOutboxMetrics::default());
         let mut publisher = OutboxPublisher::new(store, bus, FailingPush, metrics.clone());
@@ -272,6 +274,21 @@ mod behavior_tests {
         );
         push.publish_batch().await.unwrap();
         assert_eq!(push.store.outcomes, vec![(4, "published")]);
+    }
+    #[tokio::test]
+    async fn cleanup_drains_all_batches() {
+        let mut store = Store {
+            purge_counts: vec![1, 1000, 1000],
+            ..Store::default()
+        };
+        assert_eq!(
+            store
+                .delete_published_before(OffsetDateTime::now_utc())
+                .await
+                .unwrap(),
+            2001
+        );
+        assert!(store.purge_counts.is_empty());
     }
     #[tokio::test(start_paused = true)]
     async fn cancellation_stops_idle_publisher() {
