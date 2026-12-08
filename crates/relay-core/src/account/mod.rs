@@ -96,6 +96,7 @@ impl<A: AccountApi> AccountService<A> {
     }
     /// Restore by rotating a secure-storage credential, never by trusting its IDs.
     /// Server validates the refresh token and ownership of device-revoke targets.
+    /// Transient failures retain the credential for a later authenticated retry.
     pub async fn restore(&self, stored: StoredSession) -> Result<StoredSession, CoreError> {
         if stored.refresh_token.is_empty() {
             return Err(CoreError::InvalidInput);
@@ -105,13 +106,8 @@ impl<A: AccountApi> AccountService<A> {
             access_token: String::new(),
             stored,
         });
-        match self.refresh(&mut session).await {
-            Ok(()) => Ok(session.as_ref().ok_or(CoreError::Internal)?.stored.clone()),
-            Err(error) => {
-                self.sign_out(&mut session);
-                Err(error)
-            }
-        }
+        self.refresh(&mut session).await?;
+        Ok(session.as_ref().ok_or(CoreError::Internal)?.stored.clone())
     }
     /// Read the signed-in identity without exporting tokens or making a request.
     pub async fn whoami(&self) -> Result<SessionIdentity, CoreError> {
@@ -243,7 +239,11 @@ impl<A: AccountApi> AccountService<A> {
             Err(error) => {
                 if matches!(
                     error,
-                    CoreError::Api(HttpErrorCode::Unauthorized | HttpErrorCode::TokenReused)
+                    CoreError::Api(
+                        HttpErrorCode::Unauthorized
+                            | HttpErrorCode::TokenReused
+                            | HttpErrorCode::InvalidToken
+                    )
                 ) {
                     self.sign_out(session);
                 }

@@ -13,6 +13,9 @@ Thin Flutter facade over relay-core (ARC-009, CE-014..CE-018). The pinned FRB 2.
 | `flutter_rust_bridge.yaml` | Canonical codegen configuration. |
 | `rustfmt.toml` | Keeps FRB's formatter output consistent with workspace Rust 2024 formatting. |
 | `../../apps/mobile/lib/bridge/generated/` | Generated Dart API/codecs; APP2 supplies the Flutter scaffold. |
+| `../../apps/mobile/lib/bridge/generated/api/` | Generated account DTOs/commands and engine lifecycle facade. |
+
+APP1 supplies only generated mobile bindings; never edit them manually. APP2 owns the Flutter Android scaffold, features, secure-storage service, build script, app tests, and mobile README. No pubspec or runnable Flutter app is delivered by APP1; the canonical codegen config is `flutter_rust_bridge.yaml` in this crate.
 
 Call `engineStart` synchronously before account operations. The lifecycle calls are synchronous so shutdown drains from the host thread rather than joining its own async task (`src/api/engine.rs:1`). Async account calls run on the core's two-worker runtime; FRB's default Tokio runtime and normal-call thread pool are never created (`src/handler.rs:1`). Native FRB JoinHandles are supervised through the core's JoinSet with abort-on-drop and completion acknowledgement (`../relay-core/src/runtime.rs:196`).
 

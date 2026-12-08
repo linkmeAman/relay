@@ -216,3 +216,77 @@ async fn simultaneous_requests_share_one_refresh_rotation() {
         ]
     );
 }
+
+#[tokio::test]
+async fn restore_network_failure_keeps_session_and_retries_after_recovery() {
+    for error in [CoreError::Network, CoreError::Internal] {
+        let api = Fake::default();
+        let service = AccountService::new(api.clone());
+        let mut events = service.session_stream();
+        events.borrow_and_update();
+        api.refresh_error(error);
+        assert_eq!(service.restore(stored("saved-refresh")).await, Err(error));
+        let identity = service.whoami().await.unwrap();
+        let saved = stored("saved-refresh");
+        assert_eq!(identity.user_id, saved.user_id);
+        assert_eq!(identity.device_id, saved.device_id);
+        assert_eq!(identity.session_id, saved.session_id);
+        assert!(!events.has_changed().unwrap());
+
+        api.device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+        assert!(service.list_devices().await.unwrap().devices.is_empty());
+        assert!(events.has_changed().unwrap());
+        assert!(
+            matches!(&*events.borrow_and_update(), SessionEvent::Rotated(s) if s == &stored("rotated-refresh"))
+        );
+        assert_eq!(
+            api.calls(),
+            [
+                "refresh:saved-refresh",
+                "devices:",
+                "refresh:saved-refresh",
+                "devices:rotated-access"
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn restore_rejected_credential_signs_out_and_emits_event() {
+    for code in [
+        HttpErrorCode::Unauthorized,
+        HttpErrorCode::TokenReused,
+        HttpErrorCode::InvalidToken,
+    ] {
+        let api = Fake::default();
+        let service = AccountService::new(api.clone());
+        let mut events = service.session_stream();
+        events.borrow_and_update();
+        api.refresh_error(CoreError::Api(code));
+        assert_eq!(
+            service.restore(stored("saved-refresh")).await,
+            Err(CoreError::Api(code))
+        );
+        assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
+        assert!(events.has_changed().unwrap());
+        assert_eq!(*events.borrow_and_update(), SessionEvent::SignedOut);
+    }
+}
+
+#[tokio::test]
+async fn authenticated_refresh_invalid_token_signs_out() {
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    service.restore(stored("saved-refresh")).await.unwrap();
+    let mut events = service.session_stream();
+    events.borrow_and_update();
+    api.device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+    api.refresh_error(CoreError::Api(HttpErrorCode::InvalidToken));
+    assert_eq!(
+        service.list_devices().await,
+        Err(CoreError::Api(HttpErrorCode::InvalidToken))
+    );
+    assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
+    assert!(events.has_changed().unwrap());
+    assert_eq!(*events.borrow_and_update(), SessionEvent::SignedOut);
+}
