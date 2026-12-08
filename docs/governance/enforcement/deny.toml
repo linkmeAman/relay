@@ -10,8 +10,8 @@
 #     docs/governance/enforcement/scripts/check_architecture.py
 #
 # Install target:
-#   Copy/move to repository root as `deny.toml` at Gate G0 when the Rust
-#   workspace is scaffolded (prj-docs/04_repository_structure.md §1, §5).
+#   Installed at repository root as `deny.toml` (Gate G0;
+#   prj-docs/04_repository_structure.md §1, §5).
 #
 # Schema:
 #   Written for current cargo-deny (>= 0.16). Legacy `version = 2` and removed
