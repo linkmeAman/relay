@@ -2,6 +2,8 @@ use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, Sequenc
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod http;
+
 pub const PROTOCOL_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
