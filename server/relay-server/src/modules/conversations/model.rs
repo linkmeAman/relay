@@ -35,6 +35,8 @@ pub struct Conversation {
 pub struct ConversationSummary {
     pub id: ConversationId,
     pub peer_user_id: UserId,
+    pub peer_handle: String,
+    pub activity_at: OffsetDateTime,
     pub last_sequence: i64,
     pub created_at: OffsetDateTime,
 }
@@ -58,4 +60,44 @@ mod tests {
         );
         assert!(DirectKey::new(a, a).is_err());
     }
+}
+
+/// Inclusive key of the first unreturned row (ADR-027 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversationCursor {
+    pub activity_at: OffsetDateTime,
+    pub conversation_id: ConversationId,
+}
+impl ConversationCursor {
+    pub fn encode(self) -> String {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        URL_SAFE_NO_PAD.encode(format!(
+            "{}:{}",
+            self.activity_at.unix_timestamp_nanos(),
+            self.conversation_id
+        ))
+    }
+    pub fn decode(value: &str) -> Result<Self, ConversationsError> {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let invalid = ConversationsError::InvalidRequest;
+        if value.len() > 128 {
+            return Err(invalid);
+        }
+        let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| invalid)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| invalid)?;
+        let (at, id) = text.split_once(':').ok_or(invalid)?;
+        Ok(Self {
+            activity_at: OffsetDateTime::from_unix_timestamp_nanos(
+                at.parse().map_err(|_| invalid)?,
+            )
+            .map_err(|_| invalid)?,
+            conversation_id: ConversationId(id.parse().map_err(|_| invalid)?),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationPage {
+    pub conversations: Vec<ConversationSummary>,
+    pub next_cursor: Option<ConversationCursor>,
 }

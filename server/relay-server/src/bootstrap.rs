@@ -14,6 +14,10 @@ use crate::{
     config::{AuthConfig, Config, DatabaseConfig},
     infrastructure::{
         email::smtp::SmtpEmailSender,
+        outbox::{
+            InProcessWakeBus,
+            publisher::{AtomicOutboxMetrics, NoopPushPublisher, OutboxPublisher},
+        },
         postgres::{self, ports::PgAuthPorts},
     },
     modules::auth::{AuthService, PasswordHasherPool, TokenKeyring},
@@ -124,12 +128,38 @@ pub async fn run() -> anyhow::Result<()> {
     let state = AppState {
         auth: Arc::new(auth),
     };
+    let uow = postgres::PgUnitOfWork::new(pool.clone());
+    let conversations = Arc::new(crate::modules::conversations::ConversationHttpService::new(
+        crate::modules::conversations::ConversationsService::new(
+            uow.clone(),
+            postgres::conversations::PgConversationRepository,
+            relay_domain::UuidV7Generator,
+        ),
+        crate::modules::users::UserService::new(postgres::users::PgUserRepository::new(
+            pool.clone(),
+        )),
+        crate::modules::sync::SyncService::new(uow, postgres::sync::PgSyncRepository),
+        postgres::outbox::PgOutboxWriter,
+        postgres::messaging::PgMessageRepository,
+    ));
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     tracing::info!(bind_addr = %config.bind_addr, "server starting");
     let token = CancellationToken::new();
-    let server = http::serve(listener, http::router(state), token.clone());
+    let wake_bus = Arc::new(InProcessWakeBus::default());
+    let publisher = OutboxPublisher::new(
+        postgres::outbox::PgOutboxStore::new(pool.clone()),
+        Arc::clone(&wake_bus),
+        NoopPushPublisher,
+        Arc::new(AtomicOutboxMetrics::default()),
+    );
+    let publisher_task = tokio::spawn(publisher.run(token.clone()));
+    let server = http::serve(
+        listener,
+        http::router_with_conversations(state, conversations),
+        token.clone(),
+    );
     tokio::pin!(server);
     let serve_result = tokio::select! {
         result = &mut server => result,
@@ -142,6 +172,15 @@ pub async fn run() -> anyhow::Result<()> {
             server.await
         }
     };
+    token.cancel();
+    let mut publisher_task = publisher_task;
+    if tokio::time::timeout(std::time::Duration::from_secs(5), &mut publisher_task)
+        .await
+        .is_err()
+    {
+        publisher_task.abort();
+        let _ = publisher_task.await;
+    }
     pool.close().await;
     serve_result?;
     Ok(())

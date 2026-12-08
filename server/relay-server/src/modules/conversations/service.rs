@@ -21,6 +21,15 @@ impl<U: UnitOfWork, R: ConversationRepository<U::Tx>, I: IdGenerator + Send + Sy
         caller: UserId,
         peer: UserId,
     ) -> Result<(Conversation, bool), ConversationsError> {
+        let (tx, row, created) = self.open_pending(caller, peer).await?;
+        self.uow.commit(tx).await?;
+        Ok((row, created))
+    }
+    async fn open_pending(
+        &self,
+        caller: UserId,
+        peer: UserId,
+    ) -> Result<(U::Tx, Conversation, bool), ConversationsError> {
         let key = DirectKey::new(caller, peer)?;
         let mut tx = self.uow.begin().await?;
         let result = if let Some(found) = self.repo.find_direct(&mut tx, &key).await? {
@@ -38,17 +47,21 @@ impl<U: UnitOfWork, R: ConversationRepository<U::Tx>, I: IdGenerator + Send + Sy
                 .await
             {
                 Ok(created) => (created, true),
-                Err(CreateDirectError::AlreadyExists) => (
-                    self.repo.find_direct(&mut tx, &key).await?.ok_or(
-                        ConversationsError::Storage(crate::modules::uow::StorageError),
-                    )?,
-                    false,
-                ),
+                Err(CreateDirectError::AlreadyExists) => {
+                    drop(tx);
+                    tx = self.uow.begin().await?;
+                    (
+                        self.repo
+                            .find_direct(&mut tx, &key)
+                            .await?
+                            .ok_or(crate::modules::uow::StorageError)?,
+                        false,
+                    )
+                }
                 Err(CreateDirectError::Storage(error)) => return Err(error.into()),
             }
         };
-        self.uow.commit(tx).await?;
-        Ok(result)
+        Ok((tx, result.0, result.1))
     }
     pub async fn list(
         &self,
@@ -192,5 +205,487 @@ mod tests {
         let (winner, created) = svc.open_direct(user(1), user(2)).await.unwrap();
         assert!(!created);
         assert_eq!(svc.repo.row.lock().unwrap().as_ref(), Some(&winner));
+    }
+}
+
+use super::{ConversationApi, ConversationCursor, ConversationListing, ConversationPage};
+use crate::{
+    infrastructure::outbox::{OutboxRow, OutboxWriter, Topic, WakePayload},
+    modules::{
+        messaging::{HistoryPage, MessageRepository},
+        sync::{EventType, NewUserEvent, SyncRepository, SyncService},
+        uow::StorageError,
+        users::{Handle, UserRepository, UserService},
+    },
+};
+use relay_domain::SequenceNumber;
+
+/// ADR-027 use cases; all creation writes share the pending conversation transaction.
+pub struct ConversationHttpService<U: UnitOfWork, R, I, US, S, O, M> {
+    conversations: ConversationsService<U, R, I>,
+    users: UserService<US, U::Tx>,
+    sync: SyncService<U, S>,
+    outbox: O,
+    messages: M,
+}
+impl<U: UnitOfWork, R, I, US, S, O, M> ConversationHttpService<U, R, I, US, S, O, M> {
+    pub fn new(
+        conversations: ConversationsService<U, R, I>,
+        users: UserService<US, U::Tx>,
+        sync: SyncService<U, S>,
+        outbox: O,
+        messages: M,
+    ) -> Self {
+        Self {
+            conversations,
+            users,
+            sync,
+            outbox,
+            messages,
+        }
+    }
+}
+impl<U, R, I, US, S, O, M> ConversationApi for ConversationHttpService<U, R, I, US, S, O, M>
+where
+    U: UnitOfWork + 'static,
+    R: ConversationRepository<U::Tx> + ConversationListing<U::Tx> + 'static,
+    I: IdGenerator + Send + Sync + 'static,
+    US: UserRepository<U::Tx> + 'static,
+    S: SyncRepository<U::Tx> + 'static,
+    O: OutboxWriter<U::Tx> + 'static,
+    M: MessageRepository<U::Tx> + 'static,
+{
+    async fn open_direct_by_handle(
+        &self,
+        caller: UserId,
+        handle: Handle,
+    ) -> Result<(ConversationSummary, bool), ConversationsError> {
+        let (peer, _) = self
+            .users
+            .find_public_by_handle(&handle)
+            .await
+            .map_err(|_| StorageError)?
+            .ok_or(ConversationsError::NotFound)?;
+        let svc = &self.conversations;
+        let (mut tx, conversation, created) = svc.open_pending(caller, peer).await?;
+        if created {
+            let mut members = [caller, peer];
+            members.sort_by_key(|id| id.0);
+            for user_id in members {
+                let event_head = self
+                    .sync
+                    .append(
+                        &mut tx,
+                        user_id,
+                        NewUserEvent {
+                            event_type: EventType::ConversationCreated,
+                            conversation_id: Some(conversation.id),
+                            message_id: None,
+                            sequence_number: None,
+                        },
+                    )
+                    .await
+                    .map_err(|_| StorageError)?;
+                self.outbox
+                    .insert_rows(
+                        &mut tx,
+                        &[OutboxRow {
+                            topic: Topic::Wake,
+                            user_id,
+                            payload: WakePayload { event_head },
+                        }],
+                    )
+                    .await
+                    .map_err(|_| StorageError)?;
+                if user_id != caller {
+                    self.outbox
+                        .insert_rows(
+                            &mut tx,
+                            &[OutboxRow {
+                                topic: Topic::Push,
+                                user_id,
+                                payload: WakePayload { event_head },
+                            }],
+                        )
+                        .await
+                        .map_err(|_| StorageError)?;
+                }
+            }
+        }
+        let summary = svc
+            .repo
+            .summary(&mut tx, conversation.id, caller)
+            .await?
+            .ok_or(StorageError)?;
+        svc.uow.commit(tx).await?;
+        Ok((summary, created))
+    }
+    async fn page(
+        &self,
+        caller: UserId,
+        limit: usize,
+        cursor: Option<ConversationCursor>,
+    ) -> Result<ConversationPage, ConversationsError> {
+        if !(1..=100).contains(&limit) {
+            return Err(ConversationsError::InvalidRequest);
+        }
+        let svc = &self.conversations;
+        let mut tx = svc.uow.begin().await?;
+        let mut rows = svc
+            .repo
+            .page_for_user(&mut tx, caller, limit + 1, cursor)
+            .await?;
+        let next_cursor = rows.get(limit).map(|row| ConversationCursor {
+            activity_at: row.activity_at,
+            conversation_id: row.id,
+        });
+        rows.truncate(limit);
+        svc.uow.commit(tx).await?;
+        Ok(ConversationPage {
+            conversations: rows,
+            next_cursor,
+        })
+    }
+    async fn history(
+        &self,
+        caller: UserId,
+        id: ConversationId,
+        before: Option<SequenceNumber>,
+        limit: usize,
+    ) -> Result<HistoryPage, ConversationsError> {
+        if !(1..=100).contains(&limit) || before.is_some_and(|seq| seq.0 == 0) {
+            return Err(ConversationsError::InvalidRequest);
+        }
+        let svc = &self.conversations;
+        let mut tx = svc.uow.begin().await?;
+        svc.require_member(&mut tx, id, caller).await?;
+        let page = self.messages.history(&mut tx, id, before, limit).await?;
+        svc.uow.commit(tx).await?;
+        Ok(page)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod http_service_tests {
+    use super::*;
+    use crate::modules::{
+        conversations::ConversationKind,
+        messaging::{InsertMessageError, NewMessage, StoredMessage},
+        sync::{SyncError, UserEvent},
+        users::{CreateUserOutcome, LockedUser, NewUser, UserLookup, UserRecord, UsersError},
+    };
+    use relay_domain::{ClientMessageId, EventSeq, UuidV7Generator};
+    use std::sync::{Arc, Mutex};
+    use time::OffsetDateTime;
+    use uuid::Uuid;
+
+    #[derive(Clone, Default)]
+    struct State {
+        row: Option<Conversation>,
+        events: Vec<(UserId, NewUserEvent)>,
+        order: Vec<UserId>,
+        wakes: Vec<OutboxRow>,
+        failure: Option<&'static str>,
+        commits: usize,
+    }
+    #[derive(Clone, Default)]
+    struct Fake(Arc<Mutex<State>>);
+    struct Tx(State);
+    fn user(n: u128) -> UserId {
+        UserId(Uuid::from_u128(n))
+    }
+    impl UnitOfWork for Fake {
+        type Tx = Tx;
+        async fn begin(&self) -> Result<Tx, StorageError> {
+            Ok(Tx(self.0.lock().unwrap().clone()))
+        }
+        async fn commit(&self, mut tx: Tx) -> Result<(), StorageError> {
+            if tx.0.failure == Some("commit") {
+                return Err(StorageError);
+            }
+            tx.0.commits += 1;
+            *self.0.lock().unwrap() = tx.0;
+            Ok(())
+        }
+    }
+    impl ConversationRepository<Tx> for Fake {
+        async fn next_sequence(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+        ) -> Result<SequenceNumber, StorageError> {
+            Err(StorageError)
+        }
+        async fn find_direct(
+            &self,
+            tx: &mut Tx,
+            _: &DirectKey,
+        ) -> Result<Option<Conversation>, StorageError> {
+            Ok(tx.0.row.clone())
+        }
+        async fn create_direct(
+            &self,
+            tx: &mut Tx,
+            id: ConversationId,
+            key: &DirectKey,
+            _: UserId,
+            _: UserId,
+        ) -> Result<Conversation, CreateDirectError> {
+            let row = Conversation {
+                id,
+                kind: ConversationKind::Direct,
+                direct_key: key.clone(),
+                created_at: OffsetDateTime::UNIX_EPOCH,
+            };
+            tx.0.row = Some(row.clone());
+            Ok(row)
+        }
+        async fn members(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+        ) -> Result<Vec<UserId>, StorageError> {
+            Ok(vec![user(1), user(2)])
+        }
+        async fn is_member(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+            caller: UserId,
+        ) -> Result<bool, StorageError> {
+            Ok(caller == user(1) || caller == user(2))
+        }
+        async fn list_for_user(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: i64,
+        ) -> Result<Vec<ConversationSummary>, StorageError> {
+            Ok(vec![])
+        }
+    }
+    impl ConversationListing<Tx> for Fake {
+        async fn page_for_user(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: usize,
+            _: Option<ConversationCursor>,
+        ) -> Result<Vec<ConversationSummary>, StorageError> {
+            Ok(vec![])
+        }
+        async fn summary(
+            &self,
+            tx: &mut Tx,
+            _: ConversationId,
+            caller: UserId,
+        ) -> Result<Option<ConversationSummary>, StorageError> {
+            Ok(tx.0.row.as_ref().map(|row| ConversationSummary {
+                id: row.id,
+                peer_user_id: if caller == user(1) { user(2) } else { user(1) },
+                peer_handle: if caller == user(1) { "bob" } else { "alice" }.into(),
+                last_sequence: 0,
+                created_at: row.created_at,
+                activity_at: row.created_at,
+            }))
+        }
+    }
+    impl UserRepository<Tx> for Fake {
+        async fn create(&self, _: &mut Tx, _: NewUser) -> Result<CreateUserOutcome, UsersError> {
+            Err(StorageError.into())
+        }
+        async fn find(&self, _: UserLookup<'_>) -> Result<Option<UserRecord>, UsersError> {
+            Err(StorageError.into())
+        }
+        async fn find_public_by_handle(
+            &self,
+            handle: &Handle,
+        ) -> Result<Option<(UserId, Handle)>, UsersError> {
+            Ok(match handle.as_str() {
+                "alice" => Some((user(1), handle.clone())),
+                "bob" => Some((user(2), handle.clone())),
+                _ => None,
+            })
+        }
+        async fn lock_active(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+        ) -> Result<Option<LockedUser>, UsersError> {
+            Err(StorageError.into())
+        }
+        async fn mark_email_verified(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: OffsetDateTime,
+        ) -> Result<bool, UsersError> {
+            Err(StorageError.into())
+        }
+        async fn update_password_hash(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: String,
+        ) -> Result<bool, UsersError> {
+            Err(StorageError.into())
+        }
+    }
+    impl SyncRepository<Tx> for Fake {
+        async fn next_event_seq(&self, tx: &mut Tx, user: UserId) -> Result<EventSeq, SyncError> {
+            tx.0.order.push(user);
+            Ok(EventSeq(1))
+        }
+        async fn insert_event(
+            &self,
+            tx: &mut Tx,
+            user: UserId,
+            _: EventSeq,
+            event: &NewUserEvent,
+        ) -> Result<(), SyncError> {
+            if tx.0.failure == Some("sync") {
+                return Err(StorageError.into());
+            }
+            tx.0.events.push((user, event.clone()));
+            Ok(())
+        }
+        async fn page_events(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: EventSeq,
+            _: usize,
+        ) -> Result<Vec<UserEvent>, SyncError> {
+            Ok(vec![])
+        }
+        async fn head(&self, _: &mut Tx, _: UserId) -> Result<EventSeq, SyncError> {
+            Ok(EventSeq(0))
+        }
+    }
+    impl OutboxWriter<Tx> for Fake {
+        async fn insert_rows(
+            &self,
+            tx: &mut Tx,
+            rows: &[OutboxRow],
+        ) -> Result<(), crate::infrastructure::outbox::OutboxError> {
+            if tx.0.failure == Some("outbox") {
+                return Err(crate::infrastructure::outbox::OutboxError::Storage(
+                    StorageError,
+                ));
+            }
+            tx.0.wakes.extend_from_slice(rows);
+            Ok(())
+        }
+    }
+    impl MessageRepository<Tx> for Fake {
+        async fn find_by_idempotency_key(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: ClientMessageId,
+        ) -> Result<Option<StoredMessage>, StorageError> {
+            Err(StorageError)
+        }
+        async fn insert_message(
+            &self,
+            _: &mut Tx,
+            _: &NewMessage,
+            _: SequenceNumber,
+        ) -> Result<StoredMessage, InsertMessageError> {
+            Err(StorageError.into())
+        }
+        async fn history(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+            _: Option<SequenceNumber>,
+            _: usize,
+        ) -> Result<HistoryPage, StorageError> {
+            // A nonmember must be rejected before reaching the repository.
+            Err(StorageError)
+        }
+    }
+    fn service(fake: &Fake) -> impl ConversationApi {
+        ConversationHttpService::new(
+            ConversationsService::new(fake.clone(), fake.clone(), UuidV7Generator),
+            UserService::new(fake.clone()),
+            SyncService::new(fake.clone(), fake.clone()),
+            fake.clone(),
+            fake.clone(),
+        )
+    }
+    #[tokio::test]
+    async fn creation_commits_sorted_pointer_events_once_and_rejects_nonmembers() {
+        let fake = Fake::default();
+        let svc = service(&fake);
+        let (row, created) = svc
+            .open_direct_by_handle(user(2), Handle::parse("alice").unwrap())
+            .await
+            .unwrap();
+        assert!(created);
+        let (reverse, created) = svc
+            .open_direct_by_handle(user(1), Handle::parse("bob").unwrap())
+            .await
+            .unwrap();
+        assert!(!created);
+        assert_eq!(row.id, reverse.id);
+        let state = fake.0.lock().unwrap().clone();
+        assert_eq!(state.order, vec![user(1), user(2)]);
+        assert_eq!(state.events.len(), 2);
+        assert_eq!(state.wakes.len(), 3);
+        assert_eq!(state.commits, 2);
+        for (user, event) in &state.events {
+            assert_eq!(event.event_type, EventType::ConversationCreated);
+            assert_eq!(event.conversation_id, Some(row.id));
+            assert_eq!(event.message_id, None);
+            assert_eq!(event.sequence_number, None);
+            assert!(state.wakes.contains(&OutboxRow {
+                topic: Topic::Wake,
+                user_id: *user,
+                payload: WakePayload {
+                    event_head: EventSeq(1)
+                },
+            }));
+        }
+        assert!(state.wakes.contains(&OutboxRow {
+            topic: Topic::Push,
+            user_id: user(1),
+            payload: WakePayload {
+                event_head: EventSeq(1)
+            },
+        }));
+        assert_eq!(
+            svc.history(user(3), row.id, None, 50).await,
+            Err(ConversationsError::NotFound)
+        );
+        assert_eq!(
+            svc.open_direct_by_handle(user(1), Handle::parse("alice").unwrap())
+                .await,
+            Err(ConversationsError::SelfPair)
+        );
+        assert_eq!(
+            svc.open_direct_by_handle(user(1), Handle::parse("nobody").unwrap())
+                .await,
+            Err(ConversationsError::NotFound)
+        );
+    }
+    #[tokio::test]
+    async fn event_wake_and_commit_failures_leave_no_partial_conversation() {
+        for failure in ["sync", "outbox", "commit"] {
+            let fake = Fake::default();
+            fake.0.lock().unwrap().failure = Some(failure);
+            assert_eq!(
+                service(&fake)
+                    .open_direct_by_handle(user(2), Handle::parse("alice").unwrap())
+                    .await,
+                Err(ConversationsError::Storage(StorageError))
+            );
+            let state = fake.0.lock().unwrap();
+            assert!(state.row.is_none(), "{failure}");
+            assert!(state.events.is_empty(), "{failure}");
+            assert!(state.wakes.is_empty(), "{failure}");
+            assert_eq!(state.commits, 0);
+        }
     }
 }

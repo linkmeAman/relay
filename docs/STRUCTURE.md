@@ -8,8 +8,10 @@ Current folders only; planned crates/features are added with their first consume
 | `.github/` | CI workflows and PR review template. |
 | `apps/` | Platform entrypoints and application shells. |
 | `apps/cli/` | Increment 1 terminal client using relay-network. |
-| `apps/mobile/` | Mobile app track; currently generated bridge bindings only. |
+| `apps/mobile/` | Mobile app track (Increment 2a accounts, Flutter UI + bridge wiring). |
 | `apps/mobile/lib/bridge/generated/` | Generated Dart API/codecs, never handwritten. |
+| `apps/mobile/lib/services/engine/` | Flutter engine lifecycle, URL switching, and `sessionStream` service. |
+| `apps/mobile/lib/services/secure_storage/` | `flutter_secure_storage` persistence for `StoredSession` and `serverUrl`. |
 | `crates/` | Reusable Rust client/domain/protocol crates. |
 | `crates/relay-domain/` | Shared entities, identifiers, clocks, and domain errors; no I/O. |
 | `crates/relay-protocol/` | Shared HTTP/wire DTOs, limits, and serialization. |
