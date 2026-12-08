@@ -1,4 +1,5 @@
 //! Domain modules with public facades (ARC-019, ARC-020). Tasks append `pub mod <module>;`.
 pub mod auth;
 pub mod devices;
+pub mod uow;
 pub mod users;
