@@ -7,12 +7,17 @@ This directory holds the mechanical enforcement scripts, mirrored repository con
 | Enforcement file | Install target path | Gate when installed | Rule files enforced |
 |---|---|---|---|
 | `docs/governance/enforcement/deny.toml` | `deny.toml` (repo root) | `G0` | `01_decision_governance.md` (`DEC`), `02_architecture.md` (`ARC`), `06_client_engine.md` (`CE`), `09_security_privacy.md` (`SEC`), `10_testing_quality.md` (`TST`) |
-| `docs/governance/enforcement/.github/workflows/governance.yml` | `.github/workflows/governance.yml` | `G0` | `00_README.md`, `02_architecture.md` (`ARC`), `07_ui_structure.md` (`UIA`), `08_ui_design_and_decisions.md` (`UID`), `10_testing_quality.md` (`TST`), `12_release_gates.md` (`REL`) |
+| `docs/governance/enforcement/.github/workflows/governance.yml` | `.github/workflows/governance.yml` | `G0` | `00_README.md`, `02_architecture.md` (`ARC`), `04_backend.md` (`BE`), `05_protocol.md` (`PRO`), `06_client_engine.md` (`CE`), `07_ui_structure.md` (`UIA`), `08_ui_design_and_decisions.md` (`UID`), `10_testing_quality.md` (`TST`), `12_release_gates.md` (`REL`), `13_workflow.md` (`WF`) |
 | `docs/governance/enforcement/.github/pull_request_template.md` | `.github/pull_request_template.md` | `G0` | All rule files (`01`–`13`: `DEC`, `ARC`, `SOL`, `BE`, `PRO`, `CE`, `UIA`, `UID`, `SEC`, `TST`, `OPS`, `REL`, `WF`) |
 | `docs/governance/enforcement/apps/mobile/analysis_options.yaml` | `apps/mobile/analysis_options.yaml` | When Flutter app is created (`G1` spike / Week 12) | `07_ui_structure.md` (`UIA`), `08_ui_design_and_decisions.md` (`UID`), `10_testing_quality.md` (`TST`), `13_workflow.md` (`WF`) |
 | `docs/governance/enforcement/scripts/check_rules_format.py` (+ `test_check_rules_format.py`) | Stays in place | Active at `G0` (stays in place) | `00_README.md`, `waivers.md`, and all numbered rule files (`01`–`13`) |
+| `docs/governance/enforcement/scripts/check_protected_paths.py` (+ `test_check_protected_paths.py`) | Stays in place | Active at `G0` (stays in place) | `01_decision_governance.md` (`DEC`), `02_architecture.md` (`ARC`), `06_client_engine.md` (`CE`), `13_workflow.md` (`WF`) |
+| `docs/governance/enforcement/scripts/check_commit_messages.py` (+ `test_check_commit_messages.py`) | Stays in place | Active at `G0` (stays in place) | `13_workflow.md` (`WF`), `AGENTS.md` hard rule 3 |
+| `docs/governance/enforcement/scripts/check_protocol_fixtures.py` (+ `test_check_protocol_fixtures.py`) | Stays in place | Active at `G2` (stays in place) | `05_protocol.md` (`PRO`), `10_testing_quality.md` (`TST`) |
+| `docs/governance/enforcement/scripts/check_sqlx_offline.py` (+ `test_check_sqlx_offline.py`) | Stays in place | Active at `G2` (stays in place) | `04_backend.md` (`BE`), `10_testing_quality.md` (`TST`), `12_release_gates.md` (`REL`), `13_workflow.md` (`WF`) |
 | `docs/governance/enforcement/scripts/check_architecture.py` (+ `test_check_architecture.py`, `fixtures/`) | Stays in place | Active when `Cargo.toml` exists (`G0`, stays in place) | `02_architecture.md` (`ARC`), `06_client_engine.md` (`CE`), `10_testing_quality.md` (`TST`) |
 | `docs/governance/enforcement/scripts/check_dart_architecture.py` (+ `test_check_dart_architecture.py`) | Stays in place | Active when `apps/mobile/lib` exists (`G1` spike / Week 12, stays in place) | `07_ui_structure.md` (`UIA`), `08_ui_design_and_decisions.md` (`UID`), `10_testing_quality.md` (`TST`) |
+| `docs/governance/enforcement/scripts/conformance_report.py` (+ `test_conformance_report.py`) | Stays in place | Active at `G0` (stays in place) | Generates `docs/governance/CONFORMANCE.md` across `01`–`13` |
 
 ## How to run each check locally
 
@@ -28,28 +33,53 @@ Run commands from the repository root.
    ```sh
    python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governance
    ```
+3. **Protected paths check** (`prj-docs/` always blocked; generated bridge outputs blocked unless `crates/relay-bridge/src/api/` also changed):
+   ```sh
+   python3 docs/governance/enforcement/scripts/check_protected_paths.py origin/main
+   ```
+4. **Commit message / PR title check** (Conventional Commits `type(scope): summary` and rule/ADR ID in parentheses; no surrounding backticks; merge commits exempt in range mode; CI runs `--subject` against the squash-merge PR title):
+   ```sh
+   python3 docs/governance/enforcement/scripts/check_commit_messages.py --subject "feat(scope): summary (WF-005)"
+   python3 docs/governance/enforcement/scripts/check_commit_messages.py origin/main..HEAD
+   ```
+5. **Governance conformance report regeneration:**
+   ```sh
+   python3 docs/governance/enforcement/scripts/conformance_report.py
+   ```
 
 ### Once the Rust workspace (`Cargo.toml`) exists (`G0`+)
 
-3. **Rust crate dependency-direction check:**
+6. **Rust crate dependency-direction check:**
    ```sh
    cargo metadata --format-version 1 | python3 docs/governance/enforcement/scripts/check_architecture.py
    ```
-4. **Rust dependency policy check** (requires `deny.toml` at repo root and `cargo-deny` installed):
+7. **Rust dependency policy check** (requires `deny.toml` at repo root and `cargo-deny` installed):
    ```sh
    cargo deny check
+   ```
+8. **Protocol golden fixtures check** (valid JSON, test references under `crates/`, and `include_str!` path existence):
+   ```sh
+   python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py
+   ```
+9. **SQLx offline metadata heuristic check** (run-free heuristic: `sqlx::query*!` macro count <= `.sqlx/query-*.json` count, and every `.sqlx` table reference exists in `server/relay-server/migrations/*.sql`):
+   ```sh
+   python3 docs/governance/enforcement/scripts/check_sqlx_offline.py
+   ```
+   **Authoritative SQLx offline verification** (requires a running PostgreSQL instance with migrations applied and `DATABASE_URL` exported):
+   ```sh
+   cargo sqlx prepare --workspace --check
    ```
 
 ### Once the Flutter app (`apps/mobile/lib`) exists (`G1` spike / Week 12+)
 
-5. **Dart layer, import, banned-package, and token check:**
-   ```sh
-   python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib
-   ```
-6. **Flutter analyzer and lints** (requires `apps/mobile/analysis_options.yaml` installed and `flutter pub get` run):
-   ```sh
-   (cd apps/mobile && flutter analyze)
-   ```
+10. **Dart layer, import, banned-package, and token check:**
+    ```sh
+    python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib
+    ```
+11. **Flutter analyzer and lints** (requires `apps/mobile/analysis_options.yaml` installed and `flutter pub get` run):
+    ```sh
+    (cd apps/mobile && flutter analyze)
+    ```
 
 ## Installing mirrored configs
 

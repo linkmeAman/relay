@@ -39,6 +39,16 @@ TABLE_OWNERS = {
 ARC019_REQUIRED = ('mod.rs', 'model.rs', 'error.rs', 'ports.rs', 'service.rs')
 CE003_CRATES = ('relay-core', 'relay-network', 'relay-bridge', 'relay-protocol', 'relay-domain')
 AUTOMATED_KINDS = {'ci', 'test', 'lint', 'deny'}
+# Enforcement table mapping wired governance scripts (present + invoked in CI workflows)
+# to the `Enforced by` tokens they satisfy.
+CI_SCRIPT_ENFORCEMENT_MAP = {
+    'check-protected-paths': ('prj-docs-readonly', 'bridge-codegen-check'),
+    'check-sqlx-offline': ('sqlx-offline-query-check', 'sqlx-offline-check', 'sqlx-prepare-check'),
+    'check-commit-messages': ('commit-lint',),
+}
+TEST_SCRIPT_ENFORCEMENT_MAP = {
+    'check-protocol-fixtures': ('protocol-golden-fixtures',),
+}
 
 
 @dataclass(frozen=True)
@@ -153,8 +163,8 @@ def strip_yaml_comment(line: str) -> str:
     return line
 
 
-def collect_ci_evidence(root: Path) -> tuple[set[str], list[str], set[str]]:
-    """Collect workflow names, normalized workflow lines, and script names."""
+def collect_ci_evidence(root: Path) -> tuple[set[str], list[str], set[str], set[str]]:
+    """Collect workflow names, normalized workflow lines, commands, and wired script test tokens."""
     ci_exact: set[str] = set()
     workflow_lines: list[str] = []
     workflows_dir = root / '.github' / 'workflows'
@@ -179,7 +189,15 @@ def collect_ci_evidence(root: Path) -> tuple[set[str], list[str], set[str]]:
             ci_exact.add(norm_name(item.name))
             ci_exact.add(norm_name(item.stem))
 
-    return ci_exact, workflow_lines, _extract_workflow_commands(workflow_lines)
+    wired_test_tokens: set[str] = set()
+    for script_stem, tokens in CI_SCRIPT_ENFORCEMENT_MAP.items():
+        if script_stem in ci_exact and ci_token_exists(script_stem, set(), workflow_lines):
+            ci_exact.update(tokens)
+    for script_stem, tokens in TEST_SCRIPT_ENFORCEMENT_MAP.items():
+        if script_stem in ci_exact and ci_token_exists(script_stem, set(), workflow_lines):
+            wired_test_tokens.update(t.lower().replace('-', '_') for t in tokens)
+
+    return ci_exact, workflow_lines, _extract_workflow_commands(workflow_lines), wired_test_tokens
 
 
 def _extract_workflow_commands(workflow_lines: list[str]) -> set[str]:
@@ -319,9 +337,10 @@ def test_token_exists(name: str, fn_names: set[str], file_names: set[str]) -> bo
 
 def evaluate_rules(rules: list[Rule], root: Path) -> list[dict]:
     """Evaluate enforcement status for every parsed rule."""
-    ci_exact, workflow_lines, wf_cmds = collect_ci_evidence(root)
+    ci_exact, workflow_lines, wf_cmds, wired_test_tokens = collect_ci_evidence(root)
     lint_evidence = collect_lint_evidence(root, wf_cmds)
     test_fns, test_files = collect_test_evidence(root)
+    test_files.update(wired_test_tokens)
 
     results = []
     for rule in rules:
