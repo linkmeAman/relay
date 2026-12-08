@@ -1,6 +1,6 @@
 # ADR-025: Incremental MVP Delivery, CLI Client, and Client HTTP Ownership
 
-- **Status:** Proposed
+- **Status:** Accepted (by the project owner, 2026-12-08)
 - **Date:** 2026-12-08
 - **Deciders:** project owner
 
