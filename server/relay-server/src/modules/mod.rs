@@ -5,3 +5,5 @@ pub mod uow;
 pub mod users;
 
 pub mod conversations;
+
+pub mod sync;
