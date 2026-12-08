@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use super::{
     error::UsersError,
     model::Handle,
-    ports::{CreateUserOutcome, NewUser, UserLookup, UserRecord, UserRepository},
+    ports::{CreateUserOutcome, LockedUser, NewUser, UserLookup, UserRecord, UserRepository},
 };
 
 /// Facade exposing users-table operations to other modules and transport (ARC-020).
@@ -60,7 +60,11 @@ impl<Tx: Send, R: UserRepository<Tx>> UserService<R, Tx> {
     }
 
     /// Acquires a `FOR UPDATE` lock on an active (non-deleted) user row.
-    pub async fn lock_active(&self, tx: &mut Tx, user_id: UserId) -> Result<bool, UsersError> {
+    pub async fn lock_active(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+    ) -> Result<Option<LockedUser>, UsersError> {
         self.repo.lock_active(tx, user_id).await
     }
 

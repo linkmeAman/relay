@@ -15,3 +15,25 @@ pub enum AuthError {
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AuthServiceError {
+    #[error("invalid request")]
+    InvalidRequest,
+    #[error("invalid email token")]
+    InvalidEmailToken,
+    #[error("invalid credentials")]
+    InvalidCredentials,
+    #[error("unauthorized")]
+    Unauthorized,
+    #[error("token reused")]
+    TokenReused,
+    #[error("email not verified")]
+    EmailNotVerified,
+    #[error("handle taken")]
+    HandleTaken,
+    #[error("device limit reached")]
+    DeviceLimit,
+    #[error("internal error")]
+    Internal,
+}

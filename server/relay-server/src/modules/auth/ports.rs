@@ -70,6 +70,25 @@ impl fmt::Debug for NewSession {
     }
 }
 
+#[derive(Clone)]
+pub struct RotatedSession {
+    pub id: SessionId,
+    pub refresh_token_hash: [u8; 32],
+    pub expires_at: OffsetDateTime,
+    pub created_at: OffsetDateTime,
+}
+
+impl fmt::Debug for RotatedSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RotatedSession")
+            .field("id", &self.id)
+            .field("refresh_token_hash", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RotateOutcome {
     Rotated {
@@ -92,7 +111,7 @@ pub trait SessionRepository<Tx: Send>: Send + Sync {
         &self,
         tx: &mut Tx,
         old_hash: &[u8; 32],
-        next: NewSession,
+        next: RotatedSession,
         now: OffsetDateTime,
     ) -> impl Future<Output = Result<RotateOutcome, AuthError>> + Send;
 
@@ -130,4 +149,22 @@ pub trait EmailTokenRepository<Tx: Send>: Send + Sync {
         purpose: EmailTokenPurpose,
         now: OffsetDateTime,
     ) -> impl Future<Output = Result<Option<UserId>, AuthError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotated_session_debug_redacts_hash() {
+        let session = RotatedSession {
+            id: SessionId(Uuid::nil()),
+            refresh_token_hash: [42; 32],
+            expires_at: OffsetDateTime::UNIX_EPOCH,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        };
+        let debug = format!("{session:?}");
+        assert!(debug.contains("[REDACTED]"));
+        assert!(!debug.contains("42"));
+    }
 }

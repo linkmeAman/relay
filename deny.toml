@@ -83,8 +83,11 @@ deny = [
     { crate = "tokio-tungstenite", wrappers = ["relay-network", "axum"], reason = "Exclusive owner: relay-network only (see comment for transitive axum usage)." },
 
     # TLS policy (GOV; doc 03 §2): use rustls only, never OpenSSL.
-    { crate = "openssl", reason = "Use rustls only (doc 03 §2); OpenSSL is banned." },
-    { crate = "openssl-sys", reason = "Use rustls only (doc 03 §2); OpenSSL C bindings are banned." },
+    # ADR-026: openssl/openssl-sys allowed only as SQLCipher's crypto provider inside
+    # relay-storage on Android (libsqlite3-sys -> openssl-sys/vendored via
+    # rusqlite bundled-sqlcipher-vendored-openssl). Network TLS stays rustls (SEC-023, CE-048).
+    { crate = "openssl", wrappers = ["openssl-sys"], reason = "ADR-026: only via openssl-sys for SQLCipher Android crypto provider; network TLS stays rustls (SEC-023, CE-048)." },
+    { crate = "openssl-sys", wrappers = ["libsqlite3-sys"], reason = "ADR-026: only under libsqlite3-sys for SQLCipher in relay-storage on Android; network TLS stays rustls (SEC-023, CE-048)." },
 ]
 
 [sources]

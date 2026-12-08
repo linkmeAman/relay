@@ -342,3 +342,5 @@ No other MUST rule requires meeting a doc 01 §7 latency or throughput number. R
 ## Change log
 
 - 2026-12-08 (`ADR-025`): Added `ARC-043` (`relay-cli` boundary, `MUST`, `G2`) and `relay-cli` matrix row; updated `ARC-013`, `ARC-014`, `ARC-017`, `CE-002`, `deny.toml` (both copies), `check_architecture.py` (+ self-tests), and `02_architecture.md` rule count (`34` `MUST`, `9` `MUST NOT`, `43` total).
+
+- 2026-12-08 (`ADR-026`, task A3): Recorded owner-approved Android SQLCipher crypto provider (Apple: `bundled-sqlcipher`/CommonCrypto; Android: `bundled-sqlcipher-vendored-openssl`, OpenSSL compiled from source and statically linked, SQLCipher-only in `relay-storage`; network TLS remains rustls-only per SEC-023/CE-048). Updated `deny.toml` + `docs/governance/enforcement/deny.toml` (openssl/openssl-sys wrappers limited to `openssl-sys`/`libsqlite3-sys` with ADR-026 reason), `SEC-026`, `CE-019`, and `ARC-014` to cite ADR-026. No code/spike changes; `sqlcipher-src` license allow-list remains a G5 item.

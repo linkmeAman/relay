@@ -10,7 +10,7 @@ use relay_server::{
     modules::{
         auth::ports::{
             EmailTokenPurpose, EmailTokenRepository, NewEmailToken, NewSession, RotateOutcome,
-            SessionRepository,
+            RotatedSession, SessionRepository,
         },
         uow::UnitOfWork,
     },
@@ -128,10 +128,8 @@ async fn session_rotation_replay_and_invalid_cases() {
         .rotate(
             &mut tx,
             &s1_hash,
-            NewSession {
+            RotatedSession {
                 id: s2_id,
-                device_id: DeviceId(Uuid::nil()),
-                family_id: Uuid::nil(),
                 refresh_token_hash: s2_hash,
                 expires_at: t1 + Duration::days(30),
                 created_at: t1,
@@ -190,10 +188,8 @@ async fn session_rotation_replay_and_invalid_cases() {
         .rotate(
             &mut tx,
             &s1_hash,
-            NewSession {
+            RotatedSession {
                 id: s3_id,
-                device_id: DeviceId(Uuid::nil()),
-                family_id: Uuid::nil(),
                 refresh_token_hash: hash_byte(3),
                 expires_at: t2 + Duration::days(30),
                 created_at: t2,
@@ -230,10 +226,8 @@ async fn session_rotation_replay_and_invalid_cases() {
         .rotate(
             &mut tx,
             &s2_hash,
-            NewSession {
+            RotatedSession {
                 id: SessionId(Uuid::now_v7()),
-                device_id: DeviceId(Uuid::nil()),
-                family_id: Uuid::nil(),
                 refresh_token_hash: hash_byte(4),
                 expires_at: t2 + Duration::days(30),
                 created_at: t2,
@@ -251,10 +245,8 @@ async fn session_rotation_replay_and_invalid_cases() {
         .rotate(
             &mut tx,
             &hash_byte(99),
-            NewSession {
+            RotatedSession {
                 id: SessionId(Uuid::now_v7()),
-                device_id: DeviceId(Uuid::nil()),
-                family_id: Uuid::nil(),
                 refresh_token_hash: hash_byte(5),
                 expires_at: t2 + Duration::days(30),
                 created_at: t2,
@@ -291,10 +283,8 @@ async fn session_rotation_replay_and_invalid_cases() {
         .rotate(
             &mut tx,
             &exp_hash,
-            NewSession {
+            RotatedSession {
                 id: SessionId(Uuid::now_v7()),
-                device_id: DeviceId(Uuid::nil()),
-                family_id: Uuid::nil(),
                 refresh_token_hash: hash_byte(7),
                 expires_at: exp_at + Duration::days(30),
                 created_at: exp_at,
@@ -393,10 +383,8 @@ async fn session_revocation_and_is_active_checks() {
         .rotate(
             &mut tx,
             &sa3_hash,
-            NewSession {
+            RotatedSession {
                 id: SessionId(Uuid::now_v7()),
-                device_id: DeviceId(Uuid::nil()),
-                family_id: Uuid::nil(),
                 refresh_token_hash: hash_byte(14),
                 expires_at: t1 + Duration::days(30),
                 created_at: t1,
@@ -422,10 +410,8 @@ async fn session_revocation_and_is_active_checks() {
         .rotate(
             &mut tx,
             &hash_byte(12),
-            NewSession {
+            RotatedSession {
                 id: SessionId(Uuid::now_v7()),
-                device_id: DeviceId(Uuid::nil()),
-                family_id: Uuid::nil(),
                 refresh_token_hash: hash_byte(15),
                 expires_at: t1 + Duration::days(30),
                 created_at: t1,

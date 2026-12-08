@@ -11,7 +11,7 @@ use crate::{
             AuthError,
             ports::{
                 EmailTokenPurpose, EmailTokenRepository, NewEmailToken, NewSession, RotateOutcome,
-                SessionRepository,
+                RotatedSession, SessionRepository,
             },
         },
         uow::StorageError,
@@ -56,7 +56,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         &self,
         tx: &mut PgTx,
         old_hash: &[u8; 32],
-        next: NewSession,
+        next: RotatedSession,
         now: OffsetDateTime,
     ) -> Result<RotateOutcome, AuthError> {
         let rotated = sqlx::query!(
