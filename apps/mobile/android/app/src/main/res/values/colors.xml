@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Brand colors of the launcher icon and the splash (ADR-030, design/16 §4). -->
+<resources>
+    <color name="ic_launcher_background">#C2381A</color>
+    <color name="splash_background">#C2381A</color>
+    <color name="splash_glyph">#FFFFFF</color>
+</resources>

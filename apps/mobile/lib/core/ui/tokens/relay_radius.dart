@@ -1,7 +1,23 @@
-/// Corner-radius tokens (UID-002).
+/// Corner-radius tokens of "Baton" (`design/10` §5, UID-002).
 abstract final class RelayRadius {
-  static const double small = 8;
-  static const double medium = 12;
-  static const double large = 20;
-  static const double bubble = 18;
+  /// The sender-side bottom corner of the bubble that ends a group.
+  static const double baton = 6;
+
+  /// Sender-side corners that face the next bubble of the same group.
+  static const double joined = 8;
+
+  /// Chips, date chips, small cards and snackbars.
+  static const double sm = 12;
+
+  /// Text fields, code boxes, cards and banners.
+  static const double md = 16;
+
+  /// Message bubble corners.
+  static const double bubble = 20;
+
+  /// Bottom sheets (top corners), dialogs and the hero roundel.
+  static const double lg = 24;
+
+  /// Buttons, FAB, badges and the search field: fully rounded.
+  static const double pill = 999;
 }

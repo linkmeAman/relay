@@ -356,9 +356,9 @@
   "@a11yHidePassword": {
     "description": "Tooltip of the password reveal toggle while the password is shown."
   },
-  "a11yAvatarOf": "Avatar of {handle}",
+  "a11yAvatarOf": "@{handle}",
   "@a11yAvatarOf": {
-    "description": "Screen-reader label of an avatar.",
+    "description": "Screen-reader label of an avatar: the username with its @ (design/11 §5).",
     "placeholders": {
       "handle": {
         "type": "String",
@@ -505,5 +505,71 @@
   "devicesPlatformAndroid": "Android",
   "@devicesPlatformAndroid": {
     "description": "Platform label for an Android device in the list."
+  },
+  "brandWordmark": "relay",
+  "@brandWordmark": {
+    "description": "The lowercase wordmark next to the brand mark (ADR-030). Not translated."
+  },
+  "a11yClear": "Clear",
+  "@a11yClear": {
+    "description": "Tooltip of the button that clears a search field."
+  },
+  "a11yCodeProgress": "{entered} of {length} digits entered",
+  "@a11yCodeProgress": {
+    "description": "Screen-reader value of the 6-digit code field; the digits themselves are never read.",
+    "placeholders": {
+      "entered": {
+        "type": "int",
+        "example": "3"
+      },
+      "length": {
+        "type": "int",
+        "example": "6"
+      }
+    }
+  },
+  "a11yStepProgress": "Step {step} of {count}",
+  "@a11yStepProgress": {
+    "description": "Screen-reader label of a multi-step progress bar.",
+    "placeholders": {
+      "step": {
+        "type": "int",
+        "example": "2"
+      },
+      "count": {
+        "type": "int",
+        "example": "3"
+      }
+    }
+  },
+  "uiPreviewSelf": "You: {preview}",
+  "@uiPreviewSelf": {
+    "description": "Chat-row preview of your own last message.",
+    "placeholders": {
+      "preview": {
+        "type": "String",
+        "example": "See you at 12"
+      }
+    }
+  },
+  "uiMessageRemoved": "Message removed",
+  "@uiMessageRemoved": {
+    "description": "Chat-row preview and bubble text of a parked (removed) message."
+  },
+  "uiNotSent": "Not sent",
+  "@uiNotSent": {
+    "description": "Chat-row preview when your last message failed to send."
+  },
+  "uiToday": "Today",
+  "@uiToday": {
+    "description": "Day chip in a chat for messages sent today (design/11 §8)."
+  },
+  "uiYesterday": "Yesterday",
+  "@uiYesterday": {
+    "description": "Chat-row time and day chip for yesterday (design/11 §8)."
+  },
+  "bootLoading": "Getting things ready…",
+  "@bootLoading": {
+    "description": "Shown on the boot screen when restoring the session takes longer than 1.5 s (design/13 §1)."
   }
 }

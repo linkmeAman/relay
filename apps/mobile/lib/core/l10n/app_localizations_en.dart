@@ -287,7 +287,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String a11yAvatarOf(String handle) {
-    return 'Avatar of $handle';
+    return '@$handle';
   }
 
   @override
@@ -399,4 +399,40 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get devicesPlatformAndroid => 'Android';
+
+  @override
+  String get brandWordmark => 'relay';
+
+  @override
+  String get a11yClear => 'Clear';
+
+  @override
+  String a11yCodeProgress(int entered, int length) {
+    return '$entered of $length digits entered';
+  }
+
+  @override
+  String a11yStepProgress(int step, int count) {
+    return 'Step $step of $count';
+  }
+
+  @override
+  String uiPreviewSelf(String preview) {
+    return 'You: $preview';
+  }
+
+  @override
+  String get uiMessageRemoved => 'Message removed';
+
+  @override
+  String get uiNotSent => 'Not sent';
+
+  @override
+  String get uiToday => 'Today';
+
+  @override
+  String get uiYesterday => 'Yesterday';
+
+  @override
+  String get bootLoading => 'Getting things ready…';
 }

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dark splash colors; the launcher background stays ember (design/16 §4). -->
+<resources>
+    <color name="splash_background">#17120F</color>
+    <color name="splash_glyph">#FF8A65</color>
+</resources>
