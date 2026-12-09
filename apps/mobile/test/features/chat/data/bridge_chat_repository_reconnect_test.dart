@@ -17,6 +17,10 @@ bridge_chat.ChatSummary summary({String peerHandle = 'alice'}) {
     peerHandle: peerHandle,
     lastSequence: BigInt.from(5),
     lastActivity: '2026-12-08T10:05:00Z',
+    lastMessageKind: 'none',
+    lastMessageState: 'none',
+    unreadCount: 0,
+    lastReadSequence: BigInt.zero,
   );
 }
 

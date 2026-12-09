@@ -16,6 +16,11 @@ bridge_chat.ChatSummary summary({
   String peerHandle = 'alice',
   int lastSequence = 5,
   String lastActivity = '2026-12-08T10:05:00Z',
+  String? preview,
+  String kind = 'none',
+  String state = 'none',
+  int unreadCount = 0,
+  int lastReadSequence = 0,
 }) {
   return bridge_chat.ChatSummary(
     id: id,
@@ -23,6 +28,11 @@ bridge_chat.ChatSummary summary({
     peerHandle: peerHandle,
     lastSequence: BigInt.from(lastSequence),
     lastActivity: lastActivity,
+    lastMessagePreview: preview,
+    lastMessageKind: kind,
+    lastMessageState: state,
+    unreadCount: unreadCount,
+    lastReadSequence: BigInt.from(lastReadSequence),
   );
 }
 

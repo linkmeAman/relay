@@ -24,6 +24,13 @@ Future<void>  chatConfigure({required String dataDir , required List<int> dbKey 
 /// Read local conversation summaries.
 Future<List<ChatSummary>>  chatConversations() => RustLib.instance.api.crateApiChatChatConversations();
 
+/// Read one local conversation summary; `None` when it is not stored (ADR-032 §3).
+Future<ChatSummary?>  chatConversation({required String conversationId }) => RustLib.instance.api.crateApiChatChatConversation(conversationId: conversationId);
+
+/// Move the local read cursor forward; it never moves backwards and sends nothing
+/// to the server. A real move emits a `conversations` change (ADR-032 §3).
+Future<void>  chatMarkRead({required String conversationId , required BigInt upToSequence }) => RustLib.instance.api.crateApiChatChatMarkRead(conversationId: conversationId, upToSequence: upToSequence);
+
 /// Refresh all conversation pages into SQLite.
 Future<void>  chatRefreshConversations() => RustLib.instance.api.crateApiChatChatRefreshConversations();
 
@@ -96,22 +103,32 @@ final bool parked;
 
             }
 
-/// Local conversation summary, ordered by the core's last-activity query.
+/// Local conversation summary, ordered by the core's last-activity query (ADR-032 §2).
 class ChatSummary  {
                 final String id;
 final String peerUserId;
 final String peerHandle;
 final BigInt lastSequence;
 final String lastActivity;
+/// Newest pending send, else newest confirmed message; `None` when empty or parked.
+final String? lastMessagePreview;
+/// `none`, `self`, `peer` or `parked`.
+final String lastMessageKind;
+/// `none`, `pending`, `failed` or `sent`.
+final String lastMessageState;
+/// Peer messages after the read cursor, capped at 999; per device until ADR-016.
+final int unreadCount;
+/// Raw local read cursor, captured by the app when a chat opens.
+final BigInt lastReadSequence;
 
-                const ChatSummary({required this.id ,required this.peerUserId ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,});
+                const ChatSummary({required this.id ,required this.peerUserId ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,});
 
 
 
 
 
         @override
-        int get hashCode => id.hashCode^peerUserId.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode;
+        int get hashCode => id.hashCode^peerUserId.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode;
 
 
 
@@ -120,7 +137,7 @@ final String lastActivity;
             identical(this, other) ||
             other is ChatSummary &&
                 runtimeType == other.runtimeType
-                && id == other.id&& peerUserId == other.peerUserId&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity;
+                && id == other.id&& peerUserId == other.peerUserId&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence;
 
             }
 
