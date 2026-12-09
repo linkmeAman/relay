@@ -46,6 +46,21 @@ pub struct SyncHandle {
     _tasks: JoinSet<()>,
 }
 
+#[cfg(test)]
+impl SyncHandle {
+    /// Builds a handle from channels the caller controls, without a driver task.
+    pub(crate) fn from_channels(
+        changes: broadcast::Receiver<ChatChange>,
+        state: watch::Receiver<SyncState>,
+    ) -> Self {
+        Self {
+            changes,
+            state,
+            _tasks: JoinSet::new(),
+        }
+    }
+}
+
 pub struct SyncDriver;
 impl SyncDriver {
     pub fn spawn<T: SyncTransport, A: ChatApi, B: AccountApi>(

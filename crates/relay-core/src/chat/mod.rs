@@ -3,6 +3,7 @@ pub mod network;
 pub mod ports;
 mod snapshot;
 pub mod store;
+pub(crate) mod supervisor;
 pub mod sync_driver;
 
 use crate::{AccountApi, AccountService, CoreError};

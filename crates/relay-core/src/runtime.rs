@@ -1,6 +1,6 @@
 use crate::{
     AccountService, CoreError, NetworkAccountApi, NetworkChatApi,
-    chat_runtime::{ChatRuntime, DriverControl},
+    chat::supervisor::DriverSupervisor, chat_runtime::ChatRuntime,
 };
 use relay_network::ApiClient;
 use std::{
@@ -38,7 +38,6 @@ pub enum EngineState {
 pub(crate) struct Lifecycle {
     pub(crate) state: EngineState,
     pub(crate) config: Option<EngineConfig>,
-    pub(crate) driver: Option<Arc<DriverControl>>,
     account: Option<Arc<AccountService<NetworkAccountApi>>>,
 }
 
@@ -53,8 +52,8 @@ struct Tasks {
 pub struct EngineRuntime {
     runtime: Runtime,
     pub(crate) lifecycle: Mutex<Lifecycle>,
-    pub(crate) chat_changes: broadcast::Sender<crate::chat::sync_driver::ChatChange>,
     pub(crate) chat_state: watch::Sender<crate::chat::sync_driver::SyncState>,
+    pub(crate) chat_supervisor: DriverSupervisor,
     tasks: Mutex<Tasks>,
     listener: Mutex<CancellationToken>,
     pub(crate) chat: Arc<tokio::sync::Mutex<ChatRuntime<NetworkAccountApi>>>,
@@ -74,12 +73,13 @@ impl EngineRuntime {
                     .enable_all()
                     .build()
                     .map_err(|_| CoreError::Internal)?;
+                let chat_changes = broadcast::channel(64).0;
+                let chat_state = watch::channel(crate::chat::sync_driver::SyncState::SignedOut).0;
                 Ok(Arc::new(Self {
                     runtime,
                     lifecycle: Mutex::new(Lifecycle {
                         state: EngineState::Stopped,
                         config: None,
-                        driver: None,
                         account: None,
                     }),
                     tasks: Mutex::new(Tasks {
@@ -88,8 +88,8 @@ impl EngineRuntime {
                         aborts: Vec::new(),
                     }),
                     listener: Mutex::new(CancellationToken::new()),
-                    chat_changes: broadcast::channel(64).0,
-                    chat_state: watch::channel(crate::chat::sync_driver::SyncState::SignedOut).0,
+                    chat_supervisor: DriverSupervisor::new(chat_changes, chat_state.clone()),
+                    chat_state,
                     chat: Arc::new(tokio::sync::Mutex::new(ChatRuntime::default())),
                 }))
             })
@@ -153,11 +153,7 @@ impl EngineRuntime {
             return Err(CoreError::InvalidState);
         }
         life.state = EngineState::Paused;
-        if let Some(driver) = life.driver.take() {
-            driver.cancel();
-        }
-        self.chat_state
-            .send_replace(crate::chat::sync_driver::SyncState::Offline { retry_in_ms: 0 });
+        self.chat_supervisor.pause();
         Ok(())
     }
 

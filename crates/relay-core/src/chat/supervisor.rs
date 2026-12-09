@@ -1,0 +1,317 @@
+//! Lifecycle of the chat sync driver: at most one live driver, its cancellation,
+//! and the task that forwards its events to runtime-level subscribers.
+use super::sync_driver::{ChatChange, SyncHandle, SyncState};
+use crate::chat_runtime::DriverControl;
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex, MutexGuard},
+};
+use tokio::{
+    sync::{broadcast, watch},
+    task::JoinHandle,
+};
+use tokio_util::sync::CancellationToken;
+
+/// Forwarding future handed to the caller's task tracker.
+pub(crate) type Forwarder = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
+struct Current {
+    control: Arc<DriverControl>,
+    forwarder: Option<JoinHandle<()>>,
+}
+
+/// Owns the single live driver. Subscribers taken before a restart keep receiving
+/// events from the next driver; a cancelled driver's events are never forwarded.
+pub(crate) struct DriverSupervisor {
+    changes: broadcast::Sender<ChatChange>,
+    state: watch::Sender<SyncState>,
+    current: Mutex<Option<Current>>,
+}
+
+impl DriverSupervisor {
+    pub(crate) fn new(
+        changes: broadcast::Sender<ChatChange>,
+        state: watch::Sender<SyncState>,
+    ) -> Self {
+        Self {
+            changes,
+            state,
+            current: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn subscribe_changes(&self) -> broadcast::Receiver<ChatChange> {
+        self.changes.subscribe()
+    }
+
+    pub(crate) fn subscribe_state(&self) -> watch::Receiver<SyncState> {
+        self.state.subscribe()
+    }
+
+    fn current(&self) -> MutexGuard<'_, Option<Current>> {
+        self.current
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Whether a driver was started and has not been cancelled.
+    pub(crate) fn is_live(&self) -> bool {
+        self.current()
+            .as_ref()
+            .is_some_and(|current| !current.control.is_cancelled())
+    }
+
+    /// Detach the last forwarder so the caller can await its exit before a restart.
+    pub(crate) fn take_forwarder(&self) -> Option<JoinHandle<()>> {
+        self.current()
+            .as_mut()
+            .and_then(|current| current.forwarder.take())
+    }
+
+    /// Start a driver unless one is live, which returns `None`. `spawn` builds the
+    /// driver from the new token; `track` owns the forwarder task.
+    pub(crate) fn start(
+        &self,
+        token: CancellationToken,
+        spawn: impl FnOnce(CancellationToken) -> SyncHandle,
+        track: impl FnOnce(Forwarder) -> JoinHandle<()>,
+    ) -> Option<Arc<DriverControl>> {
+        let mut current = self.current();
+        if current
+            .as_ref()
+            .is_some_and(|current| !current.control.is_cancelled())
+        {
+            return None;
+        }
+        let control = Arc::new(DriverControl::new(token.clone()));
+        self.state.send_replace(SyncState::Connecting);
+        let handle = spawn(token);
+        let forwarder: Forwarder = Box::pin(forward(
+            handle,
+            control.clone(),
+            self.changes.clone(),
+            self.state.clone(),
+        ));
+        *current = Some(Current {
+            control: control.clone(),
+            forwarder: Some(track(forwarder)),
+        });
+        Some(control)
+    }
+
+    /// Cancel the live driver, if any; its events are not published from now on.
+    pub(crate) fn stop(&self) {
+        if let Some(current) = self.current().as_ref() {
+            current.control.cancel();
+        }
+    }
+
+    /// Paused: no driver runs and subscribers see offline with no retry scheduled.
+    pub(crate) fn pause(&self) {
+        self.stop();
+        self.state
+            .send_replace(SyncState::Offline { retry_in_ms: 0 });
+    }
+}
+
+/// Copies one driver's events to the runtime subscribers until the driver closes.
+/// Publication is guarded by the driver's own token, so a cancelled driver is silent.
+async fn forward(
+    mut handle: SyncHandle,
+    driver: Arc<DriverControl>,
+    changes: broadcast::Sender<ChatChange>,
+    state: watch::Sender<SyncState>,
+) {
+    loop {
+        tokio::select! {
+            result = handle.changes.recv() => match result {
+                Ok(event) => driver.publish(|| { let _ = changes.send(event); }),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => driver.publish(|| { let _ = changes.send(ChatChange::ResyncAll); }),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    driver.publish(|| { state.send_replace(handle.state.borrow_and_update().clone()); });
+                    break;
+                },
+            },
+            result = handle.state.changed() => {
+                driver.publish(|| { state.send_replace(handle.state.borrow_and_update().clone()); });
+                if result.is_err() { break; }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use relay_domain::ConversationId;
+    use std::time::Duration;
+    use tokio::sync::{broadcast::error::TryRecvError, mpsc};
+
+    fn supervisor() -> DriverSupervisor {
+        DriverSupervisor::new(
+            broadcast::channel(64).0,
+            watch::channel(SyncState::SignedOut).0,
+        )
+    }
+
+    /// The test side of one fake driver: the senders play the driver's events.
+    struct FakeDriver {
+        changes: broadcast::Sender<ChatChange>,
+        state: watch::Sender<SyncState>,
+        token: CancellationToken,
+    }
+
+    #[derive(Clone, Default)]
+    struct Drivers(Arc<Mutex<Vec<FakeDriver>>>);
+
+    impl Drivers {
+        fn spawner(&self) -> impl FnOnce(CancellationToken) -> SyncHandle {
+            let drivers = self.clone();
+            move |token| {
+                let changes = broadcast::channel(64).0;
+                let state = watch::channel(SyncState::Connecting).0;
+                let handle = SyncHandle::from_channels(changes.subscribe(), state.subscribe());
+                drivers.0.lock().unwrap().push(FakeDriver {
+                    changes,
+                    state,
+                    token,
+                });
+                handle
+            }
+        }
+        fn len(&self) -> usize {
+            self.0.lock().unwrap().len()
+        }
+        fn token(&self, index: usize) -> CancellationToken {
+            self.0.lock().unwrap()[index].token.clone()
+        }
+        fn send(&self, index: usize, change: ChatChange) {
+            let _ = self.0.lock().unwrap()[index].changes.send(change);
+        }
+        fn set_state(&self, index: usize, state: SyncState) {
+            self.0.lock().unwrap()[index].state.send_replace(state);
+        }
+    }
+
+    async fn next_change(rx: &mut broadcast::Receiver<ChatChange>) -> ChatChange {
+        tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn wait_for_state(rx: &mut watch::Receiver<SyncState>, want: SyncState) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while *rx.borrow_and_update() != want {
+                rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn start_spawns_once_and_ignores_start_while_live() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        assert!(
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .is_some()
+        );
+        assert!(
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .is_none()
+        );
+        assert_eq!(drivers.len(), 1);
+        assert!(sup.is_live());
+    }
+
+    #[tokio::test]
+    async fn pause_cancels_driver_and_reports_offline_without_retry() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let mut state = sup.subscribe_state();
+        sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        sup.pause();
+        assert!(drivers.token(0).is_cancelled());
+        assert!(!sup.is_live());
+        assert_eq!(
+            *state.borrow_and_update(),
+            SyncState::Offline { retry_in_ms: 0 }
+        );
+    }
+
+    #[tokio::test]
+    async fn start_after_pause_spawns_new_uncancelled_driver() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        sup.pause();
+        let control = sup
+            .start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        assert_eq!(drivers.len(), 2);
+        assert!(drivers.token(0).is_cancelled());
+        assert!(!drivers.token(1).is_cancelled());
+        assert!(!control.is_cancelled());
+        assert!(sup.is_live());
+    }
+
+    #[tokio::test]
+    async fn subscribers_survive_restart_and_old_driver_events_are_dropped() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let mut changes = sup.subscribe_changes();
+        let mut state = sup.subscribe_state();
+        let conversation: ConversationId = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+
+        sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        drivers.send(0, ChatChange::PendingChanged);
+        assert_eq!(next_change(&mut changes).await, ChatChange::PendingChanged);
+
+        sup.pause();
+        sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        drivers.set_state(1, SyncState::Live);
+        wait_for_state(&mut state, SyncState::Live).await;
+
+        // The cancelled driver's late event must never reach subscribers.
+        drivers.send(0, ChatChange::ConversationsChanged);
+        drivers.send(1, ChatChange::MessagesChanged(conversation));
+        assert_eq!(
+            next_change(&mut changes).await,
+            ChatChange::MessagesChanged(conversation)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(matches!(changes.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
+    async fn forwarder_ends_when_driver_closes() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let (done, mut finished) = mpsc::unbounded_channel();
+        sup.start(
+            CancellationToken::new(),
+            drivers.spawner(),
+            move |forwarder| {
+                tokio::spawn(async move {
+                    forwarder.await;
+                    let _ = done.send(());
+                })
+            },
+        )
+        .unwrap();
+        // Dropping the driver side closes its channels, which ends the forwarder.
+        drivers.0.lock().unwrap().clear();
+        tokio::time::timeout(Duration::from_secs(2), finished.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
