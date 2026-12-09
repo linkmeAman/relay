@@ -103,30 +103,6 @@ abstract class AppLocalizations {
   /// **'Welcome back'**
   String get signInTitle;
 
-  /// Title of the account creation screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Create account'**
-  String get createAccountTitle;
-
-  /// Title of the email verification screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Verify email'**
-  String get verifyEmailTitle;
-
-  /// Title of the forgot password screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Forgot password'**
-  String get forgotPasswordTitle;
-
-  /// Title of the reset password screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Reset password'**
-  String get resetPasswordTitle;
-
   /// Label of the server address field under Advanced.
   ///
   /// In en, this message translates to:
@@ -151,35 +127,11 @@ abstract class AppLocalizations {
   /// **'Password'**
   String get fieldPassword;
 
-  /// Label of the password confirmation field.
-  ///
-  /// In en, this message translates to:
-  /// **'Confirm password'**
-  String get fieldConfirmPassword;
-
-  /// Label of the six-digit email verification code field.
-  ///
-  /// In en, this message translates to:
-  /// **'Verification code'**
-  String get fieldVerificationCode;
-
-  /// Label of the six-digit password reset code field.
-  ///
-  /// In en, this message translates to:
-  /// **'Reset code'**
-  String get fieldResetCode;
-
   /// Label of the new password field on the reset screen.
   ///
   /// In en, this message translates to:
   /// **'New password'**
   String get fieldNewPassword;
-
-  /// Label of the new password confirmation field.
-  ///
-  /// In en, this message translates to:
-  /// **'Confirm new password'**
-  String get fieldConfirmNewPassword;
 
   /// Label of the message composer field.
   ///
@@ -205,29 +157,11 @@ abstract class AppLocalizations {
   /// **'Verify'**
   String get actionVerify;
 
-  /// Button that requests a password reset email.
-  ///
-  /// In en, this message translates to:
-  /// **'Send reset email'**
-  String get actionSendResetEmail;
-
-  /// Button that opens the reset token screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter reset token'**
-  String get actionEnterResetToken;
-
   /// Button that sets the new password.
   ///
   /// In en, this message translates to:
   /// **'Set new password'**
   String get actionSetNewPassword;
-
-  /// Button that returns to the sign-in screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Back to sign in'**
-  String get actionBackToSignIn;
 
   /// Link from account creation back to sign in.
   ///
@@ -259,54 +193,6 @@ abstract class AppLocalizations {
   /// **'Cancel'**
   String get actionCancel;
 
-  /// Button that fills the token field from the clipboard.
-  ///
-  /// In en, this message translates to:
-  /// **'Paste from clipboard'**
-  String get actionPasteFromClipboard;
-
-  /// Expander title that reveals the developer server address setting.
-  ///
-  /// In en, this message translates to:
-  /// **'Server'**
-  String get actionOpenAdvanced;
-
-  /// Inline error when the sign-in form is submitted empty.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter the server address, your handle and your password.'**
-  String get validationLoginEmpty;
-
-  /// Inline error when the account form is submitted empty.
-  ///
-  /// In en, this message translates to:
-  /// **'Fill in handle, email and password.'**
-  String get validationRegisterEmpty;
-
-  /// Inline error when the password confirmation differs.
-  ///
-  /// In en, this message translates to:
-  /// **'The two passwords do not match.'**
-  String get validationPasswordMismatch;
-
-  /// Inline error when the reset email form is submitted empty.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter your email address.'**
-  String get validationEmailEmpty;
-
-  /// Inline error when the verification token is missing.
-  ///
-  /// In en, this message translates to:
-  /// **'Paste the token from the email.'**
-  String get validationVerifyTokenEmpty;
-
-  /// Inline error when the reset form is submitted empty.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter the token and a new password.'**
-  String get validationResetEmpty;
-
   /// Inline error when the handle does not match the server rule.
   ///
   /// In en, this message translates to:
@@ -324,54 +210,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Use at least 10 characters.'**
   String get validationPasswordLength;
-
-  /// Explanation on the forgot password screen.
-  ///
-  /// In en, this message translates to:
-  /// **'We will email a reset token to the address on your account.'**
-  String get forgotPasswordHint;
-
-  /// Confirmation shown once a reset email has been requested.
-  ///
-  /// In en, this message translates to:
-  /// **'If that email has an account, a reset email is on its way.'**
-  String get forgotPasswordSent;
-
-  /// Explanation on the reset password screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter the 6-digit code from the reset email, then choose a new password.'**
-  String get resetPasswordHint;
-
-  /// Confirmation shown once the password has been changed.
-  ///
-  /// In en, this message translates to:
-  /// **'Password changed. Sign in with the new password.'**
-  String get resetPasswordDone;
-
-  /// Explanation on the email verification screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter the 6-digit code from the verification email.'**
-  String get verifyEmailHint;
-
-  /// Confirmation shown once the email is verified.
-  ///
-  /// In en, this message translates to:
-  /// **'Email verified. You can sign in now.'**
-  String get verifyEmailDone;
-
-  /// Title of the screen shown after creating an account.
-  ///
-  /// In en, this message translates to:
-  /// **'Check your email'**
-  String get registerNextStep;
-
-  /// Explains where the verification token was sent.
-  ///
-  /// In en, this message translates to:
-  /// **'We sent a verification token to {email}.'**
-  String registerNextStepBody(String email);
 
   /// Loading state of the settings screen.
   ///
@@ -637,24 +475,6 @@ abstract class AppLocalizations {
   /// **'Refresh devices'**
   String get actionRefresh;
 
-  /// Title of the screen shown after creating an account.
-  ///
-  /// In en, this message translates to:
-  /// **'Check your email'**
-  String get checkEmailTitle;
-
-  /// Next step after creating an account.
-  ///
-  /// In en, this message translates to:
-  /// **'We sent a verification token to {email}. Paste it on the next screen to finish.'**
-  String checkEmailBody(String email);
-
-  /// Button that moves to the next step of a flow.
-  ///
-  /// In en, this message translates to:
-  /// **'Continue'**
-  String get actionContinue;
-
   /// Empty state of the chats list.
   ///
   /// In en, this message translates to:
@@ -727,23 +547,11 @@ abstract class AppLocalizations {
   /// **'This is required.'**
   String get validationRequired;
 
-  /// Helper under the server address field.
-  ///
-  /// In en, this message translates to:
-  /// **'Only change this if you run your own Relay server.'**
-  String get fieldServerAddressHint;
-
   /// Screen-reader label of the unread badge on a conversation.
   ///
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 unread message} other{{count} unread messages}}'**
   String unreadMessages(int count);
-
-  /// Short line under the app name on the sign-in screens.
-  ///
-  /// In en, this message translates to:
-  /// **'Private one-to-one messaging.'**
-  String get appTagline;
 
   /// Platform label for an iOS device in the list.
   ///

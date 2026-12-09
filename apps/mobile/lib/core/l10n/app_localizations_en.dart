@@ -16,18 +16,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get signInTitle => 'Welcome back';
 
   @override
-  String get createAccountTitle => 'Create account';
-
-  @override
-  String get verifyEmailTitle => 'Verify email';
-
-  @override
-  String get forgotPasswordTitle => 'Forgot password';
-
-  @override
-  String get resetPasswordTitle => 'Reset password';
-
-  @override
   String get fieldServerAddress => 'Server address';
 
   @override
@@ -40,19 +28,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get fieldPassword => 'Password';
 
   @override
-  String get fieldConfirmPassword => 'Confirm password';
-
-  @override
-  String get fieldVerificationCode => 'Verification code';
-
-  @override
-  String get fieldResetCode => 'Reset code';
-
-  @override
   String get fieldNewPassword => 'New password';
-
-  @override
-  String get fieldConfirmNewPassword => 'Confirm new password';
 
   @override
   String get fieldMessage => 'Message';
@@ -67,16 +43,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get actionVerify => 'Verify';
 
   @override
-  String get actionSendResetEmail => 'Send reset email';
-
-  @override
-  String get actionEnterResetToken => 'Enter reset token';
-
-  @override
   String get actionSetNewPassword => 'Set new password';
-
-  @override
-  String get actionBackToSignIn => 'Back to sign in';
 
   @override
   String get actionIAlreadyHaveAccount => 'I already have an account';
@@ -94,31 +61,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get actionCancel => 'Cancel';
 
   @override
-  String get actionPasteFromClipboard => 'Paste from clipboard';
-
-  @override
-  String get actionOpenAdvanced => 'Server';
-
-  @override
-  String get validationLoginEmpty =>
-      'Enter the server address, your handle and your password.';
-
-  @override
-  String get validationRegisterEmpty => 'Fill in handle, email and password.';
-
-  @override
-  String get validationPasswordMismatch => 'The two passwords do not match.';
-
-  @override
-  String get validationEmailEmpty => 'Enter your email address.';
-
-  @override
-  String get validationVerifyTokenEmpty => 'Paste the token from the email.';
-
-  @override
-  String get validationResetEmpty => 'Enter the token and a new password.';
-
-  @override
   String get validationHandleInvalid =>
       'Use 3-32 lower-case letters, numbers or underscores.';
 
@@ -128,37 +70,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get validationPasswordLength => 'Use at least 10 characters.';
-
-  @override
-  String get forgotPasswordHint =>
-      'We will email a reset token to the address on your account.';
-
-  @override
-  String get forgotPasswordSent =>
-      'If that email has an account, a reset email is on its way.';
-
-  @override
-  String get resetPasswordHint =>
-      'Enter the 6-digit code from the reset email, then choose a new password.';
-
-  @override
-  String get resetPasswordDone =>
-      'Password changed. Sign in with the new password.';
-
-  @override
-  String get verifyEmailHint =>
-      'Enter the 6-digit code from the verification email.';
-
-  @override
-  String get verifyEmailDone => 'Email verified. You can sign in now.';
-
-  @override
-  String get registerNextStep => 'Check your email';
-
-  @override
-  String registerNextStepBody(String email) {
-    return 'We sent a verification token to $email.';
-  }
 
   @override
   String get homeLoading => 'Loading your account';
@@ -314,17 +225,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get actionRefresh => 'Refresh devices';
 
   @override
-  String get checkEmailTitle => 'Check your email';
-
-  @override
-  String checkEmailBody(String email) {
-    return 'We sent a verification token to $email. Paste it on the next screen to finish.';
-  }
-
-  @override
-  String get actionContinue => 'Continue';
-
-  @override
   String get chatsEmpty => 'No chats yet';
 
   @override
@@ -363,10 +263,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get validationRequired => 'This is required.';
 
   @override
-  String get fieldServerAddressHint =>
-      'Only change this if you run your own Relay server.';
-
-  @override
   String unreadMessages(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -376,9 +272,6 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get appTagline => 'Private one-to-one messaging.';
 
   @override
   String get devicesPlatformIos => 'iPhone';

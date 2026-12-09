@@ -6,7 +6,6 @@ import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
-import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_code_field.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
@@ -17,9 +16,9 @@ import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/auth_providers.dart';
 import '../../application/code_entry_controller.dart';
 import '../../application/mask_email.dart';
+import 'auth_failure_banner.dart';
 import 'code_focus.dart';
 import 'resend_countdown.dart';
-import 'server_sheet.dart';
 
 /// How many digits a code has (ADR-031).
 const int codeLength = 6;
@@ -126,7 +125,6 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
     final failure = entry.failure;
     final wrongCode = failure?.code == RelayErrorCode.invalidCode;
     final mailApp = ref.watch(mailAppAvailableProvider).value ?? false;
-    final address = ref.watch(savedServerUrlProvider).value;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -142,21 +140,10 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
         ),
         const SizedBox(height: RelaySpacing.xl),
         if (failure != null && !wrongCode) ...[
-          RelayBanner(
-            message: relayFailureText(
-              l10n,
-              failure,
-              serverAddress: address,
-              context: RelayErrorContext.code,
-            ),
-            kind: RelayBannerKind.error,
-            actionLabel: failure.code == RelayErrorCode.network
-                ? l10n.actionServer
-                : null,
-            onAction: failure.code == RelayErrorCode.network
-                ? () =>
-                      showServerSheet(context, releaseMode: widget.releaseMode)
-                : null,
+          AuthFailureBanner(
+            failure: failure,
+            errorContext: RelayErrorContext.code,
+            releaseMode: widget.releaseMode,
           ),
           const SizedBox(height: RelaySpacing.lg),
         ],

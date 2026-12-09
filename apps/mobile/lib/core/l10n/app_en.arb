@@ -8,22 +8,6 @@
   "@signInTitle": {
     "description": "Title of the sign-in screen."
   },
-  "createAccountTitle": "Create account",
-  "@createAccountTitle": {
-    "description": "Title of the account creation screen."
-  },
-  "verifyEmailTitle": "Verify email",
-  "@verifyEmailTitle": {
-    "description": "Title of the email verification screen."
-  },
-  "forgotPasswordTitle": "Forgot password",
-  "@forgotPasswordTitle": {
-    "description": "Title of the forgot password screen."
-  },
-  "resetPasswordTitle": "Reset password",
-  "@resetPasswordTitle": {
-    "description": "Title of the reset password screen."
-  },
   "fieldServerAddress": "Server address",
   "@fieldServerAddress": {
     "description": "Label of the server address field under Advanced."
@@ -40,25 +24,9 @@
   "@fieldPassword": {
     "description": "Label of the password field."
   },
-  "fieldConfirmPassword": "Confirm password",
-  "@fieldConfirmPassword": {
-    "description": "Label of the password confirmation field."
-  },
-  "fieldVerificationCode": "Verification code",
-  "@fieldVerificationCode": {
-    "description": "Label of the six-digit email verification code field."
-  },
-  "fieldResetCode": "Reset code",
-  "@fieldResetCode": {
-    "description": "Label of the six-digit password reset code field."
-  },
   "fieldNewPassword": "New password",
   "@fieldNewPassword": {
     "description": "Label of the new password field on the reset screen."
-  },
-  "fieldConfirmNewPassword": "Confirm new password",
-  "@fieldConfirmNewPassword": {
-    "description": "Label of the new password confirmation field."
   },
   "fieldMessage": "Message",
   "@fieldMessage": {
@@ -76,21 +44,9 @@
   "@actionVerify": {
     "description": "Button that submits the email verification token."
   },
-  "actionSendResetEmail": "Send reset email",
-  "@actionSendResetEmail": {
-    "description": "Button that requests a password reset email."
-  },
-  "actionEnterResetToken": "Enter reset token",
-  "@actionEnterResetToken": {
-    "description": "Button that opens the reset token screen."
-  },
   "actionSetNewPassword": "Set new password",
   "@actionSetNewPassword": {
     "description": "Button that sets the new password."
-  },
-  "actionBackToSignIn": "Back to sign in",
-  "@actionBackToSignIn": {
-    "description": "Button that returns to the sign-in screen."
   },
   "actionIAlreadyHaveAccount": "I already have an account",
   "@actionIAlreadyHaveAccount": {
@@ -112,38 +68,6 @@
   "@actionCancel": {
     "description": "Button that dismisses a confirmation dialog."
   },
-  "actionPasteFromClipboard": "Paste from clipboard",
-  "@actionPasteFromClipboard": {
-    "description": "Button that fills the token field from the clipboard."
-  },
-  "actionOpenAdvanced": "Server",
-  "@actionOpenAdvanced": {
-    "description": "Expander title that reveals the developer server address setting."
-  },
-  "validationLoginEmpty": "Enter the server address, your handle and your password.",
-  "@validationLoginEmpty": {
-    "description": "Inline error when the sign-in form is submitted empty."
-  },
-  "validationRegisterEmpty": "Fill in handle, email and password.",
-  "@validationRegisterEmpty": {
-    "description": "Inline error when the account form is submitted empty."
-  },
-  "validationPasswordMismatch": "The two passwords do not match.",
-  "@validationPasswordMismatch": {
-    "description": "Inline error when the password confirmation differs."
-  },
-  "validationEmailEmpty": "Enter your email address.",
-  "@validationEmailEmpty": {
-    "description": "Inline error when the reset email form is submitted empty."
-  },
-  "validationVerifyTokenEmpty": "Paste the token from the email.",
-  "@validationVerifyTokenEmpty": {
-    "description": "Inline error when the verification token is missing."
-  },
-  "validationResetEmpty": "Enter the token and a new password.",
-  "@validationResetEmpty": {
-    "description": "Inline error when the reset form is submitted empty."
-  },
   "validationHandleInvalid": "Use 3-32 lower-case letters, numbers or underscores.",
   "@validationHandleInvalid": {
     "description": "Inline error when the handle does not match the server rule."
@@ -155,44 +79,6 @@
   "validationPasswordLength": "Use at least 10 characters.",
   "@validationPasswordLength": {
     "description": "Inline error when the password is shorter than the server allows."
-  },
-  "forgotPasswordHint": "We will email a reset token to the address on your account.",
-  "@forgotPasswordHint": {
-    "description": "Explanation on the forgot password screen."
-  },
-  "forgotPasswordSent": "If that email has an account, a reset email is on its way.",
-  "@forgotPasswordSent": {
-    "description": "Confirmation shown once a reset email has been requested."
-  },
-  "resetPasswordHint": "Enter the 6-digit code from the reset email, then choose a new password.",
-  "@resetPasswordHint": {
-    "description": "Explanation on the reset password screen."
-  },
-  "resetPasswordDone": "Password changed. Sign in with the new password.",
-  "@resetPasswordDone": {
-    "description": "Confirmation shown once the password has been changed."
-  },
-  "verifyEmailHint": "Enter the 6-digit code from the verification email.",
-  "@verifyEmailHint": {
-    "description": "Explanation on the email verification screen."
-  },
-  "verifyEmailDone": "Email verified. You can sign in now.",
-  "@verifyEmailDone": {
-    "description": "Confirmation shown once the email is verified."
-  },
-  "registerNextStep": "Check your email",
-  "@registerNextStep": {
-    "description": "Title of the screen shown after creating an account."
-  },
-  "registerNextStepBody": "We sent a verification token to {email}.",
-  "@registerNextStepBody": {
-    "description": "Explains where the verification token was sent.",
-    "placeholders": {
-      "email": {
-        "type": "String",
-        "example": "alice@example.com"
-      }
-    }
   },
   "homeLoading": "Loading your account",
   "@homeLoading": {
@@ -400,24 +286,6 @@
   "@actionRefresh": {
     "description": "Tooltip of the button that reloads the device list."
   },
-  "checkEmailTitle": "Check your email",
-  "@checkEmailTitle": {
-    "description": "Title of the screen shown after creating an account."
-  },
-  "checkEmailBody": "We sent a verification token to {email}. Paste it on the next screen to finish.",
-  "@checkEmailBody": {
-    "description": "Next step after creating an account.",
-    "placeholders": {
-      "email": {
-        "type": "String",
-        "example": "alice@example.com"
-      }
-    }
-  },
-  "actionContinue": "Continue",
-  "@actionContinue": {
-    "description": "Button that moves to the next step of a flow."
-  },
   "chatsEmpty": "No chats yet",
   "@chatsEmpty": {
     "description": "Empty state of the chats list."
@@ -466,10 +334,6 @@
   "@validationRequired": {
     "description": "Inline error when a required field is empty."
   },
-  "fieldServerAddressHint": "Only change this if you run your own Relay server.",
-  "@fieldServerAddressHint": {
-    "description": "Helper under the server address field."
-  },
   "unreadMessages": "{count, plural, =1{1 unread message} other{{count} unread messages}}",
   "@unreadMessages": {
     "description": "Screen-reader label of the unread badge on a conversation.",
@@ -479,10 +343,6 @@
         "example": "3"
       }
     }
-  },
-  "appTagline": "Private one-to-one messaging.",
-  "@appTagline": {
-    "description": "Short line under the app name on the sign-in screens."
   },
   "devicesPlatformIos": "iPhone",
   "@devicesPlatformIos": {

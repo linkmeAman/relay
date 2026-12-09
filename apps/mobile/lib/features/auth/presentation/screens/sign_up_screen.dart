@@ -8,7 +8,6 @@ import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
-import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
 import '../../../../core/ui/components/relay_icon_button.dart';
@@ -19,11 +18,10 @@ import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/auth_field_rules.dart';
-import '../../application/auth_providers.dart';
 import '../../application/sign_up_controller.dart';
+import '../widgets/auth_failure_banner.dart';
 import '../widgets/handle_input_formatter.dart';
 import '../widgets/password_rule.dart';
-import '../widgets/server_sheet.dart';
 import '../widgets/sign_up_code_step.dart';
 import '../widgets/step_switcher.dart';
 
@@ -278,7 +276,6 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
       _ => (l10n.signUpPasswordTitle, l10n.signUpPasswordBody),
     };
     final failure = state.failure;
-    final address = ref.watch(savedServerUrlProvider).value;
     return StepSwitcher(
       stepKey: ValueKey<int>(step),
       forward: state.forward,
@@ -295,23 +292,10 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
             const SizedBox(height: RelaySpacing.xl),
             if (failure != null &&
                 failure.code != RelayErrorCode.handleTaken) ...[
-              RelayBanner(
-                message: relayFailureText(
-                  l10n,
-                  failure,
-                  serverAddress: address,
-                  context: RelayErrorContext.signUp,
-                ),
-                kind: RelayBannerKind.error,
-                actionLabel: failure.code == RelayErrorCode.network
-                    ? l10n.actionServer
-                    : null,
-                onAction: failure.code == RelayErrorCode.network
-                    ? () => showServerSheet(
-                        context,
-                        releaseMode: widget.releaseMode,
-                      )
-                    : null,
+              AuthFailureBanner(
+                failure: failure,
+                errorContext: RelayErrorContext.signUp,
+                releaseMode: widget.releaseMode,
               ),
               const SizedBox(height: RelaySpacing.lg),
             ],
