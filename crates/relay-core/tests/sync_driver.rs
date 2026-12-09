@@ -136,6 +136,13 @@ async fn reset_required_preserves_pending_and_stops() {
     })
     .await
     .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), handle.state.changed())
+            .await
+            .unwrap()
+            .is_err(),
+        "reset must stop the driver"
+    );
     assert_eq!(chat.pending().await.unwrap(), before);
     drop(chat);
     let store = relay_storage::Store::open(path, &[3; 32]).unwrap();
