@@ -452,7 +452,7 @@ async fn pg_device_session_revoker_revokes_all_sessions_of_the_device() {
         .await
         .unwrap();
     service
-        .verify_email("alice@example.com", &sender.last_verify_code())
+        .verify_email("bob@example.com", &sender.last_verify_code())
         .await
         .unwrap();
     let login = service
