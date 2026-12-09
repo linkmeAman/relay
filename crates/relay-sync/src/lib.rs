@@ -103,6 +103,12 @@ impl SyncMachine {
                     self.reconnect(None)
                 }
             }
+            Input::SnapshotApplied { head } if self.resetting && self.applying.is_empty() => {
+                self.cursor = head;
+                self.resetting = false;
+                self.hello_sent = false;
+                self.hello()
+            }
             Input::Frame(frame) if self.connected && self.hello_sent && !self.resetting => {
                 self.frame(frame)
             }

@@ -228,7 +228,7 @@ fn acceptance_and_own_echo_confirm_exactly_once_in_either_order() {
 mod send_tests;
 
 #[test]
-fn snapshot_waits_for_storage_and_preserves_pending_sends() {
+fn sync_snapshot_reset_waits_for_storage_and_preserves_pending_sends() {
     for applying in [false, true] {
         let mut m = SyncMachine::new(EventSeq(0));
         m.handle(send(9));
@@ -262,4 +262,75 @@ fn failed_batch_during_reset_allows_snapshot_to_proceed() {
     m.handle(Input::Frame(ServerFrame::SyncResetRequired));
     assert!(m.handle(Input::BatchFailed) == vec![Action::ResetSnapshot]);
     assert_eq!(m.cursor(), EventSeq(0));
+}
+
+#[test]
+fn sync_snapshot_reset_completion_drops_frames_and_handles_disconnect() {
+    for disconnected in [false, true] {
+        let mut m = SyncMachine::new(EventSeq(4));
+        assert!(
+            m.handle(Input::SnapshotApplied { head: EventSeq(9) })
+                .is_empty()
+        );
+        assert_eq!(m.cursor(), EventSeq(4));
+        assert!(m.handle(Input::Connected) == hello(4));
+        assert!(m.handle(frame(5)).is_empty());
+        assert!(
+            m.handle(Input::Frame(ServerFrame::SyncResetRequired)) == vec![Action::ResetSnapshot]
+        );
+        assert!(m.handle(frame(5)).is_empty());
+        assert!(m.handle(caught(5)).is_empty());
+        assert!(
+            m.handle(Input::Frame(ServerFrame::SyncResetRequired))
+                .is_empty()
+        );
+        assert!(m.handle(Input::Connected).is_empty());
+        assert_eq!(m.cursor(), EventSeq(4));
+        if disconnected {
+            m.handle(Input::Disconnected);
+        }
+        let actions = m.handle(Input::SnapshotApplied { head: EventSeq(9) });
+        assert_eq!(m.cursor(), EventSeq(9));
+        if disconnected {
+            assert!(actions.is_empty());
+            assert!(m.handle(Input::Connected) == hello(9));
+        } else {
+            assert!(actions == hello(9));
+        }
+        assert!(
+            m.handle(Input::SnapshotApplied { head: EventSeq(1) })
+                .is_empty()
+        );
+        assert_eq!(m.cursor(), EventSeq(9));
+        assert!(m.handle(caught(9)).is_empty());
+        assert!(matches!(
+            m.handle(frame(10)).as_slice(),
+            [Action::ApplyBatch {
+                new_cursor: EventSeq(10),
+                ..
+            }]
+        ));
+    }
+}
+
+#[test]
+fn sync_snapshot_reset_rejects_completion_until_batch_finishes() {
+    let mut m = SyncMachine::new(EventSeq(0));
+    m.handle(Input::Connected);
+    m.handle(frame(1));
+    m.handle(caught(1));
+    assert!(
+        m.handle(Input::Frame(ServerFrame::SyncResetRequired))
+            .is_empty()
+    );
+    assert!(
+        m.handle(Input::SnapshotApplied { head: EventSeq(9) })
+            .is_empty()
+    );
+    assert_eq!(m.cursor(), EventSeq(0));
+    assert!(m.handle(frame(2)).is_empty());
+    assert!(m.handle(caught(2)).is_empty());
+    assert!(m.handle(Input::BatchApplied { up_to: EventSeq(1) }) == vec![Action::ResetSnapshot]);
+    assert!(m.handle(Input::SnapshotApplied { head: EventSeq(9) }) == hello(9));
+    assert_eq!(m.cursor(), EventSeq(9));
 }

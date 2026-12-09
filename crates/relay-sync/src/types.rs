@@ -42,6 +42,10 @@ pub enum Input {
     },
     /// The outstanding transaction rolled back; the durable cursor is unchanged.
     BatchFailed,
+    /// Snapshot replacement committed with the pre-fetch head, preserving pending sends.
+    SnapshotApplied {
+        head: EventSeq,
+    },
 }
 
 /// Ordered effect port. Message bodies intentionally have no Debug implementation.

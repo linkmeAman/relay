@@ -106,6 +106,37 @@ impl Client {
 
 proptest! {
     #[test]
+    fn sync_snapshot_reset_resends_pending_in_creation_order_after_caught_up(
+        head in any::<u64>(),
+        sends in prop::collection::vec(1u64..100, 1..20),
+    ) {
+        let mut m = SyncMachine::new(EventSeq(4));
+        let mut creation_order = Vec::new();
+        for &n in &sends {
+            prop_assert!(m.handle(send(n)).is_empty());
+            if !creation_order.contains(&n) {
+                creation_order.push(n);
+            }
+        }
+        prop_assert!(m.handle(Input::Connected) == hello(4));
+        prop_assert!(m.handle(caught(4)).len() == creation_order.len());
+        prop_assert!(m.handle(Input::Frame(ServerFrame::SyncResetRequired)) == vec![Action::ResetSnapshot]);
+        prop_assert!(m.handle(frame(5)).is_empty());
+        prop_assert!(m.handle(caught(4)).is_empty());
+        prop_assert!(m.handle(send(100)).is_empty());
+        creation_order.push(100);
+        prop_assert!(m.handle(Input::SnapshotApplied { head: EventSeq(head) }) == hello(head), "hello must use the snapshot head");
+        prop_assert_eq!(m.cursor(), EventSeq(head));
+        let expected = creation_order.into_iter().map(|n| Action::SendMessage {
+            client_message_id: id(n),
+            conversation_id: conversation(),
+            body: "test body".into(),
+        }).collect::<Vec<_>>();
+        prop_assert!(m.handle(caught(head)) == expected);
+        prop_assert!(m.handle(caught(head)).is_empty());
+    }
+
+    #[test]
     fn arbitrary_transport_and_apply_crashes_converge(
         head in 1u64..40,
         operations in prop::collection::vec((0u8..12, any::<u16>()), 0..160),

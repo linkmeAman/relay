@@ -52,10 +52,16 @@ The caller owns I/O and executes `handle(Input) -> Vec<Action>` effects in order
 
 `ResetSnapshot` suspends sync while preserving pending sends and waits for any
 in-flight transaction to finish or roll back before requesting replacement.
-Snapshot **completion** remains blocked on the SY1 reset-cursor clarification:
-the task requests cursor zero, while CE-033/PRO-038 require the event head captured
-before fetching the snapshot. Do not integrate this crate until that contract is
-resolved and its completion transition is implemented/tested.
+During reset, event and caught-up frames are dropped. The caller captures the
+event head before fetching the snapshot, atomically replaces synced state while
+preserving `pending_sends`, and stores that head as the durable cursor. It then
+feeds `SnapshotApplied { head }`, which sets the machine cursor and emits
+`SendHello { cursor: head }` (or waits for `Connected` if disconnected).
+Premature completion while a batch is outstanding and completion outside a reset
+are ignored. Pending sends resume in creation order only after the next
+`sync.caught_up` and any catch-up batch commits. Head acquisition and snapshot
+I/O belong to the relay-core caller (CE3); `SyncResetRequired` has no head field
+(`crates/relay-protocol/src/lib.rs:104`).
 
 Inputs/actions and machine state intentionally have no `Debug` implementation:
 they can retain message bodies. Completed identities are retained for this
@@ -80,6 +86,11 @@ the catch-up/live race. `arbitrary_transport_and_apply_crashes_converge` checks
 random drops, duplication, reordering, reconnects and crashes before/after local
 commit, then reliable replay: exact server event state, no duplicate application,
 cursor equal to head, and each pending send confirmed once.
+`sync_snapshot_reset_completion_drops_frames_and_handles_disconnect` covers reset
+frame isolation and reconnect; `sync_snapshot_reset_rejects_completion_until_batch_finishes`
+covers the transaction barrier. The property test
+`sync_snapshot_reset_resends_pending_in_creation_order_after_caught_up` covers
+arbitrary snapshot heads and pending creation order across reset completion.
 
 The change exceeds WF-009's suggested 400 lines because this is one complete
 state machine with its required transition and property tests. All handwritten
