@@ -458,4 +458,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String devicesRevoked(String name) {
     return '$name signed out.';
   }
+
+  @override
+  String get settingsServerSection => 'Server';
+
+  @override
+  String get settingsAboutSection => 'About';
+
+  @override
+  String settingsVersion(String version) {
+    return 'Version $version';
+  }
 }

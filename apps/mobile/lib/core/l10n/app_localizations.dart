@@ -367,7 +367,7 @@ abstract class AppLocalizations {
   /// **'We sent a verification token to {email}.'**
   String registerNextStepBody(String email);
 
-  /// Loading state of the settings screen.
+  /// Loading label of the You header and of Technical details in Settings (design/15 §1, §3).
   ///
   /// In en, this message translates to:
   /// **'Loading your account'**
@@ -391,7 +391,7 @@ abstract class AppLocalizations {
   /// **'Session'**
   String get homeLabelSession;
 
-  /// Expander title that reveals ids and session details.
+  /// Expandable Settings row that reveals the user, device and session ids (design/15 §3).
   ///
   /// In en, this message translates to:
   /// **'Technical details'**
@@ -876,6 +876,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{name} signed out.'**
   String devicesRevoked(String name);
+
+  /// Section title above the read-only server row in Settings (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Server'**
+  String get settingsServerSection;
+
+  /// Section title above version, licenses and technical details in Settings (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'About'**
+  String get settingsAboutSection;
+
+  /// The app version row in Settings; version is the release tag or 'dev' (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Version {version}'**
+  String settingsVersion(String version);
 }
 
 class _AppLocalizationsDelegate
