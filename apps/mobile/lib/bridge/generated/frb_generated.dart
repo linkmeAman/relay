@@ -71,7 +71,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
                   String get codegenVersion => '2.13.0';
 
                   @override
-                  int get rustContentHash => 2015897390;
+                  int get rustContentHash => 1364578350;
 
                   static const kDefaultExternalLibraryLoaderConfig = ExternalLibraryLoaderConfig(
                     stem: 'relay_bridge',
@@ -93,15 +93,19 @@ Future<void> crateApiAccountAccountLogout();
 
 Future<User> crateApiAccountAccountLookup({required String handle });
 
+Future<Me> crateApiAccountAccountMe();
+
 Future<void> crateApiAccountAccountRegister({required String handle , required String email , required String password });
 
-Future<void> crateApiAccountAccountResetPassword({required String token , required String newPassword });
+Future<void> crateApiAccountAccountResendVerification({required String email });
+
+Future<void> crateApiAccountAccountResetPassword({required String email , required String code , required String newPassword });
 
 Future<StoredSession> crateApiAccountAccountRestore({required StoredSession stored });
 
 Future<void> crateApiAccountAccountRevokeDevice({required String id });
 
-Future<void> crateApiAccountAccountVerifyEmail({required String token });
+Future<void> crateApiAccountAccountVerifyEmail({required String email , required String code });
 
 Future<Identity> crateApiAccountAccountWhoami();
 
@@ -273,13 +277,38 @@ sse_encode_String(password, serializer);
         );
         
 
+@override Future<Me> crateApiAccountAccountMe()  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_me,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiAccountAccountMeConstMeta,
+            argValues: [],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiAccountAccountMeConstMeta => const TaskConstMeta(
+            debugName: "account_me",
+            argNames: [],
+        );
+        
+
 @override Future<void> crateApiAccountAccountRegister({required String handle , required String email , required String password })  { return handler.executeNormal(NormalTask(
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(handle, serializer);
 sse_encode_String(email, serializer);
 sse_encode_String(password, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7, port: port_);
             
             },
             codec: 
@@ -300,12 +329,38 @@ sse_encode_String(password, serializer);
         );
         
 
-@override Future<void> crateApiAccountAccountResetPassword({required String token , required String newPassword })  { return handler.executeNormal(NormalTask(
+@override Future<void> crateApiAccountAccountResendVerification({required String email })  { return handler.executeNormal(NormalTask(
             callFfi: (port_) {
               
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(token, serializer);
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(email, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiAccountAccountResendVerificationConstMeta,
+            argValues: [email],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiAccountAccountResendVerificationConstMeta => const TaskConstMeta(
+            debugName: "account_resend_verification",
+            argNames: ["email"],
+        );
+        
+
+@override Future<void> crateApiAccountAccountResetPassword({required String email , required String code , required String newPassword })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(email, serializer);
+sse_encode_String(code, serializer);
 sse_encode_String(newPassword, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9, port: port_);
             
             },
             codec: 
@@ -315,14 +370,14 @@ sse_encode_String(newPassword, serializer);
         )
         ,
             constMeta: kCrateApiAccountAccountResetPasswordConstMeta,
-            argValues: [token, newPassword],
+            argValues: [email, code, newPassword],
             apiImpl: this,
         )); }
 
 
         TaskConstMeta get kCrateApiAccountAccountResetPasswordConstMeta => const TaskConstMeta(
             debugName: "account_reset_password",
-            argNames: ["token", "newPassword"],
+            argNames: ["email", "code", "newPassword"],
         );
         
 
@@ -330,7 +385,7 @@ sse_encode_String(newPassword, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_box_autoadd_stored_session(stored, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10, port: port_);
             
             },
             codec: 
@@ -355,7 +410,7 @@ sse_encode_String(newPassword, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(id, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11, port: port_);
             
             },
             codec: 
@@ -376,11 +431,12 @@ sse_encode_String(newPassword, serializer);
         );
         
 
-@override Future<void> crateApiAccountAccountVerifyEmail({required String token })  { return handler.executeNormal(NormalTask(
+@override Future<void> crateApiAccountAccountVerifyEmail({required String email , required String code })  { return handler.executeNormal(NormalTask(
             callFfi: (port_) {
               
-            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(token, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10, port: port_);
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(email, serializer);
+sse_encode_String(code, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12, port: port_);
             
             },
             codec: 
@@ -390,14 +446,14 @@ sse_encode_String(newPassword, serializer);
         )
         ,
             constMeta: kCrateApiAccountAccountVerifyEmailConstMeta,
-            argValues: [token],
+            argValues: [email, code],
             apiImpl: this,
         )); }
 
 
         TaskConstMeta get kCrateApiAccountAccountVerifyEmailConstMeta => const TaskConstMeta(
             debugName: "account_verify_email",
-            argNames: ["token"],
+            argNames: ["email", "code"],
         );
         
 
@@ -405,7 +461,7 @@ sse_encode_String(newPassword, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13, port: port_);
             
             },
             codec: 
@@ -432,7 +488,7 @@ sse_encode_String(newPassword, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_chat_change_event_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14, port: port_);
             
             },
             codec: 
@@ -460,7 +516,7 @@ sse_encode_String(newPassword, serializer);
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(dataDir, serializer);
 sse_encode_list_prim_u_8_loose(dbKey, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15, port: port_);
             
             },
             codec: 
@@ -485,7 +541,7 @@ sse_encode_list_prim_u_8_loose(dbKey, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16, port: port_);
             
             },
             codec: 
@@ -512,7 +568,7 @@ sse_encode_list_prim_u_8_loose(dbKey, serializer);
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
 sse_encode_opt_box_autoadd_u_64(before, serializer);
 sse_encode_u_32(limit, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17, port: port_);
             
             },
             codec: 
@@ -537,7 +593,7 @@ sse_encode_u_32(limit, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(handle, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18, port: port_);
             
             },
             codec: 
@@ -562,7 +618,7 @@ sse_encode_u_32(limit, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19, port: port_);
             
             },
             codec: 
@@ -587,7 +643,7 @@ sse_encode_u_32(limit, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20, port: port_);
             
             },
             codec: 
@@ -613,7 +669,7 @@ sse_encode_u_32(limit, serializer);
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
 sse_encode_String(clientMessageId, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21, port: port_);
             
             },
             codec: 
@@ -639,7 +695,7 @@ sse_encode_String(clientMessageId, serializer);
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
 sse_encode_String(body, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22, port: port_);
             
             },
             codec: 
@@ -666,7 +722,7 @@ sse_encode_String(body, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_chat_sync_state_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23, port: port_);
             
             },
             codec: 
@@ -693,7 +749,7 @@ sse_encode_String(body, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
             
             },
             codec: 
@@ -718,7 +774,7 @@ sse_encode_String(body, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
             
             },
             codec: 
@@ -743,7 +799,7 @@ sse_encode_String(body, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
             
             },
             codec: 
@@ -768,7 +824,7 @@ sse_encode_String(body, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_box_autoadd_engine_config(config, serializer);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
             
             },
             codec: 
@@ -795,7 +851,7 @@ sse_encode_String(body, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_session_event_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28, port: port_);
             
             },
             codec: 
@@ -928,6 +984,13 @@ return raw as List<int>; }
 
 @protected Uint8List dco_decode_list_prim_u_8_strict(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw as Uint8List; }
+
+@protected Me dco_decode_me(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+                return Me(userId: dco_decode_String(arr[0]),
+handle: dco_decode_String(arr[1]),
+email: dco_decode_String(arr[2]),); }
 
 @protected String? dco_decode_opt_String(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw == null ? null : dco_decode_String(raw); }
@@ -1107,6 +1170,12 @@ var len_ = sse_decode_i_32(deserializer);
 @protected Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var len_ = sse_decode_i_32(deserializer);
                 return deserializer.buffer.getUint8List(len_); }
+
+@protected Me sse_decode_me(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_userId = sse_decode_String(deserializer);
+var var_handle = sse_decode_String(deserializer);
+var var_email = sse_decode_String(deserializer);
+return Me(userId: var_userId, handle: var_handle, email: var_email); }
 
 @protected String? sse_decode_opt_String(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -1292,6 +1361,12 @@ sse_encode_i_32(self.length, serializer);
 @protected void sse_encode_list_prim_u_8_strict(Uint8List self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_i_32(self.length, serializer);
                     serializer.buffer.putUint8List(self); }
+
+@protected void sse_encode_me(Me self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_String(self.userId, serializer);
+sse_encode_String(self.handle, serializer);
+sse_encode_String(self.email, serializer);
+ }
 
 @protected void sse_encode_opt_String(String? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 

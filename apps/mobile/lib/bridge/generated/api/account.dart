@@ -9,14 +9,20 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 
             // These functions are ignored because they are not marked as `pub`: `service`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `try_from`
 
 
             /// Register and request the verification email.
 Future<void>  accountRegister({required String handle , required String email , required String password }) => RustLib.instance.api.crateApiAccountAccountRegister(handle: handle, email: email, password: password);
 
-/// Verify using the pasted email token.
-Future<void>  accountVerifyEmail({required String token }) => RustLib.instance.api.crateApiAccountAccountVerifyEmail(token: token);
+/// Verify the email with the six-digit code from the email (ADR-031).
+Future<void>  accountVerifyEmail({required String email , required String code }) => RustLib.instance.api.crateApiAccountAccountVerifyEmail(email: email, code: code);
+
+/// Ask for a new verification code; the server never says whether the account exists.
+Future<void>  accountResendVerification({required String email }) => RustLib.instance.api.crateApiAccountAccountResendVerification(email: email);
+
+/// Read the signed-in user's own handle and email (ADR-031).
+Future<Me>  accountMe() => RustLib.instance.api.crateApiAccountAccountMe();
 
 /// Authenticate using platform/device configuration supplied at engine start.
 Future<StoredSession>  accountLogin({required String handle , required String password }) => RustLib.instance.api.crateApiAccountAccountLogin(handle: handle, password: password);
@@ -42,8 +48,8 @@ Future<void>  accountLogout() => RustLib.instance.api.crateApiAccountAccountLogo
 /// Request a password-reset email without revealing account existence.
 Future<void>  accountForgotPassword({required String email }) => RustLib.instance.api.crateApiAccountAccountForgotPassword(email: email);
 
-/// Confirm a password reset.
-Future<void>  accountResetPassword({required String token , required String newPassword }) => RustLib.instance.api.crateApiAccountAccountResetPassword(token: token, newPassword: newPassword);
+/// Confirm a password reset with the six-digit code from the email.
+Future<void>  accountResetPassword({required String email , required String code , required String newPassword }) => RustLib.instance.api.crateApiAccountAccountResetPassword(email: email, code: code, newPassword: newPassword);
 
 /// The secure-storage service listens once; hot restart replaces the old listener.
 /// It must persist every observed rotation before initiating further app actions.
@@ -101,6 +107,32 @@ final String sessionId;
             other is Identity &&
                 runtimeType == other.runtimeType
                 && userId == other.userId&& deviceId == other.deviceId&& sessionId == other.sessionId;
+
+            }
+
+/// The signed-in user's own identity from `GET /v1/me` (ADR-031).
+class Me  {
+                final String userId;
+final String handle;
+final String email;
+
+                const Me({required this.userId ,required this.handle ,required this.email ,});
+
+
+
+
+
+        @override
+        int get hashCode => userId.hashCode^handle.hashCode^email.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is Me &&
+                runtimeType == other.runtimeType
+                && userId == other.userId&& handle == other.handle&& email == other.email;
 
             }
 
