@@ -129,12 +129,38 @@ fn is_allowlisted_key(key: &str) -> bool {
 }
 
 fn looks_like_credential(value: &str) -> bool {
+    // Detect credentials anywhere (not just prefixes) so embedded secrets don't leak (SEC-001).
     let lower = value.to_ascii_lowercase();
-    lower.starts_with("bearer ")
-        || value.starts_with("v4.local.")
-        || value.starts_with("v4.public.")
-        || value.starts_with("k4.")
-        || value.contains("-----BEGIN")
+    if contains_bearer_token(&lower) {
+        return true;
+    }
+    [
+        "v4.local.",
+        "v4.public.",
+        "k4.local.",
+        "k4.secret.",
+        "k4.public.",
+        "-----begin",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn contains_bearer_token(lower: &str) -> bool {
+    // case-insensitive "bearer " followed by a non-space
+    let mut rest = lower;
+    while let Some(pos) = rest.find("bearer ") {
+        let after = pos + "bearer ".len();
+        if rest[after..]
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_whitespace())
+        {
+            return true;
+        }
+        rest = &rest[after..];
+    }
+    false
 }
 
 #[cfg(test)]
@@ -200,6 +226,36 @@ mod tests {
         assert_eq!(v["p"], "[REDACTED]");
         assert_eq!(v["pk"], "[REDACTED]");
         assert_eq!(v["q"], "[REDACTED]");
+    }
+
+    #[test]
+    fn redacts_credentials_embedded_in_message_field() {
+        let v = redact_one(r#"{"message":"upstream rejected bearer abc.def","level":"INFO"}"#);
+        assert_eq!(v["message"], "[REDACTED]");
+        assert_eq!(v["level"], "INFO");
+    }
+
+    #[test]
+    fn redacts_credentials_embedded_in_span_field() {
+        let v = redact_one(r#"{"spans":[{"span":{"note":"login failed for v4.public.xxxx"}}]}"#);
+        assert_eq!(v["spans"][0]["span"]["note"], "[REDACTED]");
+    }
+
+    #[test]
+    fn redacts_every_embedded_credential_form() {
+        let cases = [
+            ("upstream rejected Bearer abc.def", "Bearer"),
+            ("login failed for v4.public.xxxx", "v4.public"),
+            ("login failed for v4.local.xxxx", "v4.local"),
+            ("loaded key=k4.secret.xxxx", "k4.secret"),
+            ("loaded key=k4.local.xxxx", "k4.local"),
+            ("loaded key=k4.public.xxxx", "k4.public"),
+            ("pem -----BEGIN PRIVATE KEY-----", "-----BEGIN"),
+        ];
+        for (embedded, label) in cases {
+            let v = redact_one(&format!(r#"{{"note":"{embedded}"}}"#));
+            assert_eq!(v["note"], "[REDACTED]", "{label} was not redacted");
+        }
     }
 
     #[test]
