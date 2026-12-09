@@ -2567,6 +2567,7 @@ dependencies = [
 name = "relay-storage"
 version = "0.1.0"
 dependencies = [
+ "relay-domain",
  "rusqlite",
  "tempfile",
  "thiserror",
