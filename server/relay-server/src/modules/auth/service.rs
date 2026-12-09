@@ -521,6 +521,16 @@ impl<P: AuthPorts> AuthService<P> {
     }
 
     pub async fn authenticate_bearer(&self, token: &str) -> Result<AuthenticatedCaller, Error> {
+        let claims = self.authenticate_access(token).await?;
+        Ok(AuthenticatedCaller {
+            user_id: claims.user_id,
+            device_id: claims.device_id,
+            session_id: claims.session_id,
+        })
+    }
+
+    /// Verifies access credentials and the live session, retaining the token expiry for WebSockets.
+    pub async fn authenticate_access(&self, token: &str) -> Result<AccessClaims, Error> {
         let now = self.now();
         let claims = self
             .keys
@@ -535,11 +545,7 @@ impl<P: AuthPorts> AuthService<P> {
         {
             return Err(Error::Unauthorized);
         }
-        Ok(AuthenticatedCaller {
-            user_id: claims.user_id,
-            device_id: claims.device_id,
-            session_id: claims.session_id,
-        })
+        Ok(claims)
     }
 }
 

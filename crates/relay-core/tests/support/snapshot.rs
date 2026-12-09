@@ -1,0 +1,498 @@
+use super::*;
+use relay_core::chat::sync_driver::{ChatChange, SyncHandle};
+use relay_domain::{SequenceNumber, UserId};
+use relay_protocol::{Event, EventType, SyncCaughtUp};
+use relay_storage::{ConfirmedMessage, ConversationRow, PendingSend, PendingStatus, Store};
+use std::{collections::VecDeque, path::PathBuf};
+
+#[derive(Default)]
+struct Script {
+    lists: VecDeque<(Option<String>, Result<ConversationListResponse, CoreError>)>,
+    histories: VecDeque<(
+        ConversationId,
+        HistoryQuery,
+        Result<ConversationMessagesResponse, CoreError>,
+    )>,
+}
+#[derive(Clone, Default)]
+struct SnapshotApi(Arc<Mutex<Script>>);
+impl ChatApi for SnapshotApi {
+    async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
+        unreachable!()
+    }
+    async fn list_conversations(
+        &self,
+        _: String,
+        cursor: Option<String>,
+    ) -> Result<ConversationListResponse, CoreError> {
+        let (expected, result) = self.0.lock().await.lists.pop_front().unwrap();
+        assert_eq!(cursor, expected);
+        result
+    }
+    async fn history(
+        &self,
+        _: String,
+        id: ConversationId,
+        query: HistoryQuery,
+    ) -> Result<ConversationMessagesResponse, CoreError> {
+        let (expected_id, expected_query, result) =
+            self.0.lock().await.histories.pop_front().unwrap();
+        assert_eq!((id, query), (expected_id, expected_query));
+        result
+    }
+}
+
+struct SnapshotTransport {
+    connections: Mutex<VecDeque<mpsc::Receiver<Result<ServerFrame, WsError>>>>,
+    hello: mpsc::UnboundedSender<EventSeq>,
+    sent: mpsc::UnboundedSender<MessageSend>,
+}
+struct SnapshotSender {
+    hello: mpsc::UnboundedSender<EventSeq>,
+    sent: mpsc::UnboundedSender<MessageSend>,
+}
+impl SyncTransport for SnapshotTransport {
+    type Sender = SnapshotSender;
+    type Receiver = ReconnectingReceiver;
+    async fn connect(&self, _: String) -> Result<(Self::Sender, Self::Receiver), WsError> {
+        let receiver = self
+            .connections
+            .lock()
+            .await
+            .pop_front()
+            .ok_or(WsError::Transport)?;
+        Ok((
+            SnapshotSender {
+                hello: self.hello.clone(),
+                sent: self.sent.clone(),
+            },
+            ReconnectingReceiver(receiver),
+        ))
+    }
+}
+impl SyncSender for SnapshotSender {
+    async fn send_hello(&self, hello: SyncHello) -> Result<(), WsError> {
+        self.hello.send(hello.cursor).unwrap();
+        Ok(())
+    }
+    async fn send_ack(&self, ack: SyncAck) -> Result<(), WsError> {
+        self.hello.send(ack.cursor).unwrap();
+        Ok(())
+    }
+    async fn send_message(&self, message: MessageSend) -> Result<String, WsError> {
+        let request = message.client_message_id.to_string();
+        self.sent.send(message).unwrap();
+        Ok(request)
+    }
+    async fn close(&self) -> Result<(), WsError> {
+        Ok(())
+    }
+}
+
+fn conversation(n: u8) -> ConversationSummary {
+    ConversationSummary {
+        id: format!("00000000-0000-0000-0000-{n:012}").parse().unwrap(),
+        kind: ConversationKind::Direct,
+        peer: ConversationPeer {
+            user_id: peer(),
+            handle: format!("peer{n}"),
+        },
+        last_sequence: SequenceNumber(3),
+        created_at: "2026-12-09T00:00:00Z".into(),
+    }
+}
+fn peer() -> UserId {
+    "00000000-0000-0000-0000-000000000099".parse().unwrap()
+}
+fn message(n: u8) -> MessageSummary {
+    MessageSummary {
+        id: format!("00000000-0000-0000-0001-{n:012}").parse().unwrap(),
+        client_message_id: format!("00000000-0000-0000-0002-{n:012}").parse().unwrap(),
+        sender_id: peer(),
+        sender_device_id: support::other_device(),
+        sequence_number: SequenceNumber(n.into()),
+        content_type: "text/plain".into(),
+        body: Some(format!("message {n}")),
+        created_at: format!("2026-12-09T00:00:{n:02}Z"),
+        parked: false,
+    }
+}
+fn row(c: &ConversationSummary) -> ConversationRow {
+    ConversationRow {
+        id: c.id,
+        peer_user_id: c.peer.user_id,
+        peer_handle: c.peer.handle.clone(),
+        last_sequence: c.last_sequence,
+        last_activity: c.created_at.clone(),
+    }
+}
+fn confirmed(c: ConversationId, m: &MessageSummary) -> ConfirmedMessage {
+    ConfirmedMessage {
+        id: m.id,
+        conversation_id: c,
+        sender_id: m.sender_id,
+        client_message_id: m.client_message_id,
+        sequence_number: m.sequence_number,
+        body: if m.parked {
+            vec![]
+        } else {
+            m.body.clone().unwrap().into_bytes()
+        },
+        created_at: m.created_at.clone(),
+        parked: m.parked,
+    }
+}
+impl Script {
+    fn list(
+        &mut self,
+        cursor: Option<&str>,
+        conversations: Vec<ConversationSummary>,
+        next: Option<&str>,
+    ) {
+        self.lists.push_back((
+            cursor.map(str::to_owned),
+            Ok(ConversationListResponse {
+                conversations,
+                next_cursor: next.map(str::to_owned),
+            }),
+        ));
+    }
+    fn history(
+        &mut self,
+        id: ConversationId,
+        before: Option<SequenceNumber>,
+        result: Result<Vec<MessageSummary>, CoreError>,
+    ) {
+        self.histories.push_back((
+            id,
+            HistoryQuery {
+                before,
+                limit: Some(if before.is_some() {
+                    1
+                } else {
+                    HISTORY_DEFAULT_LIMIT
+                }),
+            },
+            result.map(|messages| ConversationMessagesResponse {
+                messages,
+                next_before: Some(SequenceNumber(1)),
+            }),
+        ));
+    }
+}
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+    api: SnapshotApi,
+    handle: SyncHandle,
+    incoming: Vec<mpsc::Sender<Result<ServerFrame, WsError>>>,
+    hellos: mpsc::UnboundedReceiver<EventSeq>,
+    sends: mpsc::UnboundedReceiver<MessageSend>,
+    pending: Vec<PendingSend>,
+}
+impl Harness {
+    async fn start(script: Script) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let own = support::stored("").user_id;
+        let mut store = Store::open(&path, &[3; 32]).unwrap();
+        store.upsert_conversation(&row(&conversation(10))).unwrap();
+        store
+            .apply_batch(
+                &[confirmed(conversation(10).id, &message(1))],
+                EventSeq(100),
+                own,
+            )
+            .unwrap();
+        for n in [1, 2] {
+            store
+                .enqueue(&PendingSend {
+                    client_message_id: format!("00000000-0000-0000-0003-{n:012}").parse().unwrap(),
+                    conversation_id: conversation(10).id,
+                    body: format!("pending {n}").into_bytes(),
+                    created_at: n.to_string(),
+                    attempts: n,
+                    last_error: None,
+                    status: PendingStatus::Pending,
+                })
+                .unwrap();
+        }
+        let pending = store.list_in_creation_order().unwrap();
+        drop(store);
+        let account = Arc::new(AccountService::new(support::Fake::default()));
+        account.restore(support::stored("saved")).await.unwrap();
+        let api = SnapshotApi(Arc::new(Mutex::new(script)));
+        let (hello, hellos) = mpsc::unbounded_channel();
+        let (sent, sends) = mpsc::unbounded_channel();
+        let (first_tx, first) = mpsc::channel(16);
+        let (second_tx, second) = mpsc::channel(16);
+        let handle = SyncDriver::spawn(
+            SnapshotTransport {
+                connections: Mutex::new([first, second].into()),
+                hello,
+                sent,
+            },
+            api.clone(),
+            account,
+            StoreHandle::open(path.clone(), [3; 32]).await.unwrap(),
+            own,
+            Arc::new(tokio::sync::Notify::new()),
+            CancellationToken::new(),
+        );
+        let mut harness = Self {
+            _dir: dir,
+            path,
+            api,
+            handle,
+            incoming: vec![first_tx, second_tx],
+            hellos,
+            sends,
+            pending,
+        };
+        assert_eq!(harness.hello().await, EventSeq(100));
+        harness
+    }
+    fn store(&self) -> Store {
+        Store::open(&self.path, &[3; 32]).unwrap()
+    }
+    async fn hello(&mut self) -> EventSeq {
+        tokio::time::timeout(Duration::from_secs(3), self.hellos.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+    async fn frame(&self, connection: usize, frame: ServerFrame) {
+        self.incoming[connection].send(Ok(frame)).await.unwrap();
+    }
+    async fn reset(&self, connection: usize, head: Option<u64>) {
+        self.frame(
+            connection,
+            ServerFrame::SyncResetRequired {
+                request_id: None,
+                payload: SyncResetRequired {
+                    head: head.map(EventSeq),
+                },
+            },
+        )
+        .await;
+    }
+    async fn caught_up(&self, connection: usize, head: u64) {
+        self.frame(
+            connection,
+            ServerFrame::SyncCaughtUp {
+                request_id: None,
+                payload: SyncCaughtUp {
+                    head: EventSeq(head),
+                },
+            },
+        )
+        .await;
+    }
+    async fn state(&mut self, expected: SyncState) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while *self.handle.state.borrow_and_update() != expected {
+                self.handle.state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    }
+    fn unchanged(&self) {
+        let store = self.store();
+        assert_eq!(store.cursor().unwrap(), EventSeq(100));
+        assert_eq!(store.conversations().unwrap()[0].id, conversation(10).id);
+        assert_eq!(
+            store.page(conversation(10).id, None, 50).unwrap(),
+            vec![confirmed(conversation(10).id, &message(1))]
+        );
+        assert_eq!(store.list_in_creation_order().unwrap(), self.pending);
+    }
+    async fn script_consumed(&self) {
+        let script = self.api.0.lock().await;
+        assert!(script.lists.is_empty());
+        assert!(script.histories.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn sync_snapshot_reset_atomic_preserves_pending_sends() {
+    for head in [0, 5] {
+        let a = conversation(10);
+        let b = conversation(20);
+        let mut parked = message(3);
+        parked.parked = true;
+        parked.body = None;
+        let mut script = Script::default();
+        script.list(None, vec![a.clone()], Some("page2"));
+        script.list(Some("page2"), vec![b.clone()], None);
+        script.history(a.id, None, Ok(vec![message(2)]));
+        script.history(b.id, None, Ok(vec![parked.clone()]));
+        let mut h = Harness::start(script).await;
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+        let store = h.store();
+        assert_eq!(store.cursor().unwrap(), EventSeq(head));
+        assert_eq!(store.conversations().unwrap().len(), 2);
+        assert_eq!(
+            store.page(a.id, None, 50).unwrap(),
+            vec![confirmed(a.id, &message(2))]
+        );
+        assert_eq!(
+            store.page(b.id, None, 50).unwrap(),
+            vec![confirmed(b.id, &parked)]
+        );
+        assert_eq!(store.list_in_creation_order().unwrap(), h.pending);
+        drop(store);
+        assert_eq!(h.handle.state.borrow().clone(), SyncState::CatchingUp);
+        assert!(h.sends.try_recv().is_err());
+        assert_eq!(
+            h.handle.changes.recv().await.unwrap(),
+            ChatChange::ConversationsChanged
+        );
+        assert_eq!(
+            h.handle.changes.recv().await.unwrap(),
+            ChatChange::MessagesChanged(a.id)
+        );
+        assert_eq!(
+            h.handle.changes.recv().await.unwrap(),
+            ChatChange::MessagesChanged(b.id)
+        );
+        h.caught_up(0, head).await;
+        h.state(SyncState::Live).await;
+        for pending in &h.pending {
+            let sent = h.sends.recv().await.unwrap();
+            assert_eq!(sent.client_message_id, pending.client_message_id);
+            assert_eq!(sent.body.as_bytes(), pending.body);
+        }
+        h.script_consumed().await;
+    }
+}
+
+#[tokio::test]
+async fn sync_snapshot_reset_replays_concurrent_events() {
+    let a = conversation(10);
+    let b = conversation(20);
+    let mut script = Script::default();
+    script.list(None, vec![a.clone()], Some("page2"));
+    script.list(Some("page2"), vec![b.clone()], None);
+    script.history(a.id, None, Ok(vec![]));
+    script.history(b.id, None, Ok(vec![message(2)]));
+    // The first event was absent from its earlier snapshot read; the second overlaps it.
+    for (id, n) in [(a.id, 1), (b.id, 2), (a.id, 3)] {
+        script.history(id, Some(SequenceNumber(n + 1)), Ok(vec![message(n as u8)]));
+    }
+    let mut h = Harness::start(script).await;
+    h.reset(0, Some(5)).await;
+    assert_eq!(h.hello().await, EventSeq(5));
+    for (seq, id, n) in [(6, a.id, 1), (7, b.id, 2), (8, a.id, 3)] {
+        h.frame(
+            0,
+            ServerFrame::Event(Event {
+                event_seq: EventSeq(seq),
+                event_type: EventType::MessageNew,
+                conversation_id: id,
+                message_id: Some(message(n).id),
+                sequence_number: Some(SequenceNumber(n.into())),
+            }),
+        )
+        .await;
+    }
+    assert!(h.sends.try_recv().is_err());
+    h.caught_up(0, 8).await;
+    assert_eq!(h.hello().await, EventSeq(8)); // Ack after the catch-up transaction.
+    h.state(SyncState::Live).await;
+    let store = h.store();
+    assert_eq!(store.cursor().unwrap(), EventSeq(8));
+    assert_eq!(
+        store.page(a.id, None, 50).unwrap(),
+        vec![confirmed(a.id, &message(3)), confirmed(a.id, &message(1))]
+    );
+    assert_eq!(
+        store.page(b.id, None, 50).unwrap(),
+        vec![confirmed(b.id, &message(2))]
+    );
+    h.script_consumed().await;
+}
+
+#[tokio::test]
+async fn sync_snapshot_reset_missing_head_preserves_state() {
+    let mut h = Harness::start(Script::default()).await;
+    h.reset(0, None).await;
+    h.state(SyncState::ResetRequired).await;
+    assert!(h.handle.state.changed().await.is_err());
+    h.unchanged();
+    assert!(h.hellos.try_recv().is_err());
+    assert!(h.sends.try_recv().is_err());
+    h.script_consumed().await;
+}
+
+#[tokio::test]
+async fn sync_snapshot_reset_ignores_abandoned_completion() {
+    for failure in ["list", "history", "body", "store"] {
+        let a = conversation(10);
+        let b = conversation(20);
+        let mut script = Script::default();
+        script.list(None, vec![a.clone()], Some("page2"));
+        if failure == "list" {
+            script
+                .lists
+                .push_back((Some("page2".into()), Err(CoreError::Network)));
+        } else {
+            script.list(Some("page2"), vec![b.clone()], None);
+            script.history(a.id, None, Ok(vec![message(2)]));
+            let mut bad = message(3);
+            if failure == "body" {
+                bad.body = None;
+            }
+            // Overflow fails inside reset_snapshot after its deletes/inserts; SQLite must roll back.
+            if failure == "store" {
+                bad.sequence_number = SequenceNumber(u64::MAX);
+            }
+            script.history(
+                b.id,
+                None,
+                if failure == "history" {
+                    Err(CoreError::Network)
+                } else {
+                    Ok(vec![bad])
+                },
+            );
+        }
+        script.list(None, vec![b.clone()], None);
+        script.history(b.id, None, Ok(vec![message(3)]));
+        let mut h = Harness::start(script).await;
+        h.reset(0, Some(5)).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !matches!(
+                *h.handle.state.borrow_and_update(),
+                SyncState::Offline { .. }
+            ) {
+                h.handle.state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        h.unchanged();
+        assert!(h.handle.changes.try_recv().is_err());
+        assert!(h.sends.try_recv().is_err());
+        assert_eq!(h.hello().await, EventSeq(100));
+        h.reset(1, Some(9)).await;
+        assert_eq!(h.hello().await, EventSeq(9));
+        let store = h.store();
+        assert_eq!(store.cursor().unwrap(), EventSeq(9));
+        assert_eq!(store.conversations().unwrap().len(), 1);
+        assert_eq!(store.conversations().unwrap()[0].id, b.id);
+        assert!(store.page(a.id, None, 50).unwrap().is_empty());
+        assert_eq!(
+            store.page(b.id, None, 50).unwrap(),
+            vec![confirmed(b.id, &message(3))]
+        );
+        assert_eq!(store.list_in_creation_order().unwrap(), h.pending);
+        drop(store);
+        assert!(h.sends.try_recv().is_err());
+        h.caught_up(1, 9).await;
+        h.state(SyncState::Live).await;
+        h.script_consumed().await;
+    }
+}

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, dead_code)]
 
+#[path = "support/snapshot.rs"]
+mod snapshot;
 mod support;
 
 use relay_core::chat::{
@@ -483,4 +485,215 @@ async fn outbound_waits_for_catchup_and_confirms() {
             .status,
         relay_storage::PendingStatus::Pending
     );
+}
+
+struct ReconnectingTransport {
+    connections: Mutex<std::collections::VecDeque<mpsc::Receiver<Result<ServerFrame, WsError>>>>,
+    hello: mpsc::UnboundedSender<EventSeq>,
+}
+struct ReconnectingReceiver(mpsc::Receiver<Result<ServerFrame, WsError>>);
+impl SyncTransport for ReconnectingTransport {
+    type Sender = FakeSender;
+    type Receiver = ReconnectingReceiver;
+    async fn connect(&self, _: String) -> Result<(FakeSender, ReconnectingReceiver), WsError> {
+        match self.connections.lock().await.pop_front() {
+            Some(receiver) => Ok((
+                FakeSender(self.hello.clone()),
+                ReconnectingReceiver(receiver),
+            )),
+            None => Err(WsError::Transport),
+        }
+    }
+}
+impl SyncReceiver for ReconnectingReceiver {
+    async fn recv(&mut self) -> Result<ServerFrame, WsError> {
+        self.0
+            .recv()
+            .await
+            .unwrap_or(Err(WsError::ConnectionClosed))
+    }
+    async fn close(self) {}
+}
+
+#[tokio::test]
+async fn disconnect_reconnects_from_durable_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    relay_storage::Store::open(&path, &[3; 32])
+        .unwrap()
+        .apply_batch(&[], EventSeq(7), support::stored("").user_id)
+        .unwrap();
+    let store = StoreHandle::open(path, [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (first_tx, first) = mpsc::channel(4);
+    let (_second_tx, second) = mpsc::channel(4);
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let mut handle = SyncDriver::spawn(
+        ReconnectingTransport {
+            connections: Mutex::new([first, second].into()),
+            hello,
+        },
+        FakeChat,
+        account,
+        store,
+        support::stored("").user_id,
+        Arc::new(tokio::sync::Notify::new()),
+        CancellationToken::new(),
+    );
+    assert_eq!(hellos.recv().await, Some(EventSeq(7)));
+    first_tx.send(Err(WsError::ConnectionClosed)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !matches!(*handle.state.borrow_and_update(), SyncState::Offline { .. }) {
+            handle.state.changed().await.unwrap();
+        }
+        assert_eq!(hellos.recv().await, Some(EventSeq(7)));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn close_codes_refresh_once_or_sign_out() {
+    for (error, fail_refresh, expect_reconnect) in [
+        (WsError::Unauthorized, false, true),
+        (WsError::Unauthorized, true, false),
+        (WsError::SessionRevoked, false, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+            .await
+            .unwrap();
+        let api = support::Fake::default();
+        let account = Arc::new(AccountService::new(api.clone()));
+        account.restore(support::stored("saved")).await.unwrap();
+        if fail_refresh {
+            api.refresh_error(CoreError::Network);
+        }
+        let (first_tx, first) = mpsc::channel(4);
+        let (second_tx, second) = mpsc::channel(4);
+        let (hello, mut hellos) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let mut handle = SyncDriver::spawn(
+            ReconnectingTransport {
+                connections: Mutex::new([first, second].into()),
+                hello,
+            },
+            FakeChat,
+            account,
+            store,
+            support::stored("").user_id,
+            Arc::new(tokio::sync::Notify::new()),
+            cancel.clone(),
+        );
+        assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+        let revoked = matches!(error, WsError::SessionRevoked);
+        first_tx.send(Err(error)).await.unwrap();
+        if expect_reconnect {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), hellos.recv())
+                    .await
+                    .unwrap(),
+                Some(EventSeq(0))
+            );
+            second_tx.send(Err(WsError::Unauthorized)).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while *handle.state.borrow_and_update() != SyncState::SignedOut {
+                    handle.state.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+        } else {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while *handle.state.borrow_and_update() != SyncState::SignedOut {
+                    handle.state.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(hellos.recv().await, None);
+        }
+        assert_eq!(
+            api.calls()
+                .iter()
+                .filter(|c| c.starts_with("refresh:"))
+                .count(),
+            if revoked { 1 } else { 2 }
+        );
+        cancel.cancel();
+    }
+}
+
+#[tokio::test]
+async fn rate_limit_and_gap_reconnect_from_stored_cursor() {
+    use relay_protocol::{ErrorCode, ErrorFrame, Event, EventType};
+    for gap in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        relay_storage::Store::open(&path, &[3; 32])
+            .unwrap()
+            .apply_batch(&[], EventSeq(7), support::stored("").user_id)
+            .unwrap();
+        let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+        let account = Arc::new(AccountService::new(support::Fake::default()));
+        account.restore(support::stored("saved")).await.unwrap();
+        let (first_tx, first) = mpsc::channel(4);
+        let (_second_tx, second) = mpsc::channel(4);
+        let (hello, mut hellos) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let mut handle = SyncDriver::spawn(
+            ReconnectingTransport {
+                connections: Mutex::new([first, second].into()),
+                hello,
+            },
+            FakeChat,
+            account,
+            store,
+            support::stored("").user_id,
+            Arc::new(tokio::sync::Notify::new()),
+            cancel.clone(),
+        );
+        assert_eq!(hellos.recv().await, Some(EventSeq(7)));
+        let frame = if gap {
+            ServerFrame::Event(Event {
+                event_seq: EventSeq(9),
+                event_type: EventType::ConversationCreated,
+                conversation_id: "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+                message_id: None,
+                sequence_number: None,
+            })
+        } else {
+            let mut payload = ErrorFrame::new(ErrorCode::RateLimited, "rate limited");
+            payload.retry_after_ms = Some(1200);
+            ServerFrame::Error {
+                request_id: None,
+                payload,
+            }
+        };
+        first_tx.send(Ok(frame)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let SyncState::Offline { retry_in_ms } = *handle.state.borrow_and_update() {
+                    if !gap {
+                        assert!(retry_in_ms >= 1200);
+                    }
+                    break;
+                }
+                handle.state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), hellos.recv())
+                .await
+                .unwrap(),
+            Some(EventSeq(7))
+        );
+        let stored = relay_storage::Store::open(path, &[3; 32]).unwrap();
+        assert_eq!(stored.cursor().unwrap(), EventSeq(7));
+        assert!(stored.conversations().unwrap().is_empty());
+        cancel.cancel();
+    }
 }

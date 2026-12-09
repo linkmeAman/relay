@@ -5,12 +5,13 @@ use super::{
 };
 use crate::{AccountApi, AccountService, CoreError};
 use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber, UserId};
-use relay_network::ws::ServerFrame as WireFrame;
+use relay_network::ws::{Reconnector, ServerFrame as WireFrame, WsError};
 use relay_protocol::{ErrorCode, EventType, MessageSend, SyncAck, SyncHello, http::HistoryQuery};
 use relay_storage::{ConfirmedMessage, ConversationRow, PendingStatus};
 use relay_sync::{Action, Input, ServerFrame, SyncMachine};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, VecDeque, hash_map::RandomState},
+    hash::BuildHasher,
     sync::Arc,
     time::Duration,
 };
@@ -77,6 +78,24 @@ impl SyncDriver {
     }
 }
 
+enum Disconnect {
+    Retry(Option<u64>),
+    Socket(WsError),
+    Stop,
+}
+
+impl From<CoreError> for Disconnect {
+    fn from(_: CoreError) -> Self {
+        Self::Retry(None)
+    }
+}
+
+impl From<WsError> for Disconnect {
+    fn from(error: WsError) -> Self {
+        Self::Socket(error)
+    }
+}
+
 struct Driver<A, B: AccountApi> {
     api: A,
     account: Arc<AccountService<B>>,
@@ -93,46 +112,99 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         outbound: Arc<Notify>,
         cancel: CancellationToken,
     ) {
-        let setup = async {
-            let cursor = self.store.run(|s| s.cursor()).await?;
-            let mut machine = SyncMachine::new(cursor);
-            let mut conversations = HashMap::new();
-            self.load_pending(&mut machine, &mut conversations).await?;
-            let access = self.account.access_token().await?;
-            let connection = transport
-                .connect(access)
-                .await
-                .map_err(|_| CoreError::Network)?;
-            Ok::<_, CoreError>((machine, conversations, connection))
-        };
-        let (mut machine, mut conversations, (sender, mut receiver)) = match tokio::select! {
-            _ = cancel.cancelled() => return,
-            result = setup => result,
-        } {
-            Ok(value) => value,
-            Err(_) => {
-                self.state
-                    .send_replace(SyncState::Offline { retry_in_ms: 0 });
-                return;
+        let mut reconnect = Reconnector::default();
+        let clock = tokio::time::Instant::now();
+        let random = RandomState::new();
+        let mut refreshed = false;
+        let mut sample = 0_u64;
+        loop {
+            self.state.send_replace(SyncState::Connecting);
+            let setup = async {
+                let cursor = self.store.run(|s| s.cursor()).await?;
+                let mut machine = SyncMachine::new(cursor);
+                let mut conversations = HashMap::new();
+                self.load_pending(&mut machine, &mut conversations).await?;
+                let access = self.account.access_token().await?;
+                Ok::<_, CoreError>((machine, conversations, access))
+            };
+            let setup = tokio::select! {
+                _ = cancel.cancelled() => return,
+                result = setup => result,
+            };
+            let result = match setup {
+                Ok((mut machine, mut conversations, access)) => {
+                    let connection = tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        result = transport.connect(access) => result,
+                    };
+                    match connection {
+                        Ok((sender, mut receiver)) => {
+                            reconnect.on_connected(clock.elapsed());
+                            self.state.send_replace(SyncState::CatchingUp);
+                            let result = tokio::select! {
+                                _ = cancel.cancelled() => Disconnect::Stop,
+                                result = self.connected(&mut machine, &mut conversations, &sender, &mut receiver, &outbound) => result,
+                            };
+                            if *self.state.borrow() == SyncState::Live {
+                                refreshed = false;
+                            }
+                            reconnect.maybe_reset_if_healthy(clock.elapsed());
+                            reconnect.on_disconnected(clock.elapsed());
+                            let _ = tokio::time::timeout(Duration::from_millis(500), async {
+                                let _ = sender.close().await;
+                                receiver.close().await;
+                            })
+                            .await;
+                            result
+                        }
+                        Err(error) => Disconnect::Socket(error),
+                    }
+                }
+                Err(CoreError::NotSignedIn) => Disconnect::Socket(WsError::SessionRevoked),
+                Err(_) => Disconnect::Retry(None),
+            };
+            let retry_after = match result {
+                Disconnect::Stop => return,
+                Disconnect::Socket(WsError::SessionRevoked) => {
+                    self.account.clear().await;
+                    self.state.send_replace(SyncState::SignedOut);
+                    return;
+                }
+                Disconnect::Socket(WsError::Unauthorized) if !refreshed => {
+                    let refresh_result = tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        result = self.account.force_refresh() => result,
+                    };
+                    if refresh_result.is_err() {
+                        self.account.clear().await;
+                        self.state.send_replace(SyncState::SignedOut);
+                        return;
+                    }
+                    refreshed = true;
+                    continue;
+                }
+                Disconnect::Socket(WsError::Unauthorized) => {
+                    self.account.clear().await;
+                    self.state.send_replace(SyncState::SignedOut);
+                    return;
+                }
+                Disconnect::Retry(delay) => delay,
+                Disconnect::Socket(_) => None,
+            };
+            let delay = reconnect
+                .next_delay(|max| {
+                    sample = sample.wrapping_add(1);
+                    random.hash_one(sample) % (max + 1)
+                })
+                .max(Duration::from_millis(retry_after.unwrap_or(0)));
+            self.state.send_replace(SyncState::Offline {
+                retry_in_ms: delay.as_millis() as u64,
+            });
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep(delay) => {},
             }
-        };
-        self.state.send_replace(SyncState::CatchingUp);
-        let work = self.connected(
-            &mut machine,
-            &mut conversations,
-            &sender,
-            &mut receiver,
-            &outbound,
-        );
-        tokio::select! {
-            _ = cancel.cancelled() => {},
-            result = work => if result.is_err() { self.state.send_replace(SyncState::Offline { retry_in_ms: 0 }); },
         }
-        let _ = tokio::time::timeout(Duration::from_millis(500), async {
-            let _ = sender.close().await;
-            receiver.close().await;
-        })
-        .await;
     }
 
     async fn connected<S: SyncSender, R: SyncReceiver>(
@@ -142,22 +214,34 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         sender: &S,
         receiver: &mut R,
         outbound: &Notify,
-    ) -> Result<(), CoreError> {
+    ) -> Disconnect {
+        match self
+            .connected_inner(machine, conversations, sender, receiver, outbound)
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => error,
+        }
+    }
+
+    async fn connected_inner<S: SyncSender, R: SyncReceiver>(
+        &self,
+        machine: &mut SyncMachine,
+        conversations: &mut HashMap<ClientMessageId, ConversationId>,
+        sender: &S,
+        receiver: &mut R,
+        outbound: &Notify,
+    ) -> Result<Disconnect, Disconnect> {
         let mut cache = HashMap::new();
         let mut requests = HashMap::new();
         let mut actions: VecDeque<_> = machine.handle(Input::Connected).into();
         let mut publish_live = false;
+        let mut snapshot_head = None;
         loop {
             while let Some(action) = actions.pop_front() {
                 match action {
-                    Action::SendHello { cursor } => sender
-                        .send_hello(SyncHello { cursor })
-                        .await
-                        .map_err(|_| CoreError::Network)?,
-                    Action::SendAck { cursor } => sender
-                        .send_ack(SyncAck { cursor })
-                        .await
-                        .map_err(|_| CoreError::Network)?,
+                    Action::SendHello { cursor } => sender.send_hello(SyncHello { cursor }).await?,
+                    Action::SendAck { cursor } => sender.send_ack(SyncAck { cursor }).await?,
                     Action::ApplyBatch { events, new_cursor } => {
                         let mut messages = Vec::new();
                         for event in events {
@@ -194,10 +278,18 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             actions.push_front(next);
                         }
                     }
-                    // Interim: CE3c implements the ADR-029 snapshot reset (ADR-029 accepted 2026-12-09).
                     Action::ResetSnapshot => {
-                        self.state.send_replace(SyncState::ResetRequired);
-                        return Ok(());
+                        let head = snapshot_head.take().ok_or(CoreError::Internal)?;
+                        self.state.send_replace(SyncState::CatchingUp);
+                        super::snapshot::reset(
+                            &self.api,
+                            &self.account,
+                            &self.store,
+                            head,
+                            &self.changes,
+                        )
+                        .await?;
+                        actions.extend(machine.handle(Input::SnapshotApplied { head }));
                     }
                     Action::SendMessage {
                         client_message_id,
@@ -211,8 +303,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 content_type: "text/plain".into(),
                                 body,
                             })
-                            .await
-                            .map_err(|_| CoreError::Network)?;
+                            .await?;
                         requests.insert(request, client_message_id);
                     }
                     Action::MarkConfirmed {
@@ -229,7 +320,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         if row.sender_id != self.self_user_id
                             || row.client_message_id != client_message_id
                         {
-                            return Err(CoreError::Internal);
+                            return Err(CoreError::Internal.into());
                         }
                         let own = self.self_user_id;
                         self.store
@@ -258,8 +349,9 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         conversations.remove(&client_message_id);
                         let _ = self.changes.send(ChatChange::PendingChanged);
                     }
-                    // shortcut: reconnect stops offline until CE3b slice 3 implements backoff.
-                    Action::Reconnect { .. } => return Err(CoreError::Network),
+                    Action::Reconnect { retry_after_ms } => {
+                        return Ok(Disconnect::Retry(retry_after_ms));
+                    }
                 }
             }
             if publish_live {
@@ -267,7 +359,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 publish_live = false;
             }
             let frame = tokio::select! {
-                result = receiver.recv() => result.map_err(|_| CoreError::Network)?,
+                result = receiver.recv() => result?,
                 _ = outbound.notified() => {
                     actions.extend(self.load_pending(machine, conversations).await?);
                     continue;
@@ -297,7 +389,14 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     }
                 }
                 WireFrame::SyncCaughtUp { payload, .. } => ServerFrame::SyncCaughtUp(payload),
-                WireFrame::SyncResetRequired { .. } => ServerFrame::SyncResetRequired,
+                WireFrame::SyncResetRequired { payload, .. } => {
+                    let Some(head) = payload.head else {
+                        self.state.send_replace(SyncState::ResetRequired);
+                        return Ok(Disconnect::Stop);
+                    };
+                    snapshot_head = Some(head);
+                    ServerFrame::SyncResetRequired
+                }
                 WireFrame::MessageAccepted {
                     request_id,
                     payload,

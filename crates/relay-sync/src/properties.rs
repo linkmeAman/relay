@@ -106,7 +106,7 @@ impl Client {
 
 proptest! {
     #[test]
-    fn sync_snapshot_reset_resends_pending_in_creation_order_after_caught_up(
+    fn proptest_sync_snapshot_reset_resends_pending_in_creation_order_after_caught_up(
         head in any::<u64>(),
         sends in prop::collection::vec(1u64..100, 1..20),
     ) {
@@ -137,7 +137,7 @@ proptest! {
     }
 
     #[test]
-    fn arbitrary_transport_and_apply_crashes_converge(
+    fn proptest_arbitrary_transport_and_apply_crashes_converge(
         head in 1u64..40,
         operations in prop::collection::vec((0u8..12, any::<u16>()), 0..160),
     ) {
