@@ -1,8 +1,12 @@
-//! Plain-text auth mail and the delivery port (E1 reviewer decisions; SEC-001).
+//! Plain-text auth mail and the delivery port (ADR-031 "Emails"; SEC-001).
+//!
+//! Both templates carry a six-digit code: the code is only ever in the mail
+//! body and, for verification, in the subject. It never reaches `tracing`, a
+//! metric or an error message.
 
 use std::future::Future;
 
-/// An email payload. Intentionally has no Debug implementation to protect tokens and addresses.
+/// An email payload. Intentionally has no Debug implementation to protect codes and addresses.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OutgoingEmail {
     pub to: String,
@@ -28,24 +32,24 @@ pub trait EmailSender: Send + Sync {
     fn send(&self, msg: OutgoingEmail) -> impl Future<Output = Result<(), EmailError>> + Send;
 }
 
-/// Builds verification mail from a configured base URL (without trailing slash) and base64url token.
-pub fn verification_email(to: &str, base_url: &str, token: &str) -> OutgoingEmail {
+/// Builds verification mail for a six-digit code (ADR-031 "Emails").
+pub fn verification_email(to: &str, code: &str) -> OutgoingEmail {
     OutgoingEmail {
         to: to.to_owned(),
-        subject: "Verify your email".to_owned(),
+        subject: format!("{code} is your Relay code"),
         text_body: format!(
-            "Verify your email:\n{base_url}/verify-email?token={token}\n\nUsing the relay CLI? Run:\nrelay verify {token}\n\nThis link is valid for 24 hours."
+            "{code}\n\nIt expires in 30 minutes.\n\nUsing the relay CLI? Run:\nrelay verify --email <your email> {code}"
         ),
     }
 }
 
-/// Builds reset mail from a configured base URL (without trailing slash) and base64url token.
-pub fn password_reset_email(to: &str, base_url: &str, token: &str) -> OutgoingEmail {
+/// Builds password-reset mail for a six-digit code (ADR-031 "Emails").
+pub fn password_reset_email(to: &str, code: &str) -> OutgoingEmail {
     OutgoingEmail {
         to: to.to_owned(),
-        subject: "Reset your password".to_owned(),
+        subject: "Reset your Relay password".to_owned(),
         text_body: format!(
-            "Reset your password:\n{base_url}/reset-password?token={token}\n\nUsing the relay CLI? Run:\nrelay reset-password {token}\n\nThis link is valid for 1 hour."
+            "{code}\n\nIt expires in 15 minutes. If you didn't ask for this, ignore this email.\n\nUsing the relay CLI? Run:\nrelay reset-password --email <your email> {code}"
         ),
     }
 }
@@ -80,7 +84,7 @@ pub(crate) mod tests {
     pub(crate) async fn sender_contract(
         sender: &impl EmailSender,
     ) -> Result<OutgoingEmail, EmailError> {
-        let msg = verification_email("alice@example.com", "https://relay.example", "a_b-C9");
+        let msg = verification_email("alice@example.com", "483920");
         sender.send(msg.clone()).await?;
         Ok(msg)
     }
@@ -94,37 +98,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn verification_message_has_recipient_link_and_lifetime() {
-        let msg = verification_email("alice@example.com", "https://relay.example", "a_b-C9");
+    fn verification_message_has_code_lifetime_and_cli_hint() {
+        let msg = verification_email("alice@example.com", "483920");
         assert_eq!(msg.to, "alice@example.com");
-        assert!(!msg.subject.is_empty());
-        assert!(
-            msg.text_body
-                .contains("https://relay.example/verify-email?token=a_b-C9")
-        );
-        assert!(msg.text_body.contains("valid for 24 hours"));
-        assert!(!msg.text_body.contains("reset-password"));
+        assert_eq!(msg.subject, "483920 is your Relay code");
         assert_eq!(
             msg.text_body,
-            "Verify your email:\nhttps://relay.example/verify-email?token=a_b-C9\n\nUsing the relay CLI? Run:\nrelay verify a_b-C9\n\nThis link is valid for 24 hours."
+            "483920\n\nIt expires in 30 minutes.\n\nUsing the relay CLI? Run:\nrelay verify --email <your email> 483920"
         );
+        assert!(!msg.text_body.contains("http"));
     }
 
     #[test]
-    fn reset_message_has_recipient_link_and_lifetime() {
-        let msg = password_reset_email("bob@example.com", "https://relay.example", "d_E-f0");
+    fn reset_message_has_no_code_in_subject_and_a_short_lifetime() {
+        let msg = password_reset_email("bob@example.com", "720145");
         assert_eq!(msg.to, "bob@example.com");
-        assert!(!msg.subject.is_empty());
-        assert!(
-            msg.text_body
-                .contains("https://relay.example/reset-password?token=d_E-f0")
-        );
-        assert!(msg.text_body.contains("valid for 1 hour"));
-        assert!(!msg.text_body.contains("verify-email"));
+        assert_eq!(msg.subject, "Reset your Relay password");
         assert_eq!(
             msg.text_body,
-            "Reset your password:\nhttps://relay.example/reset-password?token=d_E-f0\n\nUsing the relay CLI? Run:\nrelay reset-password d_E-f0\n\nThis link is valid for 1 hour."
+            "720145\n\nIt expires in 15 minutes. If you didn't ask for this, ignore this email.\n\nUsing the relay CLI? Run:\nrelay reset-password --email <your email> 720145"
         );
+        assert!(!msg.text_body.contains("http"));
     }
 
     #[tokio::test]
@@ -134,9 +128,8 @@ pub(crate) mod tests {
         }
         let sender = RecordingEmailSender::default();
         assert!(sender.messages().await.is_empty());
-        let verification =
-            verification_email("alice@example.com", "https://relay.example", "token1");
-        let reset = password_reset_email("bob@example.com", "https://relay.example", "token2");
+        let verification = verification_email("alice@example.com", "111111");
+        let reset = password_reset_email("bob@example.com", "222222");
         send(&sender, verification.clone()).await?;
         send(&sender, reset.clone()).await?;
         let messages = sender.messages().await;

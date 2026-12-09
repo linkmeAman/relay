@@ -29,8 +29,29 @@ pub async fn verify<P: AuthPorts>(
     State(s): State<AppState<P>>,
     ApiJson(r): ApiJson<VerifyEmailRequest>,
 ) -> Result<StatusCode, ApiError> {
-    s.auth.verify_email(&r.token).await?;
+    s.auth.verify_email(&r.email, &r.code).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+pub async fn verify_resend<P: AuthPorts>(
+    State(s): State<AppState<P>>,
+    ApiJson(r): ApiJson<VerifyEmailResendRequest>,
+) -> Result<StatusCode, ApiError> {
+    // Always `202`, whether or not the account exists or is verified (ADR-031).
+    s.auth.resend_verification(&r.email).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+pub async fn me<P: AuthPorts>(
+    State(s): State<AppState<P>>,
+    caller: AuthenticatedCaller,
+) -> Result<Json<MeResponse>, ApiError> {
+    let profile = s.auth.me(caller).await?;
+    Ok(Json(MeResponse {
+        user_id: profile.id,
+        handle: profile.handle.as_str().to_owned(),
+        email: profile.email.as_str().to_owned(),
+        email_verified_at: profile.email_verified_at.map(date).transpose()?,
+        created_at: date(profile.created_at)?,
+    }))
 }
 pub async fn login<P: AuthPorts>(
     State(s): State<AppState<P>>,
@@ -88,7 +109,8 @@ pub async fn reset_confirm<P: AuthPorts>(
 ) -> Result<StatusCode, ApiError> {
     s.auth
         .confirm_password_reset(
-            &r.token,
+            &r.email,
+            &r.code,
             Password::parse(&r.new_password).map_err(|_| ApiError::InvalidRequest)?,
         )
         .await?;

@@ -21,6 +21,11 @@ pub fn router<P: AuthPorts>(state: AppState<P>) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route(paths::REGISTER, post(auth_routes::register::<P>))
         .route(paths::VERIFY_EMAIL, post(auth_routes::verify::<P>))
+        .route(
+            paths::VERIFY_EMAIL_RESEND,
+            post(auth_routes::verify_resend::<P>),
+        )
+        .route(paths::ME, get(auth_routes::me::<P>))
         .route(paths::LOGIN, post(auth_routes::login::<P>))
         .route(paths::REFRESH, post(auth_routes::refresh::<P>))
         .route(paths::LOGOUT, post(auth_routes::logout::<P>))
@@ -87,16 +92,28 @@ mod tests {
     use relay_protocol::http::*;
     use std::sync::Arc;
 
-    async fn token(email: &crate::modules::auth::testing::TestEmail) -> String {
+    async fn reset(email: &crate::modules::auth::testing::TestEmail) -> String {
+        email
+            .messages()
+            .await
+            .iter()
+            .rev()
+            .find(|m| m.subject == "Reset your Relay password")
+            .unwrap()
+            .text_body
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn code(email: &crate::modules::auth::testing::TestEmail) -> String {
         email
             .messages()
             .await
             .last()
             .unwrap()
-            .text_body
-            .split("token=")
-            .nth(1)
-            .unwrap()
+            .subject
             .split_whitespace()
             .next()
             .unwrap()
@@ -120,7 +137,10 @@ mod tests {
         )
         .await
         .unwrap();
-        s.auth.verify_email(&token(&email).await).await.unwrap();
+        s.auth
+            .verify_email("alice@example.com", &code(&email).await)
+            .await
+            .unwrap();
         for (handle, password) in [("missing", "valid password"), ("alice", "wrong password")] {
             let error = auth_routes::login(
                 State(s.clone()),
@@ -171,17 +191,19 @@ mod tests {
             auth_routes::verify(
                 State(s.clone()),
                 ApiJson(VerifyEmailRequest {
-                    token: "invalid".into()
+                    email: "alice@example.com".into(),
+                    code: "000000".into()
                 })
             )
             .await,
-            Err(ApiError::InvalidToken)
+            Err(ApiError::InvalidCode)
         ));
         assert_eq!(
             auth_routes::verify(
                 State(s.clone()),
                 ApiJson(VerifyEmailRequest {
-                    token: token(&email).await
+                    email: "alice@example.com".into(),
+                    code: code(&email).await
                 })
             )
             .await
@@ -299,6 +321,17 @@ mod tests {
             Err(ApiError::NotFound)
         ));
         assert_eq!(
+            device_routes::revoke(
+                State(s.clone()),
+                caller,
+                Path(caller.device_id.0.to_string())
+            )
+            .await
+            .unwrap(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(fake.kicked_devices(), vec![caller.device_id]);
+        assert_eq!(
             auth_routes::logout(State(s.clone()), caller).await.unwrap(),
             StatusCode::NO_CONTENT
         );
@@ -332,18 +365,20 @@ mod tests {
             auth_routes::reset_confirm(
                 State(s.clone()),
                 ApiJson(PasswordResetConfirm {
-                    token: "invalid".into(),
+                    email: "alice@example.com".into(),
+                    code: "000000".into(),
                     new_password: "another password".into()
                 })
             )
             .await,
-            Err(ApiError::InvalidToken)
+            Err(ApiError::InvalidCode)
         ));
         assert_eq!(
             auth_routes::reset_confirm(
                 State(s.clone()),
                 ApiJson(PasswordResetConfirm {
-                    token: token(&email).await,
+                    email: "alice@example.com".into(),
+                    code: reset(&email).await,
                     new_password: "another password".into()
                 })
             )
@@ -351,17 +386,19 @@ mod tests {
             .unwrap(),
             StatusCode::NO_CONTENT
         );
-        assert_eq!(
+        // A password reset frees every device slot and kicks the user's
+        // connections (ADR-031), so the device is already gone.
+        assert!(fake.kicked_users().contains(&caller.user_id));
+        assert_eq!(fake.kicked_devices(), vec![caller.device_id]);
+        assert!(matches!(
             device_routes::revoke(
                 State(s.clone()),
                 caller,
                 Path(caller.device_id.0.to_string())
             )
-            .await
-            .unwrap(),
-            StatusCode::NO_CONTENT
-        );
-        assert_eq!(fake.kicked_devices(), vec![caller.device_id]);
+            .await,
+            Err(ApiError::NotFound)
+        ));
         let _ = router(s);
     }
 }

@@ -8,7 +8,9 @@ use time::OffsetDateTime;
 use super::{
     error::UsersError,
     model::Handle,
-    ports::{CreateUserOutcome, LockedUser, NewUser, UserLookup, UserRecord, UserRepository},
+    ports::{
+        CreateUserOutcome, LockedUser, NewUser, UserLookup, UserProfile, UserRecord, UserRepository,
+    },
 };
 
 /// Facade exposing users-table operations to other modules and transport (ARC-020).
@@ -57,6 +59,11 @@ impl<Tx: Send, R: UserRepository<Tx>> UserService<R, Tx> {
         handle: &Handle,
     ) -> Result<Option<(UserId, Handle)>, UsersError> {
         self.repo.find_public_by_handle(handle).await
+    }
+
+    /// Reads the public profile of an active user by id (ADR-031 `GET /v1/me`).
+    pub async fn profile(&self, user_id: UserId) -> Result<Option<UserProfile>, UsersError> {
+        self.repo.profile(user_id).await
     }
 
     /// Acquires a `FOR UPDATE` lock on an active (non-deleted) user row.

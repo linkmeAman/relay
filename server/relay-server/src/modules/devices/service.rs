@@ -132,6 +132,29 @@ where
     ) -> Result<(), DevicesError> {
         self.devices.touch_last_seen(tx, device_id, at).await
     }
+
+    /// Revokes every active device of `user_id` and its sessions inside the caller's
+    /// transaction (ADR-031 "Device-slot recovery"). The caller holds the user row lock,
+    /// so a concurrent login cannot register another device in between.
+    pub async fn revoke_all_devices(
+        &self,
+        tx: &mut U::Tx,
+        user_id: UserId,
+        at: OffsetDateTime,
+    ) -> Result<(), DevicesError> {
+        for device in self.devices.list_active(user_id).await? {
+            if self
+                .devices
+                .revoke_owned(tx, user_id, device.id, at)
+                .await?
+            {
+                self.session_revoker
+                    .revoke_by_device(tx, device.id, at)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -59,6 +59,27 @@ impl fmt::Debug for UserRecord {
     }
 }
 
+/// Public profile of an active user, returned by `GET /v1/me` (ADR-031).
+#[derive(Clone, PartialEq, Eq)]
+pub struct UserProfile {
+    pub id: UserId,
+    pub handle: Handle,
+    pub email: Email,
+    pub email_verified_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
+}
+
+impl fmt::Debug for UserProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UserProfile")
+            .field("id", &self.id)
+            .field("handle", &self.handle)
+            .field("email_verified_at", &self.email_verified_at)
+            .field("created_at", &self.created_at)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Active user data read while holding its row lock.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LockedUser {
@@ -103,6 +124,18 @@ pub trait UserRepository<Tx: Send>: Send + Sync {
         &self,
         handle: &Handle,
     ) -> impl Future<Output = Result<Option<(UserId, Handle)>, UsersError>> + Send;
+
+    /// Reads the public profile of an active user by id (ADR-031 `GET /v1/me`).
+    ///
+    /// The default answers "no profile" for storeless doubles; PostgreSQL
+    /// overrides it with a read.
+    fn profile(
+        &self,
+        user_id: UserId,
+    ) -> impl Future<Output = Result<Option<UserProfile>, UsersError>> + Send {
+        let _ = user_id;
+        async { Ok(None) }
+    }
 
     /// Acquires a `FOR UPDATE` row lock if the user exists and is not deleted.
     fn lock_active(

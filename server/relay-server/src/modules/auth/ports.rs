@@ -5,46 +5,85 @@ use std::{fmt, future::Future};
 use relay_domain::{DeviceId, SessionId, UserId};
 // `uuid` is only in `[dev-dependencies]` of relay-server; `sqlx::types::Uuid` is a direct re-export of `uuid::Uuid` (not a DB type, SOL-031).
 use sqlx::types::Uuid;
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
 use super::AuthError;
 
+/// The two purposes a six-digit code is issued for (ADR-031).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EmailTokenPurpose {
+pub enum EmailCodePurpose {
     VerifyEmail,
     ResetPassword,
 }
 
-impl EmailTokenPurpose {
+impl EmailCodePurpose {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::VerifyEmail => "verify_email",
             Self::ResetPassword => "reset_password",
         }
     }
+
+    /// How long a code stays valid (ADR-031 "Lifetimes").
+    pub const fn lifetime(self) -> Duration {
+        match self {
+            Self::VerifyEmail => Duration::minutes(30),
+            Self::ResetPassword => Duration::minutes(15),
+        }
+    }
 }
 
+/// A code about to be stored. `code_hash` is an Argon2id PHC string.
 #[derive(Clone)]
-pub struct NewEmailToken {
+pub struct NewEmailCode {
     pub id: Uuid,
     pub user_id: UserId,
-    pub purpose: EmailTokenPurpose,
-    pub token_hash: [u8; 32],
+    pub purpose: EmailCodePurpose,
+    pub code_hash: String,
     pub expires_at: OffsetDateTime,
     pub created_at: OffsetDateTime,
 }
 
-impl fmt::Debug for NewEmailToken {
+impl fmt::Debug for NewEmailCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NewEmailToken")
+        f.debug_struct("NewEmailCode")
             .field("id", &self.id)
             .field("user_id", &self.user_id)
             .field("purpose", &self.purpose)
-            .field("token_hash", &"[REDACTED]")
+            .field("code_hash", &"[REDACTED]")
             .field("expires_at", &self.expires_at)
             .field("created_at", &self.created_at)
             .finish()
     }
+}
+
+/// The newest active code row, read while both its user and its own row are locked.
+#[derive(Clone)]
+pub struct EmailCodeRow {
+    pub id: Uuid,
+    pub code_hash: String,
+    pub attempts: i32,
+    pub expires_at: OffsetDateTime,
+}
+
+impl fmt::Debug for EmailCodeRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmailCodeRow")
+            .field("id", &self.id)
+            .field("code_hash", &"[REDACTED]")
+            .field("attempts", &self.attempts)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// Resend limits measured from `email_codes.created_at` (ADR-031 "Resend limits").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResendWindow {
+    /// Time since the newest code, or `None` when no code was ever issued.
+    pub since_last: Option<Duration>,
+    /// Codes created for this (user, purpose) within the rolling hour.
+    pub last_hour: u32,
 }
 
 #[derive(Clone)]
@@ -135,20 +174,52 @@ pub trait SessionRepository<Tx: Send>: Send + Sync {
     ) -> impl Future<Output = Result<bool, AuthError>> + Send;
 }
 
-pub trait EmailTokenRepository<Tx: Send>: Send + Sync {
+/// Persistence port for the `email_codes` table (ADR-031 "Atomicity").
+///
+/// The caller holds the user row's `FOR UPDATE` lock when it calls into this
+/// port, so the resend limits, the burn of older codes and the insert (or the
+/// attempt count and the burn at five) are serialized per user.
+pub trait EmailCodeRepository<Tx: Send>: Send + Sync {
+    /// Burns every older unused code for `(user, purpose)` and inserts `code`.
     fn issue(
         &self,
         tx: &mut Tx,
-        token: NewEmailToken,
+        code: NewEmailCode,
     ) -> impl Future<Output = Result<(), AuthError>> + Send;
 
+    /// Reads the resend window for `(user, purpose)` under the user row lock.
+    fn resend_window(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+    ) -> impl Future<Output = Result<ResendWindow, AuthError>> + Send;
+
+    /// Locks (`FOR UPDATE`) the newest unused, unexpired code row, if any.
+    fn lock_newest(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+    ) -> impl Future<Output = Result<Option<EmailCodeRow>, AuthError>> + Send;
+
+    /// Counts one wrong attempt and burns the code when it reaches five.
+    fn record_failure(
+        &self,
+        tx: &mut Tx,
+        id: Uuid,
+        now: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), AuthError>> + Send;
+
+    /// Marks the code used, so it can never succeed twice.
     fn consume(
         &self,
         tx: &mut Tx,
-        token_hash: &[u8; 32],
-        purpose: EmailTokenPurpose,
+        id: Uuid,
         now: OffsetDateTime,
-    ) -> impl Future<Output = Result<Option<UserId>, AuthError>> + Send;
+    ) -> impl Future<Output = Result<(), AuthError>> + Send;
 }
 
 #[cfg(test)]
@@ -166,5 +237,37 @@ mod tests {
         let debug = format!("{session:?}");
         assert!(debug.contains("[REDACTED]"));
         assert!(!debug.contains("42"));
+    }
+
+    #[test]
+    fn code_purposes_keep_the_adr_lifetimes() {
+        assert_eq!(EmailCodePurpose::VerifyEmail.as_str(), "verify_email");
+        assert_eq!(EmailCodePurpose::ResetPassword.as_str(), "reset_password");
+        assert_eq!(
+            EmailCodePurpose::VerifyEmail.lifetime(),
+            Duration::minutes(30)
+        );
+        assert_eq!(
+            EmailCodePurpose::ResetPassword.lifetime(),
+            Duration::minutes(15)
+        );
+
+        let pending = NewEmailCode {
+            id: Uuid::nil(),
+            user_id: UserId(Uuid::nil()),
+            purpose: EmailCodePurpose::VerifyEmail,
+            code_hash: "$argon2id$secret".into(),
+            expires_at: OffsetDateTime::UNIX_EPOCH,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        };
+        assert!(format!("{pending:?}").contains("[REDACTED]"));
+        assert!(!format!("{pending:?}").contains("argon2id"));
+        let row = EmailCodeRow {
+            id: Uuid::nil(),
+            code_hash: "$argon2id$secret".into(),
+            attempts: 0,
+            expires_at: OffsetDateTime::UNIX_EPOCH,
+        };
+        assert!(!format!("{row:?}").contains("argon2id"));
     }
 }

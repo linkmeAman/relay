@@ -1,4 +1,4 @@
-use super::AuthError;
+use super::{AuthError, codes::EmailCode};
 use crate::modules::users::Password;
 use argon2::{
     Algorithm, Argon2, Params, Version,
@@ -43,6 +43,26 @@ impl PasswordHasherPool {
         let known_user = hash.is_some();
         let hash = hash.unwrap_or(DUMMY_PASSWORD_HASH).to_owned();
         self.run(move || verify_password(password.expose(), &hash).map(|valid| valid && known_user))
+            .await
+    }
+
+    /// Hashes a six-digit email code with the same Argon2id baseline (ADR-031).
+    pub async fn hash_code(&self, code: &EmailCode) -> Result<String, AuthError> {
+        let digits = code.as_str().to_owned();
+        self.run(move || hash_password(&digits)).await
+    }
+
+    /// Verifies a code; `None` runs one dummy Argon2 verify and returns false,
+    /// so a missing code costs the same as a wrong one (ADR-031).
+    pub async fn verify_code(
+        &self,
+        code: &EmailCode,
+        hash: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        let digits = code.as_str().to_owned();
+        let known = hash.is_some();
+        let hash = hash.unwrap_or(DUMMY_PASSWORD_HASH).to_owned();
+        self.run(move || verify_password(&digits, &hash).map(|valid| valid && known))
             .await
     }
 
