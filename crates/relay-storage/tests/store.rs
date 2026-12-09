@@ -64,6 +64,22 @@ fn right_key_reopens_existing_data() {
 }
 
 #[test]
+fn damaged_encrypted_header_is_corrupt_not_wrong_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let key = [9; 32];
+    drop(Store::open(&path, &key).unwrap());
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(
+        Store::open(&path, &key),
+        Err(StorageError::Corrupt)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
 fn repositories_are_atomic_and_persistent() {
     use relay_storage::Event;
     let dir = tempfile::tempdir().unwrap();
