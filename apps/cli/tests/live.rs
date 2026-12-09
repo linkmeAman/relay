@@ -265,7 +265,41 @@ fn send_empty_or_whitespace_body_fails_with_zero_connections() {
 #[test]
 fn listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor() {
     let (ack_tx, ack_rx) = mpsc::channel();
-    let (url, thread) = start_server(1, move |_idx, info| {
+    let (url, thread) = start_server(3, move |idx, info| {
+        if idx > 0 {
+            let (seq, sender_id, body_text) = match idx {
+                1 => (10, USER, "backlog message"),
+                2 => (12, "019b0000-0000-7000-8000-000000000011", "live message"),
+                _ => panic!("unexpected connection {idx}"),
+            };
+            assert!(!info.is_ws_upgrade);
+            assert_eq!(info.method, "GET");
+            assert_eq!(
+                info.path_and_query,
+                format!(
+                    "/v1/conversations/{CONVERSATION}/messages?before={}&limit=1",
+                    seq + 1
+                )
+            );
+            assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
+            return ServerAction::Http {
+                status: 200,
+                body: json!({
+                    "messages": [{
+                        "id": MESSAGE,
+                        "sequence_number": seq,
+                        "sender_id": sender_id,
+                        "sender_device_id": DEVICE,
+                        "client_message_id": SESSION,
+                        "content_type": "text/plain",
+                        "body": body_text,
+                        "created_at": "2026-12-09T00:00:00Z",
+                        "parked": false
+                    }]
+                })
+                .to_string(),
+            };
+        }
         assert!(info.is_ws_upgrade);
         assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
         let ack_tx = ack_tx.clone();
@@ -354,10 +388,12 @@ fn listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
-            "event\t1\tmessage.new\t{CONVERSATION}\t#10\n\
+            "event\t1\tmessage.new\t{CONVERSATION}\t#10\n  \
+             me: backlog message\n\
              event\t2\tmessage.delivered\t{CONVERSATION}\t#11\n\
              caught up at 2\n\
-             event\t3\tmessage.new\t{CONVERSATION}\t#12\n"
+             event\t3\tmessage.new\t{CONVERSATION}\t#12\n  \
+             them: live message\n"
         )
     );
     assert_eq!(cli.state()["event_cursor"], 3);
