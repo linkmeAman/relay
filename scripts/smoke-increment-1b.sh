@@ -54,7 +54,7 @@ cleanup() {
   stop_pid "$SERVER_PID" TERM
   podman rm -f "$PG_CONTAINER" "$MAIL_CONTAINER" >/dev/null 2>&1 || true
   if [ "$rc" -ne 0 ] && [ -s "$WORK_DIR/server.log" ]; then
-    printf '--- private relay-server log tail ---\n' >&2
+    printf '%s\n' '--- private relay-server log tail ---' >&2
     tail -n 30 "$WORK_DIR/server.log" >&2 || true
   fi
   if [ "$rc" -eq 0 ]; then
@@ -175,44 +175,59 @@ run_cli_as() {
   fi
 }
 
-fetch_email_token() {
-  # Prints the token after the link prefix in the newest email to recipient; tokens stay out of logs.
-  local recipient="$1" prefix="$2"
-  python3 -I - "$MAILPIT" "$recipient" "$prefix" <<'PY'
+fetch_email_code() {
+  # Prints the six-digit code for a recipient from the newest matching email; codes stay out of logs.
+  local recipient="$1" where="$2" subject="$3"
+  python3 -I - "$MAILPIT" "$recipient" "$where" "$subject" <<'PY'
 import json, re, sys, time, urllib.request
 
 base = sys.argv[1].rstrip('/')
 recipient = sys.argv[2]
-token_re = re.compile(re.escape(sys.argv[3]) + r'([A-Za-z0-9_\-]+)')
+where = sys.argv[3]
+wanted = sys.argv[4]
+code_re = re.compile(r'(?<![0-9])([0-9]{6})(?![0-9])')
 
 def get_json(url):
     with urllib.request.urlopen(url, timeout=5) as r:
         return json.load(r)
 
+def wanted_subject(subject):
+    if wanted == 'is your Relay code':
+        return subject.endswith('is your Relay code')
+    return subject == wanted
+
 for _ in range(30):
     try:
         listing = get_json(base + '/api/v1/messages?limit=100')
     except Exception:
-        time.sleep(0.5)
+        time.sleep(1)
         continue
+    newest = None
     for msg in listing.get('messages', []):
-        tos = msg.get('To') or []
-        addresses = {t.get('Address', '') for t in tos if isinstance(t, dict)}
+        addresses = {t.get('Address', '') for t in (msg.get('To') or []) if isinstance(t, dict)}
         if recipient not in addresses:
             continue
-        msg_id = msg.get('ID')
-        if not msg_id:
+        if not wanted_subject(msg.get('Subject') or ''):
             continue
+        created = msg.get('Created') or ''
+        if newest is None or created > newest[0]:
+            newest = (created, msg.get('ID'))
+    if newest and newest[1]:
         try:
-            detail = get_json(base + '/api/v1/message/' + msg_id)
+            detail = get_json(base + '/api/v1/message/' + newest[1])
         except Exception:
+            time.sleep(1)
             continue
-        body = detail.get('Text') or ''
-        m = token_re.search(body)
+        if where == 'subject':
+            text = detail.get('Subject') or ''
+        else:
+            lines = (detail.get('Text') or '').splitlines()
+            text = lines[0] if lines else ''
+        m = code_re.search(text)
         if m:
             print(m.group(1))
             sys.exit(0)
-    time.sleep(0.5)
+    time.sleep(1)
 sys.exit(2)
 PY
 }
@@ -273,7 +288,7 @@ wait_for_log() {
 
 setup_user() {
   local label="$1" cfg_dir="$2" handle="$3" email="$4" pw="$5"
-  local out token
+  local out code
   mkdir -p "$cfg_dir"
   chmod 700 "$cfg_dir"
 
@@ -283,11 +298,11 @@ setup_user() {
   out="$(run_cli_as "$cfg_dir" "$pw" register "$handle" "$email" 2>&1)" || fail "register $label"
   expect_output "register $label" "Registration accepted." "$out"
 
-  token="$(fetch_email_token "$email" 'verify-email?token=' 2>/dev/null)" || fail "fetch verification token for $label"
-  [ -n "$token" ] || fail "fetch verification token for $label"
-  pass "fetch verification token for $label"
+  code="$(fetch_email_code "$email" subject 'is your Relay code' 2>/dev/null)" || fail "fetch verification code for $label"
+  [ -n "$code" ] || fail "fetch verification code for $label"
+  pass "fetch verification code for $label"
 
-  out="$(run_cli_as "$cfg_dir" "" verify "$token" 2>&1)" || fail "verify $label"
+  out="$(run_cli_as "$cfg_dir" "" verify --email "$email" "$code" 2>&1)" || fail "verify $label"
   expect_output "verify $label" "Email verified." "$out"
 
   out="$(run_cli_as "$cfg_dir" "$pw" login "$handle" 2>&1)" || fail "login $label"
