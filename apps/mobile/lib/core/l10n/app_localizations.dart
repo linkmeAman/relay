@@ -247,12 +247,6 @@ abstract class AppLocalizations {
   /// **'Sign out'**
   String get actionSignOut;
 
-  /// Button that revokes another device.
-  ///
-  /// In en, this message translates to:
-  /// **'Revoke'**
-  String get actionRevoke;
-
   /// Button that dismisses a confirmation dialog.
   ///
   /// In en, this message translates to:
@@ -403,41 +397,23 @@ abstract class AppLocalizations {
   /// **'Technical details'**
   String get homeTechnicalDetails;
 
-  /// Heading of the active devices section.
+  /// Title of the Devices screen and of its row on You (design/15 §1, §2).
   ///
   /// In en, this message translates to:
   /// **'Devices'**
   String get devicesTitle;
 
-  /// Badge on the device the app is running on.
+  /// Title of the confirmation before signing another device out (design/15 §2, UID-025).
   ///
   /// In en, this message translates to:
-  /// **'This device'**
-  String get devicesThisDevice;
+  /// **'Sign out {name}?'**
+  String revokeDeviceTitle(String name);
 
-  /// Empty state when the device list has no rows.
+  /// Body of the confirmation before signing another device out (design/15 §2, UID-025).
   ///
   /// In en, this message translates to:
-  /// **'No active devices.'**
-  String get devicesEmpty;
-
-  /// How many devices are signed in to the account.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 device} other{{count} devices}}'**
-  String devicesCount(int count);
-
-  /// Title of the confirmation dialog before revoking a device.
-  ///
-  /// In en, this message translates to:
-  /// **'Revoke device?'**
-  String get revokeDeviceTitle;
-
-  /// Confirmation body before revoking another device.
-  ///
-  /// In en, this message translates to:
-  /// **'{name} will sign out and need to sign in again.'**
-  String revokeDeviceBody(String name);
+  /// **'That device will be signed out right away and will need the password to sign back in.'**
+  String get revokeDeviceBody;
 
   /// Title of the sign-out confirmation on You (design/15 §1).
   ///
@@ -631,12 +607,6 @@ abstract class AppLocalizations {
   /// **'Settings'**
   String get settingsTitle;
 
-  /// Tooltip of the button that reloads the device list.
-  ///
-  /// In en, this message translates to:
-  /// **'Refresh devices'**
-  String get actionRefresh;
-
   /// Title of the screen shown after creating an account.
   ///
   /// In en, this message translates to:
@@ -744,18 +714,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Private one-to-one messaging.'**
   String get appTagline;
-
-  /// Platform label for an iOS device in the list.
-  ///
-  /// In en, this message translates to:
-  /// **'iPhone'**
-  String get devicesPlatformIos;
-
-  /// Platform label for an Android device in the list.
-  ///
-  /// In en, this message translates to:
-  /// **'Android'**
-  String get devicesPlatformAndroid;
 
   /// The lowercase wordmark next to the brand mark (ADR-030). Not translated.
   ///
@@ -876,6 +834,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No server set'**
   String get settingsServerUnknown;
+
+  /// Intro under the Devices title: how many devices are signed in, and the 5-device limit (design/15 §2, UID-016).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{You\'re signed in on 1 device.} other{You\'re signed in on {count} devices.}} Relay allows up to 5.'**
+  String devicesBody(int count);
+
+  /// Section title above the device the app is running on (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'This device'**
+  String get devicesThisSection;
+
+  /// Subtitle of this device's row on Devices (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Active now'**
+  String get devicesActiveNow;
+
+  /// Section title above the account's other signed-in devices (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Other devices'**
+  String get devicesOtherSection;
+
+  /// Subtitle of another device's row; relative is a chat-row style time such as 14:02, Yesterday or Mar 3 (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Last active {relative}'**
+  String devicesLastSeen(String relative);
+
+  /// Shown in Other devices when this is the only signed-in device (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'No other devices. Sign in on another phone and it\'ll show up here.'**
+  String get devicesOnlyThis;
+
+  /// Snackbar after another device was signed out (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'{name} signed out.'**
+  String devicesRevoked(String name);
 }
 
 class _AppLocalizationsDelegate

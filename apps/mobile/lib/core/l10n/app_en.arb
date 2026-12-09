@@ -104,10 +104,6 @@
   "@actionSignOut": {
     "description": "Button and tooltip that signs out of this device."
   },
-  "actionRevoke": "Revoke",
-  "@actionRevoke": {
-    "description": "Button that revokes another device."
-  },
   "actionCancel": "Cancel",
   "@actionCancel": {
     "description": "Button that dismisses a confirmation dialog."
@@ -216,39 +212,21 @@
   },
   "devicesTitle": "Devices",
   "@devicesTitle": {
-    "description": "Heading of the active devices section."
+    "description": "Title of the Devices screen and of its row on You (design/15 §1, §2)."
   },
-  "devicesThisDevice": "This device",
-  "@devicesThisDevice": {
-    "description": "Badge on the device the app is running on."
-  },
-  "devicesEmpty": "No active devices.",
-  "@devicesEmpty": {
-    "description": "Empty state when the device list has no rows."
-  },
-  "devicesCount": "{count, plural, =1{1 device} other{{count} devices}}",
-  "@devicesCount": {
-    "description": "How many devices are signed in to the account.",
-    "placeholders": {
-      "count": {
-        "type": "int",
-        "example": "3"
-      }
-    }
-  },
-  "revokeDeviceTitle": "Revoke device?",
+  "revokeDeviceTitle": "Sign out {name}?",
   "@revokeDeviceTitle": {
-    "description": "Title of the confirmation dialog before revoking a device."
-  },
-  "revokeDeviceBody": "{name} will sign out and need to sign in again.",
-  "@revokeDeviceBody": {
-    "description": "Confirmation body before revoking another device.",
+    "description": "Title of the confirmation before signing another device out (design/15 §2, UID-025).",
     "placeholders": {
       "name": {
         "type": "String",
         "example": "Old iPhone"
       }
     }
+  },
+  "revokeDeviceBody": "That device will be signed out right away and will need the password to sign back in.",
+  "@revokeDeviceBody": {
+    "description": "Body of the confirmation before signing another device out (design/15 §2, UID-025)."
   },
   "signOutTitle": "Sign out of this device?",
   "@signOutTitle": {
@@ -390,10 +368,6 @@
   "@settingsTitle": {
     "description": "Title of the settings tab."
   },
-  "actionRefresh": "Refresh devices",
-  "@actionRefresh": {
-    "description": "Tooltip of the button that reloads the device list."
-  },
   "checkEmailTitle": "Check your email",
   "@checkEmailTitle": {
     "description": "Title of the screen shown after creating an account."
@@ -477,14 +451,6 @@
   "appTagline": "Private one-to-one messaging.",
   "@appTagline": {
     "description": "Short line under the app name on the sign-in screens."
-  },
-  "devicesPlatformIos": "iPhone",
-  "@devicesPlatformIos": {
-    "description": "Platform label for an iOS device in the list."
-  },
-  "devicesPlatformAndroid": "Android",
-  "@devicesPlatformAndroid": {
-    "description": "Platform label for an Android device in the list."
   },
   "brandWordmark": "relay",
   "@brandWordmark": {
@@ -591,5 +557,51 @@
   "settingsServerUnknown": "No server set",
   "@settingsServerUnknown": {
     "description": "Server row in Settings when no address is stored."
+  },
+  "devicesBody": "{count, plural, =1{You're signed in on 1 device.} other{You're signed in on {count} devices.}} Relay allows up to 5.",
+  "@devicesBody": {
+    "description": "Intro under the Devices title: how many devices are signed in, and the 5-device limit (design/15 §2, UID-016).",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "3"
+      }
+    }
+  },
+  "devicesThisSection": "This device",
+  "@devicesThisSection": {
+    "description": "Section title above the device the app is running on (design/15 §2)."
+  },
+  "devicesActiveNow": "Active now",
+  "@devicesActiveNow": {
+    "description": "Subtitle of this device's row on Devices (design/15 §2)."
+  },
+  "devicesOtherSection": "Other devices",
+  "@devicesOtherSection": {
+    "description": "Section title above the account's other signed-in devices (design/15 §2)."
+  },
+  "devicesLastSeen": "Last active {relative}",
+  "@devicesLastSeen": {
+    "description": "Subtitle of another device's row; relative is a chat-row style time such as 14:02, Yesterday or Mar 3 (design/15 §2).",
+    "placeholders": {
+      "relative": {
+        "type": "String",
+        "example": "Yesterday"
+      }
+    }
+  },
+  "devicesOnlyThis": "No other devices. Sign in on another phone and it'll show up here.",
+  "@devicesOnlyThis": {
+    "description": "Shown in Other devices when this is the only signed-in device (design/15 §2)."
+  },
+  "devicesRevoked": "{name} signed out.",
+  "@devicesRevoked": {
+    "description": "Snackbar after another device was signed out (design/15 §2).",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Old iPhone"
+      }
+    }
   }
 }
