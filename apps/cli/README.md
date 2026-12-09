@@ -8,7 +8,9 @@ from the repository root (`relay` alone needs that binary on your `PATH`).
 ```sh
 relay server http://127.0.0.1:8080
 relay register alice alice@example.test
-relay verify <verification-token-from-Mailpit>
+relay verify --email alice@example.test <code-from-Mailpit>
+relay resend --email alice@example.test
+relay me
 relay login alice
 relay whoami
 relay devices
@@ -23,7 +25,7 @@ relay send <chat-id> -
 relay listen [cursor]
 relay revoke-device <device-id>
 relay forgot-password alice@example.test
-relay reset-password <reset-token-from-Mailpit>
+relay reset-password --email alice@example.test <code-from-Mailpit>
 relay refresh
 relay logout
 ```
@@ -33,7 +35,10 @@ other whitespace is preserved). Do not put passwords in arguments. The terminal
 may echo interactive stdin; use a pipe from a secret source when needed.
 Login takes the handle, not the email. `reset-password` reads the new password
 from stdin the same way. `forgot-password` always prints the same message and
-`reset-password` uses the token from the Mailpit reset link.
+`reset-password` uses the six-digit code from the Mailpit reset email
+(ADR-031). `verify` takes the email and the six-digit code from the
+verification email, and `resend` asks for a new one (it always prints the same
+message). `me` shows the signed-in handle and email from `GET /v1/me`.
 Login sends platform `android` and name `relay-cli`, as required by N1 because
 the server accepts only Android and iOS platforms.
 
