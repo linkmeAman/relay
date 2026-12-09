@@ -475,11 +475,11 @@ abstract class AppLocalizations {
   /// **'Verify your email before signing in.'**
   String get errorEmailNotVerified;
 
-  /// Another account already uses this handle.
+  /// handle_taken on sign-up, naming the username (design/13 §4.1).
   ///
   /// In en, this message translates to:
-  /// **'That handle is already taken.'**
-  String get errorHandleTaken;
+  /// **'@{handle} is taken. Try another.'**
+  String errorHandleTaken(String handle);
 
   /// Banner shown when the six-digit email code is wrong, expired or used up (ADR-031).
   ///
@@ -864,6 +864,396 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This version of Relay can\'t talk to the server any more. Install the latest version to keep chatting.'**
   String get updateRequiredBody;
+
+  /// Server chip on Welcome and Sign in; opens the Server sheet (design/13 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Server: {host}'**
+  String welcomeServerChip(String host);
+
+  /// Server chip when no usable server is saved (design/13 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Set server'**
+  String get welcomeServerMissing;
+
+  /// Welcome banner after a remote sign-out (UID-021, design/13 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'This device was signed out. Sign in again to keep chatting.'**
+  String get bannerDeviceSignedOut;
+
+  /// Title of the Server sheet (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Server'**
+  String get serverSheetTitle;
+
+  /// Body of the Server sheet (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Relay connects to the server you choose. Ask the person who runs your Relay server for its address.'**
+  String get serverSheetBody;
+
+  /// Hint in the server address field (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'https://relay.example.com'**
+  String get serverSheetHint;
+
+  /// The server address is not an http/https origin (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an address like https://relay.example.com'**
+  String get validationServerFormat;
+
+  /// Release builds accept https server addresses only (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Use an https:// address.'**
+  String get validationServerHttps;
+
+  /// Saves the server address (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get actionSave;
+
+  /// Snackbar after the server address is saved (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Server saved.'**
+  String get serverSaved;
+
+  /// Banner action that opens the Server sheet after a network failure (design/13 §4.3, §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Server'**
+  String get actionServer;
+
+  /// Label of the username field; the API calls it a handle (design/10 §7).
+  ///
+  /// In en, this message translates to:
+  /// **'Username'**
+  String get fieldUsername;
+
+  /// Moves to the next sign-up step (design/13 §4).
+  ///
+  /// In en, this message translates to:
+  /// **'Next'**
+  String get actionNext;
+
+  /// Sign-up step 1 title (design/13 §4.1).
+  ///
+  /// In en, this message translates to:
+  /// **'Pick your username'**
+  String get signUpHandleTitle;
+
+  /// Sign-up step 1 body (design/13 §4.1).
+  ///
+  /// In en, this message translates to:
+  /// **'Friends find you by it. It can\'t be changed later.'**
+  String get signUpHandleBody;
+
+  /// Helper under the sign-up username field (design/13 §4.1).
+  ///
+  /// In en, this message translates to:
+  /// **'3–32 characters: letters, numbers and _'**
+  String get signUpHandleHelper;
+
+  /// handle_taken when the screen doesn't know which username was taken (design/13 §4.1).
+  ///
+  /// In en, this message translates to:
+  /// **'That username is taken. Try another.'**
+  String get errorUsernameTaken;
+
+  /// Sign-up step 2 title (design/13 §4.2).
+  ///
+  /// In en, this message translates to:
+  /// **'What\'s your email?'**
+  String get signUpEmailTitle;
+
+  /// Sign-up step 2 body (design/13 §4.2).
+  ///
+  /// In en, this message translates to:
+  /// **'We\'ll send a 6-digit code to confirm it\'s you. Nobody else sees your email.'**
+  String get signUpEmailBody;
+
+  /// Sign-up step 3 title (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'Create a password'**
+  String get signUpPasswordTitle;
+
+  /// Sign-up step 3 body (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'Use at least 10 characters. A short sentence works great.'**
+  String get signUpPasswordBody;
+
+  /// Live password length rule under password fields (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'At least 10 characters'**
+  String get passwordRuleLength;
+
+  /// The password is longer than the server allows (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'That\'s too long. Use 128 characters or fewer.'**
+  String get validationPasswordTooLong;
+
+  /// invalid_request on sign-up (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'Something in your details isn\'t right. Check them and try again.'**
+  String get errorCheckDetails;
+
+  /// internal or unknown errors on the auth screens (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong on our side. Try again.'**
+  String get errorGeneric;
+
+  /// Title of the sign-up code step (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Check your inbox'**
+  String get codeTitle;
+
+  /// Body of the sign-up code step; the email is masked (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the 6-digit code we sent to {maskedEmail}.'**
+  String codeBody(String maskedEmail);
+
+  /// Screen-reader label of the code field (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'6-digit code'**
+  String get codeFieldLabel;
+
+  /// Pastes a code from the clipboard (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Paste'**
+  String get actionPaste;
+
+  /// Snackbar when the clipboard holds no 6-digit code (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'No code found on the clipboard.'**
+  String get codePasteNone;
+
+  /// Opens the email app from the code screens (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Open email app'**
+  String get actionOpenEmail;
+
+  /// Countdown before a new code may be sent; time is m:ss (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Resend code in {time}'**
+  String codeResendIn(String time);
+
+  /// Sends a new code once the countdown ends (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Resend code'**
+  String get actionResendCode;
+
+  /// Snackbar after a resend; never reveals whether the account exists (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'If that email needs a code, a new one is on its way.'**
+  String get codeResent;
+
+  /// Under a wrong-code error: sends a new code (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Send a new code'**
+  String get actionSendNewCode;
+
+  /// Restarts sign-up from the code step (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Wrong email? Start over'**
+  String get actionStartOver;
+
+  /// Title of the start-over dialog (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Start over?'**
+  String get startOverTitle;
+
+  /// Body of the start-over dialog (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'@{handle} stays reserved for the email you entered, so you\'ll pick a new username.'**
+  String startOverBody(String handle);
+
+  /// Confirms the start-over dialog (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Start over'**
+  String get startOverConfirm;
+
+  /// Title of the dialog when leaving the code step (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Verify later?'**
+  String get verifyLaterTitle;
+
+  /// Body of the verify-later dialog (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Your account is created. You can enter a code later from Sign in.'**
+  String get verifyLaterBody;
+
+  /// Confirms leaving the code step (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Verify later'**
+  String get verifyLaterConfirm;
+
+  /// Stays on the code step (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Stay'**
+  String get verifyLaterCancel;
+
+  /// Shown while signing in after the code is verified (design/13 §4.5).
+  ///
+  /// In en, this message translates to:
+  /// **'You\'re verified.'**
+  String get verifiedTitle;
+
+  /// Body of the sign-in screen (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with your username.'**
+  String get signInBody;
+
+  /// Opens Forgot password from Sign in (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Forgot password?'**
+  String get actionForgotPassword;
+
+  /// Moves from Sign in to sign-up (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'New here? Create account'**
+  String get signInCreateAccount;
+
+  /// Opens Verify email from Sign in (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Have a code? Verify email'**
+  String get signInHaveCode;
+
+  /// Success banner on Sign in after verifying (design/13 §4.5, §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Email verified. Sign in to continue.'**
+  String get bannerVerifiedSignIn;
+
+  /// Banner action after email_not_verified (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter code'**
+  String get actionEnterCode;
+
+  /// Banner action after device_limit (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Reset password'**
+  String get actionResetPassword;
+
+  /// Title of the Verify email screen (design/13 §6).
+  ///
+  /// In en, this message translates to:
+  /// **'Verify your email'**
+  String get verifyLaterScreenTitle;
+
+  /// Body of the Verify email screen (design/13 §6).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the email you signed up with and the 6-digit code we sent.'**
+  String get verifyLaterScreenBody;
+
+  /// Sends a verification code from Verify email (design/13 §6).
+  ///
+  /// In en, this message translates to:
+  /// **'Send me a code'**
+  String get actionSendMeCode;
+
+  /// Title of Forgot password (design/13 §7).
+  ///
+  /// In en, this message translates to:
+  /// **'Reset your password'**
+  String get forgotTitle;
+
+  /// Body of Forgot password (design/13 §7).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your account\'s email. We\'ll send a 6-digit code.'**
+  String get forgotBody;
+
+  /// Sends the reset code (design/13 §7).
+  ///
+  /// In en, this message translates to:
+  /// **'Send code'**
+  String get actionSendCode;
+
+  /// Title of Reset password (design/13 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your code'**
+  String get resetTitle;
+
+  /// Body of Reset password; the email is masked (design/13 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'If an account uses {maskedEmail}, we\'ve sent it a 6-digit code.'**
+  String resetBody(String maskedEmail);
+
+  /// Reset password success title (design/13 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'Password updated'**
+  String get resetDoneTitle;
+
+  /// Reset password success body (design/13 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'You\'ve been signed out everywhere. Sign in with your new password.'**
+  String get resetDoneBody;
+
+  /// Title of the Restore screen (design/13 §9).
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t reach your account'**
+  String get restoreTitle;
+
+  /// Retries restoring the session (design/13 §9).
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get actionTryAgain;
+
+  /// Title of the sign-out dialog on Restore (design/13 §9).
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out of this device?'**
+  String get restoreSignOutTitle;
+
+  /// Body of the sign-out dialog on Restore (design/13 §9).
+  ///
+  /// In en, this message translates to:
+  /// **'You\'ll need your username and password to sign back in.'**
+  String get restoreSignOutBody;
 
   /// Subtitle of the read-only server row in Settings (design/15 §3).
   ///

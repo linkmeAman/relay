@@ -20,7 +20,7 @@ void main() {
     );
     expect(
       relayFailureText(l10n, const RelayFailure(RelayErrorCode.handleTaken)),
-      'That handle is already taken.',
+      'That username is taken. Try another.',
     );
   });
 
@@ -83,5 +83,134 @@ void main() {
       isFalse,
     );
     expect(relayFailureRetryable(StateError('unexpected')), isTrue);
+  });
+
+  group('auth screen contexts (design/13)', () {
+    String text(
+      RelayErrorCode code,
+      RelayErrorContext context, {
+      String? address,
+      String? handle,
+    }) => relayFailureText(
+      l10n,
+      RelayFailure(code),
+      context: context,
+      serverAddress: address,
+      handle: handle,
+    );
+
+    const generic = 'Something went wrong on our side. Try again.';
+    const unreachable =
+        "Can't reach the server at http://192.168.1.46:8080. "
+        "Check the address and that you're on the same Wi-Fi.";
+
+    test('sign-up step 1: handle_taken names the username', () {
+      expect(
+        text(
+          RelayErrorCode.handleTaken,
+          RelayErrorContext.signUp,
+          handle: 'al',
+        ),
+        '@al is taken. Try another.',
+      );
+    });
+
+    test('sign-up step 3: invalid_request, network, internal, unknown', () {
+      expect(
+        text(RelayErrorCode.invalidRequest, RelayErrorContext.signUp),
+        "Something in your details isn't right. Check them and try again.",
+      );
+      expect(
+        text(
+          RelayErrorCode.network,
+          RelayErrorContext.signUp,
+          address: 'http://192.168.1.46:8080',
+        ),
+        unreachable,
+      );
+      expect(text(RelayErrorCode.internal, RelayErrorContext.signUp), generic);
+      expect(text(RelayErrorCode.unknown, RelayErrorContext.signUp), generic);
+    });
+
+    test('sign in: each listed code', () {
+      expect(
+        text(RelayErrorCode.invalidCredentials, RelayErrorContext.signIn),
+        l10n.errorInvalidCredentials,
+      );
+      expect(
+        text(RelayErrorCode.emailNotVerified, RelayErrorContext.signIn),
+        l10n.errorEmailNotVerified,
+      );
+      expect(
+        text(RelayErrorCode.deviceLimit, RelayErrorContext.signIn),
+        l10n.errorDeviceLimit,
+      );
+      expect(
+        text(
+          RelayErrorCode.network,
+          RelayErrorContext.signIn,
+          address: 'http://192.168.1.46:8080',
+        ),
+        unreachable,
+      );
+      expect(text(RelayErrorCode.internal, RelayErrorContext.signIn), generic);
+    });
+
+    test('code screens: invalid_code, network, internal', () {
+      expect(
+        text(RelayErrorCode.invalidCode, RelayErrorContext.code),
+        "That code didn't work. Check it, or send a new one.",
+      );
+      expect(
+        text(
+          RelayErrorCode.network,
+          RelayErrorContext.code,
+          address: 'http://192.168.1.46:8080',
+        ),
+        unreachable,
+      );
+      expect(text(RelayErrorCode.internal, RelayErrorContext.code), generic);
+    });
+
+    test(
+      'reset password: invalid_code, invalid_request, network, internal',
+      () {
+        expect(
+          text(RelayErrorCode.invalidCode, RelayErrorContext.resetPassword),
+          "That code didn't work. Check it, or send a new one.",
+        );
+        expect(
+          text(RelayErrorCode.invalidRequest, RelayErrorContext.resetPassword),
+          l10n.validationPasswordLength,
+        );
+        expect(
+          text(
+            RelayErrorCode.network,
+            RelayErrorContext.resetPassword,
+            address: 'http://192.168.1.46:8080',
+          ),
+          unreachable,
+        );
+        expect(
+          text(RelayErrorCode.internal, RelayErrorContext.resetPassword),
+          generic,
+        );
+      },
+    );
+
+    test('every code has text in every context', () {
+      for (final context in RelayErrorContext.values) {
+        for (final code in RelayErrorCode.values) {
+          expect(text(code, context), isNotEmpty, reason: '$context $code');
+        }
+      }
+    });
+
+    test('the general context keeps its own wording', () {
+      expect(
+        text(RelayErrorCode.internal, RelayErrorContext.general),
+        'Something went wrong. Try again.',
+      );
+    });
   });
 }

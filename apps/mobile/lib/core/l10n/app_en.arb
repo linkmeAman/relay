@@ -274,9 +274,15 @@
   "@errorEmailNotVerified": {
     "description": "The account exists but its email is not verified."
   },
-  "errorHandleTaken": "That handle is already taken.",
+  "errorHandleTaken": "@{handle} is taken. Try another.",
   "@errorHandleTaken": {
-    "description": "Another account already uses this handle."
+    "description": "handle_taken on sign-up, naming the username (design/13 §4.1).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "alice"
+      }
+    }
   },
   "errorInvalidCode": "That code didn't work. Check it, or send a new one.",
   "@errorInvalidCode": {
@@ -583,6 +589,296 @@
   "updateRequiredBody": "This version of Relay can't talk to the server any more. Install the latest version to keep chatting.",
   "@updateRequiredBody": {
     "description": "Body of the blocking update-required screen (design/12 §5, design/13 §10)."
+  },
+  "welcomeServerChip": "Server: {host}",
+  "@welcomeServerChip": {
+    "description": "Server chip on Welcome and Sign in; opens the Server sheet (design/13 §2).",
+    "placeholders": {
+      "host": {
+        "type": "String",
+        "example": "192.168.1.46:8080"
+      }
+    }
+  },
+  "welcomeServerMissing": "Set server",
+  "@welcomeServerMissing": {
+    "description": "Server chip when no usable server is saved (design/13 §2)."
+  },
+  "bannerDeviceSignedOut": "This device was signed out. Sign in again to keep chatting.",
+  "@bannerDeviceSignedOut": {
+    "description": "Welcome banner after a remote sign-out (UID-021, design/13 §2)."
+  },
+  "serverSheetTitle": "Server",
+  "@serverSheetTitle": {
+    "description": "Title of the Server sheet (design/13 §3)."
+  },
+  "serverSheetBody": "Relay connects to the server you choose. Ask the person who runs your Relay server for its address.",
+  "@serverSheetBody": {
+    "description": "Body of the Server sheet (design/13 §3)."
+  },
+  "serverSheetHint": "https://relay.example.com",
+  "@serverSheetHint": {
+    "description": "Hint in the server address field (design/13 §3)."
+  },
+  "validationServerFormat": "Enter an address like https://relay.example.com",
+  "@validationServerFormat": {
+    "description": "The server address is not an http/https origin (design/13 §3)."
+  },
+  "validationServerHttps": "Use an https:// address.",
+  "@validationServerHttps": {
+    "description": "Release builds accept https server addresses only (design/13 §3)."
+  },
+  "actionSave": "Save",
+  "@actionSave": {
+    "description": "Saves the server address (design/13 §3)."
+  },
+  "serverSaved": "Server saved.",
+  "@serverSaved": {
+    "description": "Snackbar after the server address is saved (design/13 §3)."
+  },
+  "actionServer": "Server",
+  "@actionServer": {
+    "description": "Banner action that opens the Server sheet after a network failure (design/13 §4.3, §5)."
+  },
+  "fieldUsername": "Username",
+  "@fieldUsername": {
+    "description": "Label of the username field; the API calls it a handle (design/10 §7)."
+  },
+  "actionNext": "Next",
+  "@actionNext": {
+    "description": "Moves to the next sign-up step (design/13 §4)."
+  },
+  "signUpHandleTitle": "Pick your username",
+  "@signUpHandleTitle": {
+    "description": "Sign-up step 1 title (design/13 §4.1)."
+  },
+  "signUpHandleBody": "Friends find you by it. It can't be changed later.",
+  "@signUpHandleBody": {
+    "description": "Sign-up step 1 body (design/13 §4.1)."
+  },
+  "signUpHandleHelper": "3–32 characters: letters, numbers and _",
+  "@signUpHandleHelper": {
+    "description": "Helper under the sign-up username field (design/13 §4.1)."
+  },
+  "errorUsernameTaken": "That username is taken. Try another.",
+  "@errorUsernameTaken": {
+    "description": "handle_taken when the screen doesn't know which username was taken (design/13 §4.1)."
+  },
+  "signUpEmailTitle": "What's your email?",
+  "@signUpEmailTitle": {
+    "description": "Sign-up step 2 title (design/13 §4.2)."
+  },
+  "signUpEmailBody": "We'll send a 6-digit code to confirm it's you. Nobody else sees your email.",
+  "@signUpEmailBody": {
+    "description": "Sign-up step 2 body (design/13 §4.2)."
+  },
+  "signUpPasswordTitle": "Create a password",
+  "@signUpPasswordTitle": {
+    "description": "Sign-up step 3 title (design/13 §4.3)."
+  },
+  "signUpPasswordBody": "Use at least 10 characters. A short sentence works great.",
+  "@signUpPasswordBody": {
+    "description": "Sign-up step 3 body (design/13 §4.3)."
+  },
+  "passwordRuleLength": "At least 10 characters",
+  "@passwordRuleLength": {
+    "description": "Live password length rule under password fields (design/13 §4.3)."
+  },
+  "validationPasswordTooLong": "That's too long. Use 128 characters or fewer.",
+  "@validationPasswordTooLong": {
+    "description": "The password is longer than the server allows (design/13 §4.3)."
+  },
+  "errorCheckDetails": "Something in your details isn't right. Check them and try again.",
+  "@errorCheckDetails": {
+    "description": "invalid_request on sign-up (design/13 §4.3)."
+  },
+  "errorGeneric": "Something went wrong on our side. Try again.",
+  "@errorGeneric": {
+    "description": "internal or unknown errors on the auth screens (design/13 §4.3)."
+  },
+  "codeTitle": "Check your inbox",
+  "@codeTitle": {
+    "description": "Title of the sign-up code step (design/13 §4.4)."
+  },
+  "codeBody": "Enter the 6-digit code we sent to {maskedEmail}.",
+  "@codeBody": {
+    "description": "Body of the sign-up code step; the email is masked (design/13 §4.4).",
+    "placeholders": {
+      "maskedEmail": {
+        "type": "String",
+        "example": "a•••@gmail.com"
+      }
+    }
+  },
+  "codeFieldLabel": "6-digit code",
+  "@codeFieldLabel": {
+    "description": "Screen-reader label of the code field (design/13 §4.4)."
+  },
+  "actionPaste": "Paste",
+  "@actionPaste": {
+    "description": "Pastes a code from the clipboard (design/13 §4.4)."
+  },
+  "codePasteNone": "No code found on the clipboard.",
+  "@codePasteNone": {
+    "description": "Snackbar when the clipboard holds no 6-digit code (design/13 §4.4)."
+  },
+  "actionOpenEmail": "Open email app",
+  "@actionOpenEmail": {
+    "description": "Opens the email app from the code screens (design/13 §4.4)."
+  },
+  "codeResendIn": "Resend code in {time}",
+  "@codeResendIn": {
+    "description": "Countdown before a new code may be sent; time is m:ss (design/13 §4.4).",
+    "placeholders": {
+      "time": {
+        "type": "String",
+        "example": "0:42"
+      }
+    }
+  },
+  "actionResendCode": "Resend code",
+  "@actionResendCode": {
+    "description": "Sends a new code once the countdown ends (design/13 §4.4)."
+  },
+  "codeResent": "If that email needs a code, a new one is on its way.",
+  "@codeResent": {
+    "description": "Snackbar after a resend; never reveals whether the account exists (design/13 §4.4)."
+  },
+  "actionSendNewCode": "Send a new code",
+  "@actionSendNewCode": {
+    "description": "Under a wrong-code error: sends a new code (design/13 §4.4)."
+  },
+  "actionStartOver": "Wrong email? Start over",
+  "@actionStartOver": {
+    "description": "Restarts sign-up from the code step (design/13 §4.4)."
+  },
+  "startOverTitle": "Start over?",
+  "@startOverTitle": {
+    "description": "Title of the start-over dialog (design/13 §4.4)."
+  },
+  "startOverBody": "@{handle} stays reserved for the email you entered, so you'll pick a new username.",
+  "@startOverBody": {
+    "description": "Body of the start-over dialog (design/13 §4.4).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "alice"
+      }
+    }
+  },
+  "startOverConfirm": "Start over",
+  "@startOverConfirm": {
+    "description": "Confirms the start-over dialog (design/13 §4.4)."
+  },
+  "verifyLaterTitle": "Verify later?",
+  "@verifyLaterTitle": {
+    "description": "Title of the dialog when leaving the code step (design/13 §4.4)."
+  },
+  "verifyLaterBody": "Your account is created. You can enter a code later from Sign in.",
+  "@verifyLaterBody": {
+    "description": "Body of the verify-later dialog (design/13 §4.4)."
+  },
+  "verifyLaterConfirm": "Verify later",
+  "@verifyLaterConfirm": {
+    "description": "Confirms leaving the code step (design/13 §4.4)."
+  },
+  "verifyLaterCancel": "Stay",
+  "@verifyLaterCancel": {
+    "description": "Stays on the code step (design/13 §4.4)."
+  },
+  "verifiedTitle": "You're verified.",
+  "@verifiedTitle": {
+    "description": "Shown while signing in after the code is verified (design/13 §4.5)."
+  },
+  "signInBody": "Sign in with your username.",
+  "@signInBody": {
+    "description": "Body of the sign-in screen (design/13 §5)."
+  },
+  "actionForgotPassword": "Forgot password?",
+  "@actionForgotPassword": {
+    "description": "Opens Forgot password from Sign in (design/13 §5)."
+  },
+  "signInCreateAccount": "New here? Create account",
+  "@signInCreateAccount": {
+    "description": "Moves from Sign in to sign-up (design/13 §5)."
+  },
+  "signInHaveCode": "Have a code? Verify email",
+  "@signInHaveCode": {
+    "description": "Opens Verify email from Sign in (design/13 §5)."
+  },
+  "bannerVerifiedSignIn": "Email verified. Sign in to continue.",
+  "@bannerVerifiedSignIn": {
+    "description": "Success banner on Sign in after verifying (design/13 §4.5, §5)."
+  },
+  "actionEnterCode": "Enter code",
+  "@actionEnterCode": {
+    "description": "Banner action after email_not_verified (design/13 §5)."
+  },
+  "actionResetPassword": "Reset password",
+  "@actionResetPassword": {
+    "description": "Banner action after device_limit (design/13 §5)."
+  },
+  "verifyLaterScreenTitle": "Verify your email",
+  "@verifyLaterScreenTitle": {
+    "description": "Title of the Verify email screen (design/13 §6)."
+  },
+  "verifyLaterScreenBody": "Enter the email you signed up with and the 6-digit code we sent.",
+  "@verifyLaterScreenBody": {
+    "description": "Body of the Verify email screen (design/13 §6)."
+  },
+  "actionSendMeCode": "Send me a code",
+  "@actionSendMeCode": {
+    "description": "Sends a verification code from Verify email (design/13 §6)."
+  },
+  "forgotTitle": "Reset your password",
+  "@forgotTitle": {
+    "description": "Title of Forgot password (design/13 §7)."
+  },
+  "forgotBody": "Enter your account's email. We'll send a 6-digit code.",
+  "@forgotBody": {
+    "description": "Body of Forgot password (design/13 §7)."
+  },
+  "actionSendCode": "Send code",
+  "@actionSendCode": {
+    "description": "Sends the reset code (design/13 §7)."
+  },
+  "resetTitle": "Enter your code",
+  "@resetTitle": {
+    "description": "Title of Reset password (design/13 §8)."
+  },
+  "resetBody": "If an account uses {maskedEmail}, we've sent it a 6-digit code.",
+  "@resetBody": {
+    "description": "Body of Reset password; the email is masked (design/13 §8).",
+    "placeholders": {
+      "maskedEmail": {
+        "type": "String",
+        "example": "a•••@gmail.com"
+      }
+    }
+  },
+  "resetDoneTitle": "Password updated",
+  "@resetDoneTitle": {
+    "description": "Reset password success title (design/13 §8)."
+  },
+  "resetDoneBody": "You've been signed out everywhere. Sign in with your new password.",
+  "@resetDoneBody": {
+    "description": "Reset password success body (design/13 §8)."
+  },
+  "restoreTitle": "Couldn't reach your account",
+  "@restoreTitle": {
+    "description": "Title of the Restore screen (design/13 §9)."
+  },
+  "actionTryAgain": "Try again",
+  "@actionTryAgain": {
+    "description": "Retries restoring the session (design/13 §9)."
+  },
+  "restoreSignOutTitle": "Sign out of this device?",
+  "@restoreSignOutTitle": {
+    "description": "Title of the sign-out dialog on Restore (design/13 §9)."
+  },
+  "restoreSignOutBody": "You'll need your username and password to sign back in.",
+  "@restoreSignOutBody": {
+    "description": "Body of the sign-out dialog on Restore (design/13 §9)."
   },
   "settingsServerLocked": "Sign out to change the server.",
   "@settingsServerLocked": {

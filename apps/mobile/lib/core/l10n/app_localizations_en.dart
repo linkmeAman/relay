@@ -222,7 +222,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorEmailNotVerified => 'Verify your email before signing in.';
 
   @override
-  String get errorHandleTaken => 'That handle is already taken.';
+  String errorHandleTaken(String handle) {
+    return '@$handle is taken. Try another.';
+  }
 
   @override
   String get errorInvalidCode =>
@@ -445,6 +447,225 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get updateRequiredBody =>
       'This version of Relay can\'t talk to the server any more. Install the latest version to keep chatting.';
+
+  @override
+  String welcomeServerChip(String host) {
+    return 'Server: $host';
+  }
+
+  @override
+  String get welcomeServerMissing => 'Set server';
+
+  @override
+  String get bannerDeviceSignedOut =>
+      'This device was signed out. Sign in again to keep chatting.';
+
+  @override
+  String get serverSheetTitle => 'Server';
+
+  @override
+  String get serverSheetBody =>
+      'Relay connects to the server you choose. Ask the person who runs your Relay server for its address.';
+
+  @override
+  String get serverSheetHint => 'https://relay.example.com';
+
+  @override
+  String get validationServerFormat =>
+      'Enter an address like https://relay.example.com';
+
+  @override
+  String get validationServerHttps => 'Use an https:// address.';
+
+  @override
+  String get actionSave => 'Save';
+
+  @override
+  String get serverSaved => 'Server saved.';
+
+  @override
+  String get actionServer => 'Server';
+
+  @override
+  String get fieldUsername => 'Username';
+
+  @override
+  String get actionNext => 'Next';
+
+  @override
+  String get signUpHandleTitle => 'Pick your username';
+
+  @override
+  String get signUpHandleBody =>
+      'Friends find you by it. It can\'t be changed later.';
+
+  @override
+  String get signUpHandleHelper => '3–32 characters: letters, numbers and _';
+
+  @override
+  String get errorUsernameTaken => 'That username is taken. Try another.';
+
+  @override
+  String get signUpEmailTitle => 'What\'s your email?';
+
+  @override
+  String get signUpEmailBody =>
+      'We\'ll send a 6-digit code to confirm it\'s you. Nobody else sees your email.';
+
+  @override
+  String get signUpPasswordTitle => 'Create a password';
+
+  @override
+  String get signUpPasswordBody =>
+      'Use at least 10 characters. A short sentence works great.';
+
+  @override
+  String get passwordRuleLength => 'At least 10 characters';
+
+  @override
+  String get validationPasswordTooLong =>
+      'That\'s too long. Use 128 characters or fewer.';
+
+  @override
+  String get errorCheckDetails =>
+      'Something in your details isn\'t right. Check them and try again.';
+
+  @override
+  String get errorGeneric => 'Something went wrong on our side. Try again.';
+
+  @override
+  String get codeTitle => 'Check your inbox';
+
+  @override
+  String codeBody(String maskedEmail) {
+    return 'Enter the 6-digit code we sent to $maskedEmail.';
+  }
+
+  @override
+  String get codeFieldLabel => '6-digit code';
+
+  @override
+  String get actionPaste => 'Paste';
+
+  @override
+  String get codePasteNone => 'No code found on the clipboard.';
+
+  @override
+  String get actionOpenEmail => 'Open email app';
+
+  @override
+  String codeResendIn(String time) {
+    return 'Resend code in $time';
+  }
+
+  @override
+  String get actionResendCode => 'Resend code';
+
+  @override
+  String get codeResent =>
+      'If that email needs a code, a new one is on its way.';
+
+  @override
+  String get actionSendNewCode => 'Send a new code';
+
+  @override
+  String get actionStartOver => 'Wrong email? Start over';
+
+  @override
+  String get startOverTitle => 'Start over?';
+
+  @override
+  String startOverBody(String handle) {
+    return '@$handle stays reserved for the email you entered, so you\'ll pick a new username.';
+  }
+
+  @override
+  String get startOverConfirm => 'Start over';
+
+  @override
+  String get verifyLaterTitle => 'Verify later?';
+
+  @override
+  String get verifyLaterBody =>
+      'Your account is created. You can enter a code later from Sign in.';
+
+  @override
+  String get verifyLaterConfirm => 'Verify later';
+
+  @override
+  String get verifyLaterCancel => 'Stay';
+
+  @override
+  String get verifiedTitle => 'You\'re verified.';
+
+  @override
+  String get signInBody => 'Sign in with your username.';
+
+  @override
+  String get actionForgotPassword => 'Forgot password?';
+
+  @override
+  String get signInCreateAccount => 'New here? Create account';
+
+  @override
+  String get signInHaveCode => 'Have a code? Verify email';
+
+  @override
+  String get bannerVerifiedSignIn => 'Email verified. Sign in to continue.';
+
+  @override
+  String get actionEnterCode => 'Enter code';
+
+  @override
+  String get actionResetPassword => 'Reset password';
+
+  @override
+  String get verifyLaterScreenTitle => 'Verify your email';
+
+  @override
+  String get verifyLaterScreenBody =>
+      'Enter the email you signed up with and the 6-digit code we sent.';
+
+  @override
+  String get actionSendMeCode => 'Send me a code';
+
+  @override
+  String get forgotTitle => 'Reset your password';
+
+  @override
+  String get forgotBody =>
+      'Enter your account\'s email. We\'ll send a 6-digit code.';
+
+  @override
+  String get actionSendCode => 'Send code';
+
+  @override
+  String get resetTitle => 'Enter your code';
+
+  @override
+  String resetBody(String maskedEmail) {
+    return 'If an account uses $maskedEmail, we\'ve sent it a 6-digit code.';
+  }
+
+  @override
+  String get resetDoneTitle => 'Password updated';
+
+  @override
+  String get resetDoneBody =>
+      'You\'ve been signed out everywhere. Sign in with your new password.';
+
+  @override
+  String get restoreTitle => 'Couldn\'t reach your account';
+
+  @override
+  String get actionTryAgain => 'Try again';
+
+  @override
+  String get restoreSignOutTitle => 'Sign out of this device?';
+
+  @override
+  String get restoreSignOutBody =>
+      'You\'ll need your username and password to sign back in.';
 
   @override
   String get settingsServerLocked => 'Sign out to change the server.';
