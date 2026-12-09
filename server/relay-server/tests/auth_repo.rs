@@ -87,7 +87,7 @@ fn hash_byte(tag: u8) -> [u8; 32] {
 }
 
 #[tokio::test]
-async fn session_rotation_replay_and_invalid_cases() {
+async fn refresh_family_reuse_session_rotation_replay_and_invalid_cases() {
     let db = setup_db().await;
     let uow = PgUnitOfWork::new(db.pool.clone());
     let repo = PgSessionRepository::new(db.pool.clone());

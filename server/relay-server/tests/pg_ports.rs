@@ -96,11 +96,11 @@ async fn setup_db() -> (ContainerAsync<Postgres>, PgPool) {
     (container, pool)
 }
 
-fn service(
+fn service<K: SessionKicker + Clone + 'static>(
     pool: PgPool,
     sender: &RecordingEmailSender,
-    kicker: &RecordingKicker,
-) -> AuthService<PgAuthPorts<RecordingEmailSender, RecordingKicker>> {
+    kicker: &K,
+) -> AuthService<PgAuthPorts<RecordingEmailSender, K>> {
     let ports = PgAuthPorts::new(pool, sender.clone(), kicker.clone());
     let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
     let keys = TokenKeyring::new("k1".into(), vec![("k1".into(), pair.secret)]).unwrap();
@@ -118,6 +118,221 @@ fn password(value: &str) -> Password {
 
 fn handle(value: &str) -> Handle {
     Handle::parse(value).unwrap()
+}
+
+#[tokio::test]
+async fn refresh_token_storage_and_expiry() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use relay_server::{
+        infrastructure::postgres::auth::PgSessionRepository,
+        modules::auth::{hash_token, ports::SessionRepository},
+    };
+    use time::Duration;
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let service = service(pool.clone(), &sender, &RecordingKicker::default());
+    service
+        .register(
+            handle("alice"),
+            Email::parse("alice@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+    service.verify_email(&sender.last_token()).await.unwrap();
+    let login = service
+        .login(
+            handle("alice"),
+            password("valid password"),
+            Platform::Ios,
+            None,
+        )
+        .await
+        .unwrap();
+    let rotated = service.refresh(&login.refresh_token).await.unwrap();
+    assert!(login.refresh_token != rotated.refresh_token);
+    for raw in [&login.refresh_token, &rotated.refresh_token] {
+        assert_eq!(URL_SAFE_NO_PAD.decode(raw).unwrap().len(), 32);
+        let hash = hash_token(raw);
+        let (id, stored, created, expires): (uuid::Uuid, Vec<u8>, OffsetDateTime, OffsetDateTime) =
+            sqlx::query_as("SELECT id, refresh_token_hash, created_at, expires_at FROM sessions WHERE refresh_token_hash = $1")
+                .bind(hash.as_slice()).fetch_one(&pool).await.unwrap();
+        assert!(stored == hash);
+        assert!(stored != raw.as_bytes());
+        assert_eq!(expires - created, Duration::days(30));
+        let repo = PgSessionRepository::new(pool.clone());
+        assert!(
+            repo.is_active(SessionId(id), expires - Duration::seconds(1))
+                .await
+                .unwrap()
+        );
+        assert!(!repo.is_active(SessionId(id), expires).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn device_list_and_revoke() {
+    use relay_server::transport::{
+        http::{self, state::AppState},
+        ws::{
+            self, ConnectionIdentity, ConnectionRegistry, FrameSink, FrameSource, InboundHandler,
+            WsFrame, kicker::RegistryKicker,
+        },
+    };
+    use std::{io, net::SocketAddr, time::Duration};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        sync::mpsc,
+        task::JoinSet,
+    };
+    use tokio_util::sync::CancellationToken;
+
+    struct Idle;
+    impl FrameSource for Idle {
+        async fn next(&mut self) -> io::Result<Option<WsFrame>> {
+            std::future::pending().await
+        }
+    }
+    impl InboundHandler for Idle {
+        async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
+            Ok(None)
+        }
+    }
+    struct Sink(mpsc::Sender<WsFrame>);
+    impl FrameSink for Sink {
+        async fn send(&mut self, frame: WsFrame) -> io::Result<()> {
+            self.0.send(frame).await.map_err(io::Error::other)
+        }
+        async fn close(&mut self, code: relay_protocol::CloseCode) -> io::Result<()> {
+            self.send(WsFrame::Close(Some(code.as_u16()))).await
+        }
+    }
+    async fn request(address: SocketAddr, token: &str, method: &str, path: &str) -> (u16, String) {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let wire = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(wire.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_string(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        (
+            headers.split_whitespace().nth(1).unwrap().parse().unwrap(),
+            body.to_owned(),
+        )
+    }
+
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let registry = ConnectionRegistry::default();
+    let auth = Arc::new(service(
+        pool.clone(),
+        &sender,
+        &RegistryKicker::new(registry.clone()),
+    ));
+    auth.register(
+        handle("alice"),
+        Email::parse("alice@example.com").unwrap(),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.verify_email(&sender.last_token()).await.unwrap();
+    let caller = auth
+        .login(
+            handle("alice"),
+            password("valid password"),
+            Platform::Ios,
+            None,
+        )
+        .await
+        .unwrap();
+    let target = auth
+        .login(
+            handle("alice"),
+            password("valid password"),
+            Platform::Android,
+            None,
+        )
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let drain = CancellationToken::new();
+    let server = tokio::spawn(http::serve(
+        listener,
+        http::router(AppState { auth: auth.clone() }),
+        drain.clone(),
+    ));
+    let (status, body) = request(address, &caller.access_token, "GET", "/v1/devices").await;
+    assert_eq!(status, 200);
+    let devices: relay_protocol::http::DeviceListResponse = serde_json::from_str(&body).unwrap();
+    assert_eq!(devices.devices.len(), 2);
+    assert!(
+        devices
+            .devices
+            .iter()
+            .any(|d| d.id == target.device_id && !d.current)
+    );
+    assert!(
+        devices
+            .devices
+            .iter()
+            .any(|d| d.id == caller.device_id && d.current)
+    );
+    let mut tasks = JoinSet::new();
+    let (frames, mut output) = mpsc::channel(8);
+    ws::spawn(
+        &mut tasks,
+        registry.clone(),
+        ConnectionIdentity {
+            user_id: target.user_id,
+            device_id: target.device_id,
+            session_id: target.session_id,
+        },
+        Idle,
+        Sink(frames),
+        Idle,
+        drain.clone(),
+    );
+    let path = format!("/v1/devices/{}", target.device_id);
+    let (status, _) = request(address, &caller.access_token, "DELETE", &path).await;
+    assert_eq!(status, 204);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), output.recv())
+            .await
+            .unwrap(),
+        Some(WsFrame::Close(Some(4002)))
+    );
+    tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(registry.is_empty());
+    assert!(matches!(
+        auth.authenticate_bearer(&target.access_token).await,
+        Err(AuthServiceError::Unauthorized)
+    ));
+    assert!(auth.authenticate_bearer(&caller.access_token).await.is_ok());
+    let revoked: bool =
+        sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM sessions WHERE id = $1")
+            .bind(target.session_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(revoked);
+    let (status, body) = request(address, &caller.access_token, "GET", "/v1/devices").await;
+    assert_eq!(status, 200);
+    let devices: relay_protocol::http::DeviceListResponse = serde_json::from_str(&body).unwrap();
+    assert_eq!(devices.devices.len(), 1);
+    assert_eq!(devices.devices[0].id, caller.device_id);
+    drain.cancel();
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    pool.close().await;
 }
 
 #[tokio::test]

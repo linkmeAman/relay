@@ -45,6 +45,10 @@ jobs:
       - name: Check protocol golden fixtures
         run: python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py
 
+      - name: Run todo-check for WF-029 tracking references
+        id: todo-check
+        run: python3 docs/governance/enforcement/scripts/check_todos.py
+
       - name: grep-no-deny-unknown-fields (PRO-014)
         run: |
           if grep -rn deny_unknown_fields crates/relay-protocol; then
