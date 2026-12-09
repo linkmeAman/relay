@@ -12,7 +12,7 @@ final sessionControllerProvider =
 
 /// Owns restore-on-start, login and logout (UIA-033 redirect guard source).
 class SessionController extends Notifier<SessionState> {
-  static const String defaultServerUrl = SecureSessionStore.defaultServerUrl;
+  static String get defaultServerUrl => SecureSessionStore.defaultServerUrl;
 
   bool _loggingOut = false;
 
@@ -30,7 +30,10 @@ class SessionController extends Notifier<SessionState> {
       });
       ref.onDispose(sub.cancel);
     }
-    return const SessionState(status: SessionStatus.unknown);
+    return SessionState(
+      status: SessionStatus.unknown,
+      serverConfigured: engine?.serverConfigured ?? true,
+    );
   }
 
   Future<String> savedServerUrl() async =>
@@ -39,7 +42,15 @@ class SessionController extends Notifier<SessionState> {
   Future<void> saveServerUrl(String serverUrl) async {
     final trimmed = serverUrl.trim();
     if (trimmed.isEmpty) return;
-    await ref.read(sessionStoreProvider).writeServerUrl(trimmed);
+    final store = ref.read(sessionStoreProvider);
+    // The server is fixed while a session is stored: switching it would send
+    // this device's credentials somewhere else (`ADR-033` §2).
+    if (await store.readSession() != null) return;
+    // Restart the engine on the new server before persisting it, so a refused
+    // address surfaces here as the sheet's error (`design/13` §3).
+    await ref.read(engineServiceProvider)?.ensureStarted(trimmed);
+    await store.writeServerUrl(trimmed);
+    state = state.copyWith(serverConfigured: true);
   }
 
   /// Reads the stored session and refreshes it on app start (CONTEXT §13b).
@@ -54,16 +65,36 @@ class SessionController extends Notifier<SessionState> {
       stored = null;
     }
     if (stored == null) {
-      state = const SessionState(status: SessionStatus.signedOut);
+      state = state.copyWith(status: SessionStatus.signedOut);
       return;
     }
     state = state.copyWith(busy: true, clearFailure: true);
     final serverUrl =
         await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
+    if (serverUrl.isEmpty) {
+      // No server is configured: sign out and let Welcome ask for one
+      // (`ADR-033` §2).
+      await store.clearSession();
+      state = const SessionState(
+        status: SessionStatus.signedOut,
+        serverConfigured: false,
+      );
+      return;
+    }
+    if (stored.serverUrl != serverUrl) {
+      // A session is only ever sent back to the server that issued it, so a
+      // session from another server is cleared locally and never sent there
+      // (`ADR-033` §2).
+      await store.clearSession();
+      state = const SessionState(status: SessionStatus.signedOut);
+      return;
+    }
     try {
-      final rotated = await ref
-          .read(authRepositoryProvider)
-          .restore(serverUrl: serverUrl, session: stored);
+      final rotated =
+          (await ref
+                  .read(authRepositoryProvider)
+                  .restore(serverUrl: serverUrl, session: stored))
+              .issuedBy(serverUrl);
       await store.writeSession(rotated);
       state = SessionState(status: SessionStatus.signedIn, session: rotated);
     } on RelayFailure catch (failure) {
@@ -100,15 +131,17 @@ class SessionController extends Notifier<SessionState> {
   }) async {
     state = state.copyWith(busy: true, clearFailure: true);
     try {
-      final session = await ref
-          .read(authRepositoryProvider)
-          .login(
-            serverUrl: serverUrl,
-            handle: handle,
-            password: password,
-            platform: _platformName,
-            deviceName: _deviceName,
-          );
+      final session =
+          (await ref
+                  .read(authRepositoryProvider)
+                  .login(
+                    serverUrl: serverUrl,
+                    handle: handle,
+                    password: password,
+                    platform: _platformName,
+                    deviceName: _deviceName,
+                  ))
+              .issuedBy(serverUrl);
       final store = ref.read(sessionStoreProvider);
       await store.writeServerUrl(serverUrl);
       await store.writeSession(session);

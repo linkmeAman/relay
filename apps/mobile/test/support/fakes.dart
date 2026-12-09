@@ -6,12 +6,16 @@ import 'package:relay/features/settings/data/account_repository.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
-StoredSession sampleSession({String refreshToken = 'refresh-token-123'}) {
+StoredSession sampleSession({
+  String refreshToken = 'refresh-token-123',
+  String serverUrl = 'http://127.0.0.1:8080',
+}) {
   return StoredSession(
     userId: 'user-1',
     deviceId: 'device-1',
     sessionId: 'session-1',
     refreshToken: refreshToken,
+    serverUrl: serverUrl,
   );
 }
 

@@ -77,6 +77,10 @@ class EngineService {
 
   String? get currentServerUrl => _startedServerUrl;
 
+  /// Whether the engine holds a usable server URL; false when startup had none,
+  /// so the app starts anyway and asks for one (`ADR-033` §2).
+  bool get serverConfigured => _startedServerUrl != null;
+
   Future<void> init() async {
     if (_initialized) return;
     await _bridge.init();
@@ -97,6 +101,12 @@ class EngineService {
         serverUrl ??
         await _sessionStore.readServerUrl() ??
         SecureSessionStore.defaultServerUrl;
+    if (targetUrl.isEmpty) {
+      // A release build has no default server; start nothing, and let the
+      // session controller report "no server" (`ADR-033` §2).
+      _startedServerUrl = null;
+      return;
+    }
     if (_startedServerUrl == targetUrl) {
       return;
     }
@@ -122,19 +132,15 @@ class EngineService {
         platform: _platform,
         deviceName: _deviceName,
       );
-    } on RelayFailure {
-      // If a previously stored URL is invalid on cold start, fall back to
-      // default so the app can still render LoginScreen.
-      if (serverUrl != null ||
-          activeUrl == SecureSessionStore.defaultServerUrl) {
+    } on RelayFailure catch (failure) {
+      // On startup a stored or default URL can be empty, invalid, or not https
+      // in release: the app must start anyway and ask for a server
+      // (`ADR-033` §2). An explicit call still reports the failure.
+      if (serverUrl != null || failure.code != RelayErrorCode.invalidInput) {
         rethrow;
       }
-      activeUrl = SecureSessionStore.defaultServerUrl;
-      _bridge.start(
-        serverUrl: activeUrl,
-        platform: _platform,
-        deviceName: _deviceName,
-      );
+      _startedServerUrl = null;
+      return;
     }
 
     _startedServerUrl = activeUrl;
@@ -161,8 +167,10 @@ class EngineService {
   Future<void> _handleSessionEvent(EngineSessionEvent event) async {
     if (_restarting) return;
     if (event.kind == EngineSessionEventKind.rotated && event.session != null) {
+      final serverUrl = _startedServerUrl;
+      if (serverUrl == null) return;
       _hasActiveSession = true;
-      await _sessionStore.writeSession(event.session!);
+      await _sessionStore.writeSession(event.session!.issuedBy(serverUrl));
       return;
     }
     if (event.kind == EngineSessionEventKind.signedOut) {

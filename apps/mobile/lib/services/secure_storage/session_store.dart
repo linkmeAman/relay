@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'secure_key_value_store.dart';
@@ -12,6 +13,7 @@ class StoredSession {
     required this.deviceId,
     required this.sessionId,
     required this.refreshToken,
+    this.serverUrl,
   });
 
   factory StoredSession.fromJson(Map<String, Object?> json) {
@@ -20,6 +22,7 @@ class StoredSession {
       deviceId: json['device_id']! as String,
       sessionId: json['session_id']! as String,
       refreshToken: json['refresh_token']! as String,
+      serverUrl: json['server_url'] as String?,
     );
   }
 
@@ -28,11 +31,26 @@ class StoredSession {
   final String sessionId;
   final String refreshToken;
 
+  /// The origin that issued this session; null until the engine attributes it,
+  /// which a session stored before ADR-033 never carries (`ADR-033` §2).
+  final String? serverUrl;
+
+  /// The same session, attributed to the server that issued it.
+  StoredSession issuedBy(String serverUrl) => StoredSession(
+    userId: userId,
+    deviceId: deviceId,
+    sessionId: sessionId,
+    refreshToken: refreshToken,
+    serverUrl: serverUrl,
+  );
+
+  /// `server_url` only exists once the engine has attributed the session.
   Map<String, Object?> toJson() => {
     'user_id': userId,
     'device_id': deviceId,
     'session_id': sessionId,
     'refresh_token': refreshToken,
+    if (serverUrl != null) 'server_url': serverUrl,
   };
 
   /// Never prints the refresh token (SEC-001, UID-044).
@@ -47,10 +65,12 @@ class StoredSession {
       other.userId == userId &&
       other.deviceId == deviceId &&
       other.sessionId == sessionId &&
-      other.refreshToken == refreshToken;
+      other.refreshToken == refreshToken &&
+      other.serverUrl == serverUrl;
 
   @override
-  int get hashCode => Object.hash(userId, deviceId, sessionId, refreshToken);
+  int get hashCode =>
+      Object.hash(userId, deviceId, sessionId, refreshToken, serverUrl);
 }
 
 abstract class SessionStore {
@@ -65,10 +85,22 @@ abstract class SessionStore {
   Future<void> clearSession();
 }
 
+/// Tests set this to act as a release build, which `flutter test` never is
+/// (`ADR-033` §2, design/13 §3).
+@visibleForTesting
+String? debugDefaultServerUrlOverride;
+
 class SecureSessionStore implements SessionStore {
   SecureSessionStore(this._storage);
 
-  static const String defaultServerUrl = 'http://127.0.0.1:8080';
+  /// Debug builds keep the loopback dev server; release builds carry whatever
+  /// `--dart-define=RELAY_DEFAULT_SERVER_URL` sets, which may be empty
+  /// (`ADR-033` §2).
+  static String get defaultServerUrl =>
+      debugDefaultServerUrlOverride ??
+      (kDebugMode
+          ? 'http://127.0.0.1:8080'
+          : const String.fromEnvironment('RELAY_DEFAULT_SERVER_URL'));
   static const String _serverUrlKey = 'relay.server_url';
   static const String _sessionKey = 'relay.session';
 
@@ -86,7 +118,17 @@ class SecureSessionStore implements SessionStore {
     final raw = await _storage.read(_sessionKey);
     if (raw == null) return null;
     try {
-      return StoredSession.fromJson(jsonDecode(raw) as Map<String, Object?>);
+      final session = StoredSession.fromJson(
+        jsonDecode(raw) as Map<String, Object?>,
+      );
+      if (session.serverUrl == null) {
+        // A session stored before the issuer was recorded can't be proven to
+        // belong to any server, so it is cleared and the user signs in again
+        // (`ADR-033` §2); never assume the saved URL issued it.
+        await _storage.delete(_sessionKey);
+        return null;
+      }
+      return session;
     } on Object {
       // A corrupt entry must not brick startup; drop it and sign out.
       await _storage.delete(_sessionKey);
