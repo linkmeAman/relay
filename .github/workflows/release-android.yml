@@ -1,0 +1,132 @@
+# Android releases: ADR-033, WF-035, SEC-032, CE-048.
+name: Android Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate release tag
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          version=$(awk '/^version:/ {print $2}' apps/mobile/pubspec.yaml)
+          test "$GITHUB_REF_NAME" = "v${version%+*}"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
+      - name: Install Android targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+
+      - name: Set up Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ndk;28.2.13676358
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Install Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+          channel: stable
+
+      - name: Build release Rust libraries
+        run: |
+          rm -rf apps/mobile/android/app/src/main/jniLibs
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/mobile/android/app/src/main/jniLibs build -p relay-bridge --release --locked
+
+      - name: Get Flutter packages (locked)
+        working-directory: apps/mobile
+        run: flutter pub get --enforce-lockfile
+
+      - name: Flutter analyze
+        working-directory: apps/mobile
+        run: flutter analyze
+
+      - name: Flutter tests (including Linux goldens)
+        working-directory: apps/mobile
+        run: flutter test
+
+      - name: Materialise release signing configuration
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          umask 077
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/relay-release.jks"
+          printf 'storeFile=%s\n' "$RUNNER_TEMP/relay-release.jks" > apps/mobile/android/key.properties
+          for property in storePassword:ANDROID_KEYSTORE_PASSWORD keyPassword:ANDROID_KEY_PASSWORD keyAlias:ANDROID_KEY_ALIAS; do
+            name=${property#*:}
+            value=${!name}
+            test -n "$value"
+            # Java properties unescapes backslashes and strips leading whitespace.
+            value=${value//\\/\\\\}
+            value=${value//$'\r'/\\r}
+            value=${value//$'\n'/\\n}
+            value=${value//$'\t'/\\t}
+            value=${value// /\\ }
+            printf '%s=%s\n' "${property%:*}" "$value" >> apps/mobile/android/key.properties
+          done
+
+      - name: Build release APK
+        working-directory: apps/mobile
+        run: flutter build apk --release --dart-define=RELAY_VERSION="${GITHUB_REF_NAME#v}"
+
+      - name: Verify release signer
+        env:
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          test -n "$ANDROID_SIGNING_CERT_SHA256"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          certificates=$("$apksigner" verify --print-certs apps/mobile/build/app/outputs/flutter-apk/app-release.apk)
+          printf '%s\n' "$certificates"
+          actual=$(printf '%s\n' "$certificates" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')
+          test "$actual" = "$ANDROID_SIGNING_CERT_SHA256"
+
+      - name: Prepare release assets
+        run: |
+          mkdir -p dist
+          mv apps/mobile/build/app/outputs/flutter-apk/app-release.apk "dist/relay-${GITHUB_REF_NAME}-android.apk"
+          cd dist || exit 1
+          sha256sum ./*.apk > SHA256SUMS.txt
+
+      - name: Publish private pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --prerelease --title "Relay $GITHUB_REF_NAME"
+
+      - name: Clean up signing files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/relay-release.jks" apps/mobile/android/key.properties
