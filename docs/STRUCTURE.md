@@ -6,17 +6,39 @@ Current folders only; planned crates/features are added with their first consume
 |---|---|
 | `.agents/` | Local agent workflow skills. |
 | `.github/` | CI workflows and PR review template. |
+| `.github/workflows/` | GitHub Actions: governance checks, Rust CI, mobile CI, dependency audit. |
+| `.sqlx/` | Committed SQLx offline query metadata for macros without a database. |
 | `apps/` | Platform entrypoints and application shells. |
 | `apps/cli/` | Increment 1 terminal client using relay-network. |
+| `apps/cli/src/` | CLI argument parsing, commands, session file, and live WS client. |
+| `apps/cli/tests/` | CLI integration tests against in-process fakes. |
+| `apps/cli/tests/support/` | CLI test fakes and fixtures. |
 | `apps/mobile/` | Mobile app track (Increment 2a accounts, Flutter UI + bridge wiring). |
+| `apps/mobile/android/` | Android platform shell (`dev.relay.app`; cleartext HTTP only in the debug manifest). |
+| `apps/mobile/ios/` | iOS platform shell. |
+| `apps/mobile/lib/app/` | App composition, engine bridge, lifecycle observer, and the single go_router with session redirect. |
+| `apps/mobile/lib/app/navigation/` | Signed-in shell with the tab navigation. |
+| `apps/mobile/lib/app/router/` | Route names/constants and the session redirect wiring. |
 | `apps/mobile/lib/bridge/generated/` | Generated Dart API/codecs, never handwritten. |
+| `apps/mobile/lib/core/` | Shared feature-free layers: errors, localization, UI, and validation. |
+| `apps/mobile/lib/core/errors/` | Typed failures, bridge error mapper, and user-facing error text. |
+| `apps/mobile/lib/core/l10n/` | English ARB template and generated `AppLocalizations`. |
+| `apps/mobile/lib/core/ui/` | Shared `Relay*` widgets, Material 3 theme, design tokens, and formatting. |
+| `apps/mobile/lib/core/validation/` | Server-matched field validation shared by the auth forms. |
+| `apps/mobile/lib/features/auth/` | Server URL, login, registration, email verification, forgot/reset password (`data/`, `application/`, `presentation/`). |
+| `apps/mobile/lib/features/chat/` | Chats list, new chat, and conversation timeline on `ChatRepository` (`data/`, `application/`, `presentation/`). |
+| `apps/mobile/lib/features/settings/` | Settings tab: account card, devices and revoke, handle lookup, sign out (`data/`, `application/`, `presentation/`). |
 | `apps/mobile/lib/services/engine/` | Flutter engine lifecycle, URL switching, and `sessionStream` service. |
 | `apps/mobile/lib/services/secure_storage/` | `flutter_secure_storage` persistence for `StoredSession` and `serverUrl`. |
+| `apps/mobile/test/` | Unit, router, secure-storage, and widget tests mirroring `lib/`. |
 | `crates/` | Reusable Rust client/domain/protocol crates. |
 | `crates/relay-domain/` | Shared entities, identifiers, clocks, and domain errors; no I/O. |
 | `crates/relay-protocol/` | Shared HTTP/wire DTOs, limits, and serialization. |
 | `crates/relay-sync/` | Sans-I/O cursor sync and pending-send machine; snapshot completion contract pending SY1 clarification. |
 | `crates/relay-network/` | Shared client HTTP transport and redacted network errors. |
+| `crates/relay-network/src/ws/` | Client WS connect/reconnect and inbound event dispatch. |
+| `crates/relay-network/tests/` | Fake-server account, conversation, and WS integration tests. |
+| `crates/relay-network/tests/support/` | Test server and fixture helpers for the network crate. |
 | `crates/relay-core/` | EngineRuntime and account application orchestration. |
 | `crates/relay-core/src/account/` | Account use cases, transport port/adapter, and memory session. |
 | `crates/relay-core/tests/` | Fake-backed account and runtime regression tests. |
@@ -25,15 +47,34 @@ Current folders only; planned crates/features are added with their first consume
 | `crates/relay-bridge/src/api/` | Handwritten coarse account/lifecycle API and safe DTOs. |
 | `server/` | Backend applications. |
 | `server/relay-server/` | Axum HTTP/WS server, application modules, and infrastructure adapters. |
+| `server/relay-server/migrations/` | SQLx migrations owning the PostgreSQL schema. |
+| `server/relay-server/src/config/` | Environment-driven server configuration. |
+| `server/relay-server/src/infrastructure/` | Adapters implementing module ports, plus the shared unit of work. |
+| `server/relay-server/src/infrastructure/email/` | SMTP `EmailSender` adapter (Mailpit locally). |
 | `server/relay-server/src/infrastructure/outbox/` | Transactional notification pointer models, ports, retry policy, and in-process wake bus. |
+| `server/relay-server/src/infrastructure/postgres/` | SQLx repositories for users, auth, devices, conversations, and messaging. |
+| `server/relay-server/src/modules/` | Module facades, use cases, ports, models, errors, and the shared unit of work. |
+| `server/relay-server/src/modules/auth/` | Register, email verification, login, refresh, logout, and password reset. |
+| `server/relay-server/src/modules/conversations/` | Direct conversations, membership, and conversation counters. |
+| `server/relay-server/src/modules/devices/` | Device registration, listing, and revocation. |
+| `server/relay-server/src/modules/messaging/` | Message send, history, and event fan-out. |
+| `server/relay-server/src/modules/sync/` | User-event paging and sync cursors. |
+| `server/relay-server/src/modules/users/` | User rows and the handle/email/password value types. |
+| `server/relay-server/src/transport/` | HTTP and WS entrypoints wiring module facades to Axum. |
+| `server/relay-server/src/transport/http/` | Route handlers, Bearer auth extractor, and error mapping. |
+| `server/relay-server/src/transport/ws/` | WS upgrade/auth, connection registry, kicker, and message handler. |
+| `server/relay-server/tests/` | PostgreSQL repository, schema, and health integration tests. |
 | `docs/` | Evolving architecture, API, operational, test, and folder-map documentation. |
 | `docs/adr/` | Decision records; only owner-accepted ADRs authorize architecture. |
 | `docs/design/` | Backend contracts, acceptance matrix, and durable-send design. |
 | `docs/dev/` | Local development and increment verification instructions. |
 | `docs/gates/` | Recorded governance/release gate evidence. |
 | `docs/governance/` | Binding rulebook, waivers, and enforcement assets/scripts. |
+| `docs/governance/enforcement/` | Checker scripts, lint/deny configs, CI workflow and PR templates. |
+| `docs/governance/enforcement/scripts/` | Python governance checkers with their unittest suites. |
 | `docs/plans/` | Delivery increments and roadmap. |
 | `docs/protocol/` | Versioned protocol specifications and golden fixtures. |
+| `docs/protocol/fixtures/` | Golden HTTP and WS protocol fixtures. |
 | `docs/security/` | Authentication threat model and security review evidence. |
 | `docs/spikes/` | Throwaway spike specifications and recorded results. |
 | `infrastructure/` | Local and deployment infrastructure definitions. |
