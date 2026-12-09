@@ -80,7 +80,7 @@ fn run() -> Result<(), Error> {
         return Ok(());
     }
     let stdin_input = match &command {
-        Command::Register(..) | Command::Login(..) | Command::ResetPassword(..) => {
+        Command::Register(..) | Command::Login(..) | Command::ResetPassword { .. } => {
             eprint!("Password (stdin): ");
             io::stderr().flush().map_err(|_| Error::Password)?;
             Some(read_stdin_line().map_err(|_| Error::Password)?)

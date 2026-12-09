@@ -13,7 +13,9 @@ use crate::{
 pub(crate) const HELP: &str = "Relay development account client
   relay server <url>             Set server (default http://127.0.0.1:8080)
   relay register <handle> <email> Read password from stdin
-  relay verify <token>           Verify email
+  relay verify --email <e> <code> Verify email with a 6-digit code
+  relay resend --email <e>       Send a new verification code
+  relay me                      Show your handle and email
   relay login <handle>           Read password from stdin (the handle, not the email)
   relay whoami                  Show saved user, device and session IDs
   relay devices                 List active devices
@@ -25,7 +27,7 @@ pub(crate) const HELP: &str = "Relay development account client
   relay send <chat-id> <text..>  Send a message (or - for one stdin line)
   relay listen [cursor]          Stream live events over WebSocket
   relay forgot-password <email>  Request a password reset email
-  relay reset-password <token>   Read the new password from stdin
+  relay reset-password --email <e> <code>  Read the new password from stdin
   relay logout                  Sign this device out and clear the session
   relay refresh                 Rotate and save session tokens
   relay help                    Show this help
@@ -61,11 +63,17 @@ pub(crate) async fn execute(
             .await?;
             println!("Registration accepted. Check your verification email.");
         }
-        Command::Verify(token) => {
+        Command::Verify { email, code } => {
             ApiClient::new(state.server_url.clone())?
-                .verify_email(&VerifyEmailRequest { token })
+                .verify_email(&VerifyEmailRequest { email, code })
                 .await?;
             println!("Email verified.");
+        }
+        Command::Resend(email) => {
+            ApiClient::new(state.server_url.clone())?
+                .resend_verification(&VerifyEmailResendRequest { email })
+                .await?;
+            println!("If that email needs a code, a new one is on its way.");
         }
         Command::Login(handle) => {
             let api = ApiClient::new(state.server_url.clone())?;
@@ -92,10 +100,11 @@ pub(crate) async fn execute(
                 .await?;
             println!("If that email has an account, a reset email is on its way.");
         }
-        Command::ResetPassword(token) => {
+        Command::ResetPassword { email, code } => {
             ApiClient::new(state.server_url.clone())?
                 .confirm_password_reset(&PasswordResetConfirm {
-                    token,
+                    email,
+                    code,
                     new_password: stdin_input.ok_or(Error::Password)?,
                 })
                 .await?;
@@ -169,6 +178,15 @@ async fn execute_authenticated(
             "user {}\ndevice {}\nsession {}",
             session.user_id, session.device_id, session.session_id
         ),
+        Command::Me => {
+            let me = api.me(&session.access_token).await?;
+            println!(
+                "{}\t{}\t{}",
+                me.user_id,
+                me.handle.escape_default(),
+                me.email.escape_default()
+            );
+        }
         Command::Devices => {
             for device in api.list_devices(&session.access_token).await?.devices {
                 println!(
