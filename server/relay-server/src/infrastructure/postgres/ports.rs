@@ -6,9 +6,10 @@ use sqlx::PgPool;
 use crate::{
     infrastructure::postgres::{
         PgTx, PgUnitOfWork,
-        auth::{PgDeviceSessionRevoker, PgEmailTokenRepository, PgSessionRepository},
+        auth::{PgDeviceSessionRevoker, PgSessionRepository},
         conversations::PgConversationRepository,
         devices::PgDeviceRepository,
+        email_codes::PgEmailCodeRepository,
         messaging::PgMessageRepository,
         outbox::PgOutboxWriter,
         sync::PgSyncRepository,
@@ -36,7 +37,7 @@ pub struct PgAuthPorts<E: EmailSender + 'static, K: SessionKicker + 'static> {
     users: UserService<PgUserRepository, PgTx>,
     devices: PgDevices,
     sessions: PgSessionRepository,
-    email_tokens: PgEmailTokenRepository,
+    email_codes: PgEmailCodeRepository,
     email: E,
     clock: SystemClock,
     ids: UuidV7Generator,
@@ -56,7 +57,7 @@ impl<E: EmailSender + 'static, K: SessionKicker + 'static> PgAuthPorts<E, K> {
                 UuidV7Generator,
             ),
             sessions: PgSessionRepository::new(pool),
-            email_tokens: PgEmailTokenRepository::new(),
+            email_codes: PgEmailCodeRepository::new(),
             email,
             clock: SystemClock,
             ids: UuidV7Generator,
@@ -72,7 +73,7 @@ impl<E: EmailSender + 'static, K: SessionKicker + 'static> AuthPorts for PgAuthP
     type Devices = PgDeviceRepository;
     type Revoker = PgDeviceSessionRevoker;
     type Sessions = PgSessionRepository;
-    type EmailTokens = PgEmailTokenRepository;
+    type EmailCodes = PgEmailCodeRepository;
     type Email = E;
     type Clock = SystemClock;
     type Ids = UuidV7Generator;
@@ -94,8 +95,8 @@ impl<E: EmailSender + 'static, K: SessionKicker + 'static> AuthPorts for PgAuthP
         &self.sessions
     }
 
-    fn email_tokens(&self) -> &Self::EmailTokens {
-        &self.email_tokens
+    fn email_codes(&self) -> &Self::EmailCodes {
+        &self.email_codes
     }
 
     fn email(&self) -> &Self::Email {

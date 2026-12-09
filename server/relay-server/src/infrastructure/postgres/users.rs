@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use crate::modules::{
     uow::StorageError,
     users::{
-        CreateUserOutcome, Email, Handle, LockedUser, NewUser, UserLookup, UserRecord,
+        CreateUserOutcome, Email, Handle, LockedUser, NewUser, UserLookup, UserProfile, UserRecord,
         UserRepository, UsersError,
     },
 };
@@ -165,6 +165,32 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
 
         row.map(|r| Ok((UserId(r.id), Handle::parse(&r.handle)?)))
             .transpose()
+    }
+
+    async fn profile(&self, user_id: UserId) -> Result<Option<UserProfile>, UsersError> {
+        let row = sqlx::query!(
+            r#"
+            SELECT id, handle, email, email_verified_at, created_at
+            FROM users
+            WHERE id = $1
+              AND deleted_at IS NULL
+            "#,
+            user_id.0,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| StorageError)?;
+
+        row.map(|r| {
+            Ok(UserProfile {
+                id: UserId(r.id),
+                handle: Handle::parse(&r.handle)?,
+                email: Email::parse(&r.email)?,
+                email_verified_at: r.email_verified_at,
+                created_at: r.created_at,
+            })
+        })
+        .transpose()
     }
 
     async fn lock_active(

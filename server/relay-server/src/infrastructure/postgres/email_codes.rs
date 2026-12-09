@@ -1,0 +1,164 @@
+//! PostgreSQL implementation of `EmailCodeRepository` (ADR-031 "Atomicity").
+//!
+//! The caller holds the user row's `FOR UPDATE` lock, so these statements
+//! serialize against a concurrent issue, verify or reset for the same user.
+
+use relay_domain::UserId;
+use sqlx::types::Uuid;
+use time::{Duration, OffsetDateTime};
+
+use crate::{
+    infrastructure::postgres::PgTx,
+    modules::{
+        auth::{
+            AuthError,
+            ports::{
+                EmailCodePurpose, EmailCodeRepository, EmailCodeRow, NewEmailCode, ResendWindow,
+            },
+        },
+        uow::StorageError,
+    },
+};
+
+fn storage_err(_: sqlx::Error) -> AuthError {
+    StorageError.into()
+}
+
+/// PostgreSQL implementation of `EmailCodeRepository`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PgEmailCodeRepository;
+
+impl PgEmailCodeRepository {
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+impl EmailCodeRepository<PgTx> for PgEmailCodeRepository {
+    async fn issue(&self, tx: &mut PgTx, code: NewEmailCode) -> Result<(), AuthError> {
+        // Burn every older unused code, then insert the new one: only the newest is valid.
+        sqlx::query!(
+            "UPDATE email_codes
+             SET used_at = $3
+             WHERE user_id = $1
+               AND purpose = $2
+               AND used_at IS NULL",
+            code.user_id.0,
+            code.purpose.as_str(),
+            code.created_at,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+
+        sqlx::query!(
+            "INSERT INTO email_codes (id, user_id, purpose, code_hash, expires_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+            code.id,
+            code.user_id.0,
+            code.purpose.as_str(),
+            code.code_hash,
+            code.expires_at,
+            code.created_at,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn resend_window(
+        &self,
+        tx: &mut PgTx,
+        user_id: UserId,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+    ) -> Result<ResendWindow, AuthError> {
+        let row = sqlx::query!(
+            r#"SELECT
+                 (SELECT max(created_at) FROM email_codes
+                  WHERE user_id = $1 AND purpose = $2) AS "newest?",
+                 (SELECT count(*) FROM email_codes
+                  WHERE user_id = $1 AND purpose = $2 AND created_at > $3) AS "recent!""#,
+            user_id.0,
+            purpose.as_str(),
+            now - Duration::hours(1),
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+
+        Ok(ResendWindow {
+            since_last: row.newest.map(|at| (now - at).max(Duration::ZERO)),
+            last_hour: u32::try_from(row.recent).unwrap_or(u32::MAX),
+        })
+    }
+
+    async fn lock_newest(
+        &self,
+        tx: &mut PgTx,
+        user_id: UserId,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+    ) -> Result<Option<EmailCodeRow>, AuthError> {
+        let row = sqlx::query!(
+            "SELECT id, code_hash, attempts, expires_at
+             FROM email_codes
+             WHERE user_id = $1
+               AND purpose = $2
+               AND used_at IS NULL
+               AND expires_at > $3
+             ORDER BY created_at DESC
+             LIMIT 1
+             FOR UPDATE",
+            user_id.0,
+            purpose.as_str(),
+            now,
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+
+        Ok(row.map(|row| EmailCodeRow {
+            id: row.id,
+            code_hash: row.code_hash,
+            attempts: row.attempts,
+            expires_at: row.expires_at,
+        }))
+    }
+
+    async fn record_failure(
+        &self,
+        tx: &mut PgTx,
+        id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<(), AuthError> {
+        // Five wrong guesses burn the code; the count itself is never sent to a client.
+        sqlx::query!(
+            "UPDATE email_codes
+             SET attempts = attempts + 1,
+                 used_at = CASE WHEN attempts + 1 >= 5 THEN $2 ELSE used_at END
+             WHERE id = $1",
+            id,
+            now,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn consume(&self, tx: &mut PgTx, id: Uuid, now: OffsetDateTime) -> Result<(), AuthError> {
+        sqlx::query!(
+            "UPDATE email_codes
+             SET used_at = $2
+             WHERE id = $1 AND used_at IS NULL",
+            id,
+            now,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+}

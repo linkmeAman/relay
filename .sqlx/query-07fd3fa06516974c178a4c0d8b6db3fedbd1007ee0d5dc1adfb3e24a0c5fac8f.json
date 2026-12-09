@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE email_codes\n             SET attempts = attempts + 1,\n                 used_at = CASE WHEN attempts + 1 >= 5 THEN $2 ELSE used_at END\n             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "07fd3fa06516974c178a4c0d8b6db3fedbd1007ee0d5dc1adfb3e24a0c5fac8f"
+}
