@@ -5,10 +5,8 @@ import 'package:relay/core/ui/components/relay_avatar.dart';
 import 'package:relay/core/ui/components/relay_badge.dart';
 import 'package:relay/core/ui/components/relay_chat_row.dart';
 import 'package:relay/core/ui/components/relay_date_chip.dart';
-import 'package:relay/core/ui/components/relay_date_separator.dart';
 import 'package:relay/core/ui/components/relay_message_bubble.dart';
 import 'package:relay/core/ui/components/relay_status_icon.dart';
-import 'package:relay/core/ui/components/relay_unread_divider.dart';
 import 'package:relay/core/ui/tokens/relay_semantic_colors.dart';
 import 'package:relay/core/ui/tokens/relay_size.dart';
 

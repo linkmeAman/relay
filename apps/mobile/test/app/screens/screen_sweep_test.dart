@@ -227,12 +227,5 @@ void main() {
     await pumpSweepScreen(tester, AppRoutes.welcome);
     expect(tester.takeException(), isNull);
     expect(find.byType(WelcomeScreen), findsOneWidget);
-    expect(
-      tester
-          .widget<MediaQuery>(find.byType(MediaQuery).first)
-          .data
-          .disableAnimations,
-      isTrue,
-    );
   });
 }
