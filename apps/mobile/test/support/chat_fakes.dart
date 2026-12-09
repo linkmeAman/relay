@@ -42,10 +42,14 @@ ChatMessage message({
   );
 }
 
+/// [conversation] under another name, for the fake whose own `conversation`
+/// method hides it.
+const _summary = conversation;
+
 /// In-memory chat repository: streams emit their current value on listen and
 /// again whenever a test changes it.
 class FakeChatRepository implements ChatRepository {
-  List<ConversationSummary> conversations = [conversation()];
+  List<ConversationSummary> conversations = [_summary()];
   Map<String, List<ChatMessage>> messages = {
     'c-1': [message()],
   };
@@ -60,6 +64,7 @@ class FakeChatRepository implements ChatRepository {
   Completer<void>? sendGate;
   int loadOlderCalls = 0;
   int retryCalls = 0;
+  final List<({String conversationId, int upTo})> markedRead = [];
   final List<String> sentTexts = [];
 
   @override
@@ -94,7 +99,20 @@ class FakeChatRepository implements ChatRepository {
   Future<ConversationSummary> openDirect(String handle) async {
     final failure = failures['open'];
     if (failure != null) throw failure;
-    return conversation(peerHandle: handle);
+    return _summary(peerHandle: handle);
+  }
+
+  @override
+  Future<ConversationSummary?> conversation(String conversationId) async {
+    for (final summary in conversations) {
+      if (summary.id == conversationId) return summary;
+    }
+    return null;
+  }
+
+  @override
+  Future<void> markRead(String conversationId, int upToSequence) async {
+    markedRead.add((conversationId: conversationId, upTo: upToSequence));
   }
 
   @override

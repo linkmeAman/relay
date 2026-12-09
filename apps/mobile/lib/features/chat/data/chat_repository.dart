@@ -21,6 +21,14 @@ abstract class ChatRepository {
   /// Opens (or finds) the direct conversation with [handle].
   Future<ConversationSummary> openDirect(String handle);
 
+  /// One stored conversation, or null when this device doesn't hold it
+  /// (ADR-032 §3).
+  Future<ConversationSummary?> conversation(String conversationId);
+
+  /// Moves the local read cursor up to [upToSequence]; it never moves
+  /// backwards and tells nothing to the server (ADR-032 §3).
+  Future<void> markRead(String conversationId, int upToSequence);
+
   /// The newest page of messages, newest first.
   Stream<List<ChatMessage>> watchMessages(String conversationId);
 
@@ -58,6 +66,14 @@ class UnimplementedChatRepository implements ChatRepository {
 
   @override
   Future<ConversationSummary> openDirect(String handle) => _unavailable();
+
+  @override
+  Future<ConversationSummary?> conversation(String conversationId) =>
+      _unavailable();
+
+  @override
+  Future<void> markRead(String conversationId, int upToSequence) =>
+      _unavailable();
 
   @override
   Stream<List<ChatMessage>> watchMessages(String conversationId) =>

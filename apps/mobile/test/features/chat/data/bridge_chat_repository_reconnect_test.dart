@@ -97,6 +97,23 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
+  Future<bridge_chat.ChatSummary?> conversation(String conversationId) async {
+    _requireConfiguration();
+    for (final row in summaries) {
+      if (row.id == conversationId) return row;
+    }
+    return null;
+  }
+
+  @override
+  Future<void> markRead({
+    required String conversationId,
+    required BigInt upToSequence,
+  }) async {
+    _requireConfiguration();
+  }
+
+  @override
   Future<String> openDirect(String handle) async {
     _requireConfiguration();
     return 'c-1';
