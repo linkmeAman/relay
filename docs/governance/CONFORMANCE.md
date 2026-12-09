@@ -19,12 +19,12 @@
 | `06_client_engine.md` | 14 | 8 | 2 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
-| `09_security_privacy.md` | 31 | 10 | 0 | 11 | 10 | 18 | 49 |
-| `10_testing_quality.md` | 18 | 9 | 3 | 0 | 6 | 26 | 44 |
+| `09_security_privacy.md` | 31 | 13 | 0 | 8 | 10 | 18 | 49 |
+| `10_testing_quality.md` | 18 | 10 | 2 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 5 | 2 | 0 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **84** | **10** | **21** | **127** | **309** | **551** |
+| **Total** | **242** | **88** | **9** | **18** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -62,12 +62,6 @@
 #### `lint:missing-docs` (1 rule)
 - **WF-030** (MUST, G0, MISSING) — Document Rust public APIs and concurrency invariants
 
-#### `test:authorization_per_operation` (1 rule)
-- **SEC-015** (MUST, G2, MISSING) — Authorization negative cases
-
-#### `test:authz-matrix` (1 rule)
-- **TST-018** (MUST, G2, PARTIAL) — Authorization tests per server operation
-
 #### `test:bridge-api` (1 rule)
 - **CE-015** (MUST, G1, MISSING) — Typed flat bridge-safe error enum
 
@@ -76,9 +70,6 @@
 
 #### `test:bridge-stream-backpressure` (1 rule)
 - **CE-016** (MUST, G1, MISSING) — Bounded bridge notification streams with coalescing
-
-#### `test:conversation_membership_per_operation` (1 rule)
-- **SEC-014** (MUST, G2, MISSING) — Conversation authorization
 
 #### `test:envelope-validation` (1 rule)
 - **PRO-007** (MUST, G2, PARTIAL) — Enforce the four-field envelope and event omission of request_id
@@ -100,9 +91,6 @@
 
 #### `test:server-timestamps` (1 rule)
 - **PRO-010** (MUST, G2, PARTIAL) — Use UUIDv7 wire IDs and server-assigned UTC timestamps
-
-#### `test:server_authorization` (1 rule)
-- **SEC-016** (MUST, G2, MISSING) — Client controls are not authorization
 
 #### `test:session_revocation_control` (1 rule)
 - **SEC-011** (MUST, G2, MISSING) — Revocation control
