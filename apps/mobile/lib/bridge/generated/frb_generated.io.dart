@@ -40,6 +40,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected EngineConfig dco_decode_box_autoadd_engine_config(dynamic raw);
 
+@protected Me dco_decode_box_autoadd_me(dynamic raw);
+
 @protected StoredSession dco_decode_box_autoadd_stored_session(dynamic raw);
 
 @protected BigInt dco_decode_box_autoadd_u_64(dynamic raw);
@@ -78,6 +80,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected String? dco_decode_opt_String(dynamic raw);
 
+@protected Me? dco_decode_opt_box_autoadd_me(dynamic raw);
+
 @protected StoredSession? dco_decode_opt_box_autoadd_stored_session(dynamic raw);
 
 @protected BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
@@ -113,6 +117,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected bool sse_decode_bool(SseDeserializer deserializer);
 
 @protected EngineConfig sse_decode_box_autoadd_engine_config(SseDeserializer deserializer);
+
+@protected Me sse_decode_box_autoadd_me(SseDeserializer deserializer);
 
 @protected StoredSession sse_decode_box_autoadd_stored_session(SseDeserializer deserializer);
 
@@ -152,6 +158,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected String? sse_decode_opt_String(SseDeserializer deserializer);
 
+@protected Me? sse_decode_opt_box_autoadd_me(SseDeserializer deserializer);
+
 @protected StoredSession? sse_decode_opt_box_autoadd_stored_session(SseDeserializer deserializer);
 
 @protected BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
@@ -187,6 +195,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_bool(bool self, SseSerializer serializer);
 
 @protected void sse_encode_box_autoadd_engine_config(EngineConfig self, SseSerializer serializer);
+
+@protected void sse_encode_box_autoadd_me(Me self, SseSerializer serializer);
 
 @protected void sse_encode_box_autoadd_stored_session(StoredSession self, SseSerializer serializer);
 
@@ -225,6 +235,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_me(Me self, SseSerializer serializer);
 
 @protected void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+@protected void sse_encode_opt_box_autoadd_me(Me? self, SseSerializer serializer);
 
 @protected void sse_encode_opt_box_autoadd_stored_session(StoredSession? self, SseSerializer serializer);
 

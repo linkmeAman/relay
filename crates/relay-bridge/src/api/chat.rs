@@ -80,6 +80,7 @@ impl From<ChatChange> for ChatChangeEvent {
             ChatChange::ConversationsChanged => ("conversations", None),
             ChatChange::MessagesChanged(id) => ("messages", Some(id.to_string())),
             ChatChange::PendingChanged => ("pending", None),
+            ChatChange::MeChanged => ("me", None),
             ChatChange::ResyncAll => ("resync_all", None),
         };
         Self {
@@ -339,6 +340,7 @@ mod tests {
                 Some(ID),
             ),
             (C::PendingChanged, "pending", None),
+            (C::MeChanged, "me", None),
             (C::ResyncAll, "resync_all", None),
         ] {
             let dto: ChatChangeEvent = change.into();
