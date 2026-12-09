@@ -336,6 +336,10 @@
   "@errorInvalidInput": {
     "description": "The server rejected the submitted values."
   },
+  "errorStorage": "Your local data couldn't be opened. Try again, or sign out and back in.",
+  "@errorStorage": {
+    "description": "Shown when the on-device chat database can't be opened or upgraded (ADR-032 §5)."
+  },
   "errorUnexpected": "Something went wrong. Try again.",
   "@errorUnexpected": {
     "description": "Fallback for an internal or unknown error."

@@ -39,6 +39,9 @@ String relayFailureText(
     case RelayErrorCode.invalidInput:
     case RelayErrorCode.invalidRequest:
       return l10n.errorInvalidInput;
+    case RelayErrorCode.storage:
+      return l10n.errorStorage;
+    case RelayErrorCode.chatNotConfigured:
     case RelayErrorCode.internal:
     case RelayErrorCode.unknown:
       return l10n.errorUnexpected;
@@ -50,6 +53,8 @@ bool relayFailureRetryable(Object error) {
   if (error is! RelayFailure) return true;
   return switch (error.code) {
     RelayErrorCode.network ||
+    RelayErrorCode.chatNotConfigured ||
+    RelayErrorCode.storage ||
     RelayErrorCode.internal ||
     RelayErrorCode.unknown => true,
     _ => false,

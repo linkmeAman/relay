@@ -269,6 +269,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorInvalidInput => 'Check the values you entered.';
 
   @override
+  String get errorStorage =>
+      'Your local data couldn\'t be opened. Try again, or sign out and back in.';
+
+  @override
   String get errorUnexpected => 'Something went wrong. Try again.';
 
   @override

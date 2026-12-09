@@ -32,6 +32,45 @@ void main() {
     expect(RelayErrorCode.fromWire('nope'), RelayErrorCode.unknown);
   });
 
+  test('every storage_* code maps to storage with its own text', () {
+    for (final wire in [
+      'storage_unreadable',
+      'storage_newer_schema',
+      'storage_corrupt',
+      'storage_migration',
+    ]) {
+      expect(RelayErrorCode.fromWire(wire), RelayErrorCode.storage);
+    }
+    expect(
+      relayFailureText(l10n, const RelayFailure(RelayErrorCode.storage)),
+      "Your local data couldn't be opened. Try again, or sign out and back in.",
+    );
+    expect(
+      relayFailureRetryable(const RelayFailure(RelayErrorCode.storage)),
+      isTrue,
+    );
+  });
+
+  test('chat_not_configured parses to its own transient code', () {
+    expect(
+      RelayErrorCode.fromWire('chat_not_configured'),
+      RelayErrorCode.chatNotConfigured,
+    );
+    expect(
+      relayFailureText(
+        l10n,
+        const RelayFailure(RelayErrorCode.chatNotConfigured),
+      ),
+      'Something went wrong. Try again.',
+    );
+    expect(
+      relayFailureRetryable(
+        const RelayFailure(RelayErrorCode.chatNotConfigured),
+      ),
+      isTrue,
+    );
+  });
+
   test('retryable is limited to transient failures', () {
     expect(
       relayFailureRetryable(const RelayFailure(RelayErrorCode.network)),

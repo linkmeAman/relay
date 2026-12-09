@@ -33,10 +33,6 @@ typedef ChatRetryDelay = Future<void> Function(Duration delay);
 
 Future<void> _wait(Duration delay) => Future<void>.delayed(delay);
 
-/// Wire code of a chat call made while the engine holds no configuration,
-/// which is what an engine restart leaves behind (CE-020).
-const String _notConfigured = 'chat_not_configured';
-
 /// One invalidation on the repository's own bus: an engine change event or a
 /// local reload published by [BridgeChatRepository.loadOlder].
 typedef _Invalidation = ({String kind, String? conversationId});
@@ -332,7 +328,12 @@ class BridgeChatRepository implements ChatRepository {
       try {
         return await action();
       } on Object catch (error) {
-        if (_unwrapBridgeError(error)?.code != _notConfigured) rethrow;
+        final fields = _unwrapBridgeError(error);
+        if (fields == null ||
+            RelayErrorCode.fromWire(fields.code) !=
+                RelayErrorCode.chatNotConfigured) {
+          rethrow;
+        }
         _configured = false;
         await _ensureConfigured();
         return action();
