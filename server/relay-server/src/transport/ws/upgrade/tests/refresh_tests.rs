@@ -83,7 +83,7 @@ impl Fixture {
                 serde_json::to_string(&Envelope {
                     version: relay_protocol::PROTOCOL_VERSION,
                     frame_type: FrameType::AuthRefresh,
-                    request_id: None,
+                    request_id: Some(Uuid::now_v7()),
                     payload: AuthRefresh {
                         access_token: token.into(),
                     },
@@ -108,6 +108,59 @@ fn near_expiry(claims: &AccessClaims) -> AccessClaims {
     claims.expires_at = OffsetDateTime::now_utc() + time::Duration::seconds(1);
     claims.issued_at = claims.expires_at - auth::ACCESS_TOKEN_LIFETIME;
     claims
+}
+
+/// Receives the next text or close frame, skipping the heartbeat traffic in between.
+async fn recv_skipping_heartbeats(output: &mut mpsc::Receiver<WsFrame>) -> WsFrame {
+    loop {
+        match output.recv().await.unwrap() {
+            WsFrame::Ping(_) | WsFrame::Pong(_) => {}
+            frame => return frame,
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ws_auth_refresh_envelope_validation_requires_request_id() {
+    let (state, keys, claims, _) = refresh_state();
+    let mut f = Fixture::new(state, near_expiry(&claims), REFRESH_GRACE).await;
+    let deadline = f.deadline;
+    f.input
+        .send(Ok(WsFrame::Text(
+            serde_json::json!({
+                "version": relay_protocol::PROTOCOL_VERSION,
+                "type": "auth.refresh",
+                "payload": { "access_token": keys.issue(&claims).unwrap() },
+            })
+            .to_string(),
+        )))
+        .await
+        .unwrap();
+
+    // Rejected as an invalid frame instead of refreshing, and the connection stays open.
+    let err = recv_skipping_heartbeats(&mut f.output).await;
+    assert!(
+        matches!(err, WsFrame::Text(_)),
+        "expected an error text frame, got {err:?}"
+    );
+    let WsFrame::Text(raw) = err else {
+        return;
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed["type"], "error");
+    assert!(parsed.get("request_id").is_none());
+    assert_eq!(parsed["payload"]["code"], "invalid_frame");
+    assert_eq!(parsed["payload"]["retryable"], false);
+    assert_eq!(f.registry.len(), 1);
+
+    // The session was not refreshed: the original deadline still closes the connection with 4001.
+    advance(deadline - Instant::now() + Duration::from_secs(1)).await;
+    assert_eq!(
+        recv_skipping_heartbeats(&mut f.output).await,
+        WsFrame::Close(Some(4001))
+    );
+    f.tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(f.registry.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -254,6 +307,7 @@ async fn ws_auth_refresh_rejects_malformed_payload() {
             serde_json::json!({
                 "version": relay_protocol::PROTOCOL_VERSION,
                 "type": "auth.refresh",
+                "request_id": Uuid::now_v7(),
                 "payload": {"access_token": 42},
             })
             .to_string(),

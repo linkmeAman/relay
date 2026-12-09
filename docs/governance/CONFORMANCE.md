@@ -15,7 +15,7 @@
 | `02_architecture.md` | 30 | 15 | 0 | 0 | 15 | 13 | 43 |
 | `03_solid.md` | 21 | 0 | 0 | 0 | 21 | 12 | 33 |
 | `04_backend.md` | 17 | 2 | 0 | 0 | 15 | 32 | 49 |
-| `05_protocol.md` | 25 | 19 | 1 | 2 | 3 | 15 | 40 |
+| `05_protocol.md` | 25 | 20 | 0 | 2 | 3 | 15 | 40 |
 | `06_client_engine.md` | 14 | 10 | 0 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
@@ -24,7 +24,7 @@
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 6 | 1 | 0 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **98** | **5** | **12** | **127** | **309** | **551** |
+| **Total** | **242** | **99** | **4** | **12** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -70,9 +70,6 @@
 
 #### `test:bridge-stream-backpressure` (1 rule)
 - **CE-016** (MUST, G1, MISSING) — Bounded bridge notification streams with coalescing
-
-#### `test:envelope-validation` (1 rule)
-- **PRO-007** (MUST, G2, PARTIAL) — Enforce the four-field envelope and event omission of request_id
 
 #### `test:protocol-version-negotiation` (1 rule)
 - **PRO-015** (MUST, G2, MISSING) — Bump version on breaking changes and support N and N-1
@@ -253,10 +250,4 @@
 - `server/relay-server/tests/telemetry_redaction.rs:210: `info!` arguments mention `password``
 
 ### (e) Protected files (`prj-docs/` and generated bridge) changed vs `origin/main`
-- `apps/mobile/lib/bridge/generated/api.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
-- `apps/mobile/lib/bridge/generated/api/account.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
-- `apps/mobile/lib/bridge/generated/api/chat.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
-- `apps/mobile/lib/bridge/generated/api/engine.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
-- `apps/mobile/lib/bridge/generated/frb_generated.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
-- `apps/mobile/lib/bridge/generated/frb_generated.io.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
-- `crates/relay-bridge/src/frb_generated.rs:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
+- None.
