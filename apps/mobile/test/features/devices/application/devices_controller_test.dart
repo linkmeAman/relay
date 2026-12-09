@@ -52,6 +52,22 @@ void main() {
     expect(data.map((device) => device.id), isNot(contains('device-2')));
   });
 
+  test('revoke re-lists in place without a loading state', () async {
+    final devices = FakeDevicesRepository();
+    final container = _container(devices);
+    await container.read(devicesControllerProvider.future);
+    final states = <AsyncValue<List<RelayDevice>>>[];
+    container.listen(
+      devicesControllerProvider,
+      (previous, next) => states.add(next),
+    );
+
+    await container.read(devicesControllerProvider.notifier).revoke('device-2');
+
+    expect(states.where((state) => state.isLoading), isEmpty);
+    expect(states.last.requireValue.map((device) => device.id), ['device-1']);
+  });
+
   test('revoke failure is returned without changing data', () async {
     final devices = FakeDevicesRepository()
       ..failures['revoke'] = failure(RelayErrorCode.deviceLimit);

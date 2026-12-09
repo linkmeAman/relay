@@ -27,11 +27,14 @@ class DevicesController extends AsyncNotifier<List<RelayDevice>> {
     state = await AsyncValue.guard(_load);
   }
 
-  /// Returns a failure to display, or null on success.
+  /// Signs another device out, then re-lists in place: the list stays on
+  /// screen instead of dropping back to loading, so the revoked row can
+  /// animate out (`design/15` §2). Returns a failure to display, or null on
+  /// success.
   Future<RelayFailure?> revoke(String deviceId) async {
     try {
       await ref.read(devicesRepositoryProvider).revoke(deviceId);
-      await refresh();
+      state = await AsyncValue.guard(_load);
       return null;
     } on RelayFailure catch (failure) {
       return failure;
