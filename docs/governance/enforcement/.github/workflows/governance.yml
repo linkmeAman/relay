@@ -49,6 +49,10 @@ jobs:
         id: todo-check
         run: python3 docs/governance/enforcement/scripts/check_todos.py
 
+      - name: Run secret_scanning check for SEC-032
+        id: secret-scanning
+        run: python3 docs/governance/enforcement/scripts/check_secrets.py
+
       - name: grep-no-deny-unknown-fields (PRO-014)
         run: |
           if grep -rn deny_unknown_fields crates/relay-protocol; then
