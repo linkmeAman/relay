@@ -27,6 +27,16 @@ Future<String> _applicationSupportDirectory() async {
   return directory.path;
 }
 
+/// Waits [delay] before the engine is configured and subscribed again after
+/// it restarted (CE-020); tests replace it to stay off real timers.
+typedef ChatRetryDelay = Future<void> Function(Duration delay);
+
+Future<void> _wait(Duration delay) => Future<void>.delayed(delay);
+
+/// Wire code of a chat call made while the engine holds no configuration,
+/// which is what an engine restart leaves behind (CE-020).
+const String _notConfigured = 'chat_not_configured';
+
 /// One invalidation on the repository's own bus: an engine change event or a
 /// local reload published by [BridgeChatRepository.loadOlder].
 typedef _Invalidation = ({String kind, String? conversationId});
@@ -37,15 +47,23 @@ DateTime _localTimestamp(String value) {
 }
 
 /// Bridge-backed [ChatRepository] delegating to the Rust engine through
-/// [ChatBridgeApi] (UIA-015, UIA-018, UIA-029, UID-018, UID-037, CE-020).
+/// [ChatBridgeApi], which keeps working across engine restarts by configuring
+/// and resubscribing again (UIA-015, UIA-018, UIA-029, UID-018, UID-037,
+/// CE-020).
 class BridgeChatRepository implements ChatRepository {
   BridgeChatRepository({
     ChatBridgeApi api = const FrbChatBridgeApi(),
     required DatabaseKeyStore keyStore,
     ChatDataDirectory dataDirectory = _applicationSupportDirectory,
-  }) : this._(api, keyStore, dataDirectory);
+    ChatRetryDelay retryDelay = _wait,
+  }) : this._(api, keyStore, dataDirectory, retryDelay);
 
-  BridgeChatRepository._(this._api, this._keyStore, this._dataDirectory);
+  BridgeChatRepository._(
+    this._api,
+    this._keyStore,
+    this._dataDirectory,
+    this._retryDelay,
+  );
 
   /// Newest-first page size of one message window (UIA-029).
   static const int _pageSize = 50;
@@ -54,15 +72,41 @@ class BridgeChatRepository implements ChatRepository {
   /// announces.
   static const String _localMessages = 'local_messages';
 
+  /// Synthetic invalidation published after every resubscription so each
+  /// watcher reloads from SQLite (CE-020).
+  static const String _resyncAll = 'resync_all';
+
+  /// Wait before each resubscription attempt while the engine stays down,
+  /// capped at [_resubscribeDelayCap] (CE-020).
+  static const List<Duration> _resubscribeDelays = <Duration>[
+    Duration(milliseconds: 250),
+    Duration(milliseconds: 500),
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+  ];
+  static const Duration _resubscribeDelayCap = Duration(seconds: 5);
+
   final ChatBridgeApi _api;
   final DatabaseKeyStore _keyStore;
   final ChatDataDirectory _dataDirectory;
+  final ChatRetryDelay _retryDelay;
 
   /// Messages loaded per conversation: the base page plus older pages
   /// (UIA-029).
   final Map<String, int> _windows = {};
 
+  /// Key bytes and directory of the first successful read, reused by every
+  /// later configure (CE-020).
+  List<int>? _dbKey;
+  String? _dataDir;
+
   Future<void>? _configuration;
+
+  /// Whether the engine still holds the configuration sent to it; a restart
+  /// drops it, so this hint is cleared whenever a restart is observed
+  /// (CE-020).
+  bool _configured = false;
+
   Future<void>? _refresh;
   StreamController<_Invalidation>? _bus;
 
@@ -88,10 +132,7 @@ class BridgeChatRepository implements ChatRepository {
   @override
   Future<ConversationSummary> openDirect(String handle) async {
     await _ensureConfigured();
-    final conversationId = await guardBridgeCall(
-      () => _api.openDirect(handle),
-      unwrapBridgeError: _unwrapBridgeError,
-    );
+    final conversationId = await _call(() => _api.openDirect(handle));
     for (final summary in await _conversations()) {
       if (summary.id == conversationId) return summary;
     }
@@ -121,43 +162,105 @@ class BridgeChatRepository implements ChatRepository {
   @override
   Future<void> send(String conversationId, String text) async {
     await _ensureConfigured();
-    await guardBridgeCall(
-      () => _api.send(conversationId: conversationId, body: text),
-      unwrapBridgeError: _unwrapBridgeError,
-    );
+    await _call(() => _api.send(conversationId: conversationId, body: text));
   }
 
   @override
   Future<void> retry(String conversationId, String clientMessageId) async {
     await _ensureConfigured();
-    await guardBridgeCall(
+    await _call(
       () => _api.retry(
         conversationId: conversationId,
         clientMessageId: clientMessageId,
       ),
-      unwrapBridgeError: _unwrapBridgeError,
     );
   }
 
   @override
-  Stream<bool> watchConnected() async* {
-    await _ensureConfigured();
-    yield* _api.states().map((state) => state.state == 'live');
+  Stream<bool> watchConnected() {
+    late final StreamController<bool> controller;
+    var attempt = 0;
+    var generation = 0;
+    var cancelled = false;
+    StreamSubscription<bridge_chat.ChatSyncState>? subscription;
+
+    /// Waits with backoff until the engine is configured again; false when
+    /// nobody listens any more (CE-020).
+    Future<bool> reconnect(int current) async {
+      while (!cancelled && current == generation) {
+        await _retryDelay(_resubscribeDelay(attempt));
+        if (cancelled || current != generation) return false;
+        try {
+          await _reconfigure();
+        } on Object {
+          // Signed out or still restarting: retry while someone listens.
+          attempt += 1;
+          continue;
+        }
+        attempt = 0;
+        return true;
+      }
+      return false;
+    }
+
+    /// Follows the engine's states; after a restart it reports the lost
+    /// connection, configures the engine again, and resubscribes with
+    /// backoff (CE-020).
+    Future<void> follow({required bool restart}) async {
+      final current = ++generation;
+      if (cancelled) return;
+      if (restart) {
+        _configured = false;
+        controller.add(false);
+        if (!await reconnect(current)) return;
+        if (cancelled || current != generation) return;
+      }
+      subscription = _api.states().listen(
+        (state) {
+          attempt = 0;
+          if (!cancelled) controller.add(state.state == 'live');
+        },
+        // A dead stream is a restart as well: the runtime cleared the chat
+        // configuration and ended the subscription (CE-020).
+        onError: (Object _) => unawaited(follow(restart: true)),
+        onDone: () => unawaited(follow(restart: true)),
+        cancelOnError: true,
+      );
+    }
+
+    /// Configures the engine and starts following its states, backing off
+    /// while it stays down (CE-020).
+    Future<void> start() async {
+      try {
+        await _ensureConfigured();
+      } on Object {
+        // Not configured yet (offline or signed out): retry while listening.
+        await follow(restart: true);
+        return;
+      }
+      await follow(restart: false);
+    }
+
+    controller = StreamController<bool>(
+      onListen: () => unawaited(start()),
+      onCancel: () {
+        generation += 1;
+        cancelled = true;
+        final active = subscription;
+        subscription = null;
+        return active?.cancel();
+      },
+    );
+    return controller.stream;
   }
 
   @override
   Future<bool> isSelf(String handle) async {
     await _ensureConfigured();
-    final selfId = await guardBridgeCall(
-      _api.currentUserId,
-      unwrapBridgeError: _unwrapBridgeError,
-    );
+    final selfId = await _call(_api.currentUserId);
     final String userId;
     try {
-      userId = await guardBridgeCall(
-        () => _api.lookupUserId(handle),
-        unwrapBridgeError: _unwrapBridgeError,
-      );
+      userId = await _call(() => _api.lookupUserId(handle));
     } on RelayFailure catch (failure) {
       if (failure.code == RelayErrorCode.notFound) return false;
       rethrow;
@@ -165,9 +268,16 @@ class BridgeChatRepository implements ChatRepository {
     return userId == selfId;
   }
 
-  /// Configures the engine once per successful attempt; a failed attempt is
-  /// retried by the next call (CE-020).
-  Future<void> _ensureConfigured() async {
+  /// Ensures the engine holds the chat configuration before a public
+  /// operation or a (re)subscription (CE-020).
+  Future<void> _ensureConfigured() {
+    return _configured ? Future<void>.value() : _reconfigure();
+  }
+
+  /// Configures the engine, sharing one in-flight attempt across a burst of
+  /// calls; a failure leaves the engine unconfigured for the next call
+  /// (CE-020).
+  Future<void> _reconfigure() async {
     final inFlight = _configuration;
     if (inFlight != null) {
       await inFlight;
@@ -177,21 +287,47 @@ class BridgeChatRepository implements ChatRepository {
     _configuration = future;
     try {
       await future;
-    } on Object catch (_) {
+      _configured = true;
+    } on Object {
+      _configured = false;
+      rethrow;
+    } finally {
       if (identical(_configuration, future)) {
         _configuration = null;
       }
-      rethrow;
     }
   }
 
   Future<void> _configure() async {
-    final dbKey = await _keyStore.readOrCreate();
-    final dataDir = await _dataDirectory();
+    final dbKey = _dbKey ??= await _keyStore.readOrCreate();
+    final dataDir = _dataDir ??= await _dataDirectory();
     await guardBridgeCall(
       () => _api.configure(dataDir: dataDir, dbKey: dbKey),
       unwrapBridgeError: _unwrapBridgeError,
     );
+  }
+
+  /// Runs one bridge call, configuring the engine again and retrying once
+  /// when it reports that a restart dropped the chat configuration (CE-020).
+  Future<T> _call<T>(Future<T> Function() action) {
+    return guardBridgeCall(() async {
+      try {
+        return await action();
+      } on Object catch (error) {
+        if (_unwrapBridgeError(error)?.code != _notConfigured) rethrow;
+        _configured = false;
+        await _ensureConfigured();
+        return action();
+      }
+    }, unwrapBridgeError: _unwrapBridgeError);
+  }
+
+  /// Wait before the resubscription attempt after [attempt] consecutive
+  /// failures (CE-020).
+  static Duration _resubscribeDelay(int attempt) {
+    return attempt < _resubscribeDelays.length
+        ? _resubscribeDelays[attempt]
+        : _resubscribeDelayCap;
   }
 
   /// Refreshes every conversation page once; a failure is ignored because the
@@ -199,27 +335,18 @@ class BridgeChatRepository implements ChatRepository {
   Future<void> _refreshConversations() {
     final inFlight = _refresh;
     if (inFlight != null) return inFlight;
-    final future = guardBridgeCall(
-      _api.refreshConversations,
-      unwrapBridgeError: _unwrapBridgeError,
-    ).catchError((Object _) {});
+    final future = _call(_api.refreshConversations).catchError((Object _) {});
     _refresh = future;
     return future;
   }
 
   Future<List<ConversationSummary>> _conversations() async {
-    final dtos = await guardBridgeCall(
-      _api.conversations,
-      unwrapBridgeError: _unwrapBridgeError,
-    );
+    final dtos = await _call(_api.conversations);
     return _mapConversations(dtos);
   }
 
   Future<List<ChatMessage>> _loadWindow(String conversationId) async {
-    final pending = await guardBridgeCall(
-      () => _api.pending(conversationId),
-      unwrapBridgeError: _unwrapBridgeError,
-    );
+    final pending = await _call(() => _api.pending(conversationId));
     final confirmed = await _fetchMessages(
       conversationId,
       limit: _windows[conversationId] ?? _pageSize,
@@ -232,42 +359,84 @@ class BridgeChatRepository implements ChatRepository {
     BigInt? before,
     required int limit,
   }) {
-    return guardBridgeCall(
+    return _call(
       () => _api.messages(
         conversationId: conversationId,
         before: before,
         limit: limit,
       ),
-      unwrapBridgeError: _unwrapBridgeError,
     );
   }
 
   /// Engine invalidations forwarded onto the repository's own bus, plus the
-  /// local reloads published when a window grows (UIA-029).
+  /// local reloads published when a window grows (UIA-029). The bus survives
+  /// engine restarts: watchers stay subscribed and reload after the engine is
+  /// configured and subscribed again (CE-020).
   Stream<_Invalidation> get _invalidations {
     final existing = _bus;
     if (existing != null) return existing.stream;
 
     late final StreamController<_Invalidation> controller;
+    var attempt = 0;
+    var generation = 0;
     StreamSubscription<bridge_chat.ChatChangeEvent>? subscription;
-    controller = StreamController<_Invalidation>.broadcast(
-      onListen: () {
-        subscription = _api.changes().listen(
-          (event) => controller.add((
+
+    bool alive() => !controller.isClosed && identical(_bus, controller);
+
+    /// Waits with backoff until the engine is configured again; false when
+    /// nobody listens any more (CE-020).
+    Future<bool> reconnect(int current) async {
+      while (alive() && current == generation) {
+        await _retryDelay(_resubscribeDelay(attempt));
+        if (!alive() || current != generation) return false;
+        try {
+          await _reconfigure();
+        } on Object {
+          // Signed out or still restarting: retry while someone listens.
+          attempt += 1;
+          continue;
+        }
+        attempt = 0;
+        return true;
+      }
+      return false;
+    }
+
+    /// Subscribes to the engine's invalidations; after a restart it configures
+    /// the engine again, resubscribes with backoff, and reloads every watcher
+    /// (CE-020).
+    Future<void> follow({required bool restart}) async {
+      final current = ++generation;
+      if (!alive()) return;
+      if (restart) {
+        _configured = false;
+        if (!await reconnect(current)) return;
+        if (!alive() || current != generation) return;
+      }
+      subscription = _api.changes().listen(
+        (event) {
+          attempt = 0;
+          if (!alive()) return;
+          controller.add((
             kind: event.kind,
             conversationId: event.conversationId,
-          )),
-          // Invalidations carry no user-facing data; a failure there must not
-          // tear down the timeline (UID-017).
-          onError: (Object _) {},
-          onDone: () {
-            subscription = null;
-            if (identical(_bus, controller)) _bus = null;
-            controller.close();
-          },
-        );
-      },
+          ));
+        },
+        // Invalidations carry no user-facing data; a failure there must not
+        // tear down the timeline (UID-017), so it resubscribes instead.
+        onError: (Object _) => unawaited(follow(restart: true)),
+        onDone: () => unawaited(follow(restart: true)),
+        cancelOnError: true,
+      );
+      if (restart) {
+        controller.add((kind: _resyncAll, conversationId: null));
+      }
+    }
+
+    controller = StreamController<_Invalidation>.broadcast(
+      onListen: () => unawaited(follow(restart: false)),
       onCancel: () async {
+        generation += 1;
         final active = subscription;
         subscription = null;
         if (identical(_bus, controller)) _bus = null;
@@ -287,14 +456,14 @@ class BridgeChatRepository implements ChatRepository {
   static bool _affectsConversations(_Invalidation invalidation) {
     return invalidation.kind == 'conversations' ||
         invalidation.kind == 'messages' ||
-        invalidation.kind == 'resync_all';
+        invalidation.kind == _resyncAll;
   }
 
   static bool _affectsMessages(
     _Invalidation invalidation,
     String conversationId,
   ) {
-    if (invalidation.kind == 'resync_all') return true;
+    if (invalidation.kind == _resyncAll) return true;
     if (invalidation.kind != 'messages' &&
         invalidation.kind != 'pending' &&
         invalidation.kind != _localMessages) {
