@@ -466,6 +466,12 @@ impl Store {
     ) -> Result<(), StorageError> {
         let cursor = encode_sequence(head.0)?;
         let tx = self.conn.transaction()?;
+        // Read cursors are local state the server can't resend (ADR-032 §1).
+        let read_cursors: Vec<(String, i64)> = {
+            let mut s = tx.prepare("SELECT id, last_read_sequence FROM conversations")?;
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
         tx.execute("DELETE FROM messages", [])?;
         tx.execute("DELETE FROM conversations", [])?;
         for conversation in &snapshot.conversations {
@@ -476,6 +482,18 @@ impl Store {
                 return Err(StorageError::Database);
             }
             update_activity(&tx, message)?;
+        }
+        // A conversation new to this device starts fully read, so a reset never
+        // invents an unread flood; a known one keeps its cursor, clamped.
+        tx.execute(
+            "UPDATE conversations SET last_read_sequence = last_sequence",
+            [],
+        )?;
+        for (id, read) in &read_cursors {
+            tx.execute(
+                "UPDATE conversations SET last_read_sequence = min(?2, last_sequence) WHERE id = ?1",
+                params![id, read],
+            )?;
         }
         tx.execute(
             "UPDATE sync_state SET event_cursor = ?1 WHERE id = 1",

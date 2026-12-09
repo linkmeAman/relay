@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used)]
 //! Chat-list summary rows: preview, kind, state and unread count (ADR-032 §2, §3).
 
-use relay_domain::{ConversationId, SequenceNumber, UserId};
+use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
 use relay_storage::{
     ConfirmedMessage, ConversationRow, PREVIEW_SCALARS, PendingSend, PendingStatus, PreviewKind,
-    PreviewState, Store, UNREAD_CAP, preview_text,
+    PreviewState, Snapshot, Store, UNREAD_CAP, preview_text,
 };
 
 fn id(n: u64) -> String {
@@ -217,4 +217,70 @@ fn unread_count_is_capped_at_999() {
     );
     let row = store.overview(own(), conversation_id()).unwrap().unwrap();
     assert_eq!(row.unread_count, UNREAD_CAP - 5);
+}
+
+fn row(n: u64, last_sequence: u64) -> ConversationRow {
+    ConversationRow {
+        id: id(n).parse().unwrap(),
+        peer_user_id: peer(),
+        peer_handle: format!("peer{n}"),
+        last_sequence: SequenceNumber(last_sequence),
+        last_activity: "2026-12-01T00:00:00Z".into(),
+    }
+}
+
+#[test]
+fn reset_snapshot_and_replay_keep_read_cursors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    for sequence in 1..=4 {
+        let sender = if sequence == 3 { own() } else { peer() };
+        store
+            .upsert_confirmed(&confirmed(sequence, sender, "hi"), own())
+            .unwrap();
+    }
+    assert!(
+        store
+            .mark_read(conversation_id(), SequenceNumber(2))
+            .unwrap()
+    );
+    // Known locally, read to 9, but the snapshot only goes to 5.
+    store.upsert_conversation(&row(0xe, 9)).unwrap();
+    assert!(
+        store
+            .mark_read(id(0xe).parse().unwrap(), SequenceNumber(9))
+            .unwrap()
+    );
+    let cursor = |store: &Store, n: u64| {
+        let row = store
+            .overview(own(), id(n).parse().unwrap())
+            .unwrap()
+            .unwrap();
+        (row.unread_count, row.last_read_sequence.0)
+    };
+
+    let mut snapshot = Snapshot {
+        conversations: vec![row(0xc, 6), row(0xd, 4), row(0xe, 5)],
+        messages: (1..=6)
+            .map(|sequence| {
+                let sender = if sequence == 3 { own() } else { peer() };
+                confirmed(sequence, sender, "hi")
+            })
+            .collect(),
+    };
+    snapshot.conversations[0].peer_handle = "bob".into();
+    store.reset_snapshot(&snapshot, EventSeq(10)).unwrap();
+
+    // Kept: peer messages 4, 5 and 6 are after the cursor at 2.
+    assert_eq!(cursor(&store, 0xc), (3, 2));
+    // New to this device: starts fully read.
+    assert_eq!(cursor(&store, 0xd), (0, 4));
+    // Clamped to the snapshot's newest sequence.
+    assert_eq!(cursor(&store, 0xe), (0, 5));
+
+    // Replaying a later event after the reset counts on from the kept cursor.
+    store
+        .upsert_confirmed(&confirmed(7, peer(), "hi"), own())
+        .unwrap();
+    assert_eq!(cursor(&store, 0xc), (4, 2));
 }
