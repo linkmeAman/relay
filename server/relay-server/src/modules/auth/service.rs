@@ -1016,6 +1016,36 @@ mod service_tests {
     fn password(value: &str) -> Password {
         Password::parse(value).unwrap()
     }
+
+    #[test]
+    fn access_token_claims_and_expiry() {
+        let s = harness();
+        let now = s.now();
+        let user = UserId(Uuid::from_u128(1));
+        let device = DeviceId(Uuid::from_u128(2));
+        let session = SessionId(Uuid::from_u128(3));
+        let (token, expiry) = s.access(user, device, session, now).unwrap();
+        assert_eq!(expiry - now, Duration::minutes(15));
+        let claims = s.keys.verify(&token, now).unwrap();
+        assert_eq!(
+            (claims.user_id, claims.device_id, claims.session_id),
+            (user, device, session)
+        );
+        assert_eq!((claims.issued_at, claims.expires_at), (now, expiry));
+        assert!(harness().keys.verify(&token, now).is_err());
+        assert!(
+            s.keys
+                .verify(&token, expiry + Duration::seconds(31))
+                .is_err()
+        );
+        let mut tampered = token.into_bytes();
+        tampered[12] = if tampered[12] == b'A' { b'B' } else { b'A' };
+        assert!(
+            s.keys
+                .verify(&String::from_utf8(tampered).unwrap(), now)
+                .is_err()
+        );
+    }
     fn handle(value: &str) -> Handle {
         Handle::parse(value).unwrap()
     }
