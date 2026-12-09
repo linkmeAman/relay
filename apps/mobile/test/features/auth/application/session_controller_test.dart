@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/core/errors/relay_failure.dart';
@@ -370,5 +372,69 @@ void main() {
     expect(state.status, SessionStatus.signedOut);
     expect(state.failure?.code, RelayErrorCode.unauthorized);
     expect(store.session, isNull);
+  });
+
+  // testWidgets runs the body in fake time, so the 10 s timeout is pumped
+  // rather than waited for.
+  testWidgets('a restore that hangs fails with network after 10 s', (
+    tester,
+  ) async {
+    final auth = FakeAuthRepository()..restoreGate = Completer<void>();
+    final store = FakeSessionStore()..session = sampleSession();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    unawaited(controller.restore());
+    await tester.pump(const Duration(seconds: 9));
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.unknown,
+    );
+
+    await tester.pump(const Duration(seconds: 1));
+    final state = container.read(sessionControllerProvider);
+    expect(state.status, SessionStatus.restoreFailed);
+    expect(state.failure?.code, RelayErrorCode.network);
+    expect(store.session, isNotNull);
+    expect(store.clearCalls, 0);
+  });
+
+  testWidgets('a restore result after the timeout keeps restore failed but '
+      'persists the rotated session', (tester) async {
+    final auth = FakeAuthRepository()
+      ..restoreGate = Completer<void>()
+      ..restoreResult = sampleSession(refreshToken: 'rotated-token');
+    final store = FakeSessionStore()..session = sampleSession();
+    final container = _container(auth, store);
+
+    unawaited(container.read(sessionControllerProvider.notifier).restore());
+    await tester.pump(SessionController.restoreTimeout);
+    auth.restoreGate!.complete();
+    await tester.pump();
+
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.restoreFailed,
+    );
+    expect(store.session?.refreshToken, 'rotated-token');
+  });
+
+  testWidgets('retry after a timeout restores the session', (tester) async {
+    final auth = FakeAuthRepository()..restoreGate = Completer<void>();
+    final store = FakeSessionStore()..session = sampleSession();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    unawaited(controller.restore());
+    await tester.pump(SessionController.restoreTimeout);
+    auth.restoreGate!.complete();
+    auth.restoreGate = null;
+    await tester.pump();
+
+    await controller.restore();
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedIn,
+    );
   });
 }

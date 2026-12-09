@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -14,7 +16,15 @@ final sessionControllerProvider =
 class SessionController extends Notifier<SessionState> {
   static String get defaultServerUrl => SecureSessionStore.defaultServerUrl;
 
+  /// How long Boot may wait for [restore] before the app offers retry
+  /// instead (`design/13` §1).
+  static const Duration restoreTimeout = Duration(seconds: 10);
+
   bool _loggingOut = false;
+
+  /// Bumped by each [restore] and by its timeout, so a late result never
+  /// overwrites a newer state.
+  int _restoreRun = 0;
 
   @override
   SessionState build() {
@@ -56,7 +66,29 @@ class SessionController extends Notifier<SessionState> {
   /// Reads the stored session and refreshes it on app start (CONTEXT §13b).
   /// Rejected credentials clear storage and return to login; transient errors
   /// retain the stored session and expose retry UI.
+  ///
+  /// After [restoreTimeout] the session becomes `restoreFailed` with
+  /// `network`; a later result still persists a rotated session but no
+  /// longer changes the state.
   Future<void> restore() async {
+    final run = ++_restoreRun;
+    try {
+      await _restore(run).timeout(restoreTimeout);
+    } on TimeoutException {
+      if (run != _restoreRun) return;
+      _restoreRun += 1;
+      state = const SessionState(
+        status: SessionStatus.restoreFailed,
+        failure: RelayFailure(RelayErrorCode.network),
+      );
+    }
+  }
+
+  Future<void> _restore(int run) async {
+    void emit(SessionState next) {
+      if (run == _restoreRun) state = next;
+    }
+
     final store = ref.read(sessionStoreProvider);
     StoredSession? stored;
     try {
@@ -65,19 +97,21 @@ class SessionController extends Notifier<SessionState> {
       stored = null;
     }
     if (stored == null) {
-      state = state.copyWith(status: SessionStatus.signedOut);
+      emit(state.copyWith(status: SessionStatus.signedOut));
       return;
     }
-    state = state.copyWith(busy: true, clearFailure: true);
+    emit(state.copyWith(busy: true, clearFailure: true));
     final serverUrl =
         await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
     if (serverUrl.isEmpty) {
       // No server is configured: sign out and let Welcome ask for one
       // (`ADR-033` §2).
       await store.clearSession();
-      state = const SessionState(
-        status: SessionStatus.signedOut,
-        serverConfigured: false,
+      emit(
+        const SessionState(
+          status: SessionStatus.signedOut,
+          serverConfigured: false,
+        ),
       );
       return;
     }
@@ -86,7 +120,7 @@ class SessionController extends Notifier<SessionState> {
       // session from another server is cleared locally and never sent there
       // (`ADR-033` §2).
       await store.clearSession();
-      state = const SessionState(status: SessionStatus.signedOut);
+      emit(const SessionState(status: SessionStatus.signedOut));
       return;
     }
     try {
@@ -96,21 +130,22 @@ class SessionController extends Notifier<SessionState> {
                   .restore(serverUrl: serverUrl, session: stored))
               .issuedBy(serverUrl);
       await store.writeSession(rotated);
-      state = SessionState(status: SessionStatus.signedIn, session: rotated);
+      emit(SessionState(status: SessionStatus.signedIn, session: rotated));
     } on RelayFailure catch (failure) {
       if (_isRejectedCredentials(failure.code)) {
         await store.clearSession();
-        state = SessionState(status: SessionStatus.signedOut, failure: failure);
+        emit(SessionState(status: SessionStatus.signedOut, failure: failure));
       } else {
-        state = SessionState(
-          status: SessionStatus.restoreFailed,
-          failure: failure,
+        emit(
+          SessionState(status: SessionStatus.restoreFailed, failure: failure),
         );
       }
     } on Object {
-      state = const SessionState(
-        status: SessionStatus.restoreFailed,
-        failure: RelayFailure(RelayErrorCode.internal),
+      emit(
+        const SessionState(
+          status: SessionStatus.restoreFailed,
+          failure: RelayFailure(RelayErrorCode.internal),
+        ),
       );
     }
   }
