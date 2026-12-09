@@ -13,10 +13,10 @@ import 'package:relay/core/ui/components/relay_avatar_button.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/auth/presentation/screens/forgot_password_screen.dart';
-import 'package:relay/features/auth/presentation/screens/register_screen.dart';
 import 'package:relay/features/auth/presentation/screens/reset_password_screen.dart';
 import 'package:relay/features/auth/presentation/screens/restore_screen.dart';
 import 'package:relay/features/auth/presentation/screens/sign_in_screen.dart';
+import 'package:relay/features/auth/presentation/screens/sign_up_screen.dart';
 import 'package:relay/features/auth/presentation/screens/update_required_screen.dart';
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
@@ -259,7 +259,7 @@ void main() {
 
       final screens = <String, Type>{
         AppRoutes.welcome: WelcomeScreen,
-        AppRoutes.signUp: RegisterScreen,
+        AppRoutes.signUp: SignUpScreen,
         AppRoutes.signIn: SignInScreen,
         AppRoutes.verifyEmail: VerifyEmailScreen,
         AppRoutes.forgotPassword: ForgotPasswordScreen,

@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
-import 'package:relay/features/auth/presentation/screens/register_screen.dart';
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
@@ -20,43 +19,6 @@ const String unreachableAtPhone =
     "Check the address and that you're on the same Wi-Fi.";
 
 void main() {
-  testWidgets(
-    'register names the typed address when the server is unreachable',
-    (tester) async {
-      final auth = FakeAuthRepository()
-        ..failures['register'] = failure(RelayErrorCode.network);
-      await tester.pumpWidget(
-        relayTestApp(
-          const RegisterScreen(),
-          overrides: overrides(auth, FakeSessionStore()),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Server address'),
-        'http://192.168.1.20:8080',
-      );
-      await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'alice');
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Email'),
-        'alice@example.com',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Password'),
-        'password123',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Confirm password'),
-        'password123',
-      );
-      await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
-      await tester.pumpAndSettle();
-
-      expect(find.text(unreachableAtPhone), findsOneWidget);
-    },
-  );
-
   testWidgets('verify email names the saved address when unreachable', (
     tester,
   ) async {

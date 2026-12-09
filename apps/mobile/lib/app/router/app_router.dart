@@ -7,10 +7,10 @@ import '../../core/ui/motion/relay_transitions.dart';
 import '../../features/auth/application/session_controller.dart';
 import '../../features/auth/application/session_state.dart';
 import '../../features/auth/presentation/screens/forgot_password_screen.dart';
-import '../../features/auth/presentation/screens/register_screen.dart';
 import '../../features/auth/presentation/screens/reset_password_screen.dart';
 import '../../features/auth/presentation/screens/restore_screen.dart';
 import '../../features/auth/presentation/screens/sign_in_screen.dart';
+import '../../features/auth/presentation/screens/sign_up_screen.dart';
 import '../../features/auth/presentation/screens/update_required_screen.dart';
 import '../../features/auth/presentation/screens/verify_email_screen.dart';
 import '../../features/auth/presentation/screens/welcome_screen.dart';
@@ -140,7 +140,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.signUp,
         name: AppRoutes.signUpName,
         pageBuilder: (context, state) =>
-            _sharedAxis(state, const RegisterScreen()),
+            _sharedAxis(state, const SignUpScreen()),
       ),
       GoRoute(
         path: AppRoutes.signIn,

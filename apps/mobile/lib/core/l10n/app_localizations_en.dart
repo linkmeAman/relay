@@ -124,7 +124,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get validationEmailInvalid =>
-      'Enter an email address like name@example.com.';
+      'That doesn\'t look like an email address.';
 
   @override
   String get validationPasswordLength => 'Use at least 10 characters.';

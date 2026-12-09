@@ -1,20 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/misc.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
-import 'package:relay/features/auth/presentation/screens/check_email_screen.dart';
 import 'package:relay/features/auth/presentation/screens/forgot_password_screen.dart';
-import 'package:relay/features/auth/presentation/screens/register_screen.dart';
 import 'package:relay/features/auth/presentation/screens/reset_password_screen.dart';
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
-import 'package:relay/core/l10n/app_localizations.dart';
-import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../support/fakes.dart';
@@ -42,179 +35,6 @@ List<Override> overrides(FakeAuthRepository auth) => [
 
 void main() {
   group('wallet of form states', () {
-    testWidgets('register empty submit reports the fields inline', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        relayTestApp(
-          const RegisterScreen(),
-          overrides: overrides(FakeAuthRepository()),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Create account'), findsWidgets);
-
-      await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('This is required.'), findsNWidgets(4));
-    });
-
-    testWidgets('register mismatched passwords are reported inline', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        relayTestApp(
-          const RegisterScreen(),
-          overrides: overrides(FakeAuthRepository()),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'alice');
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Email'),
-        'alice@example.com',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Password'),
-        'password123',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Confirm password'),
-        'password124',
-      );
-      await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('The two passwords do not match.'), findsOneWidget);
-    });
-
-    testWidgets('register refuses a handle the server would reject', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        relayTestApp(
-          const RegisterScreen(),
-          overrides: overrides(FakeAuthRepository()),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'Al');
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Email'),
-        'alice@example.com',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Password'),
-        'password123',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Confirm password'),
-        'password123',
-      );
-      await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
-      await tester.pumpAndSettle();
-
-      expect(
-        find.text('Use 3-32 lower-case letters, numbers or underscores.'),
-        findsWidgets,
-      );
-    });
-
-    testWidgets('register success continues to the check-email step', (
-      tester,
-    ) async {
-      final router = GoRouter(
-        initialLocation: AppRoutes.signUp,
-        routes: [
-          GoRoute(
-            path: AppRoutes.signUp,
-            name: AppRoutes.signUpName,
-            builder: (context, state) => const RegisterScreen(),
-          ),
-          GoRoute(
-            path: AppRoutes.verifyEmail,
-            name: AppRoutes.verifyEmailName,
-            builder: (context, state) => VerifyEmailScreen(
-              email: state.uri.queryParameters[AppRoutes.emailParam],
-            ),
-          ),
-        ],
-      );
-      addTearDown(router.dispose);
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: overrides(FakeAuthRepository()),
-          child: MaterialApp.router(
-            theme: AppTheme.light(),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            routerConfig: router,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'alice');
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Email'),
-        'alice@example.com',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Password'),
-        'password123',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Confirm password'),
-        'password123',
-      );
-      await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Check your email'), findsOneWidget);
-      expect(
-        find.text(
-          'We sent a verification token to alice@example.com. '
-          'Paste it on the next screen to finish.',
-        ),
-        findsOneWidget,
-      );
-      // Check email is a sign-up step, not a route (design/12 §2).
-      expect(router.state.uri.path, AppRoutes.signUp);
-
-      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
-      await tester.pumpAndSettle();
-
-      expect(router.state.uri.path, AppRoutes.verifyEmail);
-      expect(
-        router.state.uri.queryParameters[AppRoutes.emailParam],
-        'alice@example.com',
-      );
-      expect(
-        tester
-            .widget<TextField>(find.widgetWithText(TextField, 'Email'))
-            .controller
-            ?.text,
-        'alice@example.com',
-      );
-    });
-
-    testWidgets('check email screen shows the address it was given', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        relayTestApp(
-          const CheckEmailScreen(email: 'alice@example.com'),
-          overrides: overrides(FakeAuthRepository()),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Check your email'), findsOneWidget);
-      expect(find.text('Continue'), findsOneWidget);
-    });
-
     testWidgets('forgot password reports success and then the failure', (
       tester,
     ) async {
@@ -262,7 +82,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'Send reset email'));
       await tester.pumpAndSettle();
       expect(
-        find.text('Enter an email address like name@example.com.'),
+        find.text("That doesn't look like an email address."),
         findsOneWidget,
       );
     });

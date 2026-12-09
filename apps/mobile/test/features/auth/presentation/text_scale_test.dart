@@ -2,12 +2,11 @@ import 'package:flutter_riverpod/misc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
-import 'package:relay/features/auth/presentation/screens/check_email_screen.dart';
 import 'package:relay/features/auth/presentation/screens/forgot_password_screen.dart';
-import 'package:relay/features/auth/presentation/screens/register_screen.dart';
 import 'package:relay/features/auth/presentation/screens/reset_password_screen.dart';
 import 'package:relay/features/auth/presentation/screens/restore_screen.dart';
 import 'package:relay/features/auth/presentation/screens/sign_in_screen.dart';
+import 'package:relay/features/auth/presentation/screens/sign_up_screen.dart';
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
@@ -23,8 +22,7 @@ List<Override> overrides() => [
 void main() {
   final screens = <String, Widget>{
     'sign in': const SignInScreen(),
-    'register': const RegisterScreen(),
-    'check email': const CheckEmailScreen(email: 'alice@example.com'),
+    'sign up': const SignUpScreen(),
     'verify email': const VerifyEmailScreen(),
     'forgot password': const ForgotPasswordScreen(),
     'reset password': const ResetPasswordScreen(),

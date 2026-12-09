@@ -316,7 +316,7 @@ abstract class AppLocalizations {
   /// Inline error when the email is not syntactically valid.
   ///
   /// In en, this message translates to:
-  /// **'Enter an email address like name@example.com.'**
+  /// **'That doesn\'t look like an email address.'**
   String get validationEmailInvalid;
 
   /// Inline error when the password is shorter than the server allows.

@@ -148,7 +148,7 @@
   "@validationHandleInvalid": {
     "description": "Inline error when the handle does not match the server rule."
   },
-  "validationEmailInvalid": "Enter an email address like name@example.com.",
+  "validationEmailInvalid": "That doesn't look like an email address.",
   "@validationEmailInvalid": {
     "description": "Inline error when the email is not syntactically valid."
   },
