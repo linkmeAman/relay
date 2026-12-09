@@ -57,6 +57,16 @@ abstract class ChatRepository {
   /// available to this feature any other way without importing another feature
   /// (UIA-010).
   Future<bool> isSelf(String handle);
+
+  /// Looks [handle] up: another account, the signed-in one, or nobody. Any
+  /// other failure is thrown as a `RelayFailure` (`design/14` §2).
+  Future<UserLookupResult> lookup(String handle);
+
+  /// The signed-in account's own handle: the engine's cached value first,
+  /// then again after every `me` change, which a refresh of `/v1/me` emits
+  /// when the value changed (ADR-031). Null until the engine has cached it;
+  /// the app keeps no copy of its own (UIA-028).
+  Stream<String?> watchMyHandle();
 }
 
 /// The placeholder used until the engine is connected to the app.
@@ -106,4 +116,10 @@ class UnimplementedChatRepository implements ChatRepository {
 
   @override
   Future<bool> isSelf(String handle) => _unavailable();
+
+  @override
+  Future<UserLookupResult> lookup(String handle) => _unavailable();
+
+  @override
+  Stream<String?> watchMyHandle() => _unavailable();
 }

@@ -260,6 +260,28 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
     }
     return userId;
   }
+
+  /// The engine's cached `/me` handle, and what a refresh of `/v1/me` stores
+  /// (emitting `me` when it changed, like the engine).
+  String? cachedHandle;
+  String refreshedHandle = 'me';
+  Object? refreshMeError;
+  int refreshMeCalls = 0;
+
+  @override
+  Future<String?> cachedMyHandle() async => cachedHandle;
+
+  @override
+  Future<String> refreshMyHandle() async {
+    refreshMeCalls += 1;
+    final error = refreshMeError;
+    if (error != null) throw error;
+    if (cachedHandle != refreshedHandle) {
+      cachedHandle = refreshedHandle;
+      emitChange('me');
+    }
+    return refreshedHandle;
+  }
 }
 
 class _FakeKeyStore implements DatabaseKeyStore {
@@ -846,5 +868,74 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('lookup tells found, self and not found apart', () async {
+    expect(await repository.lookup('alice'), isA<UserFound>());
+    expect((await repository.lookup('alice') as UserFound).handle, 'alice');
+    expect(await repository.lookup('me'), isA<UserIsSelf>());
+    expect(await repository.lookup('newcomer'), isA<UserNotFound>());
+  });
+
+  test('lookup maps any other bridge error to RelayFailure', () async {
+    api.lookupError = const bridge.BridgeError(
+      code: 'network',
+      message: 'connection refused',
+    );
+
+    await expectLater(
+      repository.lookup('alice'),
+      throwsA(
+        isA<RelayFailure>().having(
+          (f) => f.code,
+          'code',
+          RelayErrorCode.network,
+        ),
+      ),
+    );
+  });
+
+  test('watchMyHandle emits the cache, then the refreshed handle', () async {
+    api
+      ..cachedHandle = null
+      ..refreshedHandle = 'asha';
+    final handles = <String?>[];
+    final subscription = repository.watchMyHandle().listen(handles.add);
+    await pumpEventQueue();
+
+    expect(api.refreshMeCalls, 1);
+    expect(handles, [null, 'asha']);
+
+    // A later `me` change re-reads the cache.
+    api.cachedHandle = 'asha_2';
+    api.emitChange('me');
+    await pumpEventQueue();
+    expect(handles.last, 'asha_2');
+
+    // Other changes don't touch the handle.
+    api.emitChange('messages', conversationId: 'c-1');
+    await pumpEventQueue();
+    expect(handles, hasLength(3));
+    await subscription.cancel();
+  });
+
+  test('watchMyHandle keeps the cached handle when refresh fails', () async {
+    api
+      ..cachedHandle = 'asha'
+      ..refreshMeError = const bridge.BridgeError(
+        code: 'network',
+        message: 'offline',
+      );
+    final handles = <String?>[];
+    final errors = <Object>[];
+    final subscription = repository.watchMyHandle().listen(
+      handles.add,
+      onError: errors.add,
+    );
+    await pumpEventQueue();
+
+    expect(handles, ['asha']);
+    expect(errors, isEmpty);
+    await subscription.cancel();
   });
 }

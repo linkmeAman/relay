@@ -185,6 +185,12 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
     _requireConfiguration();
     return 'u-2';
   }
+
+  @override
+  Future<String?> cachedMyHandle() async => 'me';
+
+  @override
+  Future<String> refreshMyHandle() async => 'me';
 }
 
 class _FakeKeyStore implements DatabaseKeyStore {

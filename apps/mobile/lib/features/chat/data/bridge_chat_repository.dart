@@ -300,16 +300,47 @@ class BridgeChatRepository implements ChatRepository {
 
   @override
   Future<bool> isSelf(String handle) async {
+    return await lookup(handle) is UserIsSelf;
+  }
+
+  @override
+  Future<UserLookupResult> lookup(String handle) async {
     await _ensureConfigured();
     final selfId = await _call(_api.currentUserId);
     final String userId;
     try {
       userId = await _call(() => _api.lookupUserId(handle));
     } on RelayFailure catch (failure) {
-      if (failure.code == RelayErrorCode.notFound) return false;
+      if (failure.code == RelayErrorCode.notFound) return const UserNotFound();
       rethrow;
     }
-    return userId == selfId;
+    return userId == selfId ? const UserIsSelf() : UserFound(handle);
+  }
+
+  @override
+  Stream<String?> watchMyHandle() async* {
+    await _ensureConfigured();
+    // Subscribed before the refresh, so the `me` change it causes is never
+    // missed; the buffer holds it until the cached value has been yielded.
+    final reads = StreamController<void>();
+    final subscription = _invalidations
+        .where(_affectsMyHandle)
+        .listen((_) => reads.add(null));
+    try {
+      yield await _call(_api.cachedMyHandle);
+      unawaited(_refreshMyHandle());
+      yield* reads.stream.asyncMap((_) => _call(_api.cachedMyHandle));
+    } finally {
+      await subscription.cancel();
+      await reads.close();
+    }
+  }
+
+  /// Refreshes `/v1/me` once; the engine announces a changed handle with a
+  /// `me` change, and a failure keeps the cached value (ADR-031, UID-017).
+  Future<void> _refreshMyHandle() {
+    return _call(_api.refreshMyHandle)
+        .then<void>((_) {}, onError: (Object _) {});
   }
 
   /// Ensures the engine holds the chat configuration before a public
@@ -509,6 +540,10 @@ class BridgeChatRepository implements ChatRepository {
         invalidation.kind == 'messages' ||
         invalidation.kind == 'pending' ||
         invalidation.kind == _resyncAll;
+  }
+
+  static bool _affectsMyHandle(_Invalidation invalidation) {
+    return invalidation.kind == 'me' || invalidation.kind == _resyncAll;
   }
 
   static bool _affectsMessages(

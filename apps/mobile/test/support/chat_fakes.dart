@@ -54,6 +54,14 @@ class FakeChatRepository implements ChatRepository {
     'c-1': [message()],
   };
   Set<String> selfHandles = {'me'};
+
+  /// Handles that belong to another account; anything else is not found.
+  Set<String> knownHandles = {'alice', 'bob'};
+  final List<String> lookups = [];
+
+  /// When set, `lookup` waits for it, so a test can hold a lookup in flight.
+  final Map<String, Completer<void>> lookupGates = {};
+  String? myHandle = 'me';
   final Map<String, RelayFailure> failures = {};
   ConnectionPhase phase = ConnectionPhase.live;
   bool unimplemented = false;
@@ -61,6 +69,7 @@ class FakeChatRepository implements ChatRepository {
   final _conversations = StreamController<void>.broadcast();
   final _messages = StreamController<String>.broadcast();
   final _connection = StreamController<void>.broadcast();
+  final _myHandle = StreamController<void>.broadcast();
   Completer<void>? sendGate;
   int loadOlderCalls = 0;
   int retryCalls = 0;
@@ -95,6 +104,29 @@ class FakeChatRepository implements ChatRepository {
 
   @override
   Future<bool> isSelf(String handle) async => selfHandles.contains(handle);
+
+  @override
+  Future<UserLookupResult> lookup(String handle) async {
+    lookups.add(handle);
+    final gate = lookupGates[handle];
+    if (gate != null) await gate.future;
+    final failure = failures['lookup'];
+    if (failure != null) throw failure;
+    if (selfHandles.contains(handle)) return const UserIsSelf();
+    if (knownHandles.contains(handle)) return UserFound(handle);
+    return const UserNotFound();
+  }
+
+  @override
+  Stream<String?> watchMyHandle() async* {
+    yield myHandle;
+    yield* _myHandle.stream.map((_) => myHandle);
+  }
+
+  void setMyHandle(String? value) {
+    myHandle = value;
+    _myHandle.add(null);
+  }
 
   @override
   Future<ConversationSummary> openDirect(String handle) async {
