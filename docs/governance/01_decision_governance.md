@@ -184,9 +184,9 @@
 
 ### DEC-022 — Open Question 1 resolved by ADR-023; verify email-verified registration by Gate G2
 - **Level:** MUST
-- **Rule:** Open Question 1 (registration identity) is resolved by `Accepted` `ADR-023` (handle + password + verified email, with 24 h verification and 1 h password-reset single-use tokens); before Gate `G2` closes, backend authentication implementation MUST enforce `ADR-023` registration, email verification, and password-reset rules, carrying production SMTP provider selection into `G7` and email PII GDPR review into `G8`.
+- **Rule:** Open Question 1 (registration identity) is resolved by `Accepted` `ADR-023` (handle + password + verified email, with 6-digit single-use codes: 30 min verification, 15 min reset, 5 attempts, resend limits (ADR-031)); before Gate `G2` closes, backend authentication implementation MUST enforce `ADR-023` registration, email verification, and password-reset rules, carrying production SMTP provider selection into `G7` and email PII GDPR review into `G8`.
 - **Why:** Records Open Question 1 as resolved by `ADR-023` while ensuring Gate `G2` auth implementation, `G4` email rate limits, `G7` SMTP provider selection, and `G8` GDPR review remain tracked.
-- **Source:** doc 01 §11; ADR-023; GOV
+- **Source:** doc 01 §11; ADR-023; ADR-031; GOV
 - **Enforced by:** review:Is Open Question 1 resolved by Accepted ADR-023 and does Gate G2 auth implementation enforce ADR-023?; gate-review:G2
 - **Gate:** G2
 

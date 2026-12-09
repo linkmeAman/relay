@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-07
 - **Deciders:** project owner
+- **Amended by:** ADR-031 (codes replace tokens)
 
 ## Context
 
