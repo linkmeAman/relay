@@ -19,12 +19,12 @@
 | `06_client_engine.md` | 14 | 8 | 2 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
-| `09_security_privacy.md` | 31 | 9 | 0 | 12 | 10 | 18 | 49 |
+| `09_security_privacy.md` | 31 | 10 | 0 | 11 | 10 | 18 | 49 |
 | `10_testing_quality.md` | 18 | 9 | 3 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 5 | 2 | 0 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **83** | **10** | **22** | **127** | **309** | **551** |
+| **Total** | **242** | **84** | **10** | **21** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -58,9 +58,6 @@
 
 #### `ci:pr-label-compat` (1 rule)
 - **PRO-005** (MUST, G2, MISSING) — Label golden fixture changes as compatibility events
-
-#### `ci:secret_scanning` (1 rule)
-- **SEC-032** (MUST NOT, G0, MISSING) — Secret placement
 
 #### `lint:missing-docs` (1 rule)
 - **WF-030** (MUST, G0, MISSING) — Document Rust public APIs and concurrency invariants
