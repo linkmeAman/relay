@@ -4,6 +4,7 @@ use super::{BridgeError, guard_async};
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
 use relay_core::chat::sync_driver::{ChatChange, SyncState};
+use relay_core::chat::timestamp;
 use relay_core::{
     ChatService, ConfirmedMessage, ConversationOverview, CoreError, EngineRuntime,
     NetworkAccountApi, NetworkChatApi, PendingSend, PendingStatus, PreviewKind, PreviewState,
@@ -206,7 +207,7 @@ impl From<PendingSend> for PendingMessage {
             client_message_id: row.client_message_id.to_string(),
             conversation_id: row.conversation_id.to_string(),
             body: String::from_utf8_lossy(&row.body).into_owned(),
-            created_at: row.created_at,
+            created_at: timestamp::pending_created_at(&row.created_at),
             status: match row.status {
                 PendingStatus::Pending => "pending",
                 PendingStatus::Failed => "failed",
@@ -551,5 +552,20 @@ mod tests {
         .into();
         assert_eq!(dto.status, "failed");
         assert_eq!(dto.last_error.as_deref(), Some("forbidden"));
+    }
+
+    #[test]
+    fn legacy_pending_timestamp_reaches_dart_as_rfc3339() {
+        let dto: PendingMessage = PendingSend {
+            client_message_id: ID.parse().unwrap(),
+            conversation_id: OTHER.parse().unwrap(),
+            body: b"hi".to_vec(),
+            created_at: "000000000000000000001764583204000000000".into(),
+            attempts: 0,
+            last_error: None,
+            status: PendingStatus::Pending,
+        }
+        .into();
+        assert_eq!(dto.created_at, "2025-12-01T10:00:04.000Z");
     }
 }

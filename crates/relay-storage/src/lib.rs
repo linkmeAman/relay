@@ -361,8 +361,10 @@ impl Store {
         self.conn.execute("INSERT INTO pending_sends (client_message_id, conversation_id, body, created_at, attempts, last_error, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![p.client_message_id.to_string(), p.conversation_id.to_string(), p.body, p.created_at, p.attempts, p.last_error, match p.status { PendingStatus::Pending => "pending", PendingStatus::Failed => "failed" }])?;
         Ok(())
     }
+    /// Pending sends in insertion order on the internal rowid key; the
+    /// `created_at` text never decides the order (ADR-032 §4).
     pub fn list_in_creation_order(&self) -> Result<Vec<PendingSend>, StorageError> {
-        let mut s = self.conn.prepare("SELECT client_message_id, conversation_id, body, created_at, attempts, last_error, status FROM pending_sends ORDER BY created_at, client_message_id")?;
+        let mut s = self.conn.prepare("SELECT client_message_id, conversation_id, body, created_at, attempts, last_error, status FROM pending_sends ORDER BY rowid")?;
         let rows = s.query_map([], |r| {
             Ok(PendingSend {
                 client_message_id: decode_id(r, 0)?,

@@ -112,7 +112,7 @@ fn export_pending(path: &Path, key: &[u8; 32]) -> Result<(Vec<PendingSend>, usiz
     key_value.push('\'');
     conn.pragma_update(None, "key", key_value.as_str())
         .map_err(open_error)?;
-    let mut statement = conn.prepare("SELECT client_message_id, conversation_id, body, created_at, attempts, last_error, status FROM pending_sends")?;
+    let mut statement = conn.prepare("SELECT client_message_id, conversation_id, body, created_at, attempts, last_error, status FROM pending_sends ORDER BY rowid")?;
     let mut rows = statement.query([])?;
     let mut pending = Vec::new();
     let mut pending_lost = 0;

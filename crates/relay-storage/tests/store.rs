@@ -411,3 +411,41 @@ fn settings_report_real_changes_and_persist() {
     assert!(!store.delete_setting("me").unwrap());
     assert_eq!(store.setting("me").unwrap(), None);
 }
+
+#[test]
+fn pending_order_follows_insertion_not_created_at_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[13; 32]).unwrap();
+    // The device clock went back between the two sends; FIFO order still holds
+    // and survives a delete of the newest row followed by another insert.
+    let first = relay_storage::PendingSend {
+        client_message_id: client_id("one"),
+        created_at: "2026-12-09T10:00:00.000Z".into(),
+        ..pending()
+    };
+    let second = relay_storage::PendingSend {
+        client_message_id: client_id("two"),
+        created_at: "2026-12-09T09:00:00.000Z".into(),
+        ..pending()
+    };
+    let third = relay_storage::PendingSend {
+        client_message_id: client_id("three"),
+        created_at: "2026-12-09T08:00:00.000Z".into(),
+        ..pending()
+    };
+    store.enqueue(&first).unwrap();
+    store.enqueue(&second).unwrap();
+    assert_eq!(
+        store.list_in_creation_order().unwrap(),
+        vec![first.clone(), second.clone()]
+    );
+    // Confirming our own message removes its pending row.
+    store.upsert_conversation(&conversation()).unwrap();
+    let confirmed = relay_storage::ConfirmedMessage {
+        sender_id: self_id(),
+        ..message("two", 1)
+    };
+    store.upsert_confirmed(&confirmed, self_id()).unwrap();
+    store.enqueue(&third).unwrap();
+    assert_eq!(store.list_in_creation_order().unwrap(), vec![first, third]);
+}

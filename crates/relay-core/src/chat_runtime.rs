@@ -508,6 +508,14 @@ mod tests {
         let service = chat.get(account.clone(), api()).await.unwrap();
         assert!(weak.upgrade().is_none());
         assert_eq!(service.pending().await.unwrap().len(), 1);
+        // Pending sends carry RFC3339 UTC with milliseconds (ADR-032 §4).
+        let created_at = service.pending().await.unwrap()[0].created_at.clone();
+        assert_eq!(created_at.len(), "2026-12-09T10:00:00.000Z".len());
+        assert_eq!(
+            (&created_at[4..5], &created_at[10..11], &created_at[19..20]),
+            ("-", "T", ".")
+        );
+        assert!(created_at.ends_with('Z'));
         // Reconfiguring identically after hot restart retains the live store.
         chat.configure(dir.path().to_path_buf(), vec![7; 32])
             .unwrap();

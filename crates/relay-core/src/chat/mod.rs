@@ -5,6 +5,7 @@ mod snapshot;
 pub mod store;
 pub(crate) mod supervisor;
 pub mod sync_driver;
+pub mod timestamp;
 
 use crate::{AccountApi, AccountService, CoreError};
 use ports::ChatApi;
@@ -278,12 +279,10 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             return Err(CoreError::InvalidInput);
         }
         let id = ClientMessageId(UuidV7Generator.new_id());
-        let created_at = format!(
-            "{:039}",
+        let created_at = timestamp::rfc3339_millis(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map_err(|_| CoreError::Internal)?
-                .as_nanos()
+                .map_err(|_| CoreError::Internal)?,
         );
         let pending = PendingSend {
             client_message_id: id,
