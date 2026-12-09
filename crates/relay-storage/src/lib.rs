@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod recovery;
+pub use recovery::*;
+
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use rusqlite::{Connection, Row, params, types::Type};
 use std::{fmt::Write, path::Path, str::FromStr};
