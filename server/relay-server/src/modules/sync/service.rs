@@ -44,7 +44,7 @@ where
     }
 
     /// Pages events strictly after `after` (clamping `limit` to `1..=MAX_PAGE_LIMIT`).
-    /// Returns `SyncError::ResetRequired` if the cursor is ahead or too far behind.
+    /// Returns `SyncError::ResetRequired { head }` if the cursor is ahead or too far behind.
     pub async fn page(
         &self,
         user: UserId,
@@ -55,7 +55,7 @@ where
         let mut tx = self.uow.begin().await?;
         let mut head = self.repo.head(&mut tx, user).await?;
         if after > head || head.0.saturating_sub(after.0) > RESET_THRESHOLD {
-            return Err(SyncError::ResetRequired);
+            return Err(SyncError::ResetRequired { head });
         }
         let events = if after >= head {
             Vec::new()
@@ -366,7 +366,7 @@ mod tests {
         // Cursor ahead of head requires a reset.
         assert_eq!(
             h.service.page(alice, EventSeq(9), 2).await.unwrap_err(),
-            SyncError::ResetRequired
+            SyncError::ResetRequired { head: EventSeq(5) }
         );
     }
 
@@ -400,7 +400,12 @@ mod tests {
 
         // Lag = 1005 - 4 = 1001 > 1000 -> ResetRequired.
         let err = h.service.page(alice, EventSeq(4), 100).await.unwrap_err();
-        assert_eq!(err, SyncError::ResetRequired);
+        assert_eq!(
+            err,
+            SyncError::ResetRequired {
+                head: EventSeq(1_005)
+            }
+        );
         // Dropped transaction rolled back cleanly.
         assert_eq!(h.state.lock().unwrap().rolled_back_count, 1);
 

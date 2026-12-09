@@ -225,7 +225,9 @@ async fn page_after_n_and_head_and_reset_threshold() {
         .unwrap();
     assert_eq!(
         service.page(alice, EventSeq(4), 10).await,
-        Err(SyncError::ResetRequired)
+        Err(SyncError::ResetRequired {
+            head: EventSeq(1005)
+        })
     );
     let at_head = service.page(alice, EventSeq(1005), 10).await.unwrap();
     assert!(at_head.events.is_empty());
