@@ -422,4 +422,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get uiNotSent => 'Not sent';
+
+  @override
+  String get uiToday => 'Today';
+
+  @override
+  String get uiYesterday => 'Yesterday';
 }

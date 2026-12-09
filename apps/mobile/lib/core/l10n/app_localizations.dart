@@ -822,6 +822,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not sent'**
   String get uiNotSent;
+
+  /// Day chip in a chat for messages sent today (design/11 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'Today'**
+  String get uiToday;
+
+  /// Chat-row time and day chip for yesterday (design/11 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'Yesterday'**
+  String get uiYesterday;
 }
 
 class _AppLocalizationsDelegate

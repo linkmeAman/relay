@@ -555,5 +555,13 @@
   "uiNotSent": "Not sent",
   "@uiNotSent": {
     "description": "Chat-row preview when your last message failed to send."
+  },
+  "uiToday": "Today",
+  "@uiToday": {
+    "description": "Day chip in a chat for messages sent today (design/11 §8)."
+  },
+  "uiYesterday": "Yesterday",
+  "@uiYesterday": {
+    "description": "Chat-row time and day chip for yesterday (design/11 §8)."
   }
 }
