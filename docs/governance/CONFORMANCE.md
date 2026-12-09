@@ -20,11 +20,11 @@
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
 | `09_security_privacy.md` | 31 | 2 | 0 | 19 | 10 | 18 | 49 |
-| `10_testing_quality.md` | 18 | 8 | 3 | 1 | 6 | 26 | 44 |
+| `10_testing_quality.md` | 18 | 9 | 3 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
-| `12_release_gates.md` | 16 | 4 | 2 | 1 | 9 | 32 | 48 |
-| `13_workflow.md` | 33 | 12 | 4 | 6 | 11 | 3 | 36 |
-| **Total** | **242** | **57** | **14** | **44** | **127** | **309** | **551** |
+| `12_release_gates.md` | 16 | 5 | 2 | 0 | 9 | 32 | 48 |
+| `13_workflow.md` | 33 | 16 | 1 | 5 | 11 | 3 | 36 |
+| **Total** | **242** | **63** | **11** | **41** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -49,20 +49,9 @@
 - **WF-003** (MUST, G0, MISSING) — Squash merge pull requests into main
 - **WF-011** (MUST, G0, PARTIAL) — All CI checks green before merge
 
-#### `ci:mobile-ci.yml` (2 rules)
-- **WF-023** (MUST, G0, PARTIAL) — Commit Cargo.lock and pubspec.lock and build locked
-- **WF-024** (MUST, G1, MISSING) — Pinned Flutter SDK version in CI
-
-#### `ci:mobile-cross-compile` (2 rules)
-- **REL-012** (MUST, G1, MISSING) — Android and iOS cross-compilation with SQLCipher green in CI
-- **TST-039** (MUST, G1, MISSING) — Rust cross-compilation for Android and iOS in CI
-
 #### `test:server-integration` (2 rules)
 - **REL-016** (MUST, G2, PARTIAL) — Two authenticated test clients exchange a message
 - **TST-009** (MUST, G2, PARTIAL) — Server integration tests use real PostgreSQL and Redis via testcontainers
-
-#### `ci:flutter-test` (1 rule)
-- **WF-013** (MUST, G0, PARTIAL) — Automated tests at the appropriate boundary
 
 #### `ci:grep-no-deny-unknown-fields` (1 rule)
 - **PRO-014** (MUST NOT, G2, MISSING) — Ignore unknown fields and unknown event types
@@ -78,9 +67,6 @@
 
 #### `ci:todo-check` (1 rule)
 - **WF-029** (MUST NOT, G0, MISSING) — No TODO or FIXME without an issue or ADR reference
-
-#### `lint:flutter-analyze` (1 rule)
-- **WF-016** (MUST, G0, PARTIAL) — Zero new compiler, analyzer, or governance warnings
 
 #### `lint:missing-docs` (1 rule)
 - **WF-030** (MUST, G0, MISSING) — Document Rust public APIs and concurrency invariants

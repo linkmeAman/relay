@@ -7,9 +7,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber};
-use relay_network::ws::{
-    DEAD_CONNECTION_TIMEOUT, HEARTBEAT_INTERVAL, ServerFrame, WsClient, WsError,
-};
+use relay_network::ws::{ServerFrame, WsClient, WsError, WsTimings};
 use relay_protocol::{
     AuthRefresh, CloseCode, ConversationRead, ErrorFrame, Event, EventType, FrameType,
     MessageAccepted, MessageSend, PROTOCOL_VERSION, SyncAck, SyncCaughtUp, SyncHello,
@@ -214,8 +212,8 @@ async fn typed_frames_round_trip() {
             event_seq: EventSeq(43),
             event_type: EventType::MessageNew,
             conversation_id: conv_id,
-            message_id: MessageId(uuid(10)),
-            sequence_number: SequenceNumber(7),
+            message_id: Some(MessageId(uuid(10))),
+            sequence_number: Some(SequenceNumber(7)),
         })
     );
 
@@ -299,8 +297,8 @@ async fn close_codes_map_4001_4002_and_others() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn silence_marks_connection_dead_after_45_seconds() {
+#[tokio::test]
+async fn silence_marks_connection_dead_after_timeout() {
     let hold = Arc::new(Notify::new());
     let hold_server = Arc::clone(&hold);
     let server = TestWsServer::start(
@@ -316,27 +314,35 @@ async fn silence_marks_connection_dead_after_45_seconds() {
     )
     .await;
 
-    let (_sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
-        .await
-        .unwrap();
+    let timings = WsTimings {
+        heartbeat_interval: Duration::from_millis(50),
+        dead_after: Duration::from_millis(300),
+    };
+    let started = tokio::time::Instant::now();
+    let (_sender, mut receiver) =
+        WsClient::connect_with_timings(&server.http_origin(), "tok", timings)
+            .await
+            .unwrap();
 
-    // Still alive just before 45 s.
-    tokio::time::advance(DEAD_CONNECTION_TIMEOUT - Duration::from_secs(1)).await;
+    // Still alive before dead_after elapses.
     assert!(
-        tokio::time::timeout(Duration::ZERO, receiver.recv())
+        tokio::time::timeout(Duration::from_millis(50), receiver.recv())
             .await
             .is_err()
     );
 
-    // Reaching 45 s of silence triggers Dead error.
-    tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(receiver.recv().await, Err(WsError::Dead));
+    // Reaching dead_after of silence triggers Dead error.
+    let res = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+        .await
+        .expect("timed out waiting for WsError::Dead");
+    assert_eq!(res, Err(WsError::Dead));
+    assert!(started.elapsed() >= timings.dead_after);
 
     hold.notify_waiters();
     receiver.close().await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn heartbeat_pings_and_inbound_frames_reset_silence_timer() {
     let (ping_seen_tx, mut ping_seen_rx) = mpsc::unbounded_channel::<()>();
     let server = TestWsServer::start(
@@ -354,21 +360,31 @@ async fn heartbeat_pings_and_inbound_frames_reset_silence_timer() {
     )
     .await;
 
-    let (_sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
-        .await
-        .unwrap();
+    let timings = WsTimings {
+        heartbeat_interval: Duration::from_millis(50),
+        dead_after: Duration::from_millis(300),
+    };
+    let started = tokio::time::Instant::now();
+    let (_sender, mut receiver) =
+        WsClient::connect_with_timings(&server.http_origin(), "tok", timings)
+            .await
+            .unwrap();
 
-    // Client emits a heartbeat ping every 20 s; server's automatic pong resets the 45 s timer.
-    tokio::time::advance(HEARTBEAT_INTERVAL).await;
-    assert_eq!(ping_seen_rx.recv().await, Some(()));
+    // Client emits a heartbeat ping every 50 ms; server's automatic pong resets the 300 ms timer.
+    // Waiting for 7 pings takes >= 350 ms, taking total uptime past dead_after (300 ms).
+    for _ in 0..7 {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), ping_seen_rx.recv())
+                .await
+                .expect("timed out waiting for heartbeat ping"),
+            Some(())
+        );
+    }
 
-    tokio::time::advance(HEARTBEAT_INTERVAL).await;
-    assert_eq!(ping_seen_rx.recv().await, Some(()));
-
-    // Past 45 s total uptime, connection remains alive because pings/pongs occurred.
-    tokio::time::advance(Duration::from_secs(10)).await;
+    // Past dead_after total uptime, connection remains alive because pings/pongs occurred.
+    assert!(started.elapsed() >= timings.dead_after);
     assert!(
-        tokio::time::timeout(Duration::ZERO, receiver.recv())
+        tokio::time::timeout(Duration::from_millis(20), receiver.recv())
             .await
             .is_err()
     );
@@ -511,8 +527,8 @@ async fn unknown_frame_types_unknown_event_types_and_unknown_fields_are_tolerate
             event_seq: EventSeq(99),
             event_type: EventType::Unknown,
             conversation_id: ConversationId(uuid(1)),
-            message_id: MessageId(uuid(2)),
-            sequence_number: SequenceNumber(5),
+            message_id: Some(MessageId(uuid(2))),
+            sequence_number: Some(SequenceNumber(5)),
         })
     );
     assert_eq!(

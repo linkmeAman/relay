@@ -87,7 +87,11 @@ deny = [
     # If `axum` (e.g. its `ws` feature) pulls `tokio-tungstenite` in transitively on the server,
     # its direct parent is `axum` (not `relay-server`), so add `"axum"` to `wrappers` only if
     # needed once Cargo.lock exists. Never add `"relay-server"` unless it directly depends on it.
-    { crate = "tokio-tungstenite", wrappers = ["relay-network", "axum"], reason = "Exclusive owner: relay-network only (see comment for transitive axum usage)." },
+    # `relay-server` lists it as a [dev-dependencies] entry ONLY (WS test client in
+    # tests/ws_chat_pg.rs, CH10, captain decision 2026-12-09). cargo-deny cannot tell dev from
+    # normal edges here; check_architecture.py still FAILS any non-dev relay-server dependency
+    # on tokio-tungstenite (ARC-014, CE-002), so production exclusivity stays enforced there.
+    { crate = "tokio-tungstenite", wrappers = ["relay-network", "axum", "relay-server"], reason = "Exclusive owner: relay-network (production). relay-server: dev-dependency for WS integration tests only; non-dev use is rejected by check_architecture.py." },
 
     # TLS policy (GOV; doc 03 §2): use rustls only, never OpenSSL.
     # ADR-026: openssl/openssl-sys allowed only as SQLCipher's crypto provider inside

@@ -32,6 +32,25 @@ use uuid::Uuid;
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 /// Maximum silence without any received frame before declaring connection dead (`PRO-027`, `CE-045`).
 pub const DEAD_CONNECTION_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Heartbeat and silence-timeout configuration for [`WsClient`] (`CE-045`, `PRO-026`, `PRO-027`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WsTimings {
+    /// Interval between outbound WebSocket heartbeat pings (`HEARTBEAT_INTERVAL` by default).
+    pub heartbeat_interval: Duration,
+    /// Maximum silence without any received frame before declaring the connection dead
+    /// (`DEAD_CONNECTION_TIMEOUT` by default).
+    pub dead_after: Duration,
+}
+
+impl Default for WsTimings {
+    fn default() -> Self {
+        Self {
+            heartbeat_interval: HEARTBEAT_INTERVAL,
+            dead_after: DEAD_CONNECTION_TIMEOUT,
+        }
+    }
+}
 /// Maximum queued outbound frames per connection (`CE-046`).
 pub const OUTBOUND_BUFFER_FRAMES: usize = limits::OUTBOUND_BUFFER_FRAMES;
 /// Maximum serialized WebSocket frame size in bytes (`PRO-021`, `CE-046`).
@@ -126,13 +145,27 @@ struct RawEnvelope {
 pub struct WsClient;
 
 impl WsClient {
-    /// Connect to `/v1/ws` using `Authorization: Bearer <access_token>` on the HTTP upgrade.
+    /// Connect to `/v1/ws` using `Authorization: Bearer <access_token>` on the HTTP upgrade
+    /// and the default [`WsTimings`] (`CE-045`).
     ///
     /// Spawns a single connection driver task tracked in a `JoinSet` with a `CancellationToken`
     /// (`CE-007`) and enforces `MAX_FRAME_BYTES` on the WebSocket stream (`CE-046`).
     pub async fn connect(
         base_url: &str,
         access_token: &str,
+    ) -> Result<(WsSender, WsReceiver), WsError> {
+        Self::connect_with_timings(base_url, access_token, WsTimings::default()).await
+    }
+
+    /// Connect to `/v1/ws` using `Authorization: Bearer <access_token>` on the HTTP upgrade
+    /// and explicit heartbeat/silence timings (`CE-045`).
+    ///
+    /// Spawns a single connection driver task tracked in a `JoinSet` with a `CancellationToken`
+    /// (`CE-007`) and enforces `MAX_FRAME_BYTES` on the WebSocket stream (`CE-046`).
+    pub async fn connect_with_timings(
+        base_url: &str,
+        access_token: &str,
+        timings: WsTimings,
     ) -> Result<(WsSender, WsReceiver), WsError> {
         crate::ensure_rustls_provider();
         let request = build_ws_request(base_url, access_token)?;
@@ -151,7 +184,7 @@ impl WsClient {
         let driver_cancel = cancel.clone();
 
         tasks.spawn(async move {
-            run_connection(ws_stream, outbound_rx, inbound_tx, driver_cancel).await;
+            run_connection(ws_stream, outbound_rx, inbound_tx, driver_cancel, timings).await;
         });
 
         Ok((
@@ -270,6 +303,7 @@ async fn run_connection<S>(
     mut outbound_rx: mpsc::Receiver<OutboundCommand>,
     inbound_tx: mpsc::Sender<Result<ServerFrame, WsError>>,
     cancel: CancellationToken,
+    timings: WsTimings,
 ) where
     S: Stream<Item = Result<Message, tungstenite::Error>>
         + Sink<Message, Error = tungstenite::Error>
@@ -283,7 +317,7 @@ async fn run_connection<S>(
         _ = cancel.cancelled() => {
             let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, sink.close()).await;
         }
-        _ = wait_for_silence(last_activity) => {
+        _ = wait_for_silence(last_activity, timings.dead_after) => {
             let _ = tokio::time::timeout(INBOUND_SEND_TIMEOUT, inbound_tx.send(Err(WsError::Dead))).await;
             let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, sink.close()).await;
             cancel.cancel();
@@ -294,7 +328,7 @@ async fn run_connection<S>(
             }
             cancel.cancel();
         }
-        res = write_loop(&mut sink, &mut outbound_rx) => {
+        res = write_loop(&mut sink, &mut outbound_rx, timings.heartbeat_interval) => {
             if let Err(err) = res {
                 let _ = tokio::time::timeout(INBOUND_SEND_TIMEOUT, inbound_tx.send(Err(err))).await;
             }
@@ -338,11 +372,12 @@ where
 async fn write_loop<S>(
     sink: &mut S,
     outbound_rx: &mut mpsc::Receiver<OutboundCommand>,
+    heartbeat_interval: Duration,
 ) -> Result<(), WsError>
 where
     S: Sink<Message, Error = tungstenite::Error> + Unpin,
 {
-    let mut heartbeat = interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
+    let mut heartbeat = interval_at(Instant::now() + heartbeat_interval, heartbeat_interval);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut outbound_open = true;
 
@@ -376,9 +411,9 @@ where
     }
 }
 
-async fn wait_for_silence(mut last_activity: watch::Receiver<Instant>) {
+async fn wait_for_silence(mut last_activity: watch::Receiver<Instant>, dead_after: Duration) {
     loop {
-        let deadline = *last_activity.borrow_and_update() + DEAD_CONNECTION_TIMEOUT;
+        let deadline = *last_activity.borrow_and_update() + dead_after;
         tokio::select! {
             biased;
             changed = last_activity.changed() => {
@@ -601,6 +636,15 @@ mod tests {
             WsError::Closed(4008)
         );
         assert_eq!(map_close_frame(None), WsError::ConnectionClosed);
+    }
+
+    #[test]
+    fn ws_timings_default_matches_ce_045_constants() {
+        let timings = WsTimings::default();
+        assert_eq!(HEARTBEAT_INTERVAL, Duration::from_secs(20));
+        assert_eq!(DEAD_CONNECTION_TIMEOUT, Duration::from_secs(45));
+        assert_eq!(timings.heartbeat_interval, HEARTBEAT_INTERVAL);
+        assert_eq!(timings.dead_after, DEAD_CONNECTION_TIMEOUT);
     }
 
     #[tokio::test]

@@ -4,7 +4,8 @@ use time::OffsetDateTime;
 
 use crate::{
     Error,
-    args::Command,
+    args::{Command, EMPTY_BODY_USAGE, SendBody},
+    live,
     session::{State, Store, needs_refresh},
 };
 
@@ -17,6 +18,11 @@ pub(crate) const HELP: &str = "Relay development account client
   relay devices                 List active devices
   relay revoke-device <id>       Revoke a device
   relay lookup <handle>          Look up a user
+  relay open <handle>            Open (or find) a 1:1 chat
+  relay chats [cursor]           List your chats
+  relay history <chat-id> [seq]  Show messages (older pages with seq)
+  relay send <chat-id> <text..>  Send a message (or - for one stdin line)
+  relay listen [cursor]          Stream live events over WebSocket
   relay forgot-password <email>  Request a password reset email
   relay reset-password <token>   Read the new password from stdin
   relay logout                  Sign this device out and clear the session
@@ -32,7 +38,7 @@ Plain HTTP is for local development on a trusted LAN; use HTTPS when deployed.";
 
 pub(crate) async fn execute(
     command: Command,
-    password: Option<String>,
+    stdin_input: Option<String>,
     store: &Store,
     state: &mut State,
 ) -> Result<(), Error> {
@@ -49,7 +55,7 @@ pub(crate) async fn execute(
             api.register(&RegisterRequest {
                 handle,
                 email,
-                password: password.ok_or(Error::Password)?,
+                password: stdin_input.ok_or(Error::Password)?,
             })
             .await?;
             println!("Registration accepted. Check your verification email.");
@@ -65,13 +71,16 @@ pub(crate) async fn execute(
             let session = api
                 .login(&LoginRequest {
                     handle,
-                    password: password.ok_or(Error::Password)?,
+                    password: stdin_input.ok_or(Error::Password)?,
                     device: DeviceInfo {
                         platform: "android".into(),
                         name: Some("relay-cli".into()),
                     },
                 })
                 .await?;
+            if state.session.as_ref().map(|s| s.user_id) != Some(session.user_id) {
+                state.event_cursor = None;
+            }
             state.session = Some(session);
             store.persist(state)?;
             println!("Logged in.");
@@ -86,17 +95,27 @@ pub(crate) async fn execute(
             ApiClient::new(state.server_url.clone())?
                 .confirm_password_reset(&PasswordResetConfirm {
                     token,
-                    new_password: password.ok_or(Error::Password)?,
+                    new_password: stdin_input.ok_or(Error::Password)?,
                 })
                 .await?;
             println!("Password changed. Log in again.");
         }
-        authenticated => execute_authenticated(authenticated, store, state).await?,
+        authenticated => execute_authenticated(authenticated, stdin_input, store, state).await?,
     }
     Ok(())
 }
 
-async fn refresh(api: &ApiClient, store: &Store, state: &mut State) -> Result<(), Error> {
+pub(crate) fn clear_session(store: &Store, state: &mut State) -> Result<(), Error> {
+    state.session = None;
+    state.event_cursor = None;
+    store.persist(state)
+}
+
+pub(crate) async fn refresh(
+    api: &ApiClient,
+    store: &Store,
+    state: &mut State,
+) -> Result<(), Error> {
     let session = state.session.as_mut().ok_or(Error::SessionRequired)?;
     let response = api
         .refresh(&RefreshRequest {
@@ -112,6 +131,7 @@ async fn refresh(api: &ApiClient, store: &Store, state: &mut State) -> Result<()
 
 async fn execute_authenticated(
     command: Command,
+    stdin_input: Option<String>,
     store: &Store,
     state: &mut State,
 ) -> Result<(), Error> {
@@ -140,8 +160,7 @@ async fn execute_authenticated(
         Command::RevokeDevice(id) => {
             api.revoke_device(&session.access_token, id).await?;
             if id == session.device_id {
-                state.session = None;
-                store.persist(state)?;
+                clear_session(store, state)?;
             }
             println!("Device revoked.");
         }
@@ -149,14 +168,104 @@ async fn execute_authenticated(
             let user = api.lookup_user(&session.access_token, &handle).await?;
             println!("{}\t{}", user.user_id, user.handle.escape_default());
         }
+        Command::Open(handle) => {
+            let (conversation, created) = api.open_direct(&session.access_token, &handle).await?;
+            println!(
+                "{}\t{}\t{}",
+                conversation.id,
+                conversation.peer.handle.escape_default(),
+                if created { "new" } else { "existing" }
+            );
+        }
+        Command::Chats(cursor) => {
+            let page = api
+                .list_conversations(
+                    &session.access_token,
+                    &ConversationListQuery {
+                        limit: Some(50),
+                        cursor,
+                    },
+                )
+                .await?;
+            if page.conversations.is_empty() {
+                println!("No chats yet. Start one with: relay open <handle>");
+            }
+            for conversation in &page.conversations {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    conversation.id,
+                    conversation.peer.handle.escape_default(),
+                    conversation.last_sequence.0,
+                    conversation.created_at
+                );
+            }
+            if let Some(cursor) = page.next_cursor {
+                println!("more: relay chats {cursor}");
+            }
+        }
+        Command::History(id, before) => {
+            let page = api
+                .history(
+                    &session.access_token,
+                    id,
+                    &HistoryQuery {
+                        before,
+                        limit: Some(50),
+                    },
+                )
+                .await?;
+            let mut messages = page.messages;
+            messages.sort_by_key(|message| message.sequence_number);
+            if messages.is_empty() {
+                println!("No messages yet.");
+            }
+            for message in &messages {
+                let text = if message.parked {
+                    "[removed]".to_owned()
+                } else {
+                    message
+                        .body
+                        .as_deref()
+                        .unwrap_or("[no content]")
+                        .escape_default()
+                        .to_string()
+                };
+                println!(
+                    "#{}\t{}\t{}\t{}",
+                    message.sequence_number.0,
+                    message.created_at,
+                    if message.sender_id == session.user_id {
+                        "me"
+                    } else {
+                        "them"
+                    },
+                    text
+                );
+            }
+            if let Some(next_before) = page.next_before {
+                println!("more: relay history {id} {}", next_before.0);
+            }
+        }
+        Command::Send(conversation_id, body_arg) => {
+            let body = match body_arg {
+                SendBody::Text(text) => text,
+                SendBody::Stdin => stdin_input.ok_or(Error::BodyInput)?,
+            };
+            if body.trim().is_empty() {
+                return Err(Error::Usage(EMPTY_BODY_USAGE));
+            }
+            live::send(&api, store, state, conversation_id, body).await?;
+        }
+        Command::Listen(cursor) => {
+            live::listen(&api, store, state, cursor).await?;
+        }
         Command::Logout => {
             match api
                 .revoke_device(&session.access_token, session.device_id)
                 .await
             {
                 Ok(()) => {
-                    state.session = None;
-                    store.persist(state)?;
+                    clear_session(store, state)?;
                     println!("Logged out.");
                 }
                 Err(relay_network::Error::Api(api))
@@ -165,8 +274,7 @@ async fn execute_authenticated(
                         HttpErrorCode::Unauthorized | HttpErrorCode::NotFound
                     ) =>
                 {
-                    state.session = None;
-                    store.persist(state)?;
+                    clear_session(store, state)?;
                     println!("Logged out (the server had already ended this session).");
                 }
                 Err(error) => return Err(error.into()),

@@ -23,7 +23,7 @@ use crate::{
     modules::auth::{AuthService, PasswordHasherPool, TokenKeyring},
     transport::{
         http::{self, state::AppState},
-        ws::{ConnectionRegistry, kicker::RegistryKicker},
+        ws::{ConnectionRegistry, WsState, kicker::RegistryKicker},
     },
 };
 
@@ -118,7 +118,7 @@ pub async fn run() -> anyhow::Result<()> {
     tracing_subscriber::fmt().json().init();
     let pool = postgres::connect_pool(&db_config).await?;
     let registry = ConnectionRegistry::default();
-    let ports = PgAuthPorts::new(pool.clone(), email, RegistryKicker::new(registry));
+    let ports = PgAuthPorts::new(pool.clone(), email, RegistryKicker::new(registry.clone()));
     let auth = AuthService::new(
         ports,
         PasswordHasherPool::new(PasswordHasherPool::default_permits()),
@@ -138,9 +138,16 @@ pub async fn run() -> anyhow::Result<()> {
         crate::modules::users::UserService::new(postgres::users::PgUserRepository::new(
             pool.clone(),
         )),
-        crate::modules::sync::SyncService::new(uow, postgres::sync::PgSyncRepository),
+        crate::modules::sync::SyncService::new(uow.clone(), postgres::sync::PgSyncRepository),
         postgres::outbox::PgOutboxWriter,
         postgres::messaging::PgMessageRepository,
+    ));
+    let messaging = Arc::new(crate::modules::messaging::MessagingService::new(
+        postgres::ports::PgMessagingPorts::new(pool.clone()),
+    ));
+    let sync = Arc::new(crate::modules::sync::SyncService::new(
+        uow,
+        postgres::sync::PgSyncRepository,
     ));
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -155,9 +162,16 @@ pub async fn run() -> anyhow::Result<()> {
         Arc::new(AtomicOutboxMetrics::default()),
     );
     let publisher_task = tokio::spawn(publisher.run(token.clone()));
+    let ws_state = WsState::new(
+        messaging,
+        sync,
+        Arc::clone(&wake_bus),
+        registry,
+        token.clone(),
+    );
     let server = http::serve(
         listener,
-        http::router_with_conversations(state, conversations),
+        http::router_with_chat(state, conversations, ws_state.clone()),
         token.clone(),
     );
     tokio::pin!(server);
@@ -173,6 +187,7 @@ pub async fn run() -> anyhow::Result<()> {
         }
     };
     token.cancel();
+    ws_state.shutdown().await;
     let mut publisher_task = publisher_task;
     if tokio::time::timeout(std::time::Duration::from_secs(5), &mut publisher_task)
         .await
