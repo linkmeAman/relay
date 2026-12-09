@@ -1,0 +1,86 @@
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'secure_key_value_store.dart';
+import 'session_store.dart';
+
+/// Thrown when an existing SQLCipher key in secure storage cannot be decoded
+/// or does not decode to 32 bytes.
+///
+/// Callers must not silently replace a corrupted entry because doing so would
+/// permanently lock out an existing encrypted database.
+class DatabaseKeyCorrupted implements Exception {
+  const DatabaseKeyCorrupted([
+    this.message = 'Stored database key is corrupted.',
+  ]);
+
+  final String message;
+
+  @override
+  String toString() => 'DatabaseKeyCorrupted: $message';
+}
+
+/// Platform boundary for the SQLCipher database key (CE-020, UIA-036, UID-044).
+abstract class DatabaseKeyStore {
+  Future<Uint8List> readOrCreate();
+
+  Future<void> delete();
+}
+
+/// Persists a single 32-byte SQLCipher key in [SecureKeyValueStore] encoded as
+/// unpadded base64url under `relay.db_key.v1` (CE-020, UID-044).
+class SecureDatabaseKeyStore implements DatabaseKeyStore {
+  SecureDatabaseKeyStore(this._store, {Random? random})
+    : _random = random ?? Random.secure();
+
+  static const String _storageKey = 'relay.db_key.v1';
+  static const int _keyLengthBytes = 32;
+  static final RegExp _unpaddedBase64UrlPattern = RegExp(r'^[A-Za-z0-9_-]+$');
+
+  final SecureKeyValueStore _store;
+  final Random _random;
+
+  @override
+  Future<Uint8List> readOrCreate() async {
+    final raw = await _store.read(_storageKey);
+    if (raw != null) {
+      return _decodeKey(raw);
+    }
+
+    final key = Uint8List(_keyLengthBytes);
+    for (var i = 0; i < _keyLengthBytes; i += 1) {
+      key[i] = _random.nextInt(256);
+    }
+    await _store.write(_storageKey, _encodeKey(key));
+    return key;
+  }
+
+  @override
+  Future<void> delete() => _store.delete(_storageKey);
+
+  static String _encodeKey(Uint8List key) =>
+      base64UrlEncode(key).replaceAll('=', '');
+
+  static Uint8List _decodeKey(String raw) {
+    if (!_unpaddedBase64UrlPattern.hasMatch(raw)) {
+      throw const DatabaseKeyCorrupted();
+    }
+    final Uint8List decoded;
+    try {
+      decoded = base64Url.decode(base64Url.normalize(raw));
+    } on FormatException {
+      throw const DatabaseKeyCorrupted();
+    }
+    if (decoded.length != _keyLengthBytes) {
+      throw const DatabaseKeyCorrupted();
+    }
+    return decoded;
+  }
+}
+
+final databaseKeyStoreProvider = Provider<DatabaseKeyStore>(
+  (ref) => SecureDatabaseKeyStore(ref.watch(secureKeyValueStoreProvider)),
+);
