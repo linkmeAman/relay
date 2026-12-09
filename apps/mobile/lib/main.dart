@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'app/app.dart';
 import 'app/bootstrap.dart';
 import 'app/frb_engine_bridge.dart';
+import 'core/ui/theme/relay_font_licenses.dart';
 import 'services/secure_storage/secure_key_value_store.dart';
 import 'services/secure_storage/session_store.dart';
 
@@ -14,6 +15,7 @@ import 'services/secure_storage/session_store.dart';
 /// (`ADR-033` §2).
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  RelayFontLicenses.register();
   await initializeDateFormatting();
   final isIos = defaultTargetPlatform == TargetPlatform.iOS;
   final services = await bootstrap(
