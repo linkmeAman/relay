@@ -1,6 +1,6 @@
 # ADR-029: Pre-snapshot Event Head
 
-- **Status:** Proposed
+- **Status:** Accepted (by the project owner, 2026-12-09)
 - **Date:** 2026-12-09
 - **Deciders:** project owner
 
