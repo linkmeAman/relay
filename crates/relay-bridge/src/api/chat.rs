@@ -1,0 +1,275 @@
+//! Coarse chat commands; SQLite and authenticated use cases remain in relay-core.
+#![forbid(unsafe_code)]
+use super::{BridgeError, guard_async};
+use flutter_rust_bridge::frb;
+use relay_core::{
+    ChatService, ConfirmedMessage, ConversationRow, CoreError, EngineRuntime, NetworkAccountApi,
+    NetworkChatApi, PendingSend, PendingStatus, SequenceNumber, UserId,
+};
+
+/// Local conversation summary, ordered by the core's last-activity query.
+pub struct ChatSummary {
+    pub id: String,
+    pub peer_user_id: String,
+    pub peer_handle: String,
+    pub last_sequence: u64,
+    pub last_activity: String,
+}
+
+impl From<ConversationRow> for ChatSummary {
+    fn from(row: ConversationRow) -> Self {
+        Self {
+            id: row.id.to_string(),
+            peer_user_id: row.peer_user_id.to_string(),
+            peer_handle: row.peer_handle,
+            last_sequence: row.last_sequence.0,
+            last_activity: row.last_activity,
+        }
+    }
+}
+
+/// Confirmed message; parked bodies are empty and never exposed to Dart.
+pub struct ChatMessage {
+    pub id: String,
+    pub sequence: u64,
+    pub sender_is_self: bool,
+    pub body: String,
+    pub created_at: String,
+    pub parked: bool,
+}
+
+impl ChatMessage {
+    #[frb(ignore)]
+    fn from_row(row: ConfirmedMessage, own: UserId) -> Self {
+        Self {
+            id: row.id.to_string(),
+            sequence: row.sequence_number.0,
+            sender_is_self: row.sender_id == own,
+            body: if row.parked {
+                String::new()
+            } else {
+                String::from_utf8_lossy(&row.body).into_owned()
+            },
+            created_at: row.created_at,
+            parked: row.parked,
+        }
+    }
+}
+
+/// Durable outbound row; status is exactly `pending` or `failed`.
+pub struct PendingMessage {
+    pub client_message_id: String,
+    pub conversation_id: String,
+    pub body: String,
+    pub created_at: String,
+    pub status: String,
+    pub last_error: Option<String>,
+}
+
+impl From<PendingSend> for PendingMessage {
+    fn from(row: PendingSend) -> Self {
+        Self {
+            client_message_id: row.client_message_id.to_string(),
+            conversation_id: row.conversation_id.to_string(),
+            body: String::from_utf8_lossy(&row.body).into_owned(),
+            created_at: row.created_at,
+            status: match row.status {
+                PendingStatus::Pending => "pending",
+                PendingStatus::Failed => "failed",
+            }
+            .into(),
+            last_error: row.last_error,
+        }
+    }
+}
+
+/// Supply the platform's private storage directory and exactly 32 key bytes.
+pub async fn chat_configure(data_dir: String, db_key: Vec<u8>) -> Result<(), BridgeError> {
+    guard_async(async {
+        let _switch = super::ACCOUNT_SWITCH.write().await;
+        Ok(EngineRuntime::global()?
+            .chat_configure(data_dir.into(), db_key)
+            .await?)
+    })
+    .await
+}
+
+// The read guard pins bridge account switches for the whole operation; session failures
+// still invalidate through the core's session watcher.
+#[frb(ignore)]
+async fn with_chat<T, F>(
+    action: impl FnOnce(std::sync::Arc<ChatService<NetworkChatApi, NetworkAccountApi>>, UserId) -> F,
+) -> Result<T, BridgeError>
+where
+    F: std::future::Future<Output = Result<T, BridgeError>>,
+{
+    let _session = super::ACCOUNT_SWITCH.read().await;
+    let engine = EngineRuntime::global()?;
+    let chat = engine.chat().await?;
+    let account = engine.account()?;
+    let identity = account.whoami().await?;
+    let result = action(chat, identity.user_id).await?;
+    if account.whoami().await? != identity {
+        return Err(CoreError::NotSignedIn.into());
+    }
+    Ok(result)
+}
+
+/// Read local conversation summaries.
+pub async fn chat_conversations() -> Result<Vec<ChatSummary>, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        Ok(chat
+            .conversations()
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }))
+    .await
+}
+
+/// Refresh all conversation pages into SQLite.
+pub async fn chat_refresh_conversations() -> Result<(), BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        Ok(chat.refresh_conversations().await?)
+    }))
+    .await
+}
+
+/// Open a direct conversation with a verified handle and return its id.
+pub async fn chat_open_direct(handle: String) -> Result<String, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        Ok(chat.open_direct(handle).await?.to_string())
+    }))
+    .await
+}
+
+/// Read descending history before an optional conversation sequence cursor.
+pub async fn chat_messages(
+    conversation_id: String,
+    before: Option<u64>,
+    limit: u32,
+) -> Result<Vec<ChatMessage>, BridgeError> {
+    guard_async(with_chat(|chat, own| async move {
+        let id = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        Ok(chat
+            .messages(id, before.map(SequenceNumber), limit)
+            .await?
+            .into_iter()
+            .map(|row| ChatMessage::from_row(row, own))
+            .collect())
+    }))
+    .await
+}
+
+/// Persist a pending message before returning its client id.
+pub async fn chat_send(conversation_id: String, body: String) -> Result<String, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let id = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        Ok(chat.send(id, body).await?.to_string())
+    }))
+    .await
+}
+
+/// Read pending/failed rows for one conversation in creation order.
+pub async fn chat_pending(conversation_id: String) -> Result<Vec<PendingMessage>, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let id = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        Ok(chat
+            .pending()
+            .await?
+            .into_iter()
+            .filter(|row| row.conversation_id == id)
+            .map(Into::into)
+            .collect())
+    }))
+    .await
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    const ID: &str = "00000000-0000-0000-0000-000000000001";
+    const OTHER: &str = "00000000-0000-0000-0000-000000000002";
+
+    #[tokio::test]
+    async fn account_switch_waits_for_active_chat_scope() {
+        let session = super::super::ACCOUNT_SWITCH.read().await;
+        let logout = super::super::account::account_logout();
+        tokio::pin!(logout);
+        tokio::select! {
+            biased;
+            _ = &mut logout => panic!("logout passed an active chat scope"),
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(session);
+        // No engine was started: reaching account() after the scope ends is typed.
+        assert_eq!(logout.await, Err(CoreError::InvalidState.into()));
+    }
+
+    #[test]
+    fn message_mapping_handles_sender_lossy_body_and_parked() {
+        let row = ConfirmedMessage {
+            id: ID.parse().unwrap(),
+            conversation_id: ID.parse().unwrap(),
+            client_message_id: ID.parse().unwrap(),
+            sender_id: ID.parse().unwrap(),
+            sequence_number: SequenceNumber(4),
+            body: vec![b'a', 255],
+            created_at: "2026-12-09T00:00:00Z".into(),
+            parked: false,
+        };
+        let dto = ChatMessage::from_row(row.clone(), ID.parse().unwrap());
+        assert_eq!(dto.id, ID);
+        assert_eq!(dto.sequence, 4);
+        assert_eq!(dto.created_at, row.created_at);
+        assert!(dto.sender_is_self);
+        assert_eq!(dto.body, "a\u{fffd}");
+        assert!(!dto.parked);
+        assert!(!ChatMessage::from_row(row.clone(), OTHER.parse().unwrap()).sender_is_self);
+        let dto = ChatMessage::from_row(
+            ConfirmedMessage {
+                parked: true,
+                ..row
+            },
+            ID.parse().unwrap(),
+        );
+        assert!(dto.parked);
+        assert!(dto.body.is_empty());
+    }
+
+    #[test]
+    fn pending_mapping_preserves_status_and_safe_error() {
+        let row = PendingSend {
+            client_message_id: ID.parse().unwrap(),
+            conversation_id: OTHER.parse().unwrap(),
+            body: vec![255],
+            created_at: "2026-12-09T00:00:00Z".into(),
+            attempts: 1,
+            last_error: None,
+            status: PendingStatus::Pending,
+        };
+        let dto: PendingMessage = row.clone().into();
+        assert_eq!(dto.client_message_id, ID);
+        assert_eq!(dto.conversation_id, OTHER);
+        assert_eq!(dto.body, "\u{fffd}");
+        assert_eq!(dto.created_at, row.created_at);
+        assert_eq!(dto.status, "pending");
+        assert_eq!(dto.last_error, None);
+        let dto: PendingMessage = PendingSend {
+            status: PendingStatus::Failed,
+            last_error: Some("forbidden".into()),
+            ..row
+        }
+        .into();
+        assert_eq!(dto.status, "failed");
+        assert_eq!(dto.last_error.as_deref(), Some("forbidden"));
+    }
+}

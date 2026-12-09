@@ -103,6 +103,7 @@ pub async fn account_verify_email(token: String) -> Result<(), BridgeError> {
 /// Authenticate using platform/device configuration supplied at engine start.
 pub async fn account_login(handle: String, password: String) -> Result<StoredSession, BridgeError> {
     guard_async(async {
+        let _switch = super::ACCOUNT_SWITCH.write().await;
         let (platform, name) = EngineRuntime::global()?.device_info()?;
         Ok(service()?
             .login(handle, password, platform, name)
@@ -113,7 +114,11 @@ pub async fn account_login(handle: String, password: String) -> Result<StoredSes
 }
 /// Rotate a credential loaded from platform secure storage.
 pub async fn account_restore(stored: StoredSession) -> Result<StoredSession, BridgeError> {
-    guard_async(async { Ok(service()?.restore(stored.try_into()?).await?.into()) }).await
+    guard_async(async {
+        let _switch = super::ACCOUNT_SWITCH.write().await;
+        Ok(service()?.restore(stored.try_into()?).await?.into())
+    })
+    .await
 }
 /// Read memory-only identity; no token crosses this boundary.
 pub async fn account_whoami() -> Result<Identity, BridgeError> {
@@ -150,6 +155,7 @@ pub async fn account_list_devices() -> Result<Vec<Device>, BridgeError> {
 /// Revoke an owned device, clearing local state when it is the current device.
 pub async fn account_revoke_device(id: String) -> Result<(), BridgeError> {
     guard_async(async {
+        let _switch = super::ACCOUNT_SWITCH.write().await;
         Ok(service()?
             .revoke_device(id.parse().map_err(|_| CoreError::InvalidInput)?)
             .await?)
@@ -169,7 +175,11 @@ pub async fn account_lookup(handle: String) -> Result<User, BridgeError> {
 }
 /// Revoke this device and sign out, including already-revoked sessions.
 pub async fn account_logout() -> Result<(), BridgeError> {
-    guard_async(async { Ok(service()?.logout().await?) }).await
+    guard_async(async {
+        let _switch = super::ACCOUNT_SWITCH.write().await;
+        Ok(service()?.logout().await?)
+    })
+    .await
 }
 /// Request a password-reset email without revealing account existence.
 pub async fn account_forgot_password(email: String) -> Result<(), BridgeError> {

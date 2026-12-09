@@ -1,4 +1,6 @@
-use crate::{AccountService, CoreError, NetworkAccountApi};
+use crate::{
+    AccountService, CoreError, NetworkAccountApi, NetworkChatApi, chat_runtime::ChatRuntime,
+};
 use relay_network::ApiClient;
 use std::{
     future::Future,
@@ -12,7 +14,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// Account-only engine configuration. No storage or socket exists in Increment 2a.
+/// Account/network configuration; chat storage is configured separately.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EngineConfig {
     pub server_url: String,
@@ -51,6 +53,7 @@ pub struct EngineRuntime {
     lifecycle: Mutex<Lifecycle>,
     tasks: Mutex<Tasks>,
     listener: Mutex<CancellationToken>,
+    pub(crate) chat: Arc<tokio::sync::Mutex<ChatRuntime<NetworkAccountApi>>>,
 }
 
 static ENGINE: OnceLock<Result<Arc<EngineRuntime>, CoreError>> = OnceLock::new();
@@ -80,6 +83,7 @@ impl EngineRuntime {
                         aborts: Vec::new(),
                     }),
                     listener: Mutex::new(CancellationToken::new()),
+                    chat: Arc::new(tokio::sync::Mutex::new(ChatRuntime::default())),
                 }))
             })
             .clone()
@@ -122,6 +126,7 @@ impl EngineRuntime {
             life.config = Some(config);
             life.state = EngineState::Offline;
         }
+        engine.watch_chat_sessions()?;
         Ok(engine)
     }
 
@@ -165,6 +170,14 @@ impl EngineRuntime {
             return Err(CoreError::InvalidState);
         }
         life.account.clone().ok_or(CoreError::InvalidState)
+    }
+
+    pub(crate) fn chat_api(&self) -> Result<NetworkChatApi, CoreError> {
+        let life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+        let config = life.config.as_ref().ok_or(CoreError::InvalidState)?;
+        Ok(NetworkChatApi(
+            ApiClient::new(config.server_url.clone()).map_err(|_| CoreError::InvalidInput)?,
+        ))
     }
 
     /// Login platform and optional device label from the active configuration.
@@ -277,6 +290,7 @@ impl EngineRuntime {
             if let Some(account) = account {
                 account.clear().await;
             }
+            self.chat.lock().await.clear();
         });
         self.lifecycle
             .lock()
