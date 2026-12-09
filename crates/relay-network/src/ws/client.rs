@@ -16,7 +16,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval_at, sleep_until},
 };
 use tokio_tungstenite::{
-    connect_async_with_config,
+    Connector, connect_async_tls_with_config,
     tungstenite::{
         self, Bytes, Message,
         client::IntoClientRequest,
@@ -178,9 +178,15 @@ impl WsClient {
         config.max_message_size = Some(MAX_FRAME_BYTES);
         config.max_frame_size = Some(MAX_FRAME_BYTES);
 
-        let (ws_stream, _) = connect_async_with_config(request, Some(config), false)
-            .await
-            .map_err(map_connect_error)?;
+        let (ws_stream, _) = connect_async_tls_with_config(
+            request,
+            Some(config),
+            false,
+            // The same bundled roots as HTTP (`ADR-033` §1, `CE-048`).
+            Some(Connector::Rustls(crate::tls_config())),
+        )
+        .await
+        .map_err(map_connect_error)?;
 
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER_FRAMES);
         let (inbound_tx, inbound_rx) = mpsc::channel(OUTBOUND_BUFFER_FRAMES);

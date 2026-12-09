@@ -3,7 +3,11 @@
 
 pub mod ws;
 
-use std::{borrow::Cow, time::Duration};
+use std::{
+    borrow::Cow,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use relay_domain::{ConversationId, DeviceId};
 use relay_protocol::http::{paths, *};
@@ -37,6 +41,26 @@ pub(crate) fn ensure_rustls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+/// The one client TLS configuration with bundled Mozilla roots, shared by HTTP
+/// and WebSockets so every platform trusts the same anchors (`ADR-033` §1,
+/// `SEC-023`, `CE-048`). Certificate validation is never disabled.
+pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            ensure_rustls_provider();
+            let roots = rustls::RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+            };
+            Arc::new(
+                rustls::ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            )
+        })
+        .clone()
+}
+
 /// Reusable account API client with a ten-second timeout and no redirects.
 #[derive(Clone)]
 pub struct ApiClient {
@@ -64,6 +88,9 @@ impl ApiClient {
             .redirect(reqwest::redirect::Policy::none())
             // Refresh tokens are single-use; never automatically replay a request.
             .retry(reqwest::retry::never())
+            // The bundled roots from `tls_config`, never the platform verifier.
+            // reqwest matches the concrete `ClientConfig`, not the `Arc` around it.
+            .use_preconfigured_tls(rustls::ClientConfig::clone(&tls_config()))
             .build()
             .map_err(|_| Error::Transport)?;
         Ok(Self { base_url, http })
@@ -260,6 +287,78 @@ impl ApiClient {
             code,
         }
         .into())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tls_tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    /// Serves one TLS handshake from a certificate generated at runtime, then one
+    /// HTTP response, so a client that accepted the certificate would get a
+    /// status back (`ADR-033` §1: no key file is ever committed). The returned
+    /// counter rises as soon as a client is accepted, so a refused connection
+    /// cannot pass for a rejected certificate.
+    fn spawn_self_signed_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        ensure_rustls_provider();
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], signing_key.into())
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = accepted.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let Ok(mut connection) = rustls::ServerConnection::new(Arc::new(config.clone()))
+                else {
+                    return;
+                };
+                while connection.is_handshaking() {
+                    if connection.complete_io(&mut stream).is_err() {
+                        return;
+                    }
+                }
+                let mut request = [0_u8; 1024];
+                let _ = connection.reader().read(&mut request);
+                let response = b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n";
+                let _ = connection.writer().write_all(response);
+                let _ = connection.complete_io(&mut stream);
+            }
+        });
+        (port, accepted)
+    }
+
+    #[tokio::test]
+    async fn https_rejects_a_certificate_the_bundled_roots_do_not_know() {
+        let (port, accepted) = spawn_self_signed_server();
+        let client = ApiClient::new(format!("https://127.0.0.1:{port}")).expect("client");
+        let error = client
+            .register(&RegisterRequest {
+                handle: "alice".to_owned(),
+                email: "a@example.org".to_owned(),
+                password: "password123".to_owned(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Transport),
+            "validation must reject the self-signed certificate"
+        );
+        assert!(
+            accepted.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the client must reach the TLS server before validation fails"
+        );
     }
 }
 
