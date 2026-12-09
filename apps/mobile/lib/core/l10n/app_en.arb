@@ -575,5 +575,17 @@
   "devicesLoading": "Loading your devices",
   "@devicesLoading": {
     "description": "Loading state of the devices screen (design/15 §2)."
+  },
+  "youTitle": "You",
+  "@youTitle": {
+    "description": "Title of the You hub and tooltip of the avatar that opens it (design/12 §1, design/15 §1)."
+  },
+  "youDevicesSubtitle": "Where you're signed in",
+  "@youDevicesSubtitle": {
+    "description": "Subtitle of the Devices row on You (design/15 §1)."
+  },
+  "youSettingsSubtitle": "Server, about, licenses",
+  "@youSettingsSubtitle": {
+    "description": "Subtitle of the Settings row on You (design/15 §1)."
   }
 }

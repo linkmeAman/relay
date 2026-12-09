@@ -438,4 +438,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get devicesLoading => 'Loading your devices';
+
+  @override
+  String get youTitle => 'You';
+
+  @override
+  String get youDevicesSubtitle => 'Where you\'re signed in';
+
+  @override
+  String get youSettingsSubtitle => 'Server, about, licenses';
 }

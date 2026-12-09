@@ -852,6 +852,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Loading your devices'**
   String get devicesLoading;
+
+  /// Title of the You hub and tooltip of the avatar that opens it (design/12 §1, design/15 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get youTitle;
+
+  /// Subtitle of the Devices row on You (design/15 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Where you\'re signed in'**
+  String get youDevicesSubtitle;
+
+  /// Subtitle of the Settings row on You (design/15 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Server, about, licenses'**
+  String get youSettingsSubtitle;
 }
 
 class _AppLocalizationsDelegate
