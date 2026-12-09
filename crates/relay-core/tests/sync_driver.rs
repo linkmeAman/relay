@@ -114,6 +114,7 @@ async fn reset_required_preserves_pending_and_stops() {
         account,
         store,
         support::stored("").user_id,
+        chat.outbound_signal(),
         cancel,
     );
     assert_eq!(
@@ -125,7 +126,7 @@ async fn reset_required_preserves_pending_and_stops() {
     incoming_tx
         .send(ServerFrame::SyncResetRequired {
             request_id: None,
-            payload: SyncResetRequired {},
+            payload: SyncResetRequired::default(),
         })
         .await
         .unwrap();
@@ -239,6 +240,7 @@ async fn catch_up_live_peer_and_cancel() {
         account,
         store,
         support::stored("").user_id,
+        Arc::new(tokio::sync::Notify::new()),
         cancel.clone(),
     );
     assert_eq!(sent.recv().await, Some(EventSeq(0)));
@@ -305,4 +307,180 @@ async fn catch_up_live_peer_and_cancel() {
     })
     .await
     .unwrap();
+}
+
+struct OutboundTransport {
+    incoming: Mutex<Option<mpsc::Receiver<ServerFrame>>>,
+    sent: mpsc::UnboundedSender<MessageSend>,
+}
+struct OutboundSender(mpsc::UnboundedSender<MessageSend>);
+impl SyncTransport for OutboundTransport {
+    type Sender = OutboundSender;
+    type Receiver = FakeReceiver;
+    async fn connect(&self, _: String) -> Result<(OutboundSender, FakeReceiver), WsError> {
+        Ok((
+            OutboundSender(self.sent.clone()),
+            FakeReceiver(self.incoming.lock().await.take().unwrap()),
+        ))
+    }
+}
+impl SyncSender for OutboundSender {
+    async fn send_message(&self, message: MessageSend) -> Result<String, WsError> {
+        let request = message.client_message_id.to_string();
+        self.0.send(message).unwrap();
+        Ok(request)
+    }
+    async fn send_hello(&self, _: SyncHello) -> Result<(), WsError> {
+        Ok(())
+    }
+    async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
+        Ok(())
+    }
+    async fn close(&self) -> Result<(), WsError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn outbound_waits_for_catchup_and_confirms() {
+    use relay_domain::SequenceNumber;
+    use relay_protocol::{MessageAccepted, SyncCaughtUp};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let conversation = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+    let own = support::stored("").user_id;
+    relay_storage::Store::open(&path, &[3; 32])
+        .unwrap()
+        .upsert_conversation(&relay_storage::ConversationRow {
+            id: conversation,
+            peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+            peer_handle: "peer".into(),
+            last_sequence: SequenceNumber(0),
+            last_activity: "2026-12-09T00:00:00Z".into(),
+        })
+        .unwrap();
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let chat = ChatService::new(FakeChat, account.clone(), own, store.clone());
+    let first = chat.send(conversation, "first".into()).await.unwrap();
+    let second = chat.send(conversation, "second".into()).await.unwrap();
+    let message = MessageSummary {
+        id: "00000000-0000-0000-0000-000000000012".parse().unwrap(),
+        sequence_number: SequenceNumber(1),
+        sender_id: own,
+        sender_device_id: "00000000-0000-0000-0000-000000000013".parse().unwrap(),
+        client_message_id: first,
+        content_type: "text/plain".into(),
+        body: Some("first".into()),
+        created_at: "2026-12-09T00:00:01Z".into(),
+        parked: false,
+    };
+    let (tx, incoming) = mpsc::channel(8);
+    let (sent, mut sends) = mpsc::unbounded_channel();
+    let mut handle = SyncDriver::spawn(
+        OutboundTransport {
+            incoming: Mutex::new(Some(incoming)),
+            sent,
+        },
+        HistoryChat(vec![message.clone()]),
+        account,
+        store,
+        own,
+        chat.outbound_signal(),
+        CancellationToken::new(),
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), sends.recv())
+            .await
+            .is_err()
+    );
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(0) },
+    })
+    .await
+    .unwrap();
+    assert_eq!(sends.recv().await.unwrap().client_message_id, first);
+    assert_eq!(sends.recv().await.unwrap().client_message_id, second);
+    tx.send(ServerFrame::MessageAccepted {
+        request_id: Some(first.to_string().parse().unwrap()),
+        payload: MessageAccepted {
+            message_id: message.id,
+            conversation_id: conversation,
+            sequence_number: message.sequence_number,
+            created_at: message.created_at,
+        },
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), handle.changes.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        relay_core::chat::sync_driver::ChatChange::PendingChanged
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), handle.changes.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        relay_core::chat::sync_driver::ChatChange::MessagesChanged(conversation)
+    );
+    assert_eq!(chat.pending().await.unwrap()[0].client_message_id, second);
+    let stored = relay_storage::Store::open(path, &[3; 32]).unwrap();
+    assert_eq!(stored.page(conversation, None, 10).unwrap().len(), 1);
+    drop(stored);
+    tx.send(ServerFrame::Error {
+        request_id: Some(second.to_string().parse().unwrap()),
+        payload: relay_protocol::ErrorFrame::new(relay_protocol::ErrorCode::Forbidden, "forbidden"),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), handle.changes.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        relay_core::chat::sync_driver::ChatChange::PendingChanged
+    );
+    assert_eq!(
+        chat.pending().await.unwrap()[0].status,
+        relay_storage::PendingStatus::Failed
+    );
+    let third = chat.send(conversation, "third".into()).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), sends.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .client_message_id,
+        third
+    );
+    tx.send(ServerFrame::Error {
+        request_id: Some(third.to_string().parse().unwrap()),
+        payload: relay_protocol::ErrorFrame::new(
+            relay_protocol::ErrorCode::Unavailable,
+            "unavailable",
+        ),
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(*handle.state.borrow_and_update(), SyncState::Offline { .. }) {
+            handle.state.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let pending = chat.pending().await.unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .find(|p| p.client_message_id == third)
+            .unwrap()
+            .status,
+        relay_storage::PendingStatus::Pending
+    );
 }

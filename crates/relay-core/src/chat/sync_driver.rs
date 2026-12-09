@@ -4,9 +4,9 @@ use super::{
     store::StoreHandle,
 };
 use crate::{AccountApi, AccountService, CoreError};
-use relay_domain::{ConversationId, UserId};
+use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber, UserId};
 use relay_network::ws::ServerFrame as WireFrame;
-use relay_protocol::{EventType, SyncAck, SyncHello, http::HistoryQuery};
+use relay_protocol::{ErrorCode, EventType, MessageSend, SyncAck, SyncHello, http::HistoryQuery};
 use relay_storage::{ConfirmedMessage, ConversationRow, PendingStatus};
 use relay_sync::{Action, Input, ServerFrame, SyncMachine};
 use std::{
@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{broadcast, watch},
+    sync::{Notify, broadcast, watch},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
@@ -52,6 +52,7 @@ impl SyncDriver {
         account: Arc<AccountService<B>>,
         store: StoreHandle,
         self_user_id: UserId,
+        outbound: Arc<Notify>,
         cancel: CancellationToken,
     ) -> SyncHandle {
         let (changes, changes_rx) = broadcast::channel(64);
@@ -66,7 +67,7 @@ impl SyncDriver {
                 changes,
                 state,
             };
-            driver.run(transport, cancel).await;
+            driver.run(transport, outbound, cancel).await;
         });
         SyncHandle {
             changes: changes_rx,
@@ -86,30 +87,25 @@ struct Driver<A, B: AccountApi> {
 }
 
 impl<A: ChatApi, B: AccountApi> Driver<A, B> {
-    async fn run<T: SyncTransport>(self, transport: T, cancel: CancellationToken) {
+    async fn run<T: SyncTransport>(
+        self,
+        transport: T,
+        outbound: Arc<Notify>,
+        cancel: CancellationToken,
+    ) {
         let setup = async {
             let cursor = self.store.run(|s| s.cursor()).await?;
-            let pending = self.store.run(|s| s.list_in_creation_order()).await?;
             let mut machine = SyncMachine::new(cursor);
-            for row in pending
-                .into_iter()
-                .filter(|row| row.status == PendingStatus::Pending)
-            {
-                let body = String::from_utf8(row.body).map_err(|_| CoreError::Storage)?;
-                machine.handle(Input::LocalSend {
-                    client_message_id: row.client_message_id,
-                    conversation_id: row.conversation_id,
-                    body,
-                });
-            }
+            let mut conversations = HashMap::new();
+            self.load_pending(&mut machine, &mut conversations).await?;
             let access = self.account.access_token().await?;
             let connection = transport
                 .connect(access)
                 .await
                 .map_err(|_| CoreError::Network)?;
-            Ok::<_, CoreError>((machine, connection))
+            Ok::<_, CoreError>((machine, conversations, connection))
         };
-        let (mut machine, (sender, mut receiver)) = match tokio::select! {
+        let (mut machine, mut conversations, (sender, mut receiver)) = match tokio::select! {
             _ = cancel.cancelled() => return,
             result = setup => result,
         } {
@@ -121,7 +117,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             }
         };
         self.state.send_replace(SyncState::CatchingUp);
-        let work = self.connected(&mut machine, &sender, &mut receiver);
+        let work = self.connected(
+            &mut machine,
+            &mut conversations,
+            &sender,
+            &mut receiver,
+            &outbound,
+        );
         tokio::select! {
             _ = cancel.cancelled() => {},
             result = work => if result.is_err() { self.state.send_replace(SyncState::Offline { retry_in_ms: 0 }); },
@@ -136,10 +138,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
     async fn connected<S: SyncSender, R: SyncReceiver>(
         &self,
         machine: &mut SyncMachine,
+        conversations: &mut HashMap<ClientMessageId, ConversationId>,
         sender: &S,
         receiver: &mut R,
+        outbound: &Notify,
     ) -> Result<(), CoreError> {
         let mut cache = HashMap::new();
+        let mut requests = HashMap::new();
         let mut actions: VecDeque<_> = machine.handle(Input::Connected).into();
         let mut publish_live = false;
         loop {
@@ -194,61 +199,94 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         self.state.send_replace(SyncState::ResetRequired);
                         return Ok(());
                     }
-                    // shortcut: outbound and reconnect stop offline; implement in CE3b slices 2 and 3.
-                    Action::SendMessage { .. }
-                    | Action::MarkConfirmed { .. }
-                    | Action::MarkFailed { .. }
-                    | Action::Reconnect { .. } => return Err(CoreError::Network),
+                    Action::SendMessage {
+                        client_message_id,
+                        conversation_id,
+                        body,
+                    } => {
+                        let request = sender
+                            .send_message(MessageSend {
+                                client_message_id,
+                                conversation_id,
+                                content_type: "text/plain".into(),
+                                body,
+                            })
+                            .await
+                            .map_err(|_| CoreError::Network)?;
+                        requests.insert(request, client_message_id);
+                    }
+                    Action::MarkConfirmed {
+                        client_message_id,
+                        message_id,
+                        sequence_number,
+                    } => {
+                        let conversation = *conversations
+                            .get(&client_message_id)
+                            .ok_or(CoreError::Internal)?;
+                        let row = self
+                            .fetch_message(conversation, message_id, sequence_number)
+                            .await?;
+                        if row.sender_id != self.self_user_id
+                            || row.client_message_id != client_message_id
+                        {
+                            return Err(CoreError::Internal);
+                        }
+                        let own = self.self_user_id;
+                        self.store
+                            .run(move |s| s.upsert_confirmed(&row, own))
+                            .await?;
+                        conversations.remove(&client_message_id);
+                        let _ = self.changes.send(ChatChange::PendingChanged);
+                        let _ = self.changes.send(ChatChange::MessagesChanged(conversation));
+                    }
+                    Action::MarkFailed {
+                        client_message_id,
+                        code,
+                    } => {
+                        let code = match code {
+                            ErrorCode::Forbidden => "forbidden",
+                            ErrorCode::InvalidFrame => "invalid_frame",
+                            ErrorCode::IdempotencyConflict => "idempotency_conflict",
+                            _ => "retryable",
+                        };
+                        self.store
+                            .run(move |s| match s.mark_failed(client_message_id, code) {
+                                Err(relay_storage::StorageError::Retryable) => Ok(()),
+                                result => result,
+                            })
+                            .await?;
+                        conversations.remove(&client_message_id);
+                        let _ = self.changes.send(ChatChange::PendingChanged);
+                    }
+                    // shortcut: reconnect stops offline until CE3b slice 3 implements backoff.
+                    Action::Reconnect { .. } => return Err(CoreError::Network),
                 }
             }
             if publish_live {
                 self.state.send_replace(SyncState::Live);
                 publish_live = false;
             }
-            let frame = receiver.recv().await.map_err(|_| CoreError::Network)?;
+            let frame = tokio::select! {
+                result = receiver.recv() => result.map_err(|_| CoreError::Network)?,
+                _ = outbound.notified() => {
+                    actions.extend(self.load_pending(machine, conversations).await?);
+                    continue;
+                }
+            };
             let caught_up = matches!(frame, WireFrame::SyncCaughtUp { .. });
             let frame = match frame {
                 WireFrame::Event(event) => {
                     let own_client_message_id = if event.event_type == EventType::MessageNew {
                         let seq = event.sequence_number.ok_or(CoreError::Internal)?;
-                        let before = seq.next().map_err(|_| CoreError::Internal)?;
-                        let page = self
-                            .account
-                            .with_access(|access| {
-                                self.api.history(
-                                    access,
-                                    event.conversation_id,
-                                    HistoryQuery {
-                                        before: Some(before),
-                                        limit: Some(1),
-                                    },
-                                )
-                            })
+                        let m = self
+                            .fetch_message(
+                                event.conversation_id,
+                                event.message_id.ok_or(CoreError::Internal)?,
+                                seq,
+                            )
                             .await?;
-                        let m = page
-                            .messages
-                            .into_iter()
-                            .find(|m| m.sequence_number == seq && Some(m.id) == event.message_id)
-                            .ok_or(CoreError::Internal)?;
                         let own = (m.sender_id == self.self_user_id).then_some(m.client_message_id);
-                        let body = if m.parked {
-                            Vec::new()
-                        } else {
-                            m.body.ok_or(CoreError::Internal)?.into_bytes()
-                        };
-                        cache.insert(
-                            event.event_seq,
-                            ConfirmedMessage {
-                                id: m.id,
-                                conversation_id: event.conversation_id,
-                                sender_id: m.sender_id,
-                                client_message_id: m.client_message_id,
-                                sequence_number: seq,
-                                body,
-                                created_at: m.created_at,
-                                parked: m.parked,
-                            },
-                        );
+                        cache.insert(event.event_seq, m);
                         own
                     } else {
                         None
@@ -260,8 +298,21 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 }
                 WireFrame::SyncCaughtUp { payload, .. } => ServerFrame::SyncCaughtUp(payload),
                 WireFrame::SyncResetRequired { .. } => ServerFrame::SyncResetRequired,
-                WireFrame::Error { payload, .. } => ServerFrame::Error {
-                    client_message_id: None,
+                WireFrame::MessageAccepted {
+                    request_id,
+                    payload,
+                } => match request_id.and_then(|id| requests.remove(&id.to_string())) {
+                    Some(client_message_id) => ServerFrame::MessageAccepted {
+                        client_message_id,
+                        payload,
+                    },
+                    None => ServerFrame::Unknown,
+                },
+                WireFrame::Error {
+                    request_id,
+                    payload,
+                } => ServerFrame::Error {
+                    client_message_id: request_id.and_then(|id| requests.remove(&id.to_string())),
                     payload,
                 },
                 _ => ServerFrame::Unknown,
@@ -271,6 +322,72 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 publish_live = true;
             }
         }
+    }
+
+    async fn load_pending(
+        &self,
+        machine: &mut SyncMachine,
+        conversations: &mut HashMap<ClientMessageId, ConversationId>,
+    ) -> Result<Vec<Action>, CoreError> {
+        let mut actions = Vec::new();
+        for row in self
+            .store
+            .run(|s| s.list_in_creation_order())
+            .await?
+            .into_iter()
+            .filter(|row| row.status == PendingStatus::Pending)
+        {
+            conversations.insert(row.client_message_id, row.conversation_id);
+            let body = String::from_utf8(row.body).map_err(|_| CoreError::Storage)?;
+            actions.extend(machine.handle(Input::LocalSend {
+                client_message_id: row.client_message_id,
+                conversation_id: row.conversation_id,
+                body,
+            }));
+        }
+        Ok(actions)
+    }
+
+    async fn fetch_message(
+        &self,
+        conversation: ConversationId,
+        id: MessageId,
+        seq: SequenceNumber,
+    ) -> Result<ConfirmedMessage, CoreError> {
+        let before = seq.next().map_err(|_| CoreError::Internal)?;
+        let page = self
+            .account
+            .with_access(|access| {
+                self.api.history(
+                    access,
+                    conversation,
+                    HistoryQuery {
+                        before: Some(before),
+                        limit: Some(1),
+                    },
+                )
+            })
+            .await?;
+        let m = page
+            .messages
+            .into_iter()
+            .find(|m| m.sequence_number == seq && m.id == id)
+            .ok_or(CoreError::Internal)?;
+        let body = if m.parked {
+            Vec::new()
+        } else {
+            m.body.ok_or(CoreError::Internal)?.into_bytes()
+        };
+        Ok(ConfirmedMessage {
+            id: m.id,
+            conversation_id: conversation,
+            sender_id: m.sender_id,
+            client_message_id: m.client_message_id,
+            sequence_number: seq,
+            body,
+            created_at: m.created_at,
+            parked: m.parked,
+        })
     }
 
     async fn ensure_conversations(&self, ids: &[ConversationId]) -> Result<(), CoreError> {
