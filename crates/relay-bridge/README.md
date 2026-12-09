@@ -8,6 +8,7 @@ Thin Flutter facade over relay-core (ARC-009, CE-014..CE-018). The pinned FRB 2.
 | `src/api/mod.rs` | BridgeError and synchronous/asynchronous panic guards with tests. |
 | `src/api/engine.rs` | Start, pause, resume, shutdown, and configuration DTO. |
 | `src/api/account.rs` | Account calls, bridge-safe DTO mapping, and session stream. |
+| `src/api/chat.rs` | Chat configuration, SQLite queries, send commands, and chat DTOs. |
 | `src/handler.rs` | Custom BaseAsyncRuntime and executor on the EngineRuntime pool. |
 | `src/frb_generated.rs` | Generated Rust codecs and FFI dispatch; never edit manually. |
 | `flutter_rust_bridge.yaml` | Canonical codegen configuration. |
@@ -23,7 +24,13 @@ The application service owns retries and sessions; bridge methods only delegate 
 
 `accountLogin` and `accountRestore` return `StoredSession` only for secure storage. `accountWhoami` has no tokens. `sessionStream` exposes a flat `{kind, session}` DTO: `rotated` carries a stored session; `signedOut` carries null. relay-core retains its typed `SessionEvent::{Rotated, SignedOut}`. This representation avoids Freezed, which FRB requires for payload enums and which is not in the approved Dart dependency list (`src/api/account.rs:73`). One watch value is pending; replacing a listener cancels its predecessor. The platform service must cancel obsolete Dart subscriptions and persist rotations before subsequent app actions (CE-016, CE-042).
 
-The refresh response omits the newly rotated session ID; see the [core metadata limitation](../relay-core/README.md). No chat, storage, Flutter UI, or platform secure-storage implementation is included here.
+The refresh response omits the newly rotated session ID; see the [core metadata limitation](../relay-core/README.md).
+
+After `engineStart`, call `chatConfigure(dataDir, dbKey)` with the app's private data directory and its secure-storage key (exactly 32 bytes). `EngineConfig` stays unchanged. Rust retains the key only in memory, lazily opens `<dataDir>/relay-<userId>.db` with recovery after sign-in, and clears chat configuration on shutdown (`../relay-core/src/chat_runtime.rs:11`, `:53`, `:67`; `../relay-core/src/runtime.rs:293`). Recovery runs under an owned mutex guard that survives cancellation; because the existing `StoreHandle` exposes only `open`, recovery closes its connection before that handle opens it (`../relay-core/src/chat_runtime.rs:91`).
+
+`chatConversations`, `chatRefreshConversations`, `chatOpenDirect`, `chatMessages`, `chatSend`, and `chatPending` delegate to core use cases. History uses an optional sequence cursor; confirmed bodies decode UTF-8 lossily, parked bodies are empty, and pending statuses are `pending`/`failed` (`src/api/chat.rs:43`, `:70`, `:118`). Account switches and reconfiguration wait for active bridge chat commands; sender identity comes from that same scope. The core's tracked session watcher drops its cached service on sign-out or identity change, preserving ordinary credential refreshes (`src/api/chat.rs:99`; `../relay-core/src/chat_runtime.rs:39`, `:130`). Direct Rust callers must finish using a returned chat handle before switching accounts. Live change streams are CE4b; Flutter repository/key custody wiring is APP4.
+
+CE4a checks: `configuration_session_account_paths_and_logout` covers configuration, key length, availability, per-user paths, queue isolation, interrupted recovery, and wrong-key refusal; `runtime_requires_configuration_and_sign_in_and_clears_on_shutdown` covers runtime hooks/restart. Bridge tests cover sender identity, lossy/parked bodies, pending statuses, and account-switch serialization (`src/api/chat.rs`, `../relay-core/src/chat_runtime.rs`, `../relay-core/tests/chat_runtime.rs`).
 
 Generate from this directory with the pinned executable (the same command/config will be used by APP2):
 
