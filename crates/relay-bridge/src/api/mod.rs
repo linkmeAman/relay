@@ -2,7 +2,11 @@
 #![forbid(unsafe_code)]
 
 pub mod account;
+pub mod chat;
 pub mod engine;
+
+// Account switches wait for chat commands so a retained service cannot authenticate as another user.
+pub(crate) static ACCOUNT_SWITCH: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 use flutter_rust_bridge::{for_generated::futures::FutureExt, frb};
 use relay_core::CoreError;

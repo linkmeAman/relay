@@ -10,6 +10,8 @@ pub enum CoreError {
     Network,
     #[error("sign in to continue")]
     NotSignedIn,
+    #[error("configure chat storage to continue")]
+    ChatNotConfigured,
     #[error("check the supplied input")]
     InvalidInput,
     #[error("the engine cannot perform this lifecycle transition")]
@@ -35,6 +37,7 @@ impl CoreError {
             Self::Api(code) => code.as_str(),
             Self::Network => "network",
             Self::NotSignedIn => "not_signed_in",
+            Self::ChatNotConfigured => "chat_not_configured",
             Self::InvalidInput | Self::InvalidState => "invalid_input",
             Self::StorageUnreadable => "storage_unreadable",
             Self::StorageNewerSchema => "storage_newer_schema",

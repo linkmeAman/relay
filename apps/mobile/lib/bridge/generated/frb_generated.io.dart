@@ -5,6 +5,7 @@
 
 import 'api.dart';
 import 'api/account.dart';
+import 'api/chat.dart';
 import 'api/engine.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -37,7 +38,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected StoredSession dco_decode_box_autoadd_stored_session(dynamic raw);
 
+@protected BigInt dco_decode_box_autoadd_u_64(dynamic raw);
+
 @protected BridgeError dco_decode_bridge_error(dynamic raw);
+
+@protected ChatMessage dco_decode_chat_message(dynamic raw);
+
+@protected ChatSummary dco_decode_chat_summary(dynamic raw);
 
 @protected Device dco_decode_device(dynamic raw);
 
@@ -47,7 +54,15 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected Identity dco_decode_identity(dynamic raw);
 
+@protected List<ChatMessage> dco_decode_list_chat_message(dynamic raw);
+
+@protected List<ChatSummary> dco_decode_list_chat_summary(dynamic raw);
+
 @protected List<Device> dco_decode_list_device(dynamic raw);
+
+@protected List<PendingMessage> dco_decode_list_pending_message(dynamic raw);
+
+@protected List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
 @protected Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
@@ -55,11 +70,19 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected StoredSession? dco_decode_opt_box_autoadd_stored_session(dynamic raw);
 
+@protected BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+@protected PendingMessage dco_decode_pending_message(dynamic raw);
+
 @protected SessionEvent dco_decode_session_event(dynamic raw);
 
 @protected SessionEventKind dco_decode_session_event_kind(dynamic raw);
 
 @protected StoredSession dco_decode_stored_session(dynamic raw);
+
+@protected int dco_decode_u_32(dynamic raw);
+
+@protected BigInt dco_decode_u_64(dynamic raw);
 
 @protected int dco_decode_u_8(dynamic raw);
 
@@ -79,7 +102,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected StoredSession sse_decode_box_autoadd_stored_session(SseDeserializer deserializer);
 
+@protected BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
+
 @protected BridgeError sse_decode_bridge_error(SseDeserializer deserializer);
+
+@protected ChatMessage sse_decode_chat_message(SseDeserializer deserializer);
+
+@protected ChatSummary sse_decode_chat_summary(SseDeserializer deserializer);
 
 @protected Device sse_decode_device(SseDeserializer deserializer);
 
@@ -89,7 +118,15 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected Identity sse_decode_identity(SseDeserializer deserializer);
 
+@protected List<ChatMessage> sse_decode_list_chat_message(SseDeserializer deserializer);
+
+@protected List<ChatSummary> sse_decode_list_chat_summary(SseDeserializer deserializer);
+
 @protected List<Device> sse_decode_list_device(SseDeserializer deserializer);
+
+@protected List<PendingMessage> sse_decode_list_pending_message(SseDeserializer deserializer);
+
+@protected List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
 @protected Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
@@ -97,11 +134,19 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected StoredSession? sse_decode_opt_box_autoadd_stored_session(SseDeserializer deserializer);
 
+@protected BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+@protected PendingMessage sse_decode_pending_message(SseDeserializer deserializer);
+
 @protected SessionEvent sse_decode_session_event(SseDeserializer deserializer);
 
 @protected SessionEventKind sse_decode_session_event_kind(SseDeserializer deserializer);
 
 @protected StoredSession sse_decode_stored_session(SseDeserializer deserializer);
+
+@protected int sse_decode_u_32(SseDeserializer deserializer);
+
+@protected BigInt sse_decode_u_64(SseDeserializer deserializer);
 
 @protected int sse_decode_u_8(SseDeserializer deserializer);
 
@@ -121,7 +166,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_box_autoadd_stored_session(StoredSession self, SseSerializer serializer);
 
+@protected void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
 @protected void sse_encode_bridge_error(BridgeError self, SseSerializer serializer);
+
+@protected void sse_encode_chat_message(ChatMessage self, SseSerializer serializer);
+
+@protected void sse_encode_chat_summary(ChatSummary self, SseSerializer serializer);
 
 @protected void sse_encode_device(Device self, SseSerializer serializer);
 
@@ -131,7 +182,15 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_identity(Identity self, SseSerializer serializer);
 
+@protected void sse_encode_list_chat_message(List<ChatMessage> self, SseSerializer serializer);
+
+@protected void sse_encode_list_chat_summary(List<ChatSummary> self, SseSerializer serializer);
+
 @protected void sse_encode_list_device(List<Device> self, SseSerializer serializer);
+
+@protected void sse_encode_list_pending_message(List<PendingMessage> self, SseSerializer serializer);
+
+@protected void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
 @protected void sse_encode_list_prim_u_8_strict(Uint8List self, SseSerializer serializer);
 
@@ -139,11 +198,19 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_opt_box_autoadd_stored_session(StoredSession? self, SseSerializer serializer);
 
+@protected void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+@protected void sse_encode_pending_message(PendingMessage self, SseSerializer serializer);
+
 @protected void sse_encode_session_event(SessionEvent self, SseSerializer serializer);
 
 @protected void sse_encode_session_event_kind(SessionEventKind self, SseSerializer serializer);
 
 @protected void sse_encode_stored_session(StoredSession self, SseSerializer serializer);
+
+@protected void sse_encode_u_32(int self, SseSerializer serializer);
+
+@protected void sse_encode_u_64(BigInt self, SseSerializer serializer);
 
 @protected void sse_encode_u_8(int self, SseSerializer serializer);
 

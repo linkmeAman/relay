@@ -11,6 +11,7 @@ relay-domain.workspace = true
 relay-protocol.workspace = true
 relay-network.workspace = true
 relay-storage.workspace = true
+relay-sync.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 thiserror.workspace = true

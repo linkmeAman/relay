@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 relay-storage = { path = "crates/relay-storage" }
+relay-sync = { path = "crates/relay-sync" }
 tempfile = "3.27.0"
 rusqlite = { version = "0.43.0", default-features = false }
 argon2 = "0.6.0"

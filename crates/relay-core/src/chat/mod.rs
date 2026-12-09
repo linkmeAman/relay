@@ -2,6 +2,7 @@
 pub mod network;
 pub mod ports;
 pub mod store;
+pub mod sync_driver;
 
 use crate::{AccountApi, AccountService, CoreError};
 use ports::ChatApi;
