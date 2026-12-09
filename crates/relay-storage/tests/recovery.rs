@@ -78,7 +78,8 @@ fn storage_recovery_preserves_pending_sends_and_resets_cursor() {
     assert_eq!(
         outcome,
         OpenOutcome::Recovered {
-            pending_restored: rows.len()
+            pending_restored: rows.len(),
+            pending_lost: 0,
         }
     );
     assert_eq!(store.list_in_creation_order().unwrap(), rows);
@@ -157,7 +158,8 @@ fn undecodable_pending_row_does_not_hide_later_rows() {
     assert_eq!(
         outcome,
         OpenOutcome::Recovered {
-            pending_restored: 1
+            pending_restored: 1,
+            pending_lost: 1,
         }
     );
     assert_eq!(
@@ -202,7 +204,8 @@ fn empty_pending_table_can_be_recovered() {
     assert_eq!(
         outcome,
         OpenOutcome::Recovered {
-            pending_restored: 0
+            pending_restored: 0,
+            pending_lost: 0,
         }
     );
     assert!(store.list_in_creation_order().unwrap().is_empty());
@@ -210,23 +213,99 @@ fn empty_pending_table_can_be_recovered() {
 }
 
 #[test]
-fn interrupted_recovery_never_opens_an_empty_replacement() {
+fn interrupted_recovery_restores_original_files_and_all_pending_sends() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let mut rows = broken_migration(&path);
+    let conn = connection(&path);
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.execute("UPDATE pending_sends SET attempts = attempts + 10", [])
+        .unwrap();
+    for row in &mut rows {
+        row.attempts += 10;
+    }
+    // Snapshot all three files before close to simulate a process dying with live WAL data.
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::copy(
+            dir.path().join(format!("store.db{suffix}")),
+            dir.path().join(format!("store.db.corrupt{suffix}")),
+        )
+        .unwrap();
+    }
+    drop(conn);
+    std::fs::remove_file(&path).unwrap();
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        std::fs::write(
+            dir.path().join(format!("store.db.recovering{suffix}")),
+            b"partial staging file",
+        )
+        .unwrap();
+    }
+    let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
+    assert_eq!(
+        outcome,
+        OpenOutcome::Recovered {
+            pending_restored: rows.len(),
+            pending_lost: 0,
+        }
+    );
+    assert_eq!(store.list_in_creation_order().unwrap(), rows);
+    assert_eq!(store.cursor().unwrap(), EventSeq(0));
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        assert!(
+            !dir.path()
+                .join(format!("store.db.recovering{suffix}"))
+                .exists()
+        );
+        assert!(
+            !dir.path()
+                .join(format!("store.db.corrupt{suffix}"))
+                .exists()
+        );
+    }
+    drop(store);
+    let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
+    assert_eq!(outcome, OpenOutcome::Opened);
+    assert_eq!(store.list_in_creation_order().unwrap(), rows);
+}
+
+#[test]
+fn healthy_database_removes_stale_staging_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let row = pending(1, PendingStatus::Pending);
+    let store = Store::open(&path, &KEY).unwrap();
+    store.enqueue(&row).unwrap();
+    drop(store);
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        std::fs::write(
+            dir.path().join(format!("store.db.recovering{suffix}")),
+            b"stale staging file",
+        )
+        .unwrap();
+    }
+    let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
+    assert_eq!(outcome, OpenOutcome::Opened);
+    assert_eq!(store.list_in_creation_order().unwrap(), vec![row]);
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        assert!(
+            !dir.path()
+                .join(format!("store.db.recovering{suffix}"))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn migration_failure_removes_stale_staging_before_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let rows = broken_migration(&path);
-    let backup = dir.path().join("store.db.corrupt");
-    std::fs::rename(&path, &backup).unwrap();
-    let before = std::fs::read(&backup).unwrap();
-    assert!(matches!(
-        open_or_recover(&path, &KEY),
-        Err(StorageError::Corrupt)
-    ));
-    assert!(!path.exists());
-    assert_eq!(std::fs::read(&backup).unwrap(), before);
-    // Restoring the retained original permits a subsequent recovery without losing sends.
-    std::fs::rename(&backup, &path).unwrap();
+    let staging = dir.path().join("store.db.recovering");
+    std::fs::write(&staging, b"stale staging file").unwrap();
     let (store, _) = open_or_recover(&path, &KEY).unwrap();
     assert_eq!(store.list_in_creation_order().unwrap(), rows);
+    assert!(!staging.exists());
 }
 
 #[test]
@@ -236,13 +315,13 @@ fn failed_rebuild_restores_original_database() {
     let rows = broken_migration(&path);
     let before = std::fs::read(&path).unwrap();
     let staging = dir.path().join("store.db.recovering");
-    std::fs::write(&staging, b"retained staging file").unwrap();
+    std::fs::create_dir(&staging).unwrap();
     assert!(matches!(
         open_or_recover(&path, &KEY),
         Err(StorageError::Database)
     ));
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_eq!(std::fs::read(&staging).unwrap(), b"retained staging file");
+    assert!(staging.is_dir());
     assert!(!dir.path().join("store.db.corrupt").exists());
     connection(&path)
         .pragma_update(None, "user_version", 1)

@@ -13,22 +13,34 @@ pub enum OpenOutcome {
     Opened,
     /// Pending sends were restored; cursor is 0. The caller must send sync.hello
     /// from 0 for server replay or reset_required, completing a full server resync.
-    Recovered { pending_restored: usize },
+    /// `pending_lost` counts undecodable rows skipped during export; the caller
+    /// can report this count through structured observability.
+    Recovered {
+        pending_restored: usize,
+        pending_lost: usize,
+    },
 }
 
 /// Open an encrypted store, recovering only corruption and migration failures.
 /// Call with exclusive access: no other connection may be using these files.
 /// Unreadable/newer databases and an unreadable pending table are left in place.
-/// An interrupted file swap fails closed with Corrupt: restore the retained
-/// .corrupt file set and move aside any .recovering files before retrying,
-/// rather than creating an empty database.
+/// An interrupted file swap restores the retained .corrupt file set before opening.
+/// Stale .recovering* files are removed before opening or retrying recovery.
 pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcome), StorageError> {
     let backup = database_files(path).remove(0).1;
     if !path.try_exists().map_err(|_| StorageError::Database)?
         && backup.try_exists().map_err(|_| StorageError::Database)?
     {
-        return Err(StorageError::Corrupt);
+        // Restore the main file last so another interruption remains detectable.
+        for (source, backup) in database_files(path).into_iter().rev() {
+            match fs::rename(backup, source) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(StorageError::Database),
+            }
+        }
     }
+    discard_staging(path)?;
     let original = match Store::open(path, key) {
         Ok(store) => return Ok((store, OpenOutcome::Opened)),
         Err(error @ (StorageError::Corrupt | StorageError::Migration)) => error,
@@ -54,15 +66,40 @@ pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcom
     for (_, backup) in database_files(path) {
         let _ = fs::remove_file(backup);
     }
-    if pending_lost > 0 {
-        eprintln!("storage recovery: pending_lost={pending_lost}");
-    }
     Ok((
         store,
         OpenOutcome::Recovered {
             pending_restored: pending.len(),
+            pending_lost,
         },
     ))
+}
+
+fn discard_staging(path: &Path) -> Result<(), StorageError> {
+    let mut prefix = path
+        .file_name()
+        .ok_or(StorageError::Database)?
+        .to_os_string();
+    prefix.push(".recovering");
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    for entry in fs::read_dir(parent).map_err(|_| StorageError::Database)? {
+        let entry = entry.map_err(|_| StorageError::Database)?;
+        if entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(prefix.as_encoded_bytes())
+            && !entry
+                .file_type()
+                .map_err(|_| StorageError::Database)?
+                .is_dir()
+        {
+            fs::remove_file(entry.path()).map_err(|_| StorageError::Database)?;
+        }
+    }
+    Ok(())
 }
 
 fn export_pending(path: &Path, key: &[u8; 32]) -> Result<(Vec<PendingSend>, usize), StorageError> {
@@ -154,7 +191,6 @@ fn replace_store(
     let mut staging = path.as_os_str().to_os_string();
     staging.push(".recovering");
     let staging = PathBuf::from(staging);
-    // Never overwrite a staging database retained by an interrupted recovery.
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
