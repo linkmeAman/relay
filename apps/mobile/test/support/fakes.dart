@@ -4,6 +4,9 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/settings/data/account_models.dart';
 import 'package:relay/features/settings/data/account_repository.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
+import 'package:relay/features/devices/data/device_models.dart'
+    as devices_models;
+import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 StoredSession sampleSession({
@@ -227,6 +230,43 @@ class FakeAccountRepository implements AccountRepository {
     final failure = _failure('lookup');
     if (failure != null) throw failure;
     return lookupResult;
+  }
+}
+
+class FakeDevicesRepository implements DevicesRepository {
+  List<devices_models.RelayDevice> deviceList = const [
+    devices_models.RelayDevice(
+      id: 'device-1',
+      platform: 'android',
+      name: 'This phone',
+      current: true,
+    ),
+    devices_models.RelayDevice(
+      id: 'device-2',
+      platform: 'ios',
+      name: 'Old iPhone',
+    ),
+  ];
+  final Map<String, RelayFailure> failures = {};
+  Completer<void>? gate;
+  int revokeCalls = 0;
+  String? revokedDeviceId;
+
+  @override
+  Future<List<devices_models.RelayDevice>> list() async {
+    if (gate != null) await gate!.future;
+    final failure = failures['list'];
+    if (failure != null) throw failure;
+    return deviceList;
+  }
+
+  @override
+  Future<void> revoke(String deviceId) async {
+    revokeCalls += 1;
+    revokedDeviceId = deviceId;
+    final failure = failures['revoke'];
+    if (failure != null) throw failure;
+    deviceList = deviceList.where((device) => device.id != deviceId).toList();
   }
 }
 
