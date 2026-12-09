@@ -141,7 +141,7 @@ async fn recv_json(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream
 async fn recv_json_or_close(
     ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
 ) -> Option<Value> {
-    let out = tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let msg = match ws.next().await? {
                 Ok(m) => m,
@@ -155,8 +155,7 @@ async fn recv_json_or_close(
         }
     })
     .await
-    .unwrap();
-    out
+    .unwrap()
 }
 
 struct Harness {
