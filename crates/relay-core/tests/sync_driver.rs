@@ -78,6 +78,18 @@ impl SyncReceiver for FakeReceiver {
 async fn reset_required_preserves_pending_and_stops() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
+    let conversation = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+    let original = relay_storage::ConversationRow {
+        id: conversation,
+        peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+        peer_handle: "peer".into(),
+        last_sequence: relay_domain::SequenceNumber(0),
+        last_activity: "2026-12-09T00:00:00Z".into(),
+    };
+    relay_storage::Store::open(&path, &[3; 32])
+        .unwrap()
+        .upsert_conversation(&original)
+        .unwrap();
     let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
     let account = Arc::new(AccountService::new(support::Fake::default()));
     account.restore(support::stored("saved")).await.unwrap();
@@ -87,7 +99,6 @@ async fn reset_required_preserves_pending_and_stops() {
         support::stored("").user_id,
         store.clone(),
     );
-    let conversation = "00000000-0000-0000-0000-000000000010".parse().unwrap();
     chat.send(conversation, "pending".into()).await.unwrap();
     let before = chat.pending().await.unwrap();
     let (incoming_tx, incoming) = mpsc::channel(4);
@@ -129,5 +140,6 @@ async fn reset_required_preserves_pending_and_stops() {
     drop(chat);
     let store = relay_storage::Store::open(path, &[3; 32]).unwrap();
     assert_eq!(store.cursor().unwrap(), EventSeq(0));
+    assert_eq!(store.conversations().unwrap(), vec![original]);
     assert_eq!(store.list_in_creation_order().unwrap(), before);
 }
