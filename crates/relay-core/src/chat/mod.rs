@@ -1,6 +1,7 @@
 //! Local-first chat use cases.
 pub mod network;
 pub mod ports;
+mod snapshot;
 pub mod store;
 pub mod sync_driver;
 
