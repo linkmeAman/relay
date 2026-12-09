@@ -3,14 +3,15 @@
 use std::{io, sync::Arc, time::Duration};
 
 use relay_protocol::{
-    AuthRefresh, CloseCode, Envelope, FrameType, PROTOCOL_VERSION, limits::MAX_FRAME_BYTES,
+    AuthRefresh, CloseCode, Envelope, ErrorCode, FrameType, PROTOCOL_VERSION,
+    limits::MAX_FRAME_BYTES,
 };
 use time::OffsetDateTime;
 use tokio::time::Instant;
 
 use crate::modules::auth::{AccessClaims, AuthPorts, AuthService};
 
-use super::{InboundHandler, WsFrame};
+use super::{InboundHandler, WsFrame, handler::error_frame};
 
 pub(super) const REFRESH_GRACE: Duration = Duration::from_secs(30);
 
@@ -53,6 +54,14 @@ impl<H: InboundHandler, P: AuthPorts> InboundHandler for AuthenticatedHandler<H,
             && envelope.version == PROTOCOL_VERSION
             && envelope.frame_type == FrameType::AuthRefresh
         {
+            // `PRO-007`: an in-band refresh carries `request_id` and a JSON object payload.
+            if envelope.request_id.is_none() || !envelope.payload.is_object() {
+                return Ok(Some(error_frame(
+                    envelope.request_id,
+                    ErrorCode::InvalidFrame,
+                    "invalid client envelope",
+                )?));
+            }
             let unauthorized = Some(WsFrame::Close(Some(CloseCode::Unauthorized.as_u16())));
             let Ok(refresh) = serde_json::from_value::<AuthRefresh>(envelope.payload) else {
                 return Ok(unauthorized);

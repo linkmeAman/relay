@@ -413,6 +413,17 @@ where
             return Ok(None);
         }
 
+        // `PRO-007`: client request envelopes carry `request_id` and a JSON object payload.
+        if is_client_request(envelope.frame_type)
+            && (envelope.request_id.is_none() || !envelope.payload.is_object())
+        {
+            return Ok(Some(error_frame(
+                envelope.request_id,
+                ErrorCode::InvalidFrame,
+                "invalid client envelope",
+            )?));
+        }
+
         match envelope.frame_type {
             FrameType::MessageSend => {
                 self.handle_message_send(envelope.request_id, envelope.payload)
@@ -458,6 +469,14 @@ where
     }
 }
 
+/// Client→server frame types whose envelopes `PRO-007` validates before dispatch.
+fn is_client_request(frame_type: FrameType) -> bool {
+    matches!(
+        frame_type,
+        FrameType::MessageSend | FrameType::SyncHello | FrameType::SyncAck | FrameType::AuthRefresh
+    )
+}
+
 #[derive(Deserialize)]
 struct RequestIdPeek {
     #[serde(default)]
@@ -485,7 +504,8 @@ fn encode_envelope<P: Serialize>(
     Ok(WsFrame::Text(encoded))
 }
 
-fn error_frame(
+/// Encodes a catalog error frame, echoing `request_id` when the client sent one (`PRO-008`).
+pub(super) fn error_frame(
     request_id: Option<Uuid>,
     code: ErrorCode,
     message: &'static str,
@@ -907,6 +927,101 @@ mod tests {
             assert!(!resp.to_string().contains("xxx"));
         }
         assert_eq!(h.messaging.state.lock().unwrap().calls, calls_before);
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn message_send_envelope_validation_rejects_missing_request_id_without_dispatch() {
+        let mut h = Harness::start();
+        h.send_json(json!({
+            "version": 1,
+            "type": "message.send",
+            "payload": {
+                "client_message_id": Uuid::from_u128(0x11),
+                "conversation_id": Uuid::from_u128(0x22),
+                "content_type": "text/plain",
+                "body": "hello"
+            }
+        }))
+        .await;
+        let err = h.recv_json().await;
+        assert_eq!(err["type"], "error");
+        assert!(err.get("request_id").is_none());
+        assert_eq!(err["payload"]["code"], "invalid_frame");
+        assert_eq!(err["payload"]["retryable"], false);
+        // The rejected envelope never reached the messaging service or produced an acceptance.
+        assert_eq!(h.messaging.state.lock().unwrap().calls, 0);
+        assert!(h.out_rx.try_recv().is_err());
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn message_send_envelope_validation_rejects_non_object_payloads() {
+        let mut h = Harness::start();
+        for payload in [json!([1, 2, 3]), json!("text"), json!(7), Value::Null] {
+            let req = Uuid::now_v7();
+            h.send_json(json!({
+                "version": 1,
+                "type": "message.send",
+                "request_id": req,
+                "payload": payload
+            }))
+            .await;
+            let err = h.recv_json().await;
+            assert_eq!(err["type"], "error");
+            assert_eq!(err["request_id"], req.to_string());
+            assert_eq!(err["payload"]["code"], "invalid_frame");
+            assert_eq!(err["payload"]["retryable"], false);
+        }
+        assert_eq!(h.messaging.state.lock().unwrap().calls, 0);
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn message_send_envelope_validation_accepts_a_valid_frame() {
+        let mut h = Harness::start();
+        let req_id = Uuid::from_u128(0x77);
+        let conv_id = Uuid::from_u128(0x88);
+        h.send_json(json!({
+            "version": 1,
+            "type": "message.send",
+            "request_id": req_id,
+            "payload": {
+                "client_message_id": Uuid::from_u128(0x99),
+                "conversation_id": conv_id,
+                "content_type": "text/plain",
+                "body": "hello"
+            }
+        }))
+        .await;
+        let accepted = h.recv_json().await;
+        assert_eq!(accepted["type"], "message.accepted");
+        assert_eq!(accepted["request_id"], req_id.to_string());
+        assert_eq!(accepted["payload"]["conversation_id"], conv_id.to_string());
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn server_event_envelope_validation_omits_request_id() {
+        let mut h = Harness::start();
+        h.sync
+            .push_event(msg_event(h.identity.user_id, 1, 10, 101, 1));
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": Uuid::now_v7(),
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+        let ev = h.recv_json().await;
+        assert_eq!(ev["type"], "event");
+        assert_eq!(ev["version"], 1);
+        assert_eq!(ev["payload"]["event_seq"], 1);
+        assert!(ev.get("request_id").is_none());
 
         h.shutdown().await;
     }
