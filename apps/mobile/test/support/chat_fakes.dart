@@ -110,10 +110,6 @@ class FakeChatRepository implements ChatRepository {
   }
 
   @override
-  Stream<bool> watchConnected() =>
-      watchConnection().map((phase) => phase == ConnectionPhase.live);
-
-  @override
   Future<bool> isSelf(String handle) async => selfHandles.contains(handle);
 
   @override

@@ -10,8 +10,6 @@ enum RelayButtonVariant {
   outlined,
   text,
   destructive,
-  @Deprecated('v2: use RelayButtonVariant.outlined')
-  secondary,
 }
 
 enum RelayButtonSize { regular, large }
@@ -106,11 +104,7 @@ class _RelayButtonState extends State<RelayButton> {
       textStyle: WidgetStatePropertyAll(textStyle),
     );
     final onPressed = enabled ? widget.onPressed : null;
-    // ignore: deprecated_member_use_from_same_package
-    final variant = widget.variant == RelayButtonVariant.secondary
-        ? RelayButtonVariant.outlined
-        : widget.variant;
-    final Widget button = switch (variant) {
+    final Widget button = switch (widget.variant) {
       RelayButtonVariant.primary => FilledButton(
         onPressed: onPressed,
         style: style,

@@ -87,22 +87,6 @@ void main() {
       _expectColor(destructive.textStyle?.color, scheme.onError);
     });
 
-    testWidgets('the deprecated secondary variant draws as outlined', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        harness(
-          const RelayButton(
-            label: 'Secondary',
-            // ignore: deprecated_member_use_from_same_package, deprecated_member_use
-            variant: RelayButtonVariant.secondary,
-            onPressed: noop,
-          ),
-        ),
-      );
-      expect(find.byType(OutlinedButton), findsOneWidget);
-    });
-
     testWidgets('every variant is a pill with xl horizontal padding', (
       tester,
     ) async {

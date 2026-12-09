@@ -12,10 +12,6 @@
   "@fieldServerAddress": {
     "description": "Label of the server address field under Advanced."
   },
-  "fieldHandle": "Handle",
-  "@fieldHandle": {
-    "description": "Label of the handle field."
-  },
   "fieldEmail": "Email",
   "@fieldEmail": {
     "description": "Label of the email field."
@@ -227,10 +223,6 @@
   "messageStatusFailed": "Not sent",
   "@messageStatusFailed": {
     "description": "Screen-reader status of a message that failed permanently."
-  },
-  "chatsTitle": "Chats",
-  "@chatsTitle": {
-    "description": "Title of the chats tab."
   },
   "settingsTitle": "Settings",
   "@settingsTitle": {

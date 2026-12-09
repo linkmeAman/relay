@@ -1,0 +1,238 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/app/router/routes.dart';
+import 'package:relay/app/screens/boot_screen.dart';
+import 'package:relay/core/l10n/app_localizations.dart';
+import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/features/auth/application/auth_providers.dart';
+import 'package:relay/features/auth/data/auth_repository.dart';
+import 'package:relay/features/auth/presentation/screens/forgot_password_screen.dart';
+import 'package:relay/features/auth/presentation/screens/reset_password_screen.dart';
+import 'package:relay/features/auth/presentation/screens/restore_screen.dart';
+import 'package:relay/features/auth/presentation/screens/sign_in_screen.dart';
+import 'package:relay/features/auth/presentation/screens/sign_up_screen.dart';
+import 'package:relay/features/auth/presentation/screens/update_required_screen.dart';
+import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
+import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
+import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
+import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
+import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
+import 'package:relay/features/devices/data/devices_repository.dart';
+import 'package:relay/features/devices/presentation/screens/devices_screen.dart';
+import 'package:relay/features/profile/data/profile_repository.dart';
+import 'package:relay/features/profile/presentation/screens/you_screen.dart';
+import 'package:relay/features/settings/data/settings_repository.dart';
+import 'package:relay/features/settings/presentation/screens/licenses_screen.dart';
+import 'package:relay/features/settings/presentation/screens/settings_screen.dart';
+import 'package:relay/services/secure_storage/session_store.dart';
+
+import '../../support/chat_fakes.dart';
+import '../../support/fakes.dart';
+
+/// Every screen the router can reach, by location, for the P8 sweeps
+/// (UID-011, UID-030, UID-039).
+const Map<String, String> sweepScreens = {
+  'boot': AppRoutes.boot,
+  'welcome': AppRoutes.welcome,
+  'sign in': AppRoutes.signIn,
+  'sign up': AppRoutes.signUp,
+  'verify email': AppRoutes.verifyEmail,
+  'forgot password': AppRoutes.forgotPassword,
+  'reset password': AppRoutes.resetPassword,
+  'restore': AppRoutes.restore,
+  'update required': AppRoutes.updateRequired,
+  'chats': AppRoutes.chats,
+  'new chat': AppRoutes.newChat,
+  'conversation': '/conversations/c-1',
+  'you': AppRoutes.you,
+  'devices': AppRoutes.devices,
+  'settings': AppRoutes.settings,
+  'licenses': AppRoutes.licenses,
+};
+
+/// Pumps [location] at a 360×690 dp phone screen with fakes, in the theme and
+/// text scale the sweep asks for, with motion reduced so every animation is
+/// already at rest (and the code field's caret stops blinking).
+Future<GoRouter> pumpSweepScreen(
+  WidgetTester tester,
+  String location, {
+  TextScaler textScaler = const TextScaler.linear(2),
+  ThemeMode themeMode = ThemeMode.dark,
+  bool disableAnimations = true,
+}) async {
+  tester.view.physicalSize = const Size(360, 690);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+
+  final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+  final router = GoRouter(
+    initialLocation: location,
+    routes: [
+      GoRoute(
+        path: AppRoutes.boot,
+        name: AppRoutes.bootName,
+        builder: (context, state) => const BootScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.welcome,
+        name: AppRoutes.welcomeName,
+        builder: (context, state) => const WelcomeScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.signIn,
+        name: AppRoutes.signInName,
+        builder: (context, state) => const SignInScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.signUp,
+        name: AppRoutes.signUpName,
+        builder: (context, state) => const SignUpScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.verifyEmail,
+        name: AppRoutes.verifyEmailName,
+        builder: (context, state) => const VerifyEmailScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.forgotPassword,
+        name: AppRoutes.forgotPasswordName,
+        builder: (context, state) => const ForgotPasswordScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.resetPassword,
+        name: AppRoutes.resetPasswordName,
+        builder: (context, state) => const ResetPasswordScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.restore,
+        name: AppRoutes.restoreName,
+        builder: (context, state) => const RestoreScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.updateRequired,
+        name: AppRoutes.updateRequiredName,
+        builder: (context, state) => const UpdateRequiredScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.chats,
+        name: AppRoutes.chatsName,
+        builder: (context, state) => const ChatsScreen(),
+        routes: [
+          GoRoute(
+            path: AppRoutes.newChatSegment,
+            name: AppRoutes.newChatName,
+            builder: (context, state) => const NewChatScreen(),
+          ),
+        ],
+      ),
+      GoRoute(
+        path: AppRoutes.conversation,
+        name: AppRoutes.conversationName,
+        builder: (context, state) => ConversationScreen(
+          conversationId:
+              state.pathParameters[AppRoutes.conversationIdParam] ?? 'c-1',
+        ),
+      ),
+      GoRoute(
+        path: AppRoutes.you,
+        name: AppRoutes.youName,
+        builder: (context, state) => const YouScreen(),
+        routes: [
+          GoRoute(
+            path: AppRoutes.devicesSegment,
+            name: AppRoutes.devicesName,
+            builder: (context, state) => const DevicesScreen(),
+          ),
+          GoRoute(
+            path: AppRoutes.settingsSegment,
+            name: AppRoutes.settingsName,
+            builder: (context, state) => const SettingsScreen(),
+            routes: [
+              GoRoute(
+                path: AppRoutes.licensesSegment,
+                name: AppRoutes.licensesName,
+                builder: (context, state) => const LicensesScreen(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ],
+  );
+  addTearDown(router.dispose);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+        sessionStoreProvider.overrideWithValue(store),
+        chatRepositoryProvider.overrideWithValue(FakeChatRepository()),
+        profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
+        devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),
+        settingsRepositoryProvider.overrideWithValue(FakeSettingsRepository()),
+        mailAppAvailableProvider.overrideWith((ref) async => false),
+        openMailAppProvider.overrideWithValue(() async => false),
+      ],
+      child: MaterialApp.router(
+        theme: AppTheme.light(),
+        darkTheme: AppTheme.dark(),
+        themeMode: themeMode,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: textScaler,
+            disableAnimations: disableAnimations,
+          ),
+          child: child!,
+        ),
+        routerConfig: router,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return router;
+}
+
+void main() {
+  final themes = {'light': ThemeMode.light, 'dark': ThemeMode.dark};
+
+  for (final MapEntry(key: themeName, value: themeMode) in themes.entries) {
+    testWidgets('every screen lays out at 200% text in $themeName mode', (
+      tester,
+    ) async {
+      for (final MapEntry(key: name, value: location) in sweepScreens.entries) {
+        await pumpSweepScreen(tester, location, themeMode: themeMode);
+        expect(tester.takeException(), isNull, reason: '$name overflowed');
+      }
+    });
+  }
+
+  testWidgets('every screen meets the accessibility guidelines', (
+    tester,
+  ) async {
+    for (final MapEntry(key: name, value: location) in sweepScreens.entries) {
+      await pumpSweepScreen(tester, location);
+      expect(tester.takeException(), isNull, reason: '$name overflowed');
+      expect(tester, meetsGuideline(androidTapTargetGuideline), reason: name);
+      expect(tester, meetsGuideline(iOSTapTargetGuideline), reason: name);
+      expect(tester, meetsGuideline(labeledTapTargetGuideline), reason: name);
+      expect(tester, meetsGuideline(textContrastGuideline), reason: name);
+    }
+  });
+
+  testWidgets('reduced motion is on for the sweep', (tester) async {
+    await pumpSweepScreen(tester, AppRoutes.welcome);
+    expect(tester.takeException(), isNull);
+    expect(find.byType(WelcomeScreen), findsOneWidget);
+    expect(
+      tester
+          .widget<MediaQuery>(find.byType(MediaQuery).first)
+          .data
+          .disableAnimations,
+      isTrue,
+    );
+  });
+}

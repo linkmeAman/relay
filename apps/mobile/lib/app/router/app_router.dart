@@ -186,8 +186,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.chats,
         name: AppRoutes.chatsName,
-        pageBuilder: (context, state) =>
-            _fadeThrough(state, const ChatsScreen()),
+        pageBuilder: (context, state) => _fadeThrough(
+          state,
+          ChatsScreen(
+            onSignOut: () =>
+                ref.read(sessionControllerProvider.notifier).logout(),
+          ),
+        ),
         routes: [
           GoRoute(
             path: AppRoutes.newChatSegment,

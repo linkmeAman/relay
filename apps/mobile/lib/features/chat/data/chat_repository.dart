@@ -50,8 +50,6 @@ abstract class ChatRepository {
 
   /// The live-only view of [watchConnection], kept until P8 (design/14).
   @Deprecated('Use watchConnection() (design/14); removed in P8 if unused.')
-  Stream<bool> watchConnected();
-
   /// Whether [handle] belongs to the signed-in account, so the new chat form can
   /// block chatting with yourself inline. The account's own handle is not
   /// available to this feature any other way without importing another feature
@@ -110,9 +108,6 @@ class UnimplementedChatRepository implements ChatRepository {
 
   @override
   Stream<ConnectionPhase> watchConnection() => _unavailable();
-
-  @override
-  Stream<bool> watchConnected() => _unavailable();
 
   @override
   Future<bool> isSelf(String handle) => _unavailable();

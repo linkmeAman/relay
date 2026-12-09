@@ -33,7 +33,7 @@ void main() {
               RelayButton(label: 'Primary', onPressed: noop),
               RelayButton(
                 label: 'Secondary',
-                variant: RelayButtonVariant.secondary,
+                variant: RelayButtonVariant.outlined,
                 onPressed: noop,
               ),
               RelayButton(

@@ -17,9 +17,7 @@ import 'package:relay/core/ui/components/relay_dialog.dart';
 import 'package:relay/core/ui/components/relay_empty_view.dart';
 import 'package:relay/core/ui/components/relay_error_view.dart';
 import 'package:relay/core/ui/components/relay_fab.dart';
-import 'package:relay/core/ui/components/relay_header.dart';
 import 'package:relay/core/ui/components/relay_icon_button.dart';
-import 'package:relay/core/ui/components/relay_list_tile.dart';
 import 'package:relay/core/ui/components/relay_loading_view.dart';
 import 'package:relay/core/ui/components/relay_message_bubble.dart';
 import 'package:relay/core/ui/components/relay_search_field.dart';
@@ -510,14 +508,6 @@ final Map<String, GoldenCase> components = {
     ),
     open: _tapOpen,
   ),
-  'header': GoldenCase(
-    () => const RelayHeader(
-      appName: 'Relay',
-      title: 'Sign in',
-      subtitle: 'Private one-to-one messaging.',
-    ),
-  ),
-
   // §5 Chat building blocks
   'avatar': GoldenCase(
     () => _column([
@@ -597,15 +587,6 @@ final Map<String, GoldenCase> components = {
       previewKind: RelayPreviewKind.parked,
       time: 'Mon',
       semanticsLabel: '@carol_w, Mon, Message removed',
-      onTap: _noop,
-    ),
-  ),
-  'list_tile': GoldenCase(
-    () => const RelayListTile(
-      handle: 'alice',
-      title: 'alice',
-      subtitle: 'See you tomorrow',
-      time: '09:41',
       onTap: _noop,
     ),
   ),
