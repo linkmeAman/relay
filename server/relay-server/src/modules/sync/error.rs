@@ -1,5 +1,6 @@
 //! Sync module error types (BE-044, SEC-001).
 
+use relay_domain::EventSeq;
 use thiserror::Error;
 
 use crate::modules::uow::StorageError;
@@ -11,7 +12,7 @@ pub enum SyncError {
     #[error("unknown event type")]
     UnknownEventType,
     #[error("sync cursor expired; reset required")]
-    ResetRequired,
+    ResetRequired { head: EventSeq },
     #[error(transparent)]
     Storage(#[from] StorageError),
 }

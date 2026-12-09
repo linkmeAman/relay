@@ -99,9 +99,12 @@ pub struct SyncCaughtUp {
     pub head: EventSeq,
 }
 
-/// Payload for server `sync.reset_required` frames (`ADR-015`, `PRO-038`).
+/// Payload for server `sync.reset_required` frames (`ADR-015`, `ADR-029`, `PRO-038`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct SyncResetRequired {}
+pub struct SyncResetRequired {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<EventSeq>,
+}
 
 /// Payload for client `sync.ack` frames (`ADR-015`, `ADR-016`, `PRO-036`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,5 +401,60 @@ mod tests {
         assert_eq!(limited.code, ErrorCode::RateLimited);
         assert!(limited.retryable);
         assert_eq!(limited.retry_after_ms, Some(2500));
+    }
+
+    #[test]
+    fn sync_reset_required_head_golden_roundtrip() {
+        round_trip::<SyncResetRequired>(include_str!(
+            "../../../docs/protocol/fixtures/ws/sync_reset_required_with_head.json"
+        ));
+
+        let legacy: SyncResetRequired = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(legacy, SyncResetRequired { head: None });
+        assert_eq!(serde_json::to_value(legacy).unwrap(), json!({}));
+
+        let null_head: SyncResetRequired = serde_json::from_value(json!({ "head": null })).unwrap();
+        assert_eq!(null_head, SyncResetRequired { head: None });
+
+        let zero_head: SyncResetRequired = serde_json::from_value(json!({ "head": 0 })).unwrap();
+        assert_eq!(
+            zero_head,
+            SyncResetRequired {
+                head: Some(EventSeq(0))
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(zero_head).unwrap(),
+            json!({ "head": 0 })
+        );
+
+        let mut frame: Value = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/ws/sync_reset_required_with_head.json"
+        ))
+        .unwrap();
+        frame["extra_envelope"] = json!("ignored");
+        frame["payload"]["extra_payload"] = json!(42);
+        let parsed: Envelope<SyncResetRequired> = serde_json::from_value(frame).unwrap();
+        assert_eq!(parsed.version, PROTOCOL_VERSION);
+        assert_eq!(parsed.payload.head, Some(EventSeq(1017)));
+    }
+
+    #[test]
+    fn sync_reset_required_n_minus_one_compatibility() {
+        #[derive(Debug, Deserialize)]
+        struct LegacySyncResetRequired {}
+
+        let new_wire =
+            include_str!("../../../docs/protocol/fixtures/ws/sync_reset_required_with_head.json");
+        let old_decoder: Envelope<LegacySyncResetRequired> =
+            serde_json::from_str(new_wire).unwrap();
+        assert_eq!(old_decoder.version, PROTOCOL_VERSION);
+        assert_eq!(old_decoder.frame_type, FrameType::SyncResetRequired);
+
+        let old_wire = include_str!("../../../docs/protocol/fixtures/ws/sync_reset_required.json");
+        let new_decoder: Envelope<SyncResetRequired> = serde_json::from_str(old_wire).unwrap();
+        assert_eq!(new_decoder.version, PROTOCOL_VERSION);
+        assert_eq!(new_decoder.frame_type, FrameType::SyncResetRequired);
+        assert_eq!(new_decoder.payload, SyncResetRequired { head: None });
     }
 }

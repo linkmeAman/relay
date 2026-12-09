@@ -259,13 +259,13 @@ where
                 .await
             {
                 Ok(page) => page,
-                Err(SyncError::ResetRequired) => {
+                Err(SyncError::ResetRequired { head }) => {
                     self.last_sent = None;
                     self.wake_rx = None;
                     return Ok(Some(encode_envelope(
                         FrameType::SyncResetRequired,
                         request_id,
-                        SyncResetRequired {},
+                        SyncResetRequired { head: Some(head) },
                     )?));
                 }
                 Err(SyncError::UnknownEventType | SyncError::Storage(_)) => {
@@ -601,12 +601,12 @@ mod tests {
             }
             let head = EventSeq(state.head);
             if after > head {
-                return Err(SyncError::ResetRequired);
+                return Err(SyncError::ResetRequired { head });
             }
             if let Some(threshold) = state.reset_if_after_above_or_lag
                 && head.0.saturating_sub(after.0) > threshold
             {
-                return Err(SyncError::ResetRequired);
+                return Err(SyncError::ResetRequired { head });
             }
             let max = if state.page_size > 0 {
                 limit.min(state.page_size)
@@ -1035,6 +1035,7 @@ mod tests {
         let reset = h.recv_json().await;
         assert_eq!(reset["type"], "sync.reset_required");
         assert_eq!(reset["request_id"], req_ahead.to_string());
+        assert_eq!(reset["payload"]["head"], 12);
 
         // Cursor too far behind -> sync.reset_required.
         let req_old = Uuid::now_v7();
@@ -1048,6 +1049,7 @@ mod tests {
         let reset_old = h.recv_json().await;
         assert_eq!(reset_old["type"], "sync.reset_required");
         assert_eq!(reset_old["request_id"], req_old.to_string());
+        assert_eq!(reset_old["payload"]["head"], 12);
 
         // NULL conversation_id row -> error internal (do not skip!).
         h.sync.state.lock().unwrap().reset_if_after_above_or_lag = None;
@@ -1256,6 +1258,201 @@ mod tests {
         assert_eq!(parsed["request_id"], req_id.to_string());
         assert_eq!(parsed["payload"]["code"], "unavailable");
         assert_eq!(parsed["payload"]["retryable"], true);
+
+        drain.cancel();
+        while let Some(res) = tasks.join_next().await {
+            res.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_reset_required_carries_decision_head() {
+        use crate::modules::sync::NewUserEvent;
+
+        #[derive(Default)]
+        struct AdvancingState {
+            heads: HashMap<UserId, u64>,
+            advance_on_head_read: u64,
+            head_reads: usize,
+        }
+
+        struct DummyTx;
+
+        #[derive(Clone, Default)]
+        struct DummyUow;
+
+        impl UnitOfWork for DummyUow {
+            type Tx = DummyTx;
+
+            async fn begin(&self) -> Result<Self::Tx, StorageError> {
+                Ok(DummyTx)
+            }
+
+            async fn commit(&self, _tx: Self::Tx) -> Result<(), StorageError> {
+                Ok(())
+            }
+        }
+
+        #[derive(Clone)]
+        struct AdvancingRepo(Arc<Mutex<AdvancingState>>);
+
+        impl SyncRepository<DummyTx> for AdvancingRepo {
+            async fn next_event_seq(
+                &self,
+                _tx: &mut DummyTx,
+                _user: UserId,
+            ) -> Result<EventSeq, SyncError> {
+                Err(SyncError::Storage(StorageError))
+            }
+
+            async fn insert_event(
+                &self,
+                _tx: &mut DummyTx,
+                _user: UserId,
+                _seq: EventSeq,
+                _event: &NewUserEvent,
+            ) -> Result<(), SyncError> {
+                Err(SyncError::Storage(StorageError))
+            }
+
+            async fn page_events(
+                &self,
+                _tx: &mut DummyTx,
+                _user: UserId,
+                _after: EventSeq,
+                _limit: usize,
+            ) -> Result<Vec<UserEvent>, SyncError> {
+                Ok(Vec::new())
+            }
+
+            async fn head(&self, _tx: &mut DummyTx, user: UserId) -> Result<EventSeq, SyncError> {
+                let mut state = self.0.lock().unwrap();
+                state.head_reads += 1;
+                let decision_head = *state.heads.get(&user).unwrap_or(&0);
+                let delta = state.advance_on_head_read;
+                state.heads.insert(user, decision_head + delta);
+                Ok(EventSeq(decision_head))
+            }
+        }
+
+        let caller = UserId(Uuid::from_u128(1));
+        let other_user = UserId(Uuid::from_u128(99));
+        let state = Arc::new(Mutex::new(AdvancingState {
+            heads: HashMap::from([(other_user, 9_999)]),
+            advance_on_head_read: 5,
+            head_reads: 0,
+        }));
+        let sync_service = Arc::new(SyncService::new(
+            DummyUow,
+            AdvancingRepo(Arc::clone(&state)),
+        ));
+
+        let identity = ConnectionIdentity {
+            user_id: caller,
+            device_id: DeviceId(Uuid::from_u128(2)),
+            session_id: SessionId(Uuid::from_u128(3)),
+        };
+        let (in_tx, in_rx) = mpsc::channel(16);
+        let (out_tx, mut out_rx) = mpsc::channel(32);
+        let mut tasks = JoinSet::new();
+        let drain = CancellationToken::new();
+        let wake_bus = Arc::new(InProcessWakeBus::default());
+        spawn_with(
+            &mut tasks,
+            ConnectionRegistry::default(),
+            identity,
+            Source(in_rx),
+            Sink { frames: out_tx },
+            |handle| {
+                WsHandler::new(
+                    identity,
+                    Arc::new(FakeMessaging::default()),
+                    Arc::clone(&sync_service),
+                    Arc::clone(&wake_bus),
+                    handle,
+                )
+            },
+            drain.clone(),
+        );
+
+        async fn recv_text_json(out_rx: &mut mpsc::Receiver<WsFrame>) -> Value {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    WsFrame::Text(text) => return serde_json::from_str::<Value>(&text).unwrap(),
+                    WsFrame::Ping(_) | WsFrame::Pong(_) => continue,
+                    other => {
+                        assert_eq!(other, WsFrame::Text(String::new()));
+                    }
+                }
+            }
+        }
+
+        // 1. Empty user log (head = 0) with ahead-of-head cursor (cursor = 1).
+        // Even though storage advances to 5 immediately after the decision read, the frame carries 0.
+        let req_zero = Uuid::now_v7();
+        in_tx
+            .send(Ok(WsFrame::Text(
+                json!({
+                    "version": 1,
+                    "type": "sync.hello",
+                    "request_id": req_zero,
+                    "payload": { "cursor": 1 }
+                })
+                .to_string(),
+            )))
+            .await
+            .unwrap();
+        let zero_frame = recv_text_json(&mut out_rx).await;
+        assert_eq!(zero_frame["type"], "sync.reset_required");
+        assert_eq!(zero_frame["request_id"], req_zero.to_string());
+        assert_eq!(zero_frame["payload"]["head"], 0);
+        assert_eq!(state.lock().unwrap().head_reads, 1);
+
+        // 2. Ahead-of-head cursor with non-zero committed head (12 -> concurrent advance to 17).
+        state.lock().unwrap().heads.insert(caller, 12);
+        let req_ahead = Uuid::now_v7();
+        in_tx
+            .send(Ok(WsFrame::Text(
+                json!({
+                    "version": 1,
+                    "type": "sync.hello",
+                    "request_id": req_ahead,
+                    "payload": { "cursor": 99 }
+                })
+                .to_string(),
+            )))
+            .await
+            .unwrap();
+        let ahead_frame = recv_text_json(&mut out_rx).await;
+        assert_eq!(ahead_frame["type"], "sync.reset_required");
+        assert_eq!(ahead_frame["request_id"], req_ahead.to_string());
+        assert_eq!(ahead_frame["payload"]["head"], 12);
+        assert_eq!(state.lock().unwrap().head_reads, 2);
+
+        // 3. Stale cursor beyond RESET_THRESHOLD (1050 - 10 = 1040 > 1000; concurrent advance to 1055).
+        state.lock().unwrap().heads.insert(caller, 1_050);
+        let req_stale = Uuid::now_v7();
+        in_tx
+            .send(Ok(WsFrame::Text(
+                json!({
+                    "version": 1,
+                    "type": "sync.hello",
+                    "request_id": req_stale,
+                    "payload": { "cursor": 10 }
+                })
+                .to_string(),
+            )))
+            .await
+            .unwrap();
+        let stale_frame = recv_text_json(&mut out_rx).await;
+        assert_eq!(stale_frame["type"], "sync.reset_required");
+        assert_eq!(stale_frame["request_id"], req_stale.to_string());
+        assert_eq!(stale_frame["payload"]["head"], 1_050);
+        assert_eq!(state.lock().unwrap().head_reads, 3);
 
         drain.cancel();
         while let Some(res) = tasks.join_next().await {
