@@ -38,9 +38,11 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
     if (RelayValidators.handle(handle) != null) return;
     final conversation = await ref.read(newChatProvider.notifier).open(handle);
     if (!mounted || conversation == null) return;
-    context.goNamed(
+    // Replaces New chat, so back from the chat returns to Chats
+    // (`design/12` §4).
+    context.pushReplacementNamed(
       AppRoutes.conversationName,
-      pathParameters: {'conversationId': conversation.id},
+      pathParameters: {AppRoutes.conversationIdParam: conversation.id},
     );
   }
 

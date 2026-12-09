@@ -18,7 +18,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       relayTestApp(
-        const Scaffold(body: ChatsScreen()),
+        const ChatsScreen(),
         overrides: overrides(FakeChatRepository()..unimplemented = true),
       ),
     );
@@ -30,7 +30,7 @@ void main() {
   testWidgets('chats show the empty state with a start action', (tester) async {
     await tester.pumpWidget(
       relayTestApp(
-        const Scaffold(body: ChatsScreen()),
+        const ChatsScreen(),
         overrides: overrides(FakeChatRepository()..conversations = const []),
       ),
     );
@@ -54,10 +54,7 @@ void main() {
         ),
       ];
     await tester.pumpWidget(
-      relayTestApp(
-        const Scaffold(body: ChatsScreen()),
-        overrides: overrides(repository),
-      ),
+      relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
     );
     await tester.pumpAndSettle();
 
@@ -73,10 +70,7 @@ void main() {
   ) async {
     final repository = FakeChatRepository()..phase = ConnectionPhase.offline;
     await tester.pumpWidget(
-      relayTestApp(
-        const Scaffold(body: ChatsScreen()),
-        overrides: overrides(repository),
-      ),
+      relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
     );
     await tester.pump();
     expect(find.text('Connecting…'), findsNothing);
@@ -95,10 +89,7 @@ void main() {
   testWidgets('chat transport errors offer a retry', (tester) async {
     final repository = _FailingChatRepository();
     await tester.pumpWidget(
-      relayTestApp(
-        const Scaffold(body: ChatsScreen()),
-        overrides: overrides(repository),
-      ),
+      relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
     );
     await tester.pumpAndSettle();
 

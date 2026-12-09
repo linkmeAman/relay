@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
@@ -80,8 +82,18 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     final messages = ref.watch(messagesProvider(widget.conversationId));
     final composer = ref.watch(composerProvider(widget.conversationId));
     final peerHandle = widget.peerHandle ?? l10n.chatsTitle;
-    return Scaffold(
+    final router = GoRouter.maybeOf(context);
+    // Opened cold (a push deep link) there is nothing below this chat, so
+    // back goes to Chats instead of leaving the app (`design/12` §4).
+    final scaffold = Scaffold(
       appBar: AppBar(
+        leading: router == null
+            ? null
+            : IconButton(
+                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: () => _back(router),
+              ),
         title: Row(
           children: [
             RelayAvatar(handle: peerHandle, size: RelaySpacing.xl),
@@ -148,6 +160,22 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
         ),
       ),
     );
+    if (router == null) return scaffold;
+    return PopScope(
+      canPop: router.canPop(),
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) router.goNamed(AppRoutes.chatsName);
+      },
+      child: scaffold,
+    );
+  }
+
+  void _back(GoRouter router) {
+    if (router.canPop()) {
+      router.pop();
+    } else {
+      router.goNamed(AppRoutes.chatsName);
+    }
   }
 }
 

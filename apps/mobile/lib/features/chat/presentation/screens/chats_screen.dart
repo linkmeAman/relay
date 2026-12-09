@@ -6,19 +6,23 @@ import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/ui/components/relay_avatar_button.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_connection_banner.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
+import '../../../../core/ui/components/relay_fab.dart';
 import '../../../../core/ui/components/relay_list_tile.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
+import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 
-/// Chats tab: conversations by last activity, with the connection banner and a
-/// new-chat action (UIA-018, UIA-039).
+/// Chats, the signed-in home (`design/12` §1): conversations by last
+/// activity under the connection banner, the avatar that opens You and the
+/// New chat FAB (UIA-018, UIA-039). It is the root, so back exits the app.
 class ChatsScreen extends ConsumerWidget {
   const ChatsScreen({super.key});
 
@@ -27,25 +31,36 @@ class ChatsScreen extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final connection = ref.watch(connectionStatusProvider);
     final conversations = ref.watch(conversationsProvider);
-    return Column(
-      children: [
-        RelayConnectionBanner(
-          connected: connection.connected,
-          offlineFor: connection.offlineFor,
-          message: l10n.connectionBanner,
-        ),
-        Expanded(
-          child: conversations.when(
-            loading: () => RelayLoadingView(label: l10n.chatsTitle),
-            error: (error, stackTrace) => error is UnimplementedError
-                ? _ComingSoon(l10n: l10n)
-                : _ChatsError(error: error),
-            data: (items) => items.isEmpty
-                ? _NoChats(l10n: l10n)
-                : _ConversationList(conversations: items),
-          ),
+    return RelayScaffold(
+      title: l10n.chatsTitle,
+      width: RelayContentWidth.list,
+      scroll: false,
+      actions: [
+        RelayAvatarButton(
+          handle: null,
+          tooltip: l10n.youTitle,
+          onPressed: () => context.pushNamed(AppRoutes.youName),
         ),
       ],
+      floatingActionButton: RelayFab(
+        label: l10n.actionNewChat,
+        icon: Icons.add_comment_rounded,
+        onPressed: () => context.pushNamed(AppRoutes.newChatName),
+      ),
+      topBanner: RelayConnectionBanner(
+        connected: connection.connected,
+        offlineFor: connection.offlineFor,
+        message: l10n.connectionBanner,
+      ),
+      child: conversations.when(
+        loading: () => RelayLoadingView(label: l10n.chatsTitle),
+        error: (error, stackTrace) => error is UnimplementedError
+            ? _ComingSoon(l10n: l10n)
+            : _ChatsError(error: error),
+        data: (items) => items.isEmpty
+            ? _NoChats(l10n: l10n)
+            : _ConversationList(conversations: items),
+      ),
     );
   }
 }
@@ -96,7 +111,7 @@ class _NoChats extends StatelessWidget {
             action: RelayButton(
               label: l10n.actionStartChat,
               icon: Icons.add,
-              onPressed: () => context.goNamed(AppRoutes.newChatName),
+              onPressed: () => context.pushNamed(AppRoutes.newChatName),
             ),
           ),
         ),
@@ -175,9 +190,9 @@ class _ConversationList extends StatelessWidget {
                   label: l10n.unreadMessages(conversation.unreadCount),
                   child: Badge(label: Text('${conversation.unreadCount}')),
                 ),
-          onTap: () => context.goNamed(
+          onTap: () => context.pushNamed(
             AppRoutes.conversationName,
-            pathParameters: {'conversationId': conversation.id},
+            pathParameters: {AppRoutes.conversationIdParam: conversation.id},
           ),
         );
       },
