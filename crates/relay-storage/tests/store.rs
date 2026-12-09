@@ -50,6 +50,20 @@ fn pending() -> relay_storage::PendingSend {
 }
 
 #[test]
+fn right_key_reopens_existing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let key = [8; 32];
+    let store = Store::open(&path, &key).unwrap();
+    store.upsert_conversation(&conversation()).unwrap();
+    drop(store);
+    assert_eq!(
+        Store::open(&path, &key).unwrap().conversations().unwrap(),
+        vec![conversation()]
+    );
+}
+
+#[test]
 fn repositories_are_atomic_and_persistent() {
     use relay_storage::Event;
     let dir = tempfile::tempdir().unwrap();
