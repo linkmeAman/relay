@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Scan git-tracked files for committed secrets and env files.
 
+Skips ``prj-docs/``, generated bridge files, lockfiles, binaries, and checker
+self/fixtures. Under ``docs/protocol/fixtures/``, skips only the heuristic
+``config-secret`` check while keeping all high-confidence secret patterns
+(private-key, paseto, aws-access-key, github-token, slack-token) and
+committed-env-file checks active.
+
 Rules: SEC-032.
 """
 import argparse
@@ -13,6 +19,7 @@ PRJ_DOCS_PREFIX = 'prj-docs/'
 GENERATED_BRIDGE_PREFIX = 'apps/mobile/lib/bridge/generated/'
 GENERATED_BRIDGE_RUST = 'crates/relay-bridge/src/frb_generated.rs'
 CHECKER_FIXTURES_PREFIX = 'docs/governance/enforcement/scripts/fixtures/'
+PROTOCOL_FIXTURES_PREFIX = 'docs/protocol/fixtures/'
 CHECKER_SELF_PATHS = frozenset({
     'docs/governance/enforcement/scripts/check_secrets.py',
     'docs/governance/enforcement/scripts/test_check_secrets.py',
@@ -103,10 +110,15 @@ def is_config_file(rel: str) -> bool:
     return suffix in CONFIG_SUFFIXES or name == '.env' or name.startswith('.env.')
 
 
+def is_protocol_fixture(rel: str) -> bool:
+    """Return True if rel is under docs/protocol/fixtures/."""
+    return rel.startswith(PROTOCOL_FIXTURES_PREFIX)
+
+
 def scan_text(rel: str, text: str) -> list[str]:
     """Scan a single decoded text file for secret patterns without emitting matched values."""
     errors: list[str] = []
-    config_file = is_config_file(rel)
+    check_config_secret = is_config_file(rel) and not is_protocol_fixture(rel)
 
     for lineno, line in enumerate(text.splitlines(), 1):
         if ALLOW_COMMENT_RE.search(line):
@@ -118,7 +130,7 @@ def scan_text(rel: str, text: str) -> list[str]:
                 errors.append(f'{rel}:{lineno}: possible secret ({kind}) (SEC-032)')
                 matched_specific = True
 
-        if not matched_specific and config_file:
+        if not matched_specific and check_config_secret:
             for m in CONFIG_SECRET_RE.finditer(line):
                 value = m.group(2) if m.group(2) is not None else m.group(3)
                 if not PLACEHOLDER_RE.search(value):

@@ -305,6 +305,65 @@ class CheckSecretsTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertEqual(res.stdout.strip(), 'secret scan OK: 1 files scanned')
 
+    def test_protocol_fixtures_skip_only_config_secret_heuristic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git = self.init_repo(root)
+            http_dir = root / 'docs' / 'protocol' / 'fixtures' / 'http'
+            ws_dir = root / 'docs' / 'protocol' / 'fixtures' / 'ws'
+            http_dir.mkdir(parents=True, exist_ok=True)
+            ws_dir.mkdir(parents=True, exist_ok=True)
+
+            (http_dir / 'login_request.json').write_text(
+                '{\n  "handle": "alice_1",\n  "password": "correct-horse-battery-staple"\n}\n',
+                encoding='utf-8',
+            )
+            (ws_dir / 'auth_refresh.json').write_text(
+                '{\n  "payload": {\n    "access_token": "v4.public.fixture-access-token"\n  }\n}\n',
+                encoding='utf-8',
+            )
+            git('add', '.')
+
+            ok_res = self.run_checker(root)
+            self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+            self.assertEqual(ok_res.stdout.strip(), 'secret scan OK: 2 files scanned')
+
+            pem_block = '-----BEGIN ' + 'PRIVATE KEY-----'
+            aws_val = 'AKIA' + '1234567890ABCDEF'
+            paseto_val = 'v4.public.' + 'A' * 64
+            gh_val = 'ghp_' + 'aB12cD34eF56gH78iJ90kL12mN34oP56qR78'
+            slack_val = 'xoxb-' + '123456789012-123456789012-AbCdEfGhIjKlMnOp'
+            (http_dir / 'bad_key.json').write_text(
+                f'{{\n  "key": "{pem_block}"\n}}\n',
+                encoding='utf-8',
+            )
+            (ws_dir / 'bad_tokens.json').write_text(
+                f'{{\n'
+                f'  "aws": "{aws_val}",\n'
+                f'  "paseto": "{paseto_val}",\n'
+                f'  "gh": "{gh_val}",\n'
+                f'  "slack": "{slack_val}"\n'
+                f'}}\n',
+                encoding='utf-8',
+            )
+            git('add', '.')
+
+            fail_res = self.run_checker(root)
+            self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
+            self.assertEqual(
+                fail_res.stdout.strip().splitlines(),
+                [
+                    'docs/protocol/fixtures/http/bad_key.json:2: possible secret (private-key) (SEC-032)',
+                    'docs/protocol/fixtures/ws/bad_tokens.json:2: possible secret (aws-access-key) (SEC-032)',
+                    'docs/protocol/fixtures/ws/bad_tokens.json:3: possible secret (paseto) (SEC-032)',
+                    'docs/protocol/fixtures/ws/bad_tokens.json:4: possible secret (github-token) (SEC-032)',
+                    'docs/protocol/fixtures/ws/bad_tokens.json:5: possible secret (slack-token) (SEC-032)',
+                ],
+            )
+            combined = fail_res.stdout + fail_res.stderr
+            for secret_val in (pem_block, aws_val, paseto_val, gh_val, slack_val):
+                self.assertNotIn(secret_val, combined)
+
     def test_missing_root_exits_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             res = subprocess.run(

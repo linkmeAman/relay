@@ -49,7 +49,7 @@ Run commands from the repository root.
    ```sh
    python3 docs/governance/enforcement/scripts/check_todos.py
    ```
-6. **Secret scanning check** (scans git-tracked files for committed `.env` files other than `.env.example`, private-key blocks, PASETO keys/tokens, AWS/GitHub/Slack tokens, and non-placeholder secret literals in config files; skips `prj-docs/`, generated bridge files, lockfiles, binaries, and checker self/fixtures):
+6. **Secret scanning check** (scans git-tracked files for committed `.env` files other than `.env.example`, private-key blocks, PASETO keys/tokens, AWS/GitHub/Slack tokens, and non-placeholder secret literals in config files; skips only the `config-secret` heuristic under `docs/protocol/fixtures/` while keeping all high-confidence patterns active there; skips `prj-docs/`, generated bridge files, lockfiles, binaries, and checker self/fixtures):
    ```sh
    python3 docs/governance/enforcement/scripts/check_secrets.py
    ```
