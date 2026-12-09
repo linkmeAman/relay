@@ -8,7 +8,7 @@ fn self_id() -> UserId {
 }
 
 #[test]
-fn encrypted_open_and_reopen() {
+fn storage_encryption_open_and_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let key = [1; 32];
