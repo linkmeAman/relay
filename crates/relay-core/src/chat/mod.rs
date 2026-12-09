@@ -17,11 +17,60 @@ use relay_protocol::{
 };
 use relay_storage::{ConfirmedMessage, ConversationRow, PendingSend, PendingStatus};
 use std::{
+    fmt,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use store::StoreHandle;
-use tokio::sync::Notify;
+use sync_driver::ChatChange;
+use tokio::sync::{Notify, broadcast};
+
+/// Settings key of the cached `/me` value (ADR-031 "Engine and bridge").
+const ME_KEY: &str = "me";
+
+/// The signed-in user's own identity, as last read from `GET /v1/me` (ADR-031).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Me {
+    pub user_id: UserId,
+    pub handle: String,
+    pub email: String,
+}
+
+impl fmt::Debug for Me {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Me { email: [REDACTED] }")
+    }
+}
+
+impl Me {
+    fn encode(&self) -> String {
+        serde_json::json!({
+            "user_id": self.user_id.to_string(),
+            "handle": self.handle,
+            "email": self.email,
+        })
+        .to_string()
+    }
+
+    fn decode(value: &str) -> Result<Self, CoreError> {
+        let value: serde_json::Value =
+            serde_json::from_str(value).map_err(|_| CoreError::StorageCorrupt)?;
+        let field = |name: &str| {
+            value
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or(CoreError::StorageCorrupt)
+        };
+        Ok(Self {
+            user_id: field("user_id")?
+                .parse()
+                .map_err(|_| CoreError::StorageCorrupt)?,
+            handle: field("handle")?,
+            email: field("email")?,
+        })
+    }
+}
 
 /// Chat operations use the same authenticated session as account operations.
 pub struct ChatService<A: ChatApi, B: AccountApi> {
@@ -30,6 +79,7 @@ pub struct ChatService<A: ChatApi, B: AccountApi> {
     self_user_id: UserId,
     pub(crate) store: StoreHandle,
     outbound: Arc<Notify>,
+    changes: broadcast::Sender<ChatChange>,
 }
 
 impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
@@ -45,7 +95,49 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             self_user_id,
             store,
             outbound: Arc::new(Notify::new()),
+            changes: broadcast::channel(64).0,
         }
+    }
+    /// Publish local invalidations on `changes` (the runtime's chat stream).
+    pub fn with_changes(mut self, changes: broadcast::Sender<ChatChange>) -> Self {
+        self.changes = changes;
+        self
+    }
+    /// Invalidations this service publishes for local writes.
+    pub fn subscribe_changes(&self) -> broadcast::Receiver<ChatChange> {
+        self.changes.subscribe()
+    }
+    /// Persist `me` for this store's user; emits `MeChanged` only on a real change.
+    /// Another account's value is never written into this user's store.
+    pub async fn store_me(&self, me: &Me) -> Result<(), CoreError> {
+        if me.user_id != self.self_user_id {
+            return Ok(());
+        }
+        let value = me.encode();
+        if self
+            .store
+            .run(move |s| s.put_setting(ME_KEY, &value))
+            .await?
+        {
+            let _ = self.changes.send(ChatChange::MeChanged);
+        }
+        Ok(())
+    }
+    /// The cached `/me` value, read with no network call.
+    pub async fn cached_me(&self) -> Result<Option<Me>, CoreError> {
+        self.store
+            .run(|s| s.setting(ME_KEY))
+            .await?
+            .as_deref()
+            .map(Me::decode)
+            .transpose()
+    }
+    /// Forget the cached `/me` value on sign-out; emits `MeChanged` if one was removed.
+    pub async fn clear_me(&self) -> Result<(), CoreError> {
+        if self.store.run(|s| s.delete_setting(ME_KEY)).await? {
+            let _ = self.changes.send(ChatChange::MeChanged);
+        }
+        Ok(())
     }
     pub fn outbound_signal(&self) -> Arc<Notify> {
         self.outbound.clone()

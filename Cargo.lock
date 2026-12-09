@@ -2603,6 +2603,7 @@ dependencies = [
  "relay-protocol",
  "relay-storage",
  "relay-sync",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

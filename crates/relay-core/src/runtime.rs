@@ -88,9 +88,11 @@ impl EngineRuntime {
                         aborts: Vec::new(),
                     }),
                     listener: Mutex::new(CancellationToken::new()),
+                    chat: Arc::new(tokio::sync::Mutex::new(ChatRuntime::with_changes(
+                        chat_changes.clone(),
+                    ))),
                     chat_supervisor: DriverSupervisor::new(chat_changes, chat_state.clone()),
                     chat_state,
-                    chat: Arc::new(tokio::sync::Mutex::new(ChatRuntime::default())),
                 }))
             })
             .clone()

@@ -26,6 +26,8 @@ pub enum ChatChange {
     ConversationsChanged,
     MessagesChanged(ConversationId),
     PendingChanged,
+    /// The cached `/me` value changed (ADR-031).
+    MeChanged,
     ResyncAll,
 }
 
