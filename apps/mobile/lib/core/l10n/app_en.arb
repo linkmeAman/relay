@@ -587,5 +587,9 @@
   "youSettingsSubtitle": "Server, about, licenses",
   "@youSettingsSubtitle": {
     "description": "Subtitle of the Settings row on You (design/15 §1)."
+  },
+  "licensesTitle": "Open-source licenses",
+  "@licensesTitle": {
+    "description": "Title of the licenses screen and its row in Settings (design/15 §3)."
   }
 }

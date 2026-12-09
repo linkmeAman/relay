@@ -870,6 +870,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Server, about, licenses'**
   String get youSettingsSubtitle;
+
+  /// Title of the licenses screen and its row in Settings (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Open-source licenses'**
+  String get licensesTitle;
 }
 
 class _AppLocalizationsDelegate

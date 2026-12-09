@@ -447,4 +447,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get youSettingsSubtitle => 'Server, about, licenses';
+
+  @override
+  String get licensesTitle => 'Open-source licenses';
 }

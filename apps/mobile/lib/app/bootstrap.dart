@@ -11,6 +11,8 @@ import '../features/profile/data/bridge_profile_repository.dart';
 import '../features/profile/data/profile_repository.dart';
 import '../features/settings/data/account_repository.dart';
 import '../features/settings/data/bridge_account_repository.dart';
+import '../features/settings/data/bridge_settings_repository.dart';
+import '../features/settings/data/settings_repository.dart';
 import '../services/engine/engine_service.dart';
 import '../services/secure_storage/database_key_store.dart';
 import '../services/secure_storage/session_store.dart';
@@ -39,6 +41,9 @@ class AppServices {
       ),
       profileRepositoryProvider.overrideWithValue(
         const BridgeProfileRepository(),
+      ),
+      settingsRepositoryProvider.overrideWithValue(
+        const BridgeSettingsRepository(),
       ),
       chatRepositoryProvider.overrideWith(
         (ref) =>

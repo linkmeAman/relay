@@ -9,6 +9,8 @@ import 'package:relay/features/devices/data/device_models.dart'
 import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/features/profile/data/profile_models.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
+import 'package:relay/features/settings/data/settings_models.dart';
+import 'package:relay/features/settings/data/settings_repository.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 StoredSession sampleSession({
@@ -289,6 +291,26 @@ class FakeProfileRepository implements ProfileRepository {
     final failure = this.failure;
     if (failure != null) throw failure;
     return profile;
+  }
+}
+
+class FakeSettingsRepository implements SettingsRepository {
+  TechnicalDetails details = const TechnicalDetails(
+    userId: 'user-1',
+    deviceId: 'device-1',
+    sessionId: 'session-1',
+  );
+  RelayFailure? failure;
+  Completer<void>? gate;
+  int calls = 0;
+
+  @override
+  Future<TechnicalDetails> technicalDetails() async {
+    calls += 1;
+    if (gate != null) await gate!.future;
+    final failure = this.failure;
+    if (failure != null) throw failure;
+    return details;
   }
 }
 
