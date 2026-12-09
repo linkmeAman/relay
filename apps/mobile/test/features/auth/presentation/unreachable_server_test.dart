@@ -51,41 +51,42 @@ void main() {
     expect(find.text(unreachableAtPhone), findsOneWidget);
   });
 
-  testWidgets('register names the typed address when the server is unreachable', (
-    tester,
-  ) async {
-    final auth = FakeAuthRepository()
-      ..failures['register'] = failure(RelayErrorCode.network);
-    await tester.pumpWidget(
-      relayTestApp(
-        const RegisterScreen(),
-        overrides: overrides(auth, FakeSessionStore()),
-      ),
-    );
-    await tester.pumpAndSettle();
+  testWidgets(
+    'register names the typed address when the server is unreachable',
+    (tester) async {
+      final auth = FakeAuthRepository()
+        ..failures['register'] = failure(RelayErrorCode.network);
+      await tester.pumpWidget(
+        relayTestApp(
+          const RegisterScreen(),
+          overrides: overrides(auth, FakeSessionStore()),
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Server address'),
-      'http://192.168.1.20:8080',
-    );
-    await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'alice');
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Email'),
-      'alice@example.com',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Password'),
-      'password123',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Confirm password'),
-      'password123',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
-    await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Server address'),
+        'http://192.168.1.20:8080',
+      );
+      await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'alice');
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Email'),
+        'alice@example.com',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Password'),
+        'password123',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Confirm password'),
+        'password123',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
+      await tester.pumpAndSettle();
 
-    expect(find.text(unreachableAtPhone), findsOneWidget);
-  });
+      expect(find.text(unreachableAtPhone), findsOneWidget);
+    },
+  );
 
   testWidgets('verify email names the saved address when unreachable', (
     tester,
@@ -94,7 +95,10 @@ void main() {
       ..failures['verify'] = failure(RelayErrorCode.network);
     final store = FakeSessionStore()..serverUrl = 'http://192.168.1.20:8080';
     await tester.pumpWidget(
-      relayTestApp(const VerifyEmailScreen(), overrides: overrides(auth, store)),
+      relayTestApp(
+        const VerifyEmailScreen(),
+        overrides: overrides(auth, store),
+      ),
     );
     await tester.pumpAndSettle();
 
