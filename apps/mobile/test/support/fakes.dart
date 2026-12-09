@@ -57,6 +57,8 @@ class FakeAuthRepository implements AuthRepository {
   String? lastServerUrl;
   String? lastPlatform;
   String? lastDeviceName;
+  String? lastVerifyToken;
+  String? lastResetToken;
 
   RelayFailure? _failure(String method) => failures[method];
 
@@ -79,6 +81,7 @@ class FakeAuthRepository implements AuthRepository {
     required String token,
   }) async {
     verifyCalls += 1;
+    lastVerifyToken = token;
     final failure = _failure('verify');
     if (failure != null) throw failure;
   }
@@ -128,6 +131,7 @@ class FakeAuthRepository implements AuthRepository {
     required String token,
     required String newPassword,
   }) async {
+    lastResetToken = token;
     final failure = _failure('reset');
     if (failure != null) throw failure;
   }

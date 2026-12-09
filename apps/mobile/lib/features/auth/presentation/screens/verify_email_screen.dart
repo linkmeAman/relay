@@ -13,6 +13,8 @@ import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/validation/relay_validators.dart';
+import '../../application/email_token.dart';
+import '../../application/session_controller.dart';
 import '../../application/verify_email_controller.dart';
 
 class VerifyEmailScreen extends ConsumerStatefulWidget {
@@ -27,6 +29,23 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
   bool _submitted = false;
   RelayFieldError? _tokenError;
 
+  /// The saved address a transport failure names, loaded on open.
+  String _serverUrl = SessionController.defaultServerUrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadServerUrl();
+  }
+
+  Future<void> _loadServerUrl() async {
+    final url = await ref
+        .read(sessionControllerProvider.notifier)
+        .savedServerUrl();
+    if (!mounted) return;
+    setState(() => _serverUrl = url);
+  }
+
   @override
   void dispose() {
     _token.dispose();
@@ -35,7 +54,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
 
   void _validate() {
     setState(() {
-      _tokenError = _token.text.trim().isEmpty
+      _tokenError = extractEmailToken(_token.text).isEmpty
           ? RelayFieldError.required
           : null;
     });
@@ -47,7 +66,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
     if (_tokenError != null) return;
     await ref
         .read(verifyEmailControllerProvider.notifier)
-        .verify(_token.text.trim());
+        .verify(extractEmailToken(_token.text));
   }
 
   /// Fills the field from the clipboard, which is how the token arrives.
@@ -128,7 +147,11 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
             RelayBanner(
-              message: relayFailureText(l10n, failure),
+              message: relayFailureText(
+                l10n,
+                failure,
+                serverAddress: _serverUrl,
+              ),
               kind: RelayBannerKind.error,
             ),
           ],

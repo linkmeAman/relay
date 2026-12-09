@@ -168,7 +168,7 @@
   "@forgotPasswordSent": {
     "description": "Confirmation shown once a reset email has been requested."
   },
-  "resetPasswordHint": "Copy the reset token from the email and choose a new password.",
+  "resetPasswordHint": "Paste the code or the whole link from the reset email, then choose a new password.",
   "@resetPasswordHint": {
     "description": "Explanation on the reset password screen."
   },
@@ -176,7 +176,7 @@
   "@resetPasswordDone": {
     "description": "Confirmation shown once the password has been changed."
   },
-  "verifyEmailHint": "Copy the token from the verification email and paste it here.",
+  "verifyEmailHint": "Paste the code or the whole link from the verification email.",
   "@verifyEmailHint": {
     "description": "Explanation on the email verification screen."
   },
@@ -317,6 +317,16 @@
   "errorNetwork": "Cannot reach the server. Check the address and your connection.",
   "@errorNetwork": {
     "description": "The server could not be reached."
+  },
+  "errorServerUnreachable": "Can't reach the server at {address}. Check the address and that you're on the same Wi-Fi.",
+  "@errorServerUnreachable": {
+    "description": "The transport failed; names the server address the app tried.",
+    "placeholders": {
+      "address": {
+        "type": "String",
+        "example": "http://192.168.1.20:8080"
+      }
+    }
   },
   "errorInvalidInput": "Check the values you entered.",
   "@errorInvalidInput": {
