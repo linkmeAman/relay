@@ -10,6 +10,7 @@ use std::{
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
     sync::mpsc,
+    thread,
     time::Duration,
 };
 
@@ -585,7 +586,7 @@ fn listen_handles_sync_reset_required_and_reconnects_at_zero() {
 fn listen_fetches_and_prints_message_body_and_handles_unavailable() {
     let (done_tx, done_rx) = mpsc::channel();
     let peer = "019b0000-0000-7000-8000-000000000011";
-    let (url, thread) = start_server(3, move |idx, info| match idx {
+    let (url, server) = start_server(3, move |idx, info| match idx {
         0 => {
             assert!(info.is_ws_upgrade);
             assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
@@ -710,18 +711,42 @@ fn listen_fetches_and_prints_message_body_and_handles_unavailable() {
 
     let cli = Cli::new("listen-body");
     cli.configure(&url, None);
-    let child = cli.spawn(&["listen"], None);
+    let mut child = cli.spawn(&["listen"], None);
+    // Read stdout on a thread and wait for the CLI's own last line before stopping it: the
+    // server's done signal only says the frame was sent, so on a slow machine the CLI can
+    // still be printing it when SIGINT arrives.
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let (line_tx, line_rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut out = String::new();
+        loop {
+            let mut line = String::new();
+            if stdout.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            let caught_up = line == "caught up at 3\n";
+            out.push_str(&line);
+            if caught_up {
+                break;
+            }
+        }
+        let _ = line_tx.send(out);
+    });
     done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let out = line_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     send_sigint(&child);
-    let output = child.wait_with_output().unwrap();
-    assert_no_secrets(&output.stdout, &output.stderr);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let status = child.wait().unwrap();
+    let mut stderr = Vec::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut stderr)
+        .unwrap();
+    assert_no_secrets(out.as_bytes(), &stderr);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&stderr));
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
+        out,
         format!(
             "event\t1\tmessage.new\t{CONVERSATION}\t#10\n  \
              them: Hello from peer\n\
@@ -731,5 +756,6 @@ fn listen_fetches_and_prints_message_body_and_handles_unavailable() {
              caught up at 3\n"
         )
     );
-    thread.join().unwrap();
+    reader.join().unwrap();
+    server.join().unwrap();
 }
