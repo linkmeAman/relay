@@ -60,10 +60,6 @@
   "@fieldConfirmNewPassword": {
     "description": "Label of the new password confirmation field."
   },
-  "fieldMessage": "Message",
-  "@fieldMessage": {
-    "description": "Label of the message composer field."
-  },
   "actionSignIn": "Sign in",
   "@actionSignIn": {
     "description": "Button that signs in with handle and password."
@@ -258,10 +254,6 @@
   "@signOutBody": {
     "description": "Confirmation body before signing out of this device."
   },
-  "lookupNotFound": "No user matches that handle.",
-  "@lookupNotFound": {
-    "description": "Empty state when no user has the looked-up handle."
-  },
   "connectionBanner": "Connecting…",
   "@connectionBanner": {
     "description": "Banner shown once the connection has been offline for two seconds."
@@ -366,22 +358,6 @@
   "@messageStatusFailed": {
     "description": "Screen-reader status of a message that failed permanently."
   },
-  "messageTapToRetry": "Tap to retry",
-  "@messageTapToRetry": {
-    "description": "Hint on a failed message that can be sent again."
-  },
-  "messageRemoved": "This message was removed",
-  "@messageRemoved": {
-    "description": "Placeholder for a message the sender deleted."
-  },
-  "chatComingSoon": "Chat is coming soon",
-  "@chatComingSoon": {
-    "description": "Shown while the chat engine is not connected to the app yet."
-  },
-  "chatComingSoonBody": "Messages arrive here once the engine is connected.",
-  "@chatComingSoonBody": {
-    "description": "Explains the chat empty state."
-  },
   "chatsTitle": "Chats",
   "@chatsTitle": {
     "description": "Title of the chats tab."
@@ -412,11 +388,7 @@
   "@actionContinue": {
     "description": "Button that moves to the next step of a flow."
   },
-  "chatsEmpty": "No chats yet",
-  "@chatsEmpty": {
-    "description": "Empty state of the chats list."
-  },
-  "chatsEmptyBody": "Start a conversation with someone's handle.",
+  "chatsEmptyBody": "Start a chat with a friend's username. Your messages reach them even when they're offline.",
   "@chatsEmptyBody": {
     "description": "Explains how to get the first chat."
   },
@@ -424,15 +396,7 @@
   "@newChatTitle": {
     "description": "Title of the new chat screen."
   },
-  "newChatHint": "Enter the handle of the person you want to talk to.",
-  "@newChatHint": {
-    "description": "Explanation on the new chat screen."
-  },
-  "newChatSelf": "That is your own handle.",
-  "@newChatSelf": {
-    "description": "Shown when the handle entered is the signed-in user."
-  },
-  "actionStartChat": "Start chat",
+  "actionStartChat": "Start a chat",
   "@actionStartChat": {
     "description": "Button that opens a direct conversation."
   },
@@ -463,16 +427,6 @@
   "fieldServerAddressHint": "Only change this if you run your own Relay server.",
   "@fieldServerAddressHint": {
     "description": "Helper under the server address field."
-  },
-  "unreadMessages": "{count, plural, =1{1 unread message} other{{count} unread messages}}",
-  "@unreadMessages": {
-    "description": "Screen-reader label of the unread badge on a conversation.",
-    "placeholders": {
-      "count": {
-        "type": "int",
-        "example": "3"
-      }
-    }
   },
   "appTagline": "Private one-to-one messaging.",
   "@appTagline": {
@@ -547,6 +501,200 @@
   "uiYesterday": "Yesterday",
   "@uiYesterday": {
     "description": "Chat-row time and day chip for yesterday (design/11 §8)."
+  },
+  "chatsLoading": "Loading your chats",
+  "@chatsLoading": {
+    "description": "Loading state of the chat list (design/14 §1)."
+  },
+  "chatsEmptyTitle": "No chats yet",
+  "@chatsEmptyTitle": {
+    "description": "Empty chat list title when the own username is not known yet (design/14 §1)."
+  },
+  "chatsEmptyTitleNamed": "Welcome, @{handle}!",
+  "@chatsEmptyTitleNamed": {
+    "description": "Empty chat list title with the own username (design/14 §1).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "asha"
+      }
+    }
+  },
+  "chatRowNoMessages": "No messages yet",
+  "@chatRowNoMessages": {
+    "description": "Chat row preview of a chat without messages (design/14 §1)."
+  },
+  "chatRowSemantics": "{handle}, {unread, plural, =0{} =1{1 unread message, } other{{unread} unread messages, }}{time}, {preview}",
+  "@chatRowSemantics": {
+    "description": "Screen-reader label of one chat row (design/14 §1).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "@asha"
+      },
+      "unread": {
+        "type": "int",
+        "example": "2"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:02"
+      },
+      "preview": {
+        "type": "String",
+        "example": "You: see you there"
+      }
+    }
+  },
+  "actionCopyUsername": "Copy username",
+  "@actionCopyUsername": {
+    "description": "Row of the chat row long-press sheet (design/14 §1)."
+  },
+  "usernameCopied": "Username copied.",
+  "@usernameCopied": {
+    "description": "Snackbar after copying a username (design/14 §1)."
+  },
+  "connectionUpdating": "Updating…",
+  "@connectionUpdating": {
+    "description": "Connection banner while the engine catches up (design/12 §5)."
+  },
+  "connectionOffline": "Waiting for network…",
+  "@connectionOffline": {
+    "description": "Connection banner while offline (design/12 §5)."
+  },
+  "newChatSearchHint": "friend_username",
+  "@newChatSearchHint": {
+    "description": "Hint of the New chat search field, after the @ prefix (design/14 §2)."
+  },
+  "newChatHelp": "Relay finds people by their exact username. Ask your friend for theirs.",
+  "@newChatHelp": {
+    "description": "Helper under the empty New chat field (design/14 §2)."
+  },
+  "newChatSearching": "Looking for @{handle}…",
+  "@newChatSearching": {
+    "description": "New chat while a lookup is in flight (design/14 §2).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "asha"
+      }
+    }
+  },
+  "newChatTapToStart": "Tap to start chatting",
+  "@newChatTapToStart": {
+    "description": "Preview line of the New chat result row (design/14 §2)."
+  },
+  "newChatSelfTitle": "That's you!",
+  "@newChatSelfTitle": {
+    "description": "New chat when the username is your own (design/14 §2)."
+  },
+  "newChatSelfBody": "Try a friend's username instead.",
+  "@newChatSelfBody": {
+    "description": "New chat body when the username is your own (design/14 §2)."
+  },
+  "newChatNotFoundTitle": "No one's using @{handle}",
+  "@newChatNotFoundTitle": {
+    "description": "New chat when no account holds the username (design/14 §2).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "asha"
+      }
+    }
+  },
+  "newChatNotFoundBody": "Check the spelling, or ask your friend to sign up first.",
+  "@newChatNotFoundBody": {
+    "description": "New chat body when no account holds the username (design/14 §2)."
+  },
+  "conversationFallbackTitle": "Chat",
+  "@conversationFallbackTitle": {
+    "description": "Chat header when this device doesn't hold the chat (design/14 §3.1)."
+  },
+  "conversationLoading": "Loading messages",
+  "@conversationLoading": {
+    "description": "Loading state of a chat (design/14 §3.2)."
+  },
+  "conversationEmptyTitle": "Say hi to @{handle}",
+  "@conversationEmptyTitle": {
+    "description": "Empty chat title (design/14 §3.2).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "asha"
+      }
+    }
+  },
+  "conversationEmptyBody": "Messages are delivered even if they're offline right now.",
+  "@conversationEmptyBody": {
+    "description": "Empty chat body (design/14 §3.2)."
+  },
+  "conversationNewMessages": "New messages",
+  "@conversationNewMessages": {
+    "description": "Divider above the first unread message when a chat opens (design/11 §5)."
+  },
+  "actionJumpToLatest": "Jump to latest",
+  "@actionJumpToLatest": {
+    "description": "Tooltip of the button that scrolls a chat to its newest message (design/14 §3.2)."
+  },
+  "jumpToLatestBadge": "{count, plural, =1{1 new message} other{{count} new messages}}",
+  "@jumpToLatestBadge": {
+    "description": "Screen-reader label of the jump-to-latest badge (design/14 §3.2).",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "2"
+      }
+    }
+  },
+  "messageOptionsTitle": "Message",
+  "@messageOptionsTitle": {
+    "description": "Title of the message long-press sheet (design/14 §3.2)."
+  },
+  "actionCopyText": "Copy text",
+  "@actionCopyText": {
+    "description": "Message sheet row that copies the text (design/14 §3.2)."
+  },
+  "textCopied": "Copied.",
+  "@textCopied": {
+    "description": "Snackbar after copying a message (design/14 §3.2)."
+  },
+  "actionTryAgain": "Try again",
+  "@actionTryAgain": {
+    "description": "Message sheet row that retries a failed send (design/14 §3.2)."
+  },
+  "actionDeleteMessage": "Delete",
+  "@actionDeleteMessage": {
+    "description": "Message sheet row and confirm button that delete a failed send (design/14 §3.2, UID-020)."
+  },
+  "deleteFailedTitle": "Delete this message?",
+  "@deleteFailedTitle": {
+    "description": "Title of the confirmation before deleting a failed send (UID-020)."
+  },
+  "deleteFailedBody": "It was never sent, so only you can see it.",
+  "@deleteFailedBody": {
+    "description": "Body of the confirmation before deleting a failed send (UID-020)."
+  },
+  "messageFailedOptions": "Not sent · Tap for options",
+  "@messageFailedOptions": {
+    "description": "Status line of a failed bubble (design/11 §5, UID-020)."
+  },
+  "messageSenderYou": "You",
+  "@messageSenderYou": {
+    "description": "Sender read by screen readers before your own bubbles (design/10 §12)."
+  },
+  "composerBytesLeft": "{count, plural, =1{1 byte left} other{{count} bytes left}}",
+  "@composerBytesLeft": {
+    "description": "Composer helper above 7,000 UTF-8 bytes (design/14 §3.3).",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "2"
+      }
+    }
+  },
+  "composerTooLong": "That message is too long.",
+  "@composerTooLong": {
+    "description": "Composer error above 8,192 UTF-8 bytes (design/14 §3.3)."
   },
   "bootLoading": "Getting things ready…",
   "@bootLoading": {

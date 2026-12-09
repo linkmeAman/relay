@@ -55,9 +55,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get fieldConfirmNewPassword => 'Confirm new password';
 
   @override
-  String get fieldMessage => 'Message';
-
-  @override
   String get actionSignIn => 'Sign in';
 
   @override
@@ -210,9 +207,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get signOutBody => 'You will need to sign in again on this device.';
 
   @override
-  String get lookupNotFound => 'No user matches that handle.';
-
-  @override
   String get connectionBanner => 'Connecting…';
 
   @override
@@ -291,19 +285,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get messageStatusFailed => 'Not sent';
 
   @override
-  String get messageTapToRetry => 'Tap to retry';
-
-  @override
-  String get messageRemoved => 'This message was removed';
-
-  @override
-  String get chatComingSoon => 'Chat is coming soon';
-
-  @override
-  String get chatComingSoonBody =>
-      'Messages arrive here once the engine is connected.';
-
-  @override
   String get chatsTitle => 'Chats';
 
   @override
@@ -324,23 +305,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get actionContinue => 'Continue';
 
   @override
-  String get chatsEmpty => 'No chats yet';
-
-  @override
-  String get chatsEmptyBody => 'Start a conversation with someone\'s handle.';
+  String get chatsEmptyBody =>
+      'Start a chat with a friend\'s username. Your messages reach them even when they\'re offline.';
 
   @override
   String get newChatTitle => 'New chat';
 
   @override
-  String get newChatHint =>
-      'Enter the handle of the person you want to talk to.';
-
-  @override
-  String get newChatSelf => 'That is your own handle.';
-
-  @override
-  String get actionStartChat => 'Start chat';
+  String get actionStartChat => 'Start a chat';
 
   @override
   String get actionNewChat => 'New chat';
@@ -364,17 +336,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get fieldServerAddressHint =>
       'Only change this if you run your own Relay server.';
-
-  @override
-  String unreadMessages(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count unread messages',
-      one: '1 unread message',
-    );
-    return '$_temp0';
-  }
 
   @override
   String get appTagline => 'Private one-to-one messaging.';
@@ -417,6 +378,152 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get uiYesterday => 'Yesterday';
+
+  @override
+  String get chatsLoading => 'Loading your chats';
+
+  @override
+  String get chatsEmptyTitle => 'No chats yet';
+
+  @override
+  String chatsEmptyTitleNamed(String handle) {
+    return 'Welcome, @$handle!';
+  }
+
+  @override
+  String get chatRowNoMessages => 'No messages yet';
+
+  @override
+  String chatRowSemantics(
+    String handle,
+    int unread,
+    String time,
+    String preview,
+  ) {
+    String _temp0 = intl.Intl.pluralLogic(
+      unread,
+      locale: localeName,
+      other: '$unread unread messages, ',
+      one: '1 unread message, ',
+      zero: '',
+    );
+    return '$handle, $_temp0$time, $preview';
+  }
+
+  @override
+  String get actionCopyUsername => 'Copy username';
+
+  @override
+  String get usernameCopied => 'Username copied.';
+
+  @override
+  String get connectionUpdating => 'Updating…';
+
+  @override
+  String get connectionOffline => 'Waiting for network…';
+
+  @override
+  String get newChatSearchHint => 'friend_username';
+
+  @override
+  String get newChatHelp =>
+      'Relay finds people by their exact username. Ask your friend for theirs.';
+
+  @override
+  String newChatSearching(String handle) {
+    return 'Looking for @$handle…';
+  }
+
+  @override
+  String get newChatTapToStart => 'Tap to start chatting';
+
+  @override
+  String get newChatSelfTitle => 'That\'s you!';
+
+  @override
+  String get newChatSelfBody => 'Try a friend\'s username instead.';
+
+  @override
+  String newChatNotFoundTitle(String handle) {
+    return 'No one\'s using @$handle';
+  }
+
+  @override
+  String get newChatNotFoundBody =>
+      'Check the spelling, or ask your friend to sign up first.';
+
+  @override
+  String get conversationFallbackTitle => 'Chat';
+
+  @override
+  String get conversationLoading => 'Loading messages';
+
+  @override
+  String conversationEmptyTitle(String handle) {
+    return 'Say hi to @$handle';
+  }
+
+  @override
+  String get conversationEmptyBody =>
+      'Messages are delivered even if they\'re offline right now.';
+
+  @override
+  String get conversationNewMessages => 'New messages';
+
+  @override
+  String get actionJumpToLatest => 'Jump to latest';
+
+  @override
+  String jumpToLatestBadge(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count new messages',
+      one: '1 new message',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get messageOptionsTitle => 'Message';
+
+  @override
+  String get actionCopyText => 'Copy text';
+
+  @override
+  String get textCopied => 'Copied.';
+
+  @override
+  String get actionTryAgain => 'Try again';
+
+  @override
+  String get actionDeleteMessage => 'Delete';
+
+  @override
+  String get deleteFailedTitle => 'Delete this message?';
+
+  @override
+  String get deleteFailedBody => 'It was never sent, so only you can see it.';
+
+  @override
+  String get messageFailedOptions => 'Not sent · Tap for options';
+
+  @override
+  String get messageSenderYou => 'You';
+
+  @override
+  String composerBytesLeft(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count bytes left',
+      one: '1 byte left',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get composerTooLong => 'That message is too long.';
 
   @override
   String get bootLoading => 'Getting things ready…';
