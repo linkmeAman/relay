@@ -1,9 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_badge.dart';
+import 'package:relay/core/ui/components/relay_message_bubble.dart';
+import 'package:relay/core/ui/components/relay_unread_divider.dart';
+import 'package:relay/core/ui/motion/relay_enter.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
@@ -15,41 +20,81 @@ List<Override> overrides(FakeChatRepository repository) => [
   chatRepositoryProvider.overrideWithValue(repository),
 ];
 
+Future<void> pumpChat(
+  WidgetTester tester,
+  FakeChatRepository repository, {
+  TextScaler textScaler = TextScaler.noScaling,
+  bool reducedMotion = false,
+}) async {
+  await tester.pumpWidget(
+    relayTestApp(
+      Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(disableAnimations: reducedMotion),
+          child: const ConversationScreen(conversationId: 'c-1'),
+        ),
+      ),
+      overrides: overrides(repository),
+      textScaler: textScaler,
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+final Finder composerField = find.widgetWithText(TextField, 'Message');
+
+IconButton sendButton(WidgetTester tester) => tester.widget<IconButton>(
+  find.ancestor(of: find.byTooltip('Send'), matching: find.byType(IconButton)),
+);
+
+/// [count] peer messages, newest first, one minute apart, sequences 1…count.
+List<ChatMessage> history(int count) {
+  final start = DateTime.now().subtract(Duration(minutes: count));
+  return [
+    for (var sequence = count; sequence >= 1; sequence -= 1)
+      message(
+        id: 'm-$sequence',
+        mine: false,
+        text: 'Message $sequence',
+        sequence: sequence,
+        at: start.add(Duration(minutes: sequence)),
+      ),
+  ];
+}
+
 void main() {
+  // Ported: "conversation shows its loading state".
   testWidgets('conversation shows its loading state', (tester) async {
     await tester.pumpWidget(
       relayTestApp(
-        const ConversationScreen(conversationId: 'c-1', peerHandle: 'alice'),
+        const ConversationScreen(conversationId: 'c-1'),
         overrides: overrides(_PendingChatRepository()),
       ),
     );
     await tester.pump();
 
     expect(find.byType(CircularProgressIndicator), findsWidgets);
+    expect(find.text('Loading messages'), findsOneWidget);
   });
 
+  // Ported: "conversation shows its empty state" (copy per design/14 §3.2);
+  // the composer stays usable.
   testWidgets('conversation shows its empty state', (tester) async {
     final repository = FakeChatRepository()..messages = {'c-1': const []};
-    await tester.pumpWidget(
-      relayTestApp(
-        const ConversationScreen(conversationId: 'c-1', peerHandle: 'alice'),
-        overrides: overrides(repository),
-      ),
-    );
-    await tester.pumpAndSettle();
+    await pumpChat(tester, repository);
 
-    expect(find.text('No chats yet'), findsOneWidget);
+    expect(find.text('Say hi to @alice'), findsOneWidget);
+    expect(
+      find.text("Messages are delivered even if they're offline right now."),
+      findsOneWidget,
+    );
+    expect(composerField, findsOneWidget);
   });
 
+  // Ported unchanged.
   testWidgets('conversation shows its error state', (tester) async {
-    final repository = _FailingChatRepository();
-    await tester.pumpWidget(
-      relayTestApp(
-        const ConversationScreen(conversationId: 'c-1', peerHandle: 'alice'),
-        overrides: overrides(repository),
-      ),
-    );
-    await tester.pumpAndSettle();
+    await pumpChat(tester, _FailingChatRepository());
 
     expect(
       find.text(
@@ -57,70 +102,194 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.text('Retry'), findsOneWidget);
   });
 
+  testWidgets('the header shows the looked-up username', (tester) async {
+    await pumpChat(tester, FakeChatRepository());
+
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: find.text('@alice')),
+      findsOneWidget,
+    );
+    expect(find.text('@Chats'), findsNothing);
+  });
+
+  testWidgets('the header says Chat when the chat is not stored', (
+    tester,
+  ) async {
+    await pumpChat(tester, FakeChatRepository()..conversations = const []);
+
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: find.text('Chat')),
+      findsOneWidget,
+    );
+  });
+
+  // Ported: "conversation renders messages with the newest anchored below";
+  // the chips now say Today and Yesterday (design/11 §8).
   testWidgets('conversation renders messages with the newest anchored below', (
     tester,
   ) async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day, 0, 30);
+    final yesterday = today.subtract(const Duration(hours: 4));
     final repository = FakeChatRepository()
       ..messages = {
         'c-1': [
           message(
             id: 'm-new',
             text: 'Newest',
-            at: DateTime(2026, 12, 9, 9, 42),
+            at: today.add(const Duration(minutes: 1)),
           ),
-          message(
-            id: 'm-old',
-            mine: false,
-            text: 'Older',
-            at: DateTime(2026, 12, 9, 9, 41),
-          ),
+          message(id: 'm-old', mine: false, text: 'Older', at: today),
           message(
             id: 'm-yesterday',
             mine: false,
-            text: 'Yesterday',
-            at: DateTime(2026, 12, 8, 20, 0),
+            text: 'From yesterday',
+            at: yesterday,
           ),
         ],
       };
-    await tester.pumpWidget(
-      relayTestApp(
-        const ConversationScreen(conversationId: 'c-1', peerHandle: 'alice'),
-        overrides: overrides(repository),
-      ),
-    );
-    await tester.pumpAndSettle();
+    await pumpChat(tester, repository);
 
     expect(find.text('Newest'), findsOneWidget);
     expect(find.text('Older'), findsOneWidget);
-    expect(find.text('Yesterday'), findsOneWidget);
+    expect(find.text('From yesterday'), findsOneWidget);
     // The reversed list keeps the newest message at the bottom of the viewport.
     expect(
       tester.getCenter(find.text('Newest')).dy,
       greaterThan(tester.getCenter(find.text('Older')).dy),
     );
-    // One divider per day, and the list is anchored at the newest message.
-    expect(find.text('Wednesday, December 9, 2026'), findsOneWidget);
-    expect(find.text('Tuesday, December 8, 2026'), findsOneWidget);
+    // One chip per day.
+    expect(find.text('Today'), findsOneWidget);
+    expect(find.text('Yesterday'), findsOneWidget);
   });
 
+  testWidgets('bubbles of one group get baton positions', (tester) async {
+    final at = DateTime.now().subtract(const Duration(minutes: 10));
+    final repository = FakeChatRepository()
+      ..messages = {
+        'c-1': [
+          message(
+            id: 'c',
+            text: 'Third',
+            at: at.add(const Duration(minutes: 2)),
+          ),
+          message(
+            id: 'b',
+            text: 'Second',
+            at: at.add(const Duration(minutes: 1)),
+          ),
+          message(id: 'a', text: 'First', at: at),
+        ],
+      };
+    await pumpChat(tester, repository);
+
+    RelayBubblePosition positionOf(String text) => tester
+        .widget<RelayMessageBubble>(
+          find.ancestor(
+            of: find.text(text),
+            matching: find.byType(RelayMessageBubble),
+          ),
+        )
+        .position;
+    expect(positionOf('First'), RelayBubblePosition.first);
+    expect(positionOf('Second'), RelayBubblePosition.middle);
+    expect(positionOf('Third'), RelayBubblePosition.last);
+  });
+
+  testWidgets('the unread divider sits above the first unread message', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()
+      ..conversations = [conversation(lastRead: 2, unread: 2)]
+      ..messages = {'c-1': history(4)};
+    await pumpChat(tester, repository);
+
+    expect(find.byType(RelayUnreadDivider), findsOneWidget);
+    expect(find.text('New messages'), findsOneWidget);
+    final divider = tester.getCenter(find.byType(RelayUnreadDivider)).dy;
+    expect(divider, greaterThan(tester.getCenter(find.text('Message 2')).dy));
+    expect(divider, lessThan(tester.getCenter(find.text('Message 3')).dy));
+  });
+
+  testWidgets('markRead marks the newest sequence after 300 ms', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()
+      ..conversations = [conversation(lastRead: 2, unread: 2)]
+      ..messages = {'c-1': history(4)};
+    await pumpChat(tester, repository);
+    expect(repository.markedRead, isEmpty);
+
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(repository.markedRead, [(conversationId: 'c-1', upTo: 4)]);
+
+    repository.setMessages('c-1', history(5));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(repository.markedRead, hasLength(1));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(repository.markedRead.last.upTo, 5);
+  });
+
+  testWidgets('scrolled up: no markRead, the jump button counts new messages', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()..messages = {'c-1': history(40)};
+    await pumpChat(tester, repository);
+    final marked = repository.markedRead.length;
+    expect(find.byTooltip('Jump to latest'), findsNothing);
+
+    await tester.drag(find.byType(ListView), const Offset(0, 900));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Jump to latest'), findsOneWidget);
+    expect(find.byType(RelayBadge), findsNothing);
+
+    repository.setMessages('c-1', history(42));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(repository.markedRead, hasLength(marked));
+    expect(find.text('2'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Jump to latest'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byTooltip('Jump to latest'), findsNothing);
+    expect(repository.markedRead.last.upTo, 42);
+  });
+
+  testWidgets('load older triggers once per request and shows a spinner', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()
+      ..messages = {'c-1': history(40)}
+      ..loadOlderGate = Completer<void>();
+    await pumpChat(tester, repository);
+
+    await tester.fling(find.byType(ListView), const Offset(0, 3000), 3000);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.drag(find.byType(ListView), const Offset(0, 300));
+    await tester.pump();
+
+    expect(repository.loadOlderCalls, 1);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    repository.loadOlderGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  // Ported: "a sent message goes from pending to sent".
   testWidgets('a sent message goes from pending to sent', (tester) async {
     final repository = FakeChatRepository()
       ..messages = {'c-1': const []}
       ..sendGate = Completer<void>();
-    await tester.pumpWidget(
-      relayTestApp(
-        const ConversationScreen(conversationId: 'c-1', peerHandle: 'alice'),
-        overrides: overrides(repository),
-      ),
-    );
-    await tester.pumpAndSettle();
+    await pumpChat(tester, repository);
 
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Message'),
-      'Hello there',
-    );
+    await tester.enterText(composerField, 'Hello there');
     await tester.pump();
     await tester.tap(find.byTooltip('Send'));
     await tester.pump();
@@ -132,7 +301,111 @@ void main() {
     expect(find.byIcon(Icons.check_rounded), findsOneWidget);
   });
 
-  testWidgets('a failed message retries when tapped', (tester) async {
+  testWidgets('send clears the field only after it succeeded', (tester) async {
+    final repository = FakeChatRepository()
+      ..messages = {'c-1': const []}
+      ..sendGate = Completer<void>();
+    await pumpChat(tester, repository);
+
+    await tester.enterText(composerField, 'Hello there');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(find.widgetWithText(TextField, 'Hello there'), findsOneWidget);
+
+    repository.sendGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Hello there'), findsNothing);
+    expect(repository.sentTexts, ['Hello there']);
+  });
+
+  testWidgets('a failed send keeps the text and says why', (tester) async {
+    final repository = FakeChatRepository()
+      ..messages = {'c-1': const []}
+      ..failures['send'] = const RelayFailure(RelayErrorCode.network);
+    await pumpChat(tester, repository);
+
+    await tester.enterText(composerField, 'Hello there');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(TextField, 'Hello there'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.text(
+          'Cannot reach the server. Check the address and your connection.',
+        ),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('text typed while sending survives the send', (tester) async {
+    final repository = FakeChatRepository()
+      ..messages = {'c-1': const []}
+      ..sendGate = Completer<void>();
+    await pumpChat(tester, repository);
+
+    await tester.enterText(composerField, 'Hello');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    await tester.enterText(composerField, 'Hello, and more');
+    await tester.pump();
+
+    repository.sendGate!.complete();
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, ', and more');
+    expect(repository.sentTexts, ['Hello']);
+  });
+
+  // Ported: "the send button is enabled only for text".
+  testWidgets('the send button is enabled only for text', (tester) async {
+    final repository = FakeChatRepository()..messages = {'c-1': const []};
+    await pumpChat(tester, repository);
+
+    expect(sendButton(tester).onPressed, isNull);
+
+    await tester.enterText(composerField, '   ');
+    await tester.pump();
+    expect(sendButton(tester).onPressed, isNull);
+
+    await tester.enterText(composerField, 'Hello');
+    await tester.pump();
+    expect(sendButton(tester).onPressed, isNotNull);
+  });
+
+  testWidgets('the composer counts bytes near the limit and blocks over it', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()..messages = {'c-1': const []};
+    await pumpChat(tester, repository);
+
+    await tester.enterText(composerField, 'a' * 7000);
+    await tester.pump();
+    expect(find.textContaining('bytes left'), findsNothing);
+
+    await tester.enterText(composerField, 'a' * 8191);
+    await tester.pump();
+    expect(find.text('1 byte left'), findsOneWidget);
+
+    await tester.enterText(composerField, 'é' * 4000);
+    await tester.pump();
+    expect(find.text('192 bytes left'), findsOneWidget);
+    expect(sendButton(tester).onPressed, isNotNull);
+
+    await tester.enterText(composerField, 'é' * 4097);
+    await tester.pump();
+    expect(find.text('That message is too long.'), findsOneWidget);
+    expect(sendButton(tester).onPressed, isNull);
+  });
+
+  // Ported: "a failed message retries when tapped". Tapping now opens the
+  // options sheet (design/14 §3.2), whose Try again retries.
+  testWidgets('a failed message retries from its options', (tester) async {
     final repository = FakeChatRepository()
       ..messages = {
         'c-1': [
@@ -143,47 +416,212 @@ void main() {
           ),
         ],
       };
-    await tester.pumpWidget(
-      relayTestApp(
-        const ConversationScreen(conversationId: 'c-1', peerHandle: 'alice'),
-        overrides: overrides(repository),
-      ),
-    );
-    await tester.pumpAndSettle();
+    await pumpChat(tester, repository);
 
-    expect(find.text('Tap to retry'), findsOneWidget);
-    await tester.tap(find.text('Tap to retry'));
+    expect(find.text('Not sent · Tap for options'), findsOneWidget);
+    await tester.tap(find.text('Not sent · Tap for options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Try again'));
     await tester.pumpAndSettle();
 
     expect(repository.retryCalls, 1);
-    expect(find.text('Tap to retry'), findsNothing);
+    expect(find.text('Not sent · Tap for options'), findsNothing);
   });
 
-  testWidgets('the send button is enabled only for text', (tester) async {
-    final repository = FakeChatRepository()..messages = {'c-1': const []};
+  testWidgets('deleting a failed message confirms, then discards it', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()
+      ..messages = {
+        'c-1': [
+          message(
+            id: 'm-failed',
+            clientId: 'failed-client',
+            text: 'Not sent yet',
+            status: ChatMessageStatus.failed,
+          ),
+        ],
+      };
+    await pumpChat(tester, repository);
+
+    await tester.longPress(find.text('Not sent yet'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete this message?'), findsOneWidget);
+    expect(
+      find.text('It was never sent, so only you can see it.'),
+      findsOneWidget,
+    );
+    expect(repository.discarded, isEmpty);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(repository.discarded, ['failed-client']);
+    expect(find.text('Not sent yet'), findsNothing);
+  });
+
+  testWidgets('cancelling the delete keeps the failed message', (tester) async {
+    final repository = FakeChatRepository()
+      ..messages = {
+        'c-1': [
+          message(
+            id: 'm-failed',
+            text: 'Not sent yet',
+            status: ChatMessageStatus.failed,
+          ),
+        ],
+      };
+    await pumpChat(tester, repository);
+
+    await tester.longPress(find.text('Not sent yet'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(repository.discarded, isEmpty);
+    expect(find.text('Not sent yet'), findsOneWidget);
+  });
+
+  testWidgets('long-press copies a message; a sent one has no retry', (
+    tester,
+  ) async {
+    final copied = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await pumpChat(tester, FakeChatRepository());
+
+    await tester.longPress(find.text('See you at 12'));
+    await tester.pumpAndSettle();
+    expect(find.text('Try again'), findsNothing);
+    expect(find.text('Delete'), findsNothing);
+    await tester.tap(find.text('Copy text'));
+    await tester.pumpAndSettle();
+
+    expect(copied, ['See you at 12']);
+    expect(find.text('Copied.'), findsOneWidget);
+  });
+
+  testWidgets('bubbles read sender, time and status as one node', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    final repository = FakeChatRepository()
+      ..messages = {
+        'c-1': [
+          message(id: 'b', text: 'Mine'),
+          message(id: 'a', mine: false, text: 'Theirs'),
+        ],
+      };
+    await pumpChat(tester, repository);
+
+    expect(
+      find.bySemanticsLabel(RegExp(r'^You, .*Sent.*Mine')),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel(RegExp(r'^@alice, .*Theirs')), findsOneWidget);
+    handle.dispose();
+  });
+
+  testWidgets('the connection banner waits two seconds', (tester) async {
+    final repository = FakeChatRepository()..phase = ConnectionPhase.offline;
     await tester.pumpWidget(
       relayTestApp(
-        const ConversationScreen(conversationId: 'c-1', peerHandle: 'alice'),
+        const ConversationScreen(conversationId: 'c-1'),
         overrides: overrides(repository),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Waiting for network…'), findsNothing);
 
-    IconButton button() => tester.widget<IconButton>(
-      find.ancestor(
-        of: find.byTooltip('Send'),
-        matching: find.byType(IconButton),
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Waiting for network…'), findsOneWidget);
+  });
+
+  testWidgets('a new outgoing bubble rises in', (tester) async {
+    final repository = FakeChatRepository()..sendGate = Completer<void>();
+    await pumpChat(tester, repository);
+
+    await tester.enterText(composerField, 'Hello there');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+
+    final enter = find.ancestor(
+      of: find.descendant(
+        of: find.byType(RelayMessageBubble),
+        matching: find.text('Hello there'),
       ),
+      matching: find.byType(RelayEnter),
     );
-    expect(button().onPressed, isNull);
+    final opacity = tester.widget<Opacity>(
+      find.descendant(of: enter, matching: find.byType(Opacity)).first,
+    );
+    expect(opacity.opacity, lessThan(1));
+    repository.sendGate!.complete();
+    await tester.pumpAndSettle();
+  });
 
-    await tester.enterText(find.widgetWithText(TextField, 'Message'), '   ');
-    await tester.pump();
-    expect(button().onPressed, isNull);
+  testWidgets('reduced motion: a new bubble appears without animation', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()..sendGate = Completer<void>();
+    await pumpChat(tester, repository, reducedMotion: true);
 
-    await tester.enterText(find.widgetWithText(TextField, 'Message'), 'Hello');
+    await tester.enterText(composerField, 'Hello there');
     await tester.pump();
-    expect(button().onPressed, isNotNull);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+
+    final enter = find.ancestor(
+      of: find.descendant(
+        of: find.byType(RelayMessageBubble),
+        matching: find.text('Hello there'),
+      ),
+      matching: find.byType(RelayEnter),
+    );
+    final opacity = tester.widget<Opacity>(
+      find.descendant(of: enter, matching: find.byType(Opacity)).first,
+    );
+    expect(opacity.opacity, 1);
+    repository.sendGate!.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('the chat survives 200% text', (tester) async {
+    final repository = FakeChatRepository()
+      ..conversations = [conversation(lastRead: 1)]
+      ..messages = {
+        'c-1': [
+          ...history(3),
+          message(
+            id: 'f',
+            text: 'A failed message with some length',
+            status: ChatMessageStatus.failed,
+          ),
+        ],
+      };
+    await pumpChat(tester, repository, textScaler: doubleTextScaler);
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Message 3'), findsOneWidget);
   });
 }
 
