@@ -28,6 +28,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
                   @protected AnyhowException dco_decode_AnyhowException(dynamic raw);
 
+@protected RustStreamSink<ChatChangeEvent> dco_decode_StreamSink_chat_change_event_Sse(dynamic raw);
+
+@protected RustStreamSink<ChatSyncState> dco_decode_StreamSink_chat_sync_state_Sse(dynamic raw);
+
 @protected RustStreamSink<SessionEvent> dco_decode_StreamSink_session_event_Sse(dynamic raw);
 
 @protected String dco_decode_String(dynamic raw);
@@ -42,9 +46,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected BridgeError dco_decode_bridge_error(dynamic raw);
 
+@protected ChatChangeEvent dco_decode_chat_change_event(dynamic raw);
+
 @protected ChatMessage dco_decode_chat_message(dynamic raw);
 
 @protected ChatSummary dco_decode_chat_summary(dynamic raw);
+
+@protected ChatSyncState dco_decode_chat_sync_state(dynamic raw);
 
 @protected Device dco_decode_device(dynamic raw);
 
@@ -92,6 +100,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
 
+@protected RustStreamSink<ChatChangeEvent> sse_decode_StreamSink_chat_change_event_Sse(SseDeserializer deserializer);
+
+@protected RustStreamSink<ChatSyncState> sse_decode_StreamSink_chat_sync_state_Sse(SseDeserializer deserializer);
+
 @protected RustStreamSink<SessionEvent> sse_decode_StreamSink_session_event_Sse(SseDeserializer deserializer);
 
 @protected String sse_decode_String(SseDeserializer deserializer);
@@ -106,9 +118,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected BridgeError sse_decode_bridge_error(SseDeserializer deserializer);
 
+@protected ChatChangeEvent sse_decode_chat_change_event(SseDeserializer deserializer);
+
 @protected ChatMessage sse_decode_chat_message(SseDeserializer deserializer);
 
 @protected ChatSummary sse_decode_chat_summary(SseDeserializer deserializer);
+
+@protected ChatSyncState sse_decode_chat_sync_state(SseDeserializer deserializer);
 
 @protected Device sse_decode_device(SseDeserializer deserializer);
 
@@ -156,6 +172,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_AnyhowException(AnyhowException self, SseSerializer serializer);
 
+@protected void sse_encode_StreamSink_chat_change_event_Sse(RustStreamSink<ChatChangeEvent> self, SseSerializer serializer);
+
+@protected void sse_encode_StreamSink_chat_sync_state_Sse(RustStreamSink<ChatSyncState> self, SseSerializer serializer);
+
 @protected void sse_encode_StreamSink_session_event_Sse(RustStreamSink<SessionEvent> self, SseSerializer serializer);
 
 @protected void sse_encode_String(String self, SseSerializer serializer);
@@ -170,9 +190,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_bridge_error(BridgeError self, SseSerializer serializer);
 
+@protected void sse_encode_chat_change_event(ChatChangeEvent self, SseSerializer serializer);
+
 @protected void sse_encode_chat_message(ChatMessage self, SseSerializer serializer);
 
 @protected void sse_encode_chat_summary(ChatSummary self, SseSerializer serializer);
+
+@protected void sse_encode_chat_sync_state(ChatSyncState self, SseSerializer serializer);
 
 @protected void sse_encode_device(Device self, SseSerializer serializer);
 

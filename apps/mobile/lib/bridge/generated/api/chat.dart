@@ -8,11 +8,17 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 
-            // These functions are ignored because they are not marked as `pub`: `from_row`, `with_chat`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`
+            // These functions are ignored because they are not marked as `pub`: `from_row`, `next_change`, `with_chat`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`, `from`, `from`
 
 
-            /// Supply the platform's private storage directory and exactly 32 key bytes.
+            /// Subscribe to bounded chat invalidations until shutdown or listener disposal.
+Stream<ChatChangeEvent>  chatChangesStream() => RustLib.instance.api.crateApiChatChatChangesStream();
+
+/// Subscribe to the current sync state and subsequent changes.
+Stream<ChatSyncState>  chatStateStream() => RustLib.instance.api.crateApiChatChatStateStream();
+
+/// Supply the platform's private storage directory and exactly 32 key bytes.
 Future<void>  chatConfigure({required String dataDir , required List<int> dbKey }) => RustLib.instance.api.crateApiChatChatConfigure(dataDir: dataDir, dbKey: dbKey);
 
 /// Read local conversation summaries.
@@ -33,7 +39,35 @@ Future<String>  chatSend({required String conversationId , required String body 
 /// Read pending/failed rows for one conversation in creation order.
 Future<List<PendingMessage>>  chatPending({required String conversationId }) => RustLib.instance.api.crateApiChatChatPending(conversationId: conversationId);
 
-            /// Confirmed message; parked bodies are empty and never exposed to Dart.
+/// Retry a failed pending message belonging to the specified conversation.
+Future<void>  chatRetry({required String conversationId , required String clientMessageId }) => RustLib.instance.api.crateApiChatChatRetry(conversationId: conversationId, clientMessageId: clientMessageId);
+
+            /// A bounded invalidation event; resync_all means reload all chat data.
+class ChatChangeEvent  {
+                final String kind;
+final String? conversationId;
+
+                const ChatChangeEvent({required this.kind ,this.conversationId ,});
+
+
+
+
+
+        @override
+        int get hashCode => kind.hashCode^conversationId.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is ChatChangeEvent &&
+                runtimeType == other.runtimeType
+                && kind == other.kind&& conversationId == other.conversationId;
+
+            }
+
+/// Confirmed message; parked bodies are empty and never exposed to Dart.
 class ChatMessage  {
                 final String id;
 final BigInt sequence;
@@ -87,6 +121,31 @@ final String lastActivity;
             other is ChatSummary &&
                 runtimeType == other.runtimeType
                 && id == other.id&& peerUserId == other.peerUserId&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity;
+
+            }
+
+/// Current sync state and, when offline, its next retry delay.
+class ChatSyncState  {
+                final String state;
+final BigInt? retryInMs;
+
+                const ChatSyncState({required this.state ,this.retryInMs ,});
+
+
+
+
+
+        @override
+        int get hashCode => state.hashCode^retryInMs.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is ChatSyncState &&
+                runtimeType == other.runtimeType
+                && state == other.state&& retryInMs == other.retryInMs;
 
             }
 
