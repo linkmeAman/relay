@@ -50,6 +50,15 @@ fn open_error(error: rusqlite::Error) -> StorageError {
     }
 }
 
+/// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
+const MIGRATIONS: [&str; 2] = [
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_read_state.sql"),
+];
+
+/// The newest `user_version` this build can open (CE-024).
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
 pub struct Store {
     conn: Connection,
 }
@@ -134,17 +143,20 @@ impl Store {
         })
         .map_err(open_error)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > 1 {
+        if version > SCHEMA_VERSION {
             return Err(StorageError::NewerSchema);
         }
         conn.pragma_update(None, "foreign_keys", true)?;
-        if version < 1 {
+        if version < SCHEMA_VERSION {
+            // CE-023: every pending step runs in one transaction, then the version moves.
             let tx = conn.transaction().map_err(|_| StorageError::Migration)?;
-            // CE-021: embedded migration is constant SQL with no interpolation.
-            tx.execute_batch(include_str!("../migrations/0001_init.sql"))
-                .map_err(|_| StorageError::Migration)?;
-            tx.pragma_update(None, "user_version", 1)
-                .map_err(|_| StorageError::Migration)?;
+            let applied = usize::try_from(version).map_err(|_| StorageError::Corrupt)?;
+            for (step, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
+                // CE-021: embedded migrations are constant SQL with no interpolation.
+                tx.execute_batch(sql).map_err(|_| StorageError::Migration)?;
+                tx.pragma_update(None, "user_version", step as i64 + 1)
+                    .map_err(|_| StorageError::Migration)?;
+            }
             tx.commit().map_err(|_| StorageError::Migration)?;
         }
         conn.pragma_update(None, "journal_mode", "WAL")?;

@@ -165,7 +165,8 @@ fn newer_schema_is_refused_without_modifying_data() {
     let conn = rusqlite::Connection::open(&path).unwrap();
     let key_value = format!("x'{}'", "04".repeat(32));
     conn.pragma_update(None, "key", key_value).unwrap();
-    conn.pragma_update(None, "user_version", 2).unwrap();
+    conn.pragma_update(None, "user_version", relay_storage::SCHEMA_VERSION + 1)
+        .unwrap();
     drop(conn);
     let before = std::fs::read(&path).unwrap();
     assert!(matches!(
