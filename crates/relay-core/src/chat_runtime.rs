@@ -5,6 +5,25 @@ use crate::{
 };
 use std::{path::PathBuf, sync::Arc};
 
+pub(crate) struct DriverControl {
+    token: tokio_util::sync::CancellationToken,
+    publication: std::sync::Mutex<()>,
+}
+
+impl DriverControl {
+    pub(crate) fn cancel(&self) {
+        let _guard = self.publication.lock().unwrap_or_else(|e| e.into_inner());
+        self.token.cancel();
+    }
+
+    fn publish(&self, action: impl FnOnce()) {
+        let _guard = self.publication.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.token.is_cancelled() {
+            action();
+        }
+    }
+}
+
 // Re-export storage values for bridge mapping without a second storage dependency (ARC-009).
 pub use relay_storage::{ConfirmedMessage, ConversationRow, PendingSend, PendingStatus};
 
@@ -18,7 +37,8 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
     config: Option<ChatConfig>,
     service: Option<(SessionIdentity, Arc<ChatService<NetworkChatApi, B>>)>,
     recovery: Arc<tokio::sync::Mutex<()>>,
-    driver: Option<tokio_util::sync::CancellationToken>,
+    driver: Option<Arc<DriverControl>>,
+    driver_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl<B: AccountApi> Default for ChatRuntime<B> {
@@ -28,6 +48,7 @@ impl<B: AccountApi> Default for ChatRuntime<B> {
             service: None,
             recovery: Arc::new(tokio::sync::Mutex::new(())),
             driver: None,
+            driver_task: None,
         }
     }
 }
@@ -40,8 +61,8 @@ impl<B: AccountApi> ChatRuntime<B> {
     }
 
     fn stop_driver(&mut self) {
-        if let Some(token) = self.driver.take() {
-            token.cancel();
+        if let Some(driver) = self.driver.take() {
+            driver.cancel();
         }
     }
 
@@ -140,7 +161,7 @@ impl EngineRuntime {
         let api = self.chat_api()?;
         let mut chat = self.chat.lock().await;
         let service = chat.get(account.clone(), api).await?;
-        self.start_chat_driver(&mut chat, account)?;
+        self.start_chat_driver(&mut chat, account).await?;
         Ok(service)
     }
 
@@ -157,10 +178,10 @@ impl EngineRuntime {
     pub(crate) async fn resume_chat(&self) -> Result<(), CoreError> {
         let account = self.account()?;
         let mut chat = self.chat.lock().await;
-        self.start_chat_driver(&mut chat, account)
+        self.start_chat_driver(&mut chat, account).await
     }
 
-    fn start_chat_driver(
+    async fn start_chat_driver(
         &self,
         chat: &mut ChatRuntime<NetworkAccountApi>,
         account: Arc<AccountService<NetworkAccountApi>>,
@@ -169,18 +190,22 @@ impl EngineRuntime {
             network::NetworkSyncTransport,
             sync_driver::{ChatChange, SyncDriver, SyncState},
         };
+        if chat
+            .driver
+            .as_ref()
+            .is_some_and(|driver| !driver.token.is_cancelled())
+        {
+            return Ok(());
+        }
+        if let Some(task) = &mut chat.driver_task {
+            let _ = task.await;
+        }
+        chat.driver_task = None;
         let mut life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
         if !matches!(
             life.state,
             crate::EngineState::Offline | crate::EngineState::Online
         ) {
-            return Ok(());
-        }
-        if chat
-            .driver
-            .as_ref()
-            .is_some_and(|token| !token.is_cancelled())
-        {
             return Ok(());
         }
         let Some((identity, service)) = &chat.service else {
@@ -195,31 +220,34 @@ impl EngineRuntime {
         let outbound = service.outbound_signal();
         let user_id = identity.user_id;
         let token = self.cancellation_token()?;
-        chat.driver = Some(token.clone());
-        life.driver = Some(token.clone());
+        let driver = Arc::new(DriverControl {
+            token: token.clone(),
+            publication: std::sync::Mutex::new(()),
+        });
+        chat.driver = Some(driver.clone());
+        life.driver = Some(driver.clone());
         let changes = self.chat_changes.clone();
         let state = self.chat_state.clone();
         state.send_replace(SyncState::Connecting);
-        self.spawn(async move {
+        chat.driver_task = Some(self.spawn(async move {
             let mut handle = SyncDriver::spawn(NetworkSyncTransport::new(url), api, account, store, user_id, outbound, token.clone());
             loop {
                 tokio::select! {
                     result = handle.changes.recv() => match result {
-                        Ok(event) if !token.is_cancelled() => { let _ = changes.send(event); },
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) if !token.is_cancelled() => { let _ = changes.send(ChatChange::ResyncAll); },
+                        Ok(event) => driver.publish(|| { let _ = changes.send(event); }),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => driver.publish(|| { let _ = changes.send(ChatChange::ResyncAll); }),
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                            if !token.is_cancelled() { state.send_replace(handle.state.borrow_and_update().clone()); }
+                            driver.publish(|| { state.send_replace(handle.state.borrow_and_update().clone()); });
                             break;
                         },
-                        _ => {}
                     },
                     result = handle.state.changed() => {
-                        if !token.is_cancelled() { state.send_replace(handle.state.borrow_and_update().clone()); }
+                        driver.publish(|| { state.send_replace(handle.state.borrow_and_update().clone()); });
                         if result.is_err() { break; }
                     }
                 }
             }
-        });
+        }));
         Ok(())
     }
 
@@ -261,6 +289,19 @@ mod tests {
     use relay_network::ApiClient;
     use support::{Fake, stored};
 
+    #[test]
+    fn cancelled_driver_cannot_publish() {
+        let driver = DriverControl {
+            token: tokio_util::sync::CancellationToken::new(),
+            publication: std::sync::Mutex::new(()),
+        };
+        let mut published = 0;
+        driver.publish(|| published += 1);
+        driver.cancel();
+        driver.publish(|| published += 1);
+        assert_eq!(published, 1);
+    }
+
     #[tokio::test]
     async fn session_change_cancels_the_chat_driver() {
         let dir = tempfile::tempdir().unwrap();
@@ -272,7 +313,10 @@ mod tests {
         let api = NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
         chat.get(account, api).await.unwrap();
         let token = tokio_util::sync::CancellationToken::new();
-        chat.driver = Some(token.clone());
+        chat.driver = Some(Arc::new(DriverControl {
+            token: token.clone(),
+            publication: std::sync::Mutex::new(()),
+        }));
         chat.session_changed(&SessionEvent::Rotated(session));
         assert!(!token.is_cancelled());
         chat.session_changed(&SessionEvent::SignedOut);

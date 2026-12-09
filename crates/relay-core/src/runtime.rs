@@ -1,5 +1,6 @@
 use crate::{
-    AccountService, CoreError, NetworkAccountApi, NetworkChatApi, chat_runtime::ChatRuntime,
+    AccountService, CoreError, NetworkAccountApi, NetworkChatApi,
+    chat_runtime::{ChatRuntime, DriverControl},
 };
 use relay_network::ApiClient;
 use std::{
@@ -37,7 +38,7 @@ pub enum EngineState {
 pub(crate) struct Lifecycle {
     pub(crate) state: EngineState,
     pub(crate) config: Option<EngineConfig>,
-    pub(crate) driver: Option<CancellationToken>,
+    pub(crate) driver: Option<Arc<DriverControl>>,
     account: Option<Arc<AccountService<NetworkAccountApi>>>,
 }
 
