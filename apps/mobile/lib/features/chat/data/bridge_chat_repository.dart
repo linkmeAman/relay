@@ -205,6 +205,17 @@ class BridgeChatRepository implements ChatRepository {
   }
 
   @override
+  Future<void> discard(String conversationId, String clientMessageId) async {
+    await _ensureConfigured();
+    await _call(
+      () => _api.discard(
+        conversationId: conversationId,
+        clientMessageId: clientMessageId,
+      ),
+    );
+  }
+
+  @override
   Stream<ConnectionPhase> watchConnection() {
     late final StreamController<ConnectionPhase> controller;
     var attempt = 0;
@@ -491,9 +502,12 @@ class BridgeChatRepository implements ChatRepository {
     bus.add((kind: kind, conversationId: conversationId));
   }
 
+  /// Pending changes count too: the list previews pending and failed sends
+  /// (ADR-032 §3).
   static bool _affectsConversations(_Invalidation invalidation) {
     return invalidation.kind == 'conversations' ||
         invalidation.kind == 'messages' ||
+        invalidation.kind == 'pending' ||
         invalidation.kind == _resyncAll;
   }
 
@@ -502,6 +516,10 @@ class BridgeChatRepository implements ChatRepository {
     String conversationId,
   ) {
     if (invalidation.kind == _resyncAll) return true;
+    // A pending change without a conversation means any of them (ADR-032 §3).
+    if (invalidation.kind == 'pending' && invalidation.conversationId == null) {
+      return true;
+    }
     if (invalidation.kind != 'messages' &&
         invalidation.kind != 'pending' &&
         invalidation.kind != _localMessages) {

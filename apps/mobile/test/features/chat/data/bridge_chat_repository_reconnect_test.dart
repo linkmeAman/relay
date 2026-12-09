@@ -155,6 +155,14 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
+  Future<void> discard({
+    required String conversationId,
+    required String clientMessageId,
+  }) async {
+    _requireConfiguration();
+  }
+
+  @override
   Stream<bridge_chat.ChatChangeEvent> changes() {
     changesCalls += 1;
     return _changes.stream;

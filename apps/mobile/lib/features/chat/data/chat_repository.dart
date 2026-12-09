@@ -39,6 +39,11 @@ abstract class ChatRepository {
 
   Future<void> retry(String conversationId, String clientMessageId);
 
+  /// Deletes a failed send from this device (UID-020). A queued send or a
+  /// confirmed message is refused with an `invalid_input` failure and stays
+  /// (ADR-032 §3).
+  Future<void> discard(String conversationId, String clientMessageId);
+
   /// What the engine can do now: `live`, `connecting`, `updating`, `offline`
   /// or `updateRequired` (UID-018, UID-022).
   Stream<ConnectionPhase> watchConnection();
@@ -87,6 +92,10 @@ class UnimplementedChatRepository implements ChatRepository {
 
   @override
   Future<void> retry(String conversationId, String clientMessageId) =>
+      _unavailable();
+
+  @override
+  Future<void> discard(String conversationId, String clientMessageId) =>
       _unavailable();
 
   @override

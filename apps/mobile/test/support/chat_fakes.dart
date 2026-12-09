@@ -64,6 +64,7 @@ class FakeChatRepository implements ChatRepository {
   Completer<void>? sendGate;
   int loadOlderCalls = 0;
   int retryCalls = 0;
+  final List<String> discarded = [];
   final List<({String conversationId, int upTo})> markedRead = [];
   final List<String> sentTexts = [];
 
@@ -158,6 +159,20 @@ class FakeChatRepository implements ChatRepository {
               : item,
         )
         .toList();
+    _messages.add(conversationId);
+  }
+
+  @override
+  Future<void> discard(String conversationId, String clientMessageId) async {
+    final list = messages[conversationId] ?? [];
+    final index = list.indexWhere(
+      (item) =>
+          item.clientMessageId == clientMessageId &&
+          item.status == ChatMessageStatus.failed,
+    );
+    if (index < 0) throw const RelayFailure(RelayErrorCode.invalidInput);
+    discarded.add(clientMessageId);
+    messages[conversationId] = [...list]..removeAt(index);
     _messages.add(conversationId);
   }
 

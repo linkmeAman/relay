@@ -40,6 +40,13 @@ abstract class ChatBridgeApi {
     required String clientMessageId,
   });
 
+  /// Deletes a failed send; anything else fails with `invalid_input`
+  /// (ADR-032 §3).
+  Future<void> discard({
+    required String conversationId,
+    required String clientMessageId,
+  });
+
   /// Bounded chat invalidations until the listener goes away.
   Stream<bridge_chat.ChatChangeEvent> changes();
 
@@ -123,6 +130,17 @@ class FrbChatBridgeApi implements ChatBridgeApi {
     required String clientMessageId,
   }) {
     return bridge_chat.chatRetry(
+      conversationId: conversationId,
+      clientMessageId: clientMessageId,
+    );
+  }
+
+  @override
+  Future<void> discard({
+    required String conversationId,
+    required String clientMessageId,
+  }) {
+    return bridge_chat.chatDiscard(
       conversationId: conversationId,
       clientMessageId: clientMessageId,
     );
