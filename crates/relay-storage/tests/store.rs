@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
-use relay_domain::{EventSeq, UserId};
-use relay_storage::{Snapshot, StorageError, Store};
+use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
+use relay_storage::{PendingStatus, Snapshot, StorageError, Store};
 
 fn self_id() -> UserId {
     "00000000-0000-0000-0000-000000000001".parse().unwrap()
@@ -21,22 +21,49 @@ fn encrypted_open_and_reopen() {
     Store::open(&path, &key).unwrap();
 }
 
+fn uuid(name: &str) -> String {
+    let value = [
+        "c",
+        "u",
+        "one",
+        "two",
+        "three",
+        "bad",
+        "missing",
+        "old",
+        "new",
+        "duplicate",
+        "different",
+    ]
+    .iter()
+    .position(|value| *value == name)
+    .unwrap()
+        + 1;
+    format!("00000000-0000-0000-0000-{value:012x}")
+}
+fn conversation_id(name: &str) -> ConversationId {
+    uuid(name).parse().unwrap()
+}
+fn client_id(name: &str) -> ClientMessageId {
+    uuid(name).parse().unwrap()
+}
+
 fn conversation() -> relay_storage::ConversationRow {
     relay_storage::ConversationRow {
-        id: "c".into(),
-        peer_user_id: "u".into(),
+        id: conversation_id("c"),
+        peer_user_id: uuid("u").parse().unwrap(),
         peer_handle: "peer".into(),
-        last_sequence: 2,
+        last_sequence: SequenceNumber(2),
         last_activity: "2026-01-01".into(),
     }
 }
 fn message(id: &str, sequence: i64) -> relay_storage::ConfirmedMessage {
     relay_storage::ConfirmedMessage {
-        id: id.into(),
-        conversation_id: "c".into(),
-        sender_id: "u".into(),
-        client_message_id: id.into(),
-        sequence_number: sequence,
+        id: uuid(id).parse::<MessageId>().unwrap(),
+        conversation_id: conversation_id("c"),
+        sender_id: uuid("u").parse().unwrap(),
+        client_message_id: client_id(id),
+        sequence_number: SequenceNumber(sequence as u64),
         body: b"body".to_vec(),
         created_at: (10 - sequence).to_string(),
         parked: false,
@@ -44,13 +71,13 @@ fn message(id: &str, sequence: i64) -> relay_storage::ConfirmedMessage {
 }
 fn pending() -> relay_storage::PendingSend {
     relay_storage::PendingSend {
-        client_message_id: "one".into(),
-        conversation_id: "c".into(),
+        client_message_id: client_id("one"),
+        conversation_id: conversation_id("c"),
         body: b"body".to_vec(),
         created_at: "1".into(),
         attempts: 0,
         last_error: None,
-        status: "pending".into(),
+        status: PendingStatus::Pending,
     }
 }
 
@@ -93,25 +120,25 @@ fn repositories_are_atomic_and_persistent() {
     store.upsert_conversation(&conversation()).unwrap();
     store.enqueue(&pending()).unwrap();
     let mut own = message("one", 1);
-    own.sender_id = self_id().to_string();
+    own.sender_id = self_id();
     let batch = [own.clone(), message("two", 2)];
     store.apply_batch(&batch, EventSeq(3), self_id()).unwrap();
     store.apply_batch(&batch, EventSeq(3), self_id()).unwrap();
     assert!(store.list_in_creation_order().unwrap().is_empty());
     assert_eq!(
-        store.page("c", None, 10).unwrap(),
+        store.page(conversation_id("c"), None, 10).unwrap(),
         vec![message("two", 2), own]
     );
-    assert_eq!(store.cursor().unwrap(), 3);
+    assert_eq!(store.cursor().unwrap(), EventSeq(3));
     let mut bad = message("bad", 4);
-    bad.conversation_id = "missing".into();
+    bad.conversation_id = conversation_id("missing");
     assert!(
         store
             .apply_batch(&[message("three", 3), bad], EventSeq(4), self_id())
             .is_err()
     );
-    assert_eq!(store.cursor().unwrap(), 3);
-    assert_eq!(store.page("c", None, 10).unwrap().len(), 2);
+    assert_eq!(store.cursor().unwrap(), EventSeq(3));
+    assert_eq!(store.page(conversation_id("c"), None, 10).unwrap().len(), 2);
     store.enqueue(&pending()).unwrap();
     store
         .reset_snapshot(
@@ -126,7 +153,7 @@ fn repositories_are_atomic_and_persistent() {
     drop(store);
     let reopened = Store::open(&path, &key).unwrap();
     assert_eq!(reopened.list_in_creation_order().unwrap(), vec![pending()]);
-    assert_eq!(reopened.cursor().unwrap(), 7);
+    assert_eq!(reopened.cursor().unwrap(), EventSeq(7));
 }
 
 #[test]
@@ -154,14 +181,20 @@ fn retryable_errors_do_not_fail_pending_sends() {
     let store = Store::open(dir.path().join("store.db"), &[5; 32]).unwrap();
     store.enqueue(&pending()).unwrap();
     assert!(matches!(
-        store.mark_failed("one", "unavailable"),
+        store.mark_failed(client_id("one"), "unavailable"),
         Err(StorageError::Retryable)
     ));
-    store.bump_attempt("one").unwrap();
-    assert_eq!(store.list_in_creation_order().unwrap()[0].status, "pending");
+    store.bump_attempt(client_id("one")).unwrap();
+    assert_eq!(
+        store.list_in_creation_order().unwrap()[0].status,
+        PendingStatus::Pending
+    );
     assert_eq!(store.list_in_creation_order().unwrap()[0].attempts, 1);
-    store.mark_failed("one", "forbidden").unwrap();
-    assert_eq!(store.list_in_creation_order().unwrap()[0].status, "failed");
+    store.mark_failed(client_id("one"), "forbidden").unwrap();
+    assert_eq!(
+        store.list_in_creation_order().unwrap()[0].status,
+        PendingStatus::Failed
+    );
 }
 
 #[test]
@@ -174,7 +207,7 @@ fn snapshot_replacement_is_atomic_and_preserves_pending() {
         .upsert_confirmed(&message("old", 1), self_id())
         .unwrap();
     let mut bad = message("bad", 1);
-    bad.conversation_id = "missing".into();
+    bad.conversation_id = conversation_id("missing");
     assert!(
         store
             .reset_snapshot(
@@ -186,8 +219,11 @@ fn snapshot_replacement_is_atomic_and_preserves_pending() {
             )
             .is_err()
     );
-    assert_eq!(store.page("c", None, 10).unwrap(), vec![message("old", 1)]);
-    assert_eq!(store.cursor().unwrap(), 0);
+    assert_eq!(
+        store.page(conversation_id("c"), None, 10).unwrap(),
+        vec![message("old", 1)]
+    );
+    assert_eq!(store.cursor().unwrap(), EventSeq(0));
     store
         .reset_snapshot(
             &Snapshot {
@@ -197,8 +233,11 @@ fn snapshot_replacement_is_atomic_and_preserves_pending() {
             EventSeq(7),
         )
         .unwrap();
-    assert_eq!(store.page("c", None, 10).unwrap(), vec![message("new", 2)]);
-    assert_eq!(store.cursor().unwrap(), 7);
+    assert_eq!(
+        store.page(conversation_id("c"), None, 10).unwrap(),
+        vec![message("new", 2)]
+    );
+    assert_eq!(store.cursor().unwrap(), EventSeq(7));
     assert_eq!(store.list_in_creation_order().unwrap(), vec![pending()]);
 }
 
@@ -207,7 +246,7 @@ fn replayed_older_batch_does_not_revert_state_or_cursor() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path().join("store.db"), &[7; 32]).unwrap();
     let mut conv = conversation();
-    conv.last_sequence = 0;
+    conv.last_sequence = SequenceNumber(0);
     store.upsert_conversation(&conv).unwrap();
     store
         .apply_batch(
@@ -227,7 +266,7 @@ fn replayed_older_batch_does_not_revert_state_or_cursor() {
         .apply_batch(&[message("one", 1)], EventSeq(1), self_id())
         .unwrap();
     let mut same_client = message("duplicate", 0);
-    same_client.client_message_id = "two".into();
+    same_client.client_message_id = client_id("two");
     store
         .apply_batch(
             &[message("different", 2), same_client],
@@ -235,9 +274,12 @@ fn replayed_older_batch_does_not_revert_state_or_cursor() {
             self_id(),
         )
         .unwrap();
-    assert_eq!(store.page("c", None, 10).unwrap().len(), 3);
-    assert_eq!(store.conversations().unwrap()[0].last_sequence, 3);
-    assert_eq!(store.cursor().unwrap(), 3);
+    assert_eq!(store.page(conversation_id("c"), None, 10).unwrap().len(), 3);
+    assert_eq!(
+        store.conversations().unwrap()[0].last_sequence,
+        SequenceNumber(3)
+    );
+    assert_eq!(store.cursor().unwrap(), EventSeq(3));
 }
 
 #[test]
@@ -250,4 +292,36 @@ fn peer_confirmation_does_not_clear_our_pending() {
         .upsert_confirmed(&message("one", 1), self_id())
         .unwrap();
     assert_eq!(store.list_in_creation_order().unwrap(), vec![pending()]);
+}
+
+#[test]
+fn invalid_stored_values_are_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let store = Store::open(&path, &[11; 32]).unwrap();
+    store.upsert_conversation(&conversation()).unwrap();
+    store.enqueue(&pending()).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.pragma_update(None, "key", format!("x'{}'", "0b".repeat(32)))
+        .unwrap();
+    conn.execute("UPDATE conversations SET peer_user_id = 'invalid'", [])
+        .unwrap();
+    assert!(matches!(store.conversations(), Err(StorageError::Corrupt)));
+    conn.execute(
+        "UPDATE conversations SET peer_user_id = ?1, last_sequence = -1",
+        [uuid("u")],
+    )
+    .unwrap();
+    assert!(matches!(store.conversations(), Err(StorageError::Corrupt)));
+    conn.execute("UPDATE sync_state SET event_cursor = -1", [])
+        .unwrap();
+    assert!(matches!(store.cursor(), Err(StorageError::Corrupt)));
+    conn.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    conn.execute("UPDATE pending_sends SET status = 'invalid'", [])
+        .unwrap();
+    assert!(matches!(
+        store.list_in_creation_order(),
+        Err(StorageError::Corrupt)
+    ));
 }

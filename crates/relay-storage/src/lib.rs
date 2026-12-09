@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
-use relay_domain::{EventSeq, UserId};
-use rusqlite::{Connection, params};
-use std::{fmt::Write, path::Path};
+use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
+use rusqlite::{Connection, Row, params, types::Type};
+use std::{fmt::Write, path::Path, str::FromStr};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -18,12 +18,21 @@ pub enum StorageError {
     Migration,
     #[error("storage operation failed")]
     Database,
+    /// Returned when mark_failed receives an error that must remain queued for retry.
     #[error("error is retryable")]
     Retryable,
 }
 
 impl From<rusqlite::Error> for StorageError {
     fn from(error: rusqlite::Error) -> Self {
+        if matches!(
+            error,
+            rusqlite::Error::FromSqlConversionFailure(..)
+                | rusqlite::Error::InvalidColumnType(..)
+                | rusqlite::Error::IntegralValueOutOfRange(..)
+        ) {
+            return Self::Corrupt;
+        }
         match error.sqlite_error_code() {
             Some(rusqlite::ErrorCode::DatabaseCorrupt) => Self::Corrupt,
             _ => Self::Database,
@@ -44,33 +53,60 @@ pub struct Store {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationRow {
-    pub id: String,
-    pub peer_user_id: String,
+    pub id: ConversationId,
+    pub peer_user_id: UserId,
     pub peer_handle: String,
-    pub last_sequence: i64,
+    pub last_sequence: SequenceNumber,
     pub last_activity: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfirmedMessage {
-    pub id: String,
-    pub conversation_id: String,
-    pub sender_id: String,
-    pub client_message_id: String,
-    pub sequence_number: i64,
+    pub id: MessageId,
+    pub conversation_id: ConversationId,
+    pub sender_id: UserId,
+    pub client_message_id: ClientMessageId,
+    pub sequence_number: SequenceNumber,
     pub body: Vec<u8>,
     pub created_at: String,
     pub parked: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingSend {
-    pub client_message_id: String,
-    pub conversation_id: String,
+    pub client_message_id: ClientMessageId,
+    pub conversation_id: ConversationId,
     pub body: Vec<u8>,
     pub created_at: String,
     pub attempts: i64,
     pub last_error: Option<String>,
-    pub status: String,
+    pub status: PendingStatus,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingStatus {
+    Pending,
+    Failed,
+}
+
+fn decode_id<T: FromStr>(row: &Row<'_>, column: usize) -> rusqlite::Result<T>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    let value: String = row.get(column)?;
+    value.parse().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
+    })
+}
+
+fn decode_sequence(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
+    let value: i64 = row.get(column)?;
+    u64::try_from(value).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(column, Type::Integer, Box::new(error))
+    })
+}
+
+fn encode_sequence(value: u64) -> Result<i64, StorageError> {
+    i64::try_from(value).map_err(|_| StorageError::Database)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub conversations: Vec<ConversationRow>,
@@ -94,10 +130,6 @@ impl Store {
             r.get::<_, i64>(0)
         })
         .map_err(open_error)?;
-        let integrity: String = conn.pragma_query_value(None, "integrity_check", |r| r.get(0))?;
-        if integrity != "ok" {
-            return Err(StorageError::Corrupt);
-        }
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > 1 {
             return Err(StorageError::NewerSchema);
@@ -105,12 +137,9 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         if version < 1 {
             let tx = conn.transaction().map_err(|_| StorageError::Migration)?;
-            for sql in include_str!("../migrations/0001_init.sql")
-                .split(';')
-                .filter(|s| !s.trim().is_empty())
-            {
-                tx.execute(sql, []).map_err(|_| StorageError::Migration)?;
-            }
+            // CE-021: embedded migration is constant SQL with no interpolation.
+            tx.execute_batch(include_str!("../migrations/0001_init.sql"))
+                .map_err(|_| StorageError::Migration)?;
             tx.pragma_update(None, "user_version", 1)
                 .map_err(|_| StorageError::Migration)?;
             tx.commit().map_err(|_| StorageError::Migration)?;
@@ -125,10 +154,10 @@ impl Store {
         let mut s = self.conn.prepare("SELECT id, peer_user_id, peer_handle, last_sequence, last_activity FROM conversations ORDER BY last_activity DESC, id")?;
         let rows = s.query_map([], |r| {
             Ok(ConversationRow {
-                id: r.get(0)?,
-                peer_user_id: r.get(1)?,
+                id: decode_id(r, 0)?,
+                peer_user_id: decode_id(r, 1)?,
                 peer_handle: r.get(2)?,
-                last_sequence: r.get(3)?,
+                last_sequence: SequenceNumber(decode_sequence(r, 3)?),
                 last_activity: r.get(4)?,
             })
         })?;
@@ -146,66 +175,86 @@ impl Store {
     }
     pub fn page(
         &self,
-        conversation_id: &str,
-        before_seq: Option<i64>,
+        conversation_id: ConversationId,
+        before_seq: Option<SequenceNumber>,
         limit: u32,
     ) -> Result<Vec<ConfirmedMessage>, StorageError> {
         let mut s = self.conn.prepare("SELECT id, conversation_id, sender_id, client_message_id, sequence_number, body, created_at, parked FROM messages WHERE conversation_id = ?1 AND (?2 IS NULL OR sequence_number < ?2) ORDER BY sequence_number DESC LIMIT ?3")?;
-        let rows = s.query_map(params![conversation_id, before_seq, limit], |r| {
-            Ok(ConfirmedMessage {
-                id: r.get(0)?,
-                conversation_id: r.get(1)?,
-                sender_id: r.get(2)?,
-                client_message_id: r.get(3)?,
-                sequence_number: r.get(4)?,
-                body: r.get(5)?,
-                created_at: r.get(6)?,
-                parked: r.get(7)?,
-            })
-        })?;
+        let rows = s.query_map(
+            params![
+                conversation_id.to_string(),
+                before_seq.map(|n| encode_sequence(n.0)).transpose()?,
+                limit
+            ],
+            |r| {
+                Ok(ConfirmedMessage {
+                    id: decode_id(r, 0)?,
+                    conversation_id: decode_id(r, 1)?,
+                    sender_id: decode_id(r, 2)?,
+                    client_message_id: decode_id(r, 3)?,
+                    sequence_number: SequenceNumber(decode_sequence(r, 4)?),
+                    body: r.get(5)?,
+                    created_at: r.get(6)?,
+                    parked: r.get(7)?,
+                })
+            },
+        )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
     pub fn enqueue(&self, p: &PendingSend) -> Result<(), StorageError> {
-        self.conn.execute("INSERT INTO pending_sends (client_message_id, conversation_id, body, created_at, attempts, last_error, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![p.client_message_id, p.conversation_id, p.body, p.created_at, p.attempts, p.last_error, p.status])?;
+        self.conn.execute("INSERT INTO pending_sends (client_message_id, conversation_id, body, created_at, attempts, last_error, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![p.client_message_id.to_string(), p.conversation_id.to_string(), p.body, p.created_at, p.attempts, p.last_error, match p.status { PendingStatus::Pending => "pending", PendingStatus::Failed => "failed" }])?;
         Ok(())
     }
     pub fn list_in_creation_order(&self) -> Result<Vec<PendingSend>, StorageError> {
         let mut s = self.conn.prepare("SELECT client_message_id, conversation_id, body, created_at, attempts, last_error, status FROM pending_sends ORDER BY created_at, client_message_id")?;
         let rows = s.query_map([], |r| {
             Ok(PendingSend {
-                client_message_id: r.get(0)?,
-                conversation_id: r.get(1)?,
+                client_message_id: decode_id(r, 0)?,
+                conversation_id: decode_id(r, 1)?,
                 body: r.get(2)?,
                 created_at: r.get(3)?,
                 attempts: r.get(4)?,
                 last_error: r.get(5)?,
-                status: r.get(6)?,
+                status: match r.get::<_, String>(6)?.as_str() {
+                    "pending" => PendingStatus::Pending,
+                    "failed" => PendingStatus::Failed,
+                    _ => {
+                        return Err(rusqlite::Error::FromSqlConversionFailure(
+                            6,
+                            Type::Text,
+                            Box::new(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "invalid pending status",
+                            )),
+                        ));
+                    }
+                },
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
-    pub fn mark_failed(&self, id: &str, error: &str) -> Result<(), StorageError> {
+    pub fn mark_failed(&self, id: ClientMessageId, error: &str) -> Result<(), StorageError> {
         if !matches!(
             error,
             "forbidden" | "idempotency_conflict" | "invalid_frame"
         ) {
             return Err(StorageError::Retryable);
         }
-        self.conn.execute("UPDATE pending_sends SET status = 'failed', last_error = ?2 WHERE client_message_id = ?1", params![id, error])?;
+        self.conn.execute("UPDATE pending_sends SET status = 'failed', last_error = ?2 WHERE client_message_id = ?1", params![id.to_string(), error])?;
         Ok(())
     }
-    pub fn bump_attempt(&self, id: &str) -> Result<(), StorageError> {
+    pub fn bump_attempt(&self, id: ClientMessageId) -> Result<(), StorageError> {
         self.conn.execute(
             "UPDATE pending_sends SET attempts = attempts + 1 WHERE client_message_id = ?1",
-            [id],
+            [id.to_string()],
         )?;
         Ok(())
     }
-    pub fn cursor(&self) -> Result<i64, StorageError> {
+    pub fn cursor(&self) -> Result<EventSeq, StorageError> {
         Ok(self.conn.query_row(
             "SELECT event_cursor FROM sync_state WHERE id = 1",
             [],
-            |r| r.get(0),
+            |r| decode_sequence(r, 0).map(EventSeq),
         )?)
     }
     pub fn apply_batch(
@@ -214,7 +263,7 @@ impl Store {
         new_cursor: EventSeq,
         self_user_id: UserId,
     ) -> Result<(), StorageError> {
-        let cursor = i64::try_from(new_cursor.0).map_err(|_| StorageError::Database)?;
+        let cursor = encode_sequence(new_cursor.0)?;
         let tx = self.conn.transaction()?;
         for message in batch {
             upsert_message(&tx, message, self_user_id)?;
@@ -231,7 +280,7 @@ impl Store {
         snapshot: &Snapshot,
         head: EventSeq,
     ) -> Result<(), StorageError> {
-        let cursor = i64::try_from(head.0).map_err(|_| StorageError::Database)?;
+        let cursor = encode_sequence(head.0)?;
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM messages", [])?;
         tx.execute("DELETE FROM conversations", [])?;
@@ -252,7 +301,7 @@ impl Store {
     }
 }
 fn upsert_conversation(conn: &Connection, c: &ConversationRow) -> Result<(), StorageError> {
-    conn.execute("INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, last_sequence=excluded.last_sequence, last_activity=excluded.last_activity", params![c.id, c.peer_user_id, c.peer_handle, c.last_sequence, c.last_activity])?;
+    conn.execute("INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, last_sequence=excluded.last_sequence, last_activity=excluded.last_activity", params![c.id.to_string(), c.peer_user_id.to_string(), c.peer_handle, encode_sequence(c.last_sequence.0)?, c.last_activity])?;
     Ok(())
 }
 fn upsert_message(
@@ -263,16 +312,19 @@ fn upsert_message(
     insert_message(conn, m)?;
     conn.execute(
         "UPDATE conversations SET last_sequence = max(last_sequence, ?2) WHERE id = ?1",
-        params![m.conversation_id, m.sequence_number],
+        params![
+            m.conversation_id.to_string(),
+            encode_sequence(m.sequence_number.0)?
+        ],
     )?;
-    if m.sender_id == self_user_id.to_string() {
+    if m.sender_id == self_user_id {
         conn.execute(
             "DELETE FROM pending_sends WHERE client_message_id = ?1",
-            [&m.client_message_id],
+            [m.client_message_id.to_string()],
         )?;
     }
     Ok(())
 }
 fn insert_message(conn: &Connection, m: &ConfirmedMessage) -> Result<usize, StorageError> {
-    Ok(conn.execute("INSERT INTO messages (id, conversation_id, sender_id, client_message_id, sequence_number, body, created_at, parked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING", params![m.id, m.conversation_id, m.sender_id, m.client_message_id, m.sequence_number, m.body, m.created_at, m.parked])?)
+    Ok(conn.execute("INSERT INTO messages (id, conversation_id, sender_id, client_message_id, sequence_number, body, created_at, parked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING", params![m.id.to_string(), m.conversation_id.to_string(), m.sender_id.to_string(), m.client_message_id.to_string(), encode_sequence(m.sequence_number.0)?, m.body, m.created_at, m.parked])?)
 }

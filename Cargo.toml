@@ -9,6 +9,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+tempfile = "3.27.0"
 rusqlite = { version = "0.43.0", default-features = false }
 argon2 = "0.6.0"
 pasetors = "0.8.1"
