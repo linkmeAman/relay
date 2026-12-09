@@ -34,6 +34,7 @@ Current folders only; planned crates/features are added with their first consume
 | `crates/` | Reusable Rust client/domain/protocol crates. |
 | `crates/relay-domain/` | Shared entities, identifiers, clocks, and domain errors; no I/O. |
 | `crates/relay-protocol/` | Shared HTTP/wire DTOs, limits, and serialization. |
+| `crates/relay-sync/` | Sans-I/O cursor sync, snapshot reset completion, and pending-send machine. |
 | `crates/relay-network/` | Shared client HTTP transport and redacted network errors. |
 | `crates/relay-network/src/ws/` | Client WS connect/reconnect and inbound event dispatch. |
 | `crates/relay-network/tests/` | Fake-server account, conversation, and WS integration tests. |
