@@ -19,12 +19,12 @@
 | `06_client_engine.md` | 14 | 8 | 2 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
-| `09_security_privacy.md` | 31 | 13 | 0 | 8 | 10 | 18 | 49 |
+| `09_security_privacy.md` | 31 | 15 | 0 | 6 | 10 | 18 | 49 |
 | `10_testing_quality.md` | 18 | 10 | 2 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 5 | 2 | 0 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **88** | **9** | **18** | **127** | **309** | **551** |
+| **Total** | **242** | **90** | **9** | **16** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -73,12 +73,6 @@
 
 #### `test:envelope-validation` (1 rule)
 - **PRO-007** (MUST, G2, PARTIAL) — Enforce the four-field envelope and event omission of request_id
-
-#### `test:opaque_protocol_payload` (1 rule)
-- **SEC-036** (MUST, G2, MISSING) — Opaque protocol payload
-
-#### `test:payload_size_and_type_limits` (1 rule)
-- **SEC-031** (MUST, G2, MISSING) — Payload validation
 
 #### `test:proptest` (1 rule)
 - **CE-028** (MUST, G0, PARTIAL) — Sans-I/O sync state machine with ports
