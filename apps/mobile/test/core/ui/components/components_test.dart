@@ -69,7 +69,7 @@ void main() {
       );
       final toggle = tester.getSize(
         find.ancestor(
-          of: find.byIcon(Icons.visibility_outlined),
+          of: find.byIcon(Icons.visibility_rounded),
           matching: find.byType(IconButton),
         ),
       );
@@ -141,9 +141,9 @@ void main() {
 
     testWidgets('pending is a clock and sent is one check', (tester) async {
       await pumpBubble(tester, status: RelayMessageStatus.pending);
-      expect(find.byIcon(Icons.schedule), findsOneWidget);
+      expect(find.byIcon(Icons.schedule_rounded), findsOneWidget);
       await pumpBubble(tester, status: RelayMessageStatus.sent);
-      expect(find.byIcon(Icons.check), findsOneWidget);
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
     });
 
     testWidgets('delivered is two outlined checks and read two filled', (
@@ -151,12 +151,12 @@ void main() {
     ) async {
       await pumpBubble(tester, status: RelayMessageStatus.delivered);
       final delivered = tester.widget<Icon>(
-        find.byIcon(Icons.done_all_outlined),
+        find.byIcon(Icons.done_all_rounded),
       );
       expect(delivered.fill, 0);
 
       await pumpBubble(tester, status: RelayMessageStatus.read);
-      final read = tester.widget<Icon>(find.byIcon(Icons.done_all));
+      final read = tester.widget<Icon>(find.byIcon(Icons.done_all_rounded));
       expect(read.fill, 1);
     });
 
@@ -175,7 +175,7 @@ void main() {
     testWidgets('a parked message says it was removed', (tester) async {
       await pumpBubble(tester, status: RelayMessageStatus.read, parked: true);
       expect(find.text('This message was removed'), findsOneWidget);
-      expect(find.byIcon(Icons.done_all_outlined), findsNothing);
+      expect(find.byIcon(Icons.done_all_rounded), findsNothing);
     });
   });
 

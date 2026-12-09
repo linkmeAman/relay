@@ -58,8 +58,8 @@ class RelayAsyncView<T> extends StatelessWidget {
     final isEmpty = empty?.call(value) ?? false;
     if (isEmpty && emptyBuilder != null) return emptyBuilder!(context);
     if (isEmpty) {
-      return RelayEmptyView(
-        icon: Icons.inbox_outlined,
+      return RelayEmptyView.icon(
+        icon: Icons.inbox_rounded,
         title: loadingLabel,
         message: errorMessage,
       );

@@ -3,15 +3,25 @@ import 'package:material_ui/material_ui.dart';
 import '../tokens/relay_layout.dart';
 import '../tokens/relay_radius.dart';
 import '../tokens/relay_semantic_colors.dart';
+import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
+import 'relay_status_icon.dart';
 
-enum RelayMessageStatus { pending, sent, delivered, read, failed }
+export 'relay_status_icon.dart' show RelayMessageStatus;
 
-/// One message in a timeline (UID-019, UID-020).
+/// Where a bubble sits in a run of messages from the same sender.
+enum RelayBubblePosition { single, first, middle, last }
+
+/// One message in a timeline (`design/11` §5, UID-019, UID-020).
 ///
-/// Status never relies on colour: pending is a clock, sent one check, delivered
-/// two outlined checks, read two filled checks, and a failed message adds the
-/// [retryLabel] text so it can be retried by tapping (UID-013).
+/// Your messages are solid ember, theirs warm neutral; a failed one turns
+/// `bubbleFailed` and adds a status line with an icon and [retryLabel], and
+/// tapping it calls [onRetry]. The "baton" shape rounds every corner by 20
+/// except the sender-side corners that face the next bubble of the group (8)
+/// and the sender-side bottom corner of the last one (6). Time and status sit
+/// at the bottom right, wrapping under the text at large scales. Status never
+/// relies on color (UID-013): see [RelayStatusIcon]. Screen readers hear one
+/// node: "You, 14:02, Sent. `text`" or "@asha, 14:03. `text`".
 class RelayMessageBubble extends StatelessWidget {
   const RelayMessageBubble({
     super.key,
@@ -25,6 +35,8 @@ class RelayMessageBubble extends StatelessWidget {
     this.senderLabel,
     this.parked = false,
     this.onRetry,
+    this.position = RelayBubblePosition.single,
+    this.onLongPress,
   });
 
   final String time;
@@ -33,87 +45,163 @@ class RelayMessageBubble extends StatelessWidget {
 
   /// Localized description of [status] for screen readers (UID-009).
   final String statusLabel;
+
+  /// The failed status line, e.g. "Not sent · Tap for options".
   final String retryLabel;
   final String removedLabel;
 
   /// Null for a parked message, which shows [removedLabel] instead.
   final String? text;
 
-  /// Localized sender name read before the text by screen readers.
+  /// Localized sender read first by screen readers ("You", "@asha").
   final String? senderLabel;
   final bool parked;
 
   /// Only called for a failed, outgoing message (UID-020).
   final VoidCallback? onRetry;
+  final RelayBubblePosition position;
+  final VoidCallback? onLongPress;
+
+  /// The gap below a bubble at [position]: `xs` inside a group, `md` after
+  /// its last bubble (UID-004).
+  static double spacingAfter(RelayBubblePosition position) =>
+      switch (position) {
+        RelayBubblePosition.first ||
+        RelayBubblePosition.middle => RelaySpacing.xs,
+        _ => RelaySpacing.md,
+      };
+
+  /// The baton corners for [position] on the sender's side.
+  static BorderRadius radiusFor(
+    RelayBubblePosition position, {
+    required bool outgoing,
+  }) {
+    const round = Radius.circular(RelayRadius.bubble);
+    const joined = Radius.circular(RelayRadius.joined);
+    const baton = Radius.circular(RelayRadius.baton);
+    final (Radius top, Radius bottom) = switch (position) {
+      RelayBubblePosition.single => (round, baton),
+      RelayBubblePosition.first => (round, joined),
+      RelayBubblePosition.middle => (joined, joined),
+      RelayBubblePosition.last => (joined, baton),
+    };
+    return outgoing
+        ? BorderRadius.only(
+            topLeft: round,
+            bottomLeft: round,
+            topRight: top,
+            bottomRight: bottom,
+          )
+        : BorderRadius.only(
+            topRight: round,
+            bottomRight: round,
+            topLeft: top,
+            bottomLeft: bottom,
+          );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final semantic = RelaySemanticColors.of(context);
-    final background = outgoing
-        ? semantic.bubbleOutgoing
-        : semantic.bubbleIncoming;
-    final foreground = outgoing
-        ? semantic.onBubbleOutgoing
-        : semantic.onBubbleIncoming;
-    final failed = status == RelayMessageStatus.failed;
+    final failed = outgoing && !parked && status == RelayMessageStatus.failed;
+    final (Color background, Color foreground, Color meta) = parked
+        ? (
+            semantic.bubbleIncoming,
+            scheme.onSurfaceVariant,
+            scheme.onSurfaceVariant,
+          )
+        : failed
+        ? (
+            semantic.bubbleFailed,
+            semantic.onBubbleFailed,
+            semantic.onBubbleFailed,
+          )
+        : outgoing
+        ? (
+            semantic.bubbleOutgoing,
+            semantic.onBubbleOutgoing,
+            semantic.bubbleOutgoingMeta,
+          )
+        : (
+            semantic.bubbleIncoming,
+            semantic.onBubbleIncoming,
+            semantic.bubbleIncomingMeta,
+          );
     final body = parked ? removedLabel : text ?? removedLabel;
-    final textStyle = Theme.of(context).textTheme.bodyLarge
-        ?.copyWith(color: foreground);
-    final metaStyle = Theme.of(context).textTheme.labelSmall
-        ?.copyWith(color: foreground);
+    final textStyle = theme.textTheme.bodyLarge?.copyWith(color: foreground);
+    final metaStyle = theme.textTheme.labelSmall?.copyWith(color: meta);
 
-    final meta = <Widget>[
-      Text(time, style: metaStyle),
-      if (outgoing && !parked) ...[
-        const SizedBox(width: RelaySpacing.xs),
-        _StatusIcon(status: status, color: foreground),
+    final Widget content = parked
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.block_rounded,
+                size: RelaySize.iconStatus,
+                color: foreground,
+              ),
+              const SizedBox(width: RelaySpacing.xs),
+              Flexible(
+                child: Text(
+                  body,
+                  style: textStyle?.copyWith(fontStyle: FontStyle.italic),
+                ),
+              ),
+            ],
+          )
+        : Text(body, style: textStyle);
+    final metaRow = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(time, style: metaStyle),
+        if (outgoing && !parked && !failed) ...[
+          const SizedBox(width: RelaySpacing.xs),
+          RelayStatusIcon(
+            status: status,
+            semanticsLabel: statusLabel,
+            color: meta,
+          ),
+        ],
       ],
-    ];
+    );
 
     final bubble = Container(
-      constraints: const BoxConstraints(maxWidth: RelayLayout.maxBubbleWidth),
       padding: const EdgeInsets.symmetric(
         horizontal: RelaySpacing.md,
         vertical: RelaySpacing.sm,
       ),
       decoration: BoxDecoration(
         color: background,
-        borderRadius: BorderRadius.circular(RelayRadius.bubble),
-        border: failed ? Border.all(color: scheme.error, width: 2) : null,
+        borderRadius: radiusFor(position, outgoing: outgoing),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          if (parked)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.block, size: RelaySpacing.lg, color: foreground),
-                const SizedBox(width: RelaySpacing.xs),
-                Flexible(
-                  child: Text(
-                    body,
-                    style: textStyle?.copyWith(fontStyle: FontStyle.italic),
-                  ),
-                ),
-              ],
-            )
-          else
-            Text(body, style: textStyle),
-          const SizedBox(height: RelaySpacing.xs),
-          Row(mainAxisSize: MainAxisSize.min, children: meta),
+          Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.end,
+            spacing: RelaySpacing.sm,
+            runSpacing: RelaySpacing.xs,
+            children: [content, metaRow],
+          ),
           if (failed) ...[
             const SizedBox(height: RelaySpacing.xs),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.refresh, size: RelaySpacing.lg, color: scheme.error),
+                Icon(
+                  Icons.error_rounded,
+                  size: RelaySize.iconStatus,
+                  color: foreground,
+                ),
                 const SizedBox(width: RelaySpacing.xs),
                 Flexible(
                   child: Text(
                     retryLabel,
-                    style: metaStyle?.copyWith(color: scheme.error),
+                    style: metaStyle?.copyWith(color: foreground),
                   ),
                 ),
               ],
@@ -123,50 +211,42 @@ class RelayMessageBubble extends StatelessWidget {
       ),
     );
 
-    final label = [
+    final heading = [
       senderLabel,
-      if (!parked) text,
-      statusLabel,
       time,
+      if (outgoing && !parked) statusLabel,
     ].whereType<String>().join(', ');
+    final label = heading.isEmpty ? body : '$heading. $body';
     return Semantics(
       container: true,
       label: label,
       button: failed,
       onTap: failed ? onRetry : null,
+      onLongPress: onLongPress,
       excludeSemantics: true,
       child: Align(
-        alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
-        child: GestureDetector(onTap: failed ? onRetry : null, child: bubble),
+        alignment: outgoing
+            ? AlignmentDirectional.centerEnd
+            : AlignmentDirectional.centerStart,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final fraction = constraints.maxWidth.isFinite
+                ? constraints.maxWidth * RelayLayout.bubbleMaxFraction
+                : RelayLayout.maxBubbleWidth;
+            final maxWidth = fraction < RelayLayout.maxBubbleWidth
+                ? fraction
+                : RelayLayout.maxBubbleWidth;
+            return ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxWidth),
+              child: GestureDetector(
+                onTap: failed ? onRetry : null,
+                onLongPress: onLongPress,
+                child: bubble,
+              ),
+            );
+          },
+        ),
       ),
-    );
-  }
-}
-
-class _StatusIcon extends StatelessWidget {
-  const _StatusIcon({required this.status, required this.color});
-
-  final RelayMessageStatus status;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    final (icon, filled) = switch (status) {
-      RelayMessageStatus.pending => (Icons.schedule, false),
-      RelayMessageStatus.sent => (Icons.check, false),
-      RelayMessageStatus.delivered => (Icons.done_all_outlined, false),
-      RelayMessageStatus.read => (Icons.done_all, true),
-      RelayMessageStatus.failed => (Icons.error_outline, false),
-    };
-    return Icon(
-      icon,
-      size: RelaySpacing.lg,
-      color: color,
-      semanticLabel: null,
-      // The status is read by the bubble's semantics label; the icon is a
-      // visual restatement of it, filled for `read` so shape, not colour,
-      // distinguishes the states (UID-013).
-      fill: filled ? 1 : 0,
     );
   }
 }

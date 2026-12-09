@@ -1,11 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../brand/relay_mark.dart';
 import '../tokens/relay_radius.dart';
 import '../tokens/relay_spacing.dart';
 
-/// Brand block at the top of the sign-in screens: a mark, the product name and
-/// the task of the screen. It gives the first screen a clear anchor instead of
-/// a bare form.
+/// Brand block at the top of the G2 sign-in screens: a mark, the product name
+/// and the task of the screen. Auth screens move to `RelayStepHeader` in P3;
+/// this stays until P8 removes it if unused (`design/11` §4).
 class RelayHeader extends StatelessWidget {
   const RelayHeader({
     super.key,
@@ -28,16 +29,17 @@ class RelayHeader extends StatelessWidget {
         Row(
           children: [
             Container(
-              width: RelaySpacing.xl + RelaySpacing.md,
-              height: RelaySpacing.xl + RelaySpacing.md,
+              width: RelaySpacing.gap([RelaySpacing.xl, RelaySpacing.md]),
+              height: RelaySpacing.gap([RelaySpacing.xl, RelaySpacing.md]),
+              padding: const EdgeInsets.all(RelaySpacing.sm),
               decoration: BoxDecoration(
-                color: scheme.primaryContainer,
-                borderRadius: BorderRadius.circular(RelayRadius.medium),
+                color: scheme.primary,
+                borderRadius: BorderRadius.circular(RelayRadius.sm),
               ),
-              child: Icon(
-                Icons.forum,
+              child: RelayMark(
                 size: RelaySpacing.xl,
-                color: scheme.onPrimaryContainer,
+                tight: true,
+                color: scheme.onPrimary,
               ),
             ),
             const SizedBox(width: RelaySpacing.sm),

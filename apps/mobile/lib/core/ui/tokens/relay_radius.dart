@@ -20,8 +20,4 @@ abstract final class RelayRadius {
 
   /// Buttons, FAB, badges and the search field: fully rounded.
   static const double pill = 999;
-
-  /// G2 names, kept until the G2 components move to the Baton tokens.
-  static const double medium = sm;
-  static const double large = bubble;
 }

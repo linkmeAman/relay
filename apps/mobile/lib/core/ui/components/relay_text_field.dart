@@ -1,8 +1,16 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Labelled text input used by every form (UID-005). Password fields get a
-/// show/hide toggle; its tooltip is the icon button's semantics label (UID-009).
+import '../tokens/relay_size.dart';
+import '../tokens/relay_spacing.dart';
+
+/// Labelled text input used by every form (`design/11` §2, UID-005).
+///
+/// Filled with `surfaceContainerLowest`, a 1 dp `outline` border at radius
+/// `md`, 2 dp `primary` when focused. An error turns the border `error` and
+/// adds a row with an icon and the text under the field, so the error is never
+/// color alone (UID-013). Password fields get a show/hide toggle whose tooltip
+/// names the action (UID-009).
 class RelayTextField extends StatefulWidget {
   const RelayTextField({
     super.key,
@@ -10,6 +18,7 @@ class RelayTextField extends StatefulWidget {
     required this.controller,
     this.helper,
     this.error,
+    this.hint,
     this.prefixText,
     this.showPasswordLabel,
     this.hidePasswordLabel,
@@ -22,12 +31,20 @@ class RelayTextField extends StatefulWidget {
     this.onChanged,
     this.onSubmitted,
     this.enabled = true,
+    this.minLines = 1,
+    this.maxLines = 1,
+    this.suffix,
+    this.autofocus = false,
+    this.textCapitalization = TextCapitalization.none,
+    this.maxLength,
+    this.showCounter = false,
   });
 
   final String label;
   final TextEditingController controller;
   final String? helper;
   final String? error;
+  final String? hint;
   final String? prefixText;
 
   /// Localized tooltip of the reveal toggle (UID-009); required with
@@ -43,6 +60,19 @@ class RelayTextField extends StatefulWidget {
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
   final bool enabled;
+  final int minLines;
+
+  /// Null grows without limit.
+  final int? maxLines;
+
+  /// A trailing control, e.g. a paste button; ignored for password fields.
+  final Widget? suffix;
+  final bool autofocus;
+  final TextCapitalization textCapitalization;
+  final int? maxLength;
+
+  /// Shows the `n/max` counter; hidden by default even with [maxLength].
+  final bool showCounter;
 
   @override
   State<RelayTextField> createState() => _RelayTextFieldState();
@@ -53,7 +83,23 @@ class _RelayTextFieldState extends State<RelayTextField> {
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final error = widget.error;
+    final Widget? suffix = widget.obscureText
+        ? IconButton(
+            tooltip: _hidden
+                ? widget.showPasswordLabel
+                : widget.hidePasswordLabel,
+            icon: Icon(
+              _hidden ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+            ),
+            onPressed: widget.enabled
+                ? () => setState(() => _hidden = !_hidden)
+                : null,
+          )
+        : widget.suffix;
+    final field = TextField(
       controller: widget.controller,
       focusNode: widget.focusNode,
       obscureText: _hidden,
@@ -64,27 +110,62 @@ class _RelayTextFieldState extends State<RelayTextField> {
       onChanged: widget.onChanged,
       onSubmitted: widget.onSubmitted,
       enabled: widget.enabled,
+      autofocus: widget.autofocus,
+      textCapitalization: widget.textCapitalization,
+      minLines: widget.obscureText ? 1 : widget.minLines,
+      maxLines: widget.obscureText ? 1 : widget.maxLines,
+      maxLength: widget.maxLength,
+      style: theme.textTheme.bodyLarge,
       decoration: InputDecoration(
         labelText: widget.label,
-        helperText: widget.helper,
-        errorText: widget.error,
+        hintText: widget.hint,
+        helperText: error == null ? widget.helper : null,
+        helperMaxLines: 3,
         prefixText: widget.prefixText,
-        suffixIcon: widget.obscureText
-            ? IconButton(
-                tooltip: _hidden
-                    ? widget.showPasswordLabel
-                    : widget.hidePasswordLabel,
-                icon: Icon(
-                  _hidden
-                      ? Icons.visibility_outlined
-                      : Icons.visibility_off_outlined,
-                ),
-                onPressed: widget.enabled
-                    ? () => setState(() => _hidden = !_hidden)
-                    : null,
-              )
+        suffixIcon: suffix,
+        counterText: widget.maxLength != null && !widget.showCounter
+            ? ''
             : null,
+        // The error row below carries the text; the field keeps the border.
+        error: error == null ? null : const SizedBox.shrink(),
       ),
+    );
+    if (error == null) return field;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        field,
+        Padding(
+          padding: const EdgeInsets.only(
+            top: RelaySpacing.xs,
+            left: RelaySpacing.lg,
+            right: RelaySpacing.lg,
+          ),
+          child: Semantics(
+            liveRegion: true,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.error_rounded,
+                  size: RelaySize.iconStatus,
+                  color: scheme.error,
+                ),
+                const SizedBox(width: RelaySpacing.xs),
+                Expanded(
+                  child: Text(
+                    error,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.error,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

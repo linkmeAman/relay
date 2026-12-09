@@ -6,9 +6,6 @@ import 'package:material_ui/material_ui.dart';
 /// (bundled, 400/500/600) everything read at length. Times, counts and codes
 /// use tabular figures. Colors come from the theme, never from here.
 abstract final class RelayTypography {
-  /// G2 app bar title size, kept until the G2 theme moves to the Baton scale.
-  static const double titleSize = 22;
-
   static const String display = 'Sora';
   static const String text = 'Inter';
 
