@@ -82,8 +82,8 @@ class RelayMessageBubble extends StatelessWidget {
     final (Radius top, Radius bottom) = switch (position) {
       RelayBubblePosition.single => (round, baton),
       RelayBubblePosition.first => (round, joined),
-      RelayBubblePosition.middle => (joined, joined),
-      RelayBubblePosition.last => (joined, baton),
+      RelayBubblePosition.middle => (round, joined),
+      RelayBubblePosition.last => (round, baton),
     };
     return outgoing
         ? BorderRadius.only(

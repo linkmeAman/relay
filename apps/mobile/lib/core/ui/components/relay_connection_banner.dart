@@ -71,9 +71,13 @@ class RelayConnectionBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strip = isVisible ? _strip(context) : const SizedBox.shrink();
+    final duration = RelayMotion.of(context, RelayMotion.short);
+    // A zero-length AnimatedSize re-dirties itself during layout, so reduced
+    // motion shows the strip without one (UID-012).
+    if (duration == Duration.zero) return strip;
     return ClipRect(
       child: AnimatedSize(
-        duration: RelayMotion.of(context, RelayMotion.short),
+        duration: duration,
         curve: RelayMotion.enter,
         alignment: Alignment.topCenter,
         child: strip,

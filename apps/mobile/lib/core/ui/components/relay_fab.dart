@@ -25,6 +25,15 @@ class RelayFab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final duration = RelayMotion.of(context, RelayMotion.short);
+    final Widget text = extended
+        ? Text(
+            label,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.onPrimary,
+            ),
+          )
+        : const SizedBox.shrink();
     return FloatingActionButton.extended(
       tooltip: label,
       onPressed: onPressed,
@@ -33,18 +42,15 @@ class RelayFab extends StatelessWidget {
         horizontal: extended ? RelaySpacing.xl : RelaySpacing.lg,
       ),
       icon: Icon(icon, size: RelaySize.icon),
-      label: AnimatedSize(
-        duration: RelayMotion.of(context, RelayMotion.short),
-        curve: RelayMotion.standard,
-        child: extended
-            ? Text(
-                label,
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.onPrimary,
-                ),
-              )
-            : const SizedBox.shrink(),
-      ),
+      // A zero-length AnimatedSize re-dirties itself during layout, so reduced
+      // motion swaps the label without one (UID-012).
+      label: duration == Duration.zero
+          ? text
+          : AnimatedSize(
+              duration: duration,
+              curve: RelayMotion.standard,
+              child: text,
+            ),
       extendedIconLabelSpacing: extended ? RelaySpacing.sm : 0,
     );
   }

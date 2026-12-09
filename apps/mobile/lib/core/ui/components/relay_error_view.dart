@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../l10n/app_localizations.dart';
 import '../brand/relay_illustration.dart';
 import '../tokens/relay_layout.dart';
 import '../tokens/relay_size.dart';
@@ -32,7 +33,12 @@ class RelayErrorView extends StatelessWidget {
         MediaQuery.sizeOf(context).height < RelayLayout.compactHeight ||
         MediaQuery.textScalerOf(context).scale(1) > 1.5;
     final retry = onRetry;
-    final label = retryLabel;
+    final label =
+        retryLabel ??
+        Localizations.of<AppLocalizations>(
+          context,
+          AppLocalizations,
+        )?.actionRetry;
     return Semantics(
       container: true,
       liveRegion: true,

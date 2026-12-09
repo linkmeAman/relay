@@ -144,10 +144,16 @@ class _RelayButtonState extends State<RelayButton> {
       _ => OutlinedButton(onPressed: onPressed, style: style, child: content),
     };
 
+    final loading = widget.loading;
     return Semantics(
-      label: widget.loading ? widget.label : null,
-      liveRegion: widget.loading,
-      // Busy: the label stays, the spinner adds no text of its own.
+      // Busy: one button node that keeps the label and announces itself;
+      // the spinner adds no node of its own.
+      container: loading,
+      button: loading ? true : null,
+      enabled: loading ? false : null,
+      label: loading ? widget.label : null,
+      liveRegion: loading ? true : null,
+      excludeSemantics: loading,
       child: SizedBox(
         width: widget.expand ? double.infinity : null,
         child: ConstrainedBox(
