@@ -505,7 +505,9 @@ void main() {
 
       expect(app.location, AppRoutes.welcome);
       expect(
-        find.text('Your session has ended. Sign in again.'),
+        find.text(
+          'This device was signed out. Sign in again to keep chatting.',
+        ),
         findsOneWidget,
       );
     });
