@@ -236,7 +236,11 @@ impl Harness {
             api.clone(),
             account,
             StoreHandle::open(path.clone(), [3; 32]).await.unwrap(),
-            own,
+            relay_core::SessionIdentity {
+                user_id: own,
+                device_id: support::stored("").device_id,
+                session_id: support::stored("").session_id,
+            },
             Arc::new(tokio::sync::Notify::new()),
             CancellationToken::new(),
         );

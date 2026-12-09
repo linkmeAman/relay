@@ -156,6 +156,7 @@ impl EngineRuntime {
         if let Some(driver) = life.driver.take() {
             driver.cancel();
         }
+        self.chat_state.send_replace(crate::chat::sync_driver::SyncState::Offline { retry_in_ms: 0 });
         Ok(())
     }
 

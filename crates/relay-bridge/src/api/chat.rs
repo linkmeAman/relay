@@ -1,7 +1,9 @@
 //! Coarse chat commands; SQLite and authenticated use cases remain in relay-core.
 #![forbid(unsafe_code)]
 use super::{BridgeError, guard_async};
+use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
+use relay_core::chat::sync_driver::{ChatChange, SyncState};
 use relay_core::{
     ChatService, ConfirmedMessage, ConversationRow, CoreError, EngineRuntime, NetworkAccountApi,
     NetworkChatApi, PendingSend, PendingStatus, SequenceNumber, UserId,
@@ -64,6 +66,91 @@ pub struct PendingMessage {
     pub created_at: String,
     pub status: String,
     pub last_error: Option<String>,
+}
+
+/// A bounded invalidation event; resync_all means reload all chat data.
+pub struct ChatChangeEvent {
+    pub kind: String,
+    pub conversation_id: Option<String>,
+}
+
+impl From<ChatChange> for ChatChangeEvent {
+    fn from(change: ChatChange) -> Self {
+        let (kind, conversation_id) = match change {
+            ChatChange::ConversationsChanged => ("conversations", None),
+            ChatChange::MessagesChanged(id) => ("messages", Some(id.to_string())),
+            ChatChange::PendingChanged => ("pending", None),
+            ChatChange::ResyncAll => ("resync_all", None),
+        };
+        Self { kind: kind.into(), conversation_id }
+    }
+}
+
+/// Current sync state and, when offline, its next retry delay.
+pub struct ChatSyncState {
+    pub state: String,
+    pub retry_in_ms: Option<u64>,
+}
+
+impl From<SyncState> for ChatSyncState {
+    fn from(state: SyncState) -> Self {
+        let (state, retry_in_ms) = match state {
+            SyncState::Connecting => ("connecting", None),
+            SyncState::CatchingUp => ("catching_up", None),
+            SyncState::Live => ("live", None),
+            SyncState::Offline { retry_in_ms } => ("offline", Some(retry_in_ms)),
+            SyncState::ResetRequired => ("reset_required", None),
+            SyncState::SignedOut => ("signed_out", None),
+        };
+        Self { state: state.into(), retry_in_ms }
+    }
+}
+
+#[frb(ignore)]
+async fn next_change(receiver: &mut tokio::sync::broadcast::Receiver<ChatChange>) -> Option<ChatChangeEvent> {
+    match receiver.recv().await {
+        Ok(change) => Some(change.into()),
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(ChatChange::ResyncAll.into()),
+        Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+    }
+}
+
+/// Subscribe to bounded chat invalidations until shutdown or listener disposal.
+pub async fn chat_changes_stream(sink: StreamSink<ChatChangeEvent>) -> Result<(), BridgeError> {
+    guard_async(async {
+        let engine = EngineRuntime::global()?;
+        let token = engine.cancellation_token()?;
+        let mut changes = engine.chat_changes();
+        loop {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => return Ok(()),
+                change = next_change(&mut changes) => match change {
+                    Some(change) if sink.add(change).is_ok() => {},
+                    _ => return Ok(()),
+                }
+            }
+        }
+    }).await
+}
+
+/// Subscribe to the current sync state and subsequent changes.
+pub async fn chat_state_stream(sink: StreamSink<ChatSyncState>) -> Result<(), BridgeError> {
+    guard_async(async {
+        let engine = EngineRuntime::global()?;
+        let token = engine.cancellation_token()?;
+        let mut state = engine.chat_state();
+        loop {
+            if token.is_cancelled() || sink.add(state.borrow_and_update().clone().into()).is_err() {
+                return Ok(());
+            }
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => return Ok(()),
+                result = state.changed() => if result.is_err() { return Ok(()); },
+            }
+        }
+    }).await
 }
 
 impl From<PendingSend> for PendingMessage {
@@ -192,12 +279,52 @@ pub async fn chat_pending(conversation_id: String) -> Result<Vec<PendingMessage>
     .await
 }
 
+/// Retry a failed pending message belonging to the specified conversation.
+pub async fn chat_retry(conversation_id: String, client_message_id: String) -> Result<(), BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let conversation_id = conversation_id.parse().map_err(|_| CoreError::InvalidInput)?;
+        let id = client_message_id.parse().map_err(|_| CoreError::InvalidInput)?;
+        if !chat.pending().await?.iter().any(|row| row.client_message_id == id && row.conversation_id == conversation_id) {
+            return Err(CoreError::InvalidInput.into());
+        }
+        Ok(chat.retry(id).await?)
+    })).await
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     const ID: &str = "00000000-0000-0000-0000-000000000001";
     const OTHER: &str = "00000000-0000-0000-0000-000000000002";
+
+    #[tokio::test]
+    async fn chat_events_map_all_variants_and_lag_coalesces() {
+        use relay_core::chat::sync_driver::{ChatChange as C, SyncState as S};
+        for (change, kind, id) in [
+            (C::ConversationsChanged, "conversations", None),
+            (C::MessagesChanged(ID.parse().unwrap()), "messages", Some(ID)),
+            (C::PendingChanged, "pending", None),
+            (C::ResyncAll, "resync_all", None),
+        ] {
+            let dto: ChatChangeEvent = change.into();
+            assert_eq!(dto.kind, kind);
+            assert_eq!(dto.conversation_id.as_deref(), id);
+        }
+        for (state, name, retry) in [
+            (S::Connecting, "connecting", None), (S::CatchingUp, "catching_up", None),
+            (S::Live, "live", None), (S::Offline { retry_in_ms: 42 }, "offline", Some(42)),
+            (S::ResetRequired, "reset_required", None), (S::SignedOut, "signed_out", None),
+        ] {
+            let dto: ChatSyncState = state.into();
+            assert_eq!((dto.state.as_str(), dto.retry_in_ms), (name, retry));
+        }
+        let (tx, mut rx) = tokio::sync::broadcast::channel(1);
+        tx.send(C::PendingChanged).unwrap();
+        tx.send(C::ConversationsChanged).unwrap();
+        assert_eq!(next_change(&mut rx).await.unwrap().kind, "resync_all");
+        assert_eq!(next_change(&mut rx).await.unwrap().kind, "conversations");
+    }
 
     #[tokio::test]
     async fn account_switch_waits_for_active_chat_scope() {
