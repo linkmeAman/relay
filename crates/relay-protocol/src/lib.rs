@@ -299,6 +299,38 @@ mod tests {
     }
 
     #[test]
+    fn ws_close_codes_match_protocol_table() {
+        // 05_protocol.md Close Codes table; no wildcard arm, so a new variant fails to compile.
+        fn from_table(code: CloseCode) -> u16 {
+            match code {
+                CloseCode::Unauthorized => 4001,
+                CloseCode::SessionRevoked => 4002,
+                CloseCode::ProtocolViolation => 4003,
+                CloseCode::SlowConsumer => 4008,
+                CloseCode::RateLimited => 4009,
+                CloseCode::ServerDraining => 4010,
+            }
+        }
+
+        let all = [
+            CloseCode::Unauthorized,
+            CloseCode::SessionRevoked,
+            CloseCode::ProtocolViolation,
+            CloseCode::SlowConsumer,
+            CloseCode::RateLimited,
+            CloseCode::ServerDraining,
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for code in all {
+            let number = code.as_u16();
+            assert_eq!(number, from_table(code));
+            assert!(matches!(number, 4001 | 4002 | 4003 | 4008 | 4009 | 4010));
+            seen.insert(number);
+        }
+        assert_eq!(seen.len(), all.len(), "close codes must be distinct");
+    }
+
+    #[test]
     fn ws_golden_frames_round_trip() {
         round_trip::<AuthRefresh>(include_str!(
             "../../../docs/protocol/fixtures/ws/auth_refresh.json"

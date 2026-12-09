@@ -42,6 +42,7 @@ pub trait FrameSource: Send + 'static {
 /// Sends may be cancelled to close the connection. Normal closes use `send(Close(..))`.
 pub trait FrameSink: Send + 'static {
     fn send(&mut self, frame: WsFrame) -> impl Future<Output = io::Result<()>> + Send;
+    /// Closes are typed: only the PRO-019 private-range `CloseCode` values can be sent.
     fn close(&mut self, code: CloseCode) -> impl Future<Output = io::Result<()>> + Send;
 }
 
