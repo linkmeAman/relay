@@ -3,8 +3,8 @@ use super::{
     ports::{ChatApi, SyncReceiver, SyncSender, SyncTransport},
     store::StoreHandle,
 };
-use crate::{AccountApi, AccountService, CoreError};
-use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber, UserId};
+use crate::{AccountApi, AccountService, CoreError, SessionIdentity};
+use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber};
 use relay_network::ws::{Reconnector, ServerFrame as WireFrame, WsError};
 use relay_protocol::{ErrorCode, EventType, MessageSend, SyncAck, SyncHello, http::HistoryQuery};
 use relay_storage::{ConfirmedMessage, ConversationRow, PendingStatus};
@@ -53,7 +53,7 @@ impl SyncDriver {
         api: A,
         account: Arc<AccountService<B>>,
         store: StoreHandle,
-        self_user_id: UserId,
+        identity: SessionIdentity,
         outbound: Arc<Notify>,
         cancel: CancellationToken,
     ) -> SyncHandle {
@@ -65,7 +65,7 @@ impl SyncDriver {
                 api,
                 account,
                 store,
-                self_user_id,
+                identity,
                 changes,
                 state,
             };
@@ -101,7 +101,7 @@ struct Driver<A, B: AccountApi> {
     api: A,
     account: Arc<AccountService<B>>,
     store: StoreHandle,
-    self_user_id: UserId,
+    identity: SessionIdentity,
     changes: broadcast::Sender<ChatChange>,
     state: watch::Sender<SyncState>,
 }
@@ -125,7 +125,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 let mut machine = SyncMachine::new(cursor);
                 let mut conversations = HashMap::new();
                 self.load_pending(&mut machine, &mut conversations).await?;
-                let access = self.account.access_token().await?;
+                let access = self.account.access_token(self.identity).await?;
                 Ok::<_, CoreError>((machine, conversations, access))
             };
             let setup = tokio::select! {
@@ -167,17 +167,17 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             let retry_after = match result {
                 Disconnect::Stop => return,
                 Disconnect::Socket(WsError::SessionRevoked) => {
-                    self.account.clear().await;
+                    self.account.clear_if(self.identity).await;
                     self.state.send_replace(SyncState::SignedOut);
                     return;
                 }
                 Disconnect::Socket(WsError::Unauthorized) if !refreshed => {
                     let refresh_result = tokio::select! {
                         _ = cancel.cancelled() => return,
-                        result = self.account.force_refresh() => result,
+                        result = self.account.force_refresh(self.identity) => result,
                     };
                     if refresh_result.is_err() {
-                        self.account.clear().await;
+                        self.account.clear_if(self.identity).await;
                         self.state.send_replace(SyncState::SignedOut);
                         return;
                     }
@@ -185,7 +185,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     continue;
                 }
                 Disconnect::Socket(WsError::Unauthorized) => {
-                    self.account.clear().await;
+                    self.account.clear_if(self.identity).await;
                     self.state.send_replace(SyncState::SignedOut);
                     return;
                 }
@@ -257,7 +257,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             .collect();
                         let applied = self.ensure_conversations(&conversations).await;
                         let applied = if applied.is_ok() {
-                            let own = self.self_user_id;
+                            let own = self.identity.user_id;
                             self.store
                                 .run(move |s| s.apply_batch(&messages, new_cursor, own))
                                 .await
@@ -309,12 +309,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         let row = self
                             .fetch_message(conversation, message_id, sequence_number)
                             .await?;
-                        if row.sender_id != self.self_user_id
+                        if row.sender_id != self.identity.user_id
                             || row.client_message_id != client_message_id
                         {
                             return Err(CoreError::Internal.into());
                         }
-                        let own = self.self_user_id;
+                        let own = self.identity.user_id;
                         self.store
                             .run(move |s| s.upsert_confirmed(&row, own))
                             .await?;
@@ -369,7 +369,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 seq,
                             )
                             .await?;
-                        let own = (m.sender_id == self.self_user_id).then_some(m.client_message_id);
+                        let own =
+                            (m.sender_id == self.identity.user_id).then_some(m.client_message_id);
                         cache.insert(event.event_seq, m);
                         own
                     } else {
@@ -441,7 +442,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let before = seq.next().map_err(|_| CoreError::Internal)?;
         let page = self
             .account
-            .with_access(|access| {
+            .with_session_access(self.identity, |access| {
                 self.api.history(
                     access,
                     conversation,
@@ -486,7 +487,9 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         loop {
             let page = self
                 .account
-                .with_access(|access| self.api.list_conversations(access, cursor.clone()))
+                .with_session_access(self.identity, |access| {
+                    self.api.list_conversations(access, cursor.clone())
+                })
                 .await?;
             for summary in page.conversations {
                 let row = ConversationRow {

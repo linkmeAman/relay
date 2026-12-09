@@ -218,7 +218,7 @@ impl EngineRuntime {
         );
         let store = service.store.clone();
         let outbound = service.outbound_signal();
-        let user_id = identity.user_id;
+        let identity = *identity;
         let token = self.cancellation_token()?;
         let driver = Arc::new(DriverControl {
             token: token.clone(),
@@ -230,7 +230,7 @@ impl EngineRuntime {
         let state = self.chat_state.clone();
         state.send_replace(SyncState::Connecting);
         chat.driver_task = Some(self.spawn(async move {
-            let mut handle = SyncDriver::spawn(NetworkSyncTransport::new(url), api, account, store, user_id, outbound, token.clone());
+            let mut handle = SyncDriver::spawn(NetworkSyncTransport::new(url), api, account, store, identity, outbound, token.clone());
             loop {
                 tokio::select! {
                     result = handle.changes.recv() => match result {
@@ -288,6 +288,34 @@ mod tests {
     use super::*;
     use relay_network::ApiClient;
     use support::{Fake, stored};
+
+    #[tokio::test]
+    async fn stale_driver_cannot_use_or_clear_replacement_session() {
+        let fake = Fake::default();
+        let account = AccountService::new(fake.clone());
+        let first = account.restore(stored("first")).await.unwrap().identity();
+        let mut replacement = stored("second");
+        replacement.session_id = "00000000-0000-0000-0000-000000000004".parse().unwrap();
+        let current = account.restore(replacement).await.unwrap().identity();
+        let calls = fake.calls().len();
+        assert_eq!(
+            account.access_token(first).await,
+            Err(CoreError::NotSignedIn)
+        );
+        assert_eq!(
+            account.force_refresh(first).await,
+            Err(CoreError::NotSignedIn)
+        );
+        assert_eq!(
+            account
+                .with_session_access(first, |_| async { Ok(()) })
+                .await,
+            Err(CoreError::NotSignedIn)
+        );
+        account.clear_if(first).await;
+        assert_eq!(account.whoami().await.unwrap(), current);
+        assert_eq!(fake.calls().len(), calls);
+    }
 
     #[test]
     fn cancelled_driver_cannot_publish() {

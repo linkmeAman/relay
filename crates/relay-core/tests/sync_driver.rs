@@ -113,7 +113,7 @@ async fn reset_required_preserves_pending_and_stops() {
         FakeChat,
         account,
         store,
-        support::stored("").user_id,
+        identity(),
         chat.outbound_signal(),
         cancel,
     );
@@ -239,7 +239,7 @@ async fn catch_up_live_peer_and_cancel() {
         HistoryChat(vec![message.clone(), live_message.clone()]),
         account,
         store,
-        support::stored("").user_id,
+        identity(),
         Arc::new(tokio::sync::Notify::new()),
         cancel.clone(),
     );
@@ -386,7 +386,7 @@ async fn outbound_waits_for_catchup_and_confirms() {
         HistoryChat(vec![message.clone()]),
         account,
         store,
-        own,
+        identity(),
         chat.outbound_signal(),
         CancellationToken::new(),
     );
@@ -535,7 +535,7 @@ async fn disconnect_reconnects_from_durable_cursor() {
         FakeChat,
         account,
         store,
-        support::stored("").user_id,
+        identity(),
         Arc::new(tokio::sync::Notify::new()),
         CancellationToken::new(),
     );
@@ -580,7 +580,7 @@ async fn close_codes_refresh_once_or_sign_out() {
             FakeChat,
             account,
             store,
-            support::stored("").user_id,
+            identity(),
             Arc::new(tokio::sync::Notify::new()),
             cancel.clone(),
         );
@@ -648,7 +648,7 @@ async fn rate_limit_and_gap_reconnect_from_stored_cursor() {
             FakeChat,
             account,
             store,
-            support::stored("").user_id,
+            identity(),
             Arc::new(tokio::sync::Notify::new()),
             cancel.clone(),
         );
@@ -693,5 +693,14 @@ async fn rate_limit_and_gap_reconnect_from_stored_cursor() {
         assert_eq!(stored.cursor().unwrap(), EventSeq(7));
         assert!(stored.conversations().unwrap().is_empty());
         cancel.cancel();
+    }
+}
+
+fn identity() -> relay_core::SessionIdentity {
+    let session = support::stored("");
+    relay_core::SessionIdentity {
+        user_id: session.user_id,
+        device_id: session.device_id,
+        session_id: session.session_id,
     }
 }

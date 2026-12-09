@@ -186,19 +186,52 @@ impl<A: AccountApi> AccountService<A> {
             .await
     }
 
-    pub(crate) async fn access_token(&self) -> Result<String, CoreError> {
-        Ok(self
-            .session
-            .lock()
-            .await
+    pub(crate) async fn access_token(
+        &self,
+        identity: SessionIdentity,
+    ) -> Result<String, CoreError> {
+        let session = self.session.lock().await;
+        let current = session
             .as_ref()
-            .ok_or(CoreError::NotSignedIn)?
-            .access_token
-            .clone())
+            .filter(|s| s.stored.identity() == identity)
+            .ok_or(CoreError::NotSignedIn)?;
+        Ok(current.access_token.clone())
     }
 
-    pub(crate) async fn force_refresh(&self) -> Result<(), CoreError> {
-        self.refresh(&mut *self.session.lock().await).await
+    pub(crate) async fn force_refresh(&self, identity: SessionIdentity) -> Result<(), CoreError> {
+        let mut session = self.session.lock().await;
+        if !session
+            .as_ref()
+            .is_some_and(|s| s.stored.identity() == identity)
+        {
+            return Err(CoreError::NotSignedIn);
+        }
+        self.refresh(&mut session).await
+    }
+
+    pub(crate) async fn clear_if(&self, identity: SessionIdentity) {
+        let mut session = self.session.lock().await;
+        if session
+            .as_ref()
+            .is_some_and(|s| s.stored.identity() == identity)
+        {
+            self.sign_out(&mut session);
+        }
+    }
+
+    pub(crate) async fn with_session_access<T, F: Future<Output = Result<T, CoreError>>>(
+        &self,
+        identity: SessionIdentity,
+        operation: impl Fn(String) -> F,
+    ) -> Result<T, CoreError> {
+        let mut session = self.session.lock().await;
+        if !session
+            .as_ref()
+            .is_some_and(|s| s.stored.identity() == identity)
+        {
+            return Err(CoreError::NotSignedIn);
+        }
+        self.authenticated(&mut session, operation).await
     }
 
     pub(crate) async fn with_access<T, F: Future<Output = Result<T, CoreError>>>(
