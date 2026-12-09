@@ -3,77 +3,10 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/errors/relay_failure.dart';
-import '../data/chat_models.dart';
 import '../data/chat_repository.dart';
+import 'chat_items.dart';
 
-/// A conversation as the Chats tab shows it (UIA-018, UID-019).
-class ConversationItem {
-  const ConversationItem({
-    required this.id,
-    required this.peerHandle,
-    required this.lastActivityAt,
-    this.lastMessagePreview,
-    this.unreadCount = 0,
-  });
-
-  factory ConversationItem.fromData(ConversationSummary summary) {
-    return ConversationItem(
-      id: summary.id,
-      peerHandle: summary.peerHandle,
-      lastActivityAt: summary.lastActivityAt,
-      lastMessagePreview: summary.lastMessagePreview,
-      unreadCount: summary.unreadCount,
-    );
-  }
-
-  final String id;
-  final String peerHandle;
-  final DateTime lastActivityAt;
-  final String? lastMessagePreview;
-  final int unreadCount;
-}
-
-/// Delivery state as the timeline shows it (UID-019, UID-020).
-enum MessageState { pending, sent, delivered, read, failed }
-
-/// One message as the timeline shows it.
-class MessageItem {
-  const MessageItem({
-    required this.id,
-    required this.clientMessageId,
-    required this.senderIsMe,
-    required this.sentAt,
-    required this.state,
-    this.text,
-    this.parked = false,
-  });
-
-  factory MessageItem.fromData(ChatMessage message) {
-    return MessageItem(
-      id: message.id,
-      clientMessageId: message.clientMessageId,
-      senderIsMe: message.senderIsMe,
-      sentAt: message.sentAt,
-      state: switch (message.status) {
-        ChatMessageStatus.pending => MessageState.pending,
-        ChatMessageStatus.sent => MessageState.sent,
-        ChatMessageStatus.delivered => MessageState.delivered,
-        ChatMessageStatus.read => MessageState.read,
-        ChatMessageStatus.failed => MessageState.failed,
-      },
-      text: message.text,
-      parked: message.parked,
-    );
-  }
-
-  final String id;
-  final String clientMessageId;
-  final bool senderIsMe;
-  final DateTime sentAt;
-  final MessageState state;
-  final String? text;
-  final bool parked;
-}
+export 'chat_items.dart';
 
 /// Conversations for the Chats tab, newest activity first.
 final conversationsProvider =
