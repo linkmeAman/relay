@@ -1,11 +1,26 @@
 use super::{error::ApiError, state::AppState};
-use crate::modules::auth::{AuthPorts, AuthenticatedCaller};
+use crate::modules::auth::{AccessClaims, AuthPorts, AuthenticatedCaller};
 use axum::{
     extract::FromRequestParts,
     http::{header::AUTHORIZATION, request::Parts},
 };
 
 impl<P: AuthPorts> FromRequestParts<AppState<P>> for AuthenticatedCaller {
+    type Rejection = ApiError;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState<P>,
+    ) -> Result<Self, Self::Rejection> {
+        let claims = AccessClaims::from_request_parts(parts, state).await?;
+        Ok(Self {
+            user_id: claims.user_id,
+            device_id: claims.device_id,
+            session_id: claims.session_id,
+        })
+    }
+}
+
+impl<P: AuthPorts> FromRequestParts<AppState<P>> for AccessClaims {
     type Rejection = ApiError;
     async fn from_request_parts(
         parts: &mut Parts,
@@ -20,7 +35,7 @@ impl<P: AuthPorts> FromRequestParts<AppState<P>> for AuthenticatedCaller {
             .ok_or(ApiError::Unauthorized)?;
         state
             .auth
-            .authenticate_bearer(token)
+            .authenticate_access(token)
             .await
             .map_err(ApiError::from)
     }

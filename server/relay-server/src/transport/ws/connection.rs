@@ -50,6 +50,11 @@ pub trait FrameSink: Send + 'static {
 pub trait InboundHandler: Send + 'static {
     fn handle(&mut self, text: String) -> impl Future<Output = io::Result<Option<WsFrame>>> + Send;
 
+    /// Absolute access-token expiry plus grace, when this handler requires authentication.
+    fn auth_deadline(&self) -> Option<Instant> {
+        None
+    }
+
     /// Optional background wake hook; default pends forever.
     fn next_wake(&mut self) -> impl Future<Output = io::Result<()>> + Send {
         std::future::pending()
@@ -112,14 +117,16 @@ async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
     drain: CancellationToken,
 ) -> io::Result<()> {
     let (activity, last_activity) = watch::channel(Instant::now());
+    let (expiry, deadline) = watch::channel(handler.auth_deadline());
     tokio::select! {
         biased;
         _ = drain.cancelled() => sink.close(CloseCode::ServerDraining).await,
         _ = handle.revoke.cancelled() => sink.close(CloseCode::SessionRevoked).await,
         _ = handle.overflow.cancelled() => sink.close(CloseCode::SlowConsumer).await,
+        _ = auth_expired(deadline) => sink.close(CloseCode::Unauthorized).await,
         _ = idle(last_activity) => sink.send(WsFrame::Close(Some(1000))).await,
         result = write_frames(&mut sink, outbound) => result,
-        result = read_frames(&mut source, &mut handler, &handle, activity) => {
+        result = read_frames(&mut source, &mut handler, &handle, activity, expiry) => {
             if handle.overflow.is_cancelled() {
                 return sink.close(CloseCode::SlowConsumer).await;
             }
@@ -136,6 +143,7 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
     handler: &mut H,
     handle: &ConnectionHandle,
     activity: watch::Sender<Instant>,
+    expiry: watch::Sender<Option<Instant>>,
 ) -> io::Result<Option<WsFrame>> {
     loop {
         tokio::select! {
@@ -150,7 +158,18 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
                     WsFrame::Pong(_) => None,
                     WsFrame::Close(code) => return Ok(Some(WsFrame::Close(code))),
                 };
+                expiry.send_if_modified(|deadline| {
+                    let updated = handler.auth_deadline();
+                    if *deadline == updated {
+                        return false;
+                    }
+                    *deadline = updated;
+                    true
+                });
                 if let Some(reply) = reply {
+                    if matches!(reply, WsFrame::Close(_)) {
+                        return Ok(Some(reply));
+                    }
                     handle.try_send(reply).map_err(|_| {
                         io::Error::new(io::ErrorKind::BrokenPipe, "outbound queue unavailable")
                     })?;
@@ -192,6 +211,22 @@ async fn idle(mut last_activity: watch::Receiver<Instant>) {
             biased;
             changed = last_activity.changed() => if changed.is_err() { return; },
             _ = sleep_until(deadline) => return,
+        }
+    }
+}
+
+async fn auth_expired(mut deadline: watch::Receiver<Option<Instant>>) {
+    loop {
+        let expires_at = *deadline.borrow_and_update();
+        tokio::select! {
+            biased;
+            changed = deadline.changed() => if changed.is_err() { return; },
+            _ = async {
+                match expires_at {
+                    Some(at) => sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => return,
         }
     }
 }

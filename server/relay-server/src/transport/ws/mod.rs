@@ -1,5 +1,6 @@
 //! Socket-independent connection lifecycle; callers supply authenticated identities and I/O.
 
+mod authentication;
 mod connection;
 pub mod handler;
 pub mod kicker;
@@ -345,5 +346,47 @@ mod tests {
                 .is_cancelled()
         );
         assert!(f.registry.is_empty());
+    }
+    #[tokio::test(start_paused = true)]
+    async fn ws_auth_expiry_interrupts_blocked_handler_and_send() {
+        struct Expiring(tokio::time::Instant);
+        impl InboundHandler for Expiring {
+            async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
+                std::future::pending().await
+            }
+            fn auth_deadline(&self) -> Option<tokio::time::Instant> {
+                Some(self.0)
+            }
+        }
+        for blocked in [false, true] {
+            let mut f = Fixture::new();
+            let (input, source) = mpsc::channel(8);
+            let (sink, mut output) = mpsc::channel(16);
+            let handle = spawn(
+                &mut f.tasks,
+                f.registry.clone(),
+                identity(1),
+                Source(source),
+                Sink {
+                    frames: sink,
+                    blocked,
+                },
+                Expiring(tokio::time::Instant::now() + Duration::from_secs(5)),
+                f.drain.clone(),
+            );
+            if blocked {
+                handle.try_send(WsFrame::Text("blocked".into())).unwrap();
+            } else {
+                input
+                    .send(Ok(WsFrame::Text("blocked".into())))
+                    .await
+                    .unwrap();
+            }
+            tokio::task::yield_now().await;
+            advance(Duration::from_secs(5)).await;
+            assert_eq!(output.recv().await, Some(WsFrame::Close(Some(4001))));
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert!(f.registry.is_empty());
+        }
     }
 }

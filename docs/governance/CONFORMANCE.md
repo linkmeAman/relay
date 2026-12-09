@@ -15,16 +15,16 @@
 | `02_architecture.md` | 30 | 15 | 0 | 0 | 15 | 13 | 43 |
 | `03_solid.md` | 21 | 0 | 0 | 0 | 21 | 12 | 33 |
 | `04_backend.md` | 17 | 2 | 0 | 0 | 15 | 32 | 49 |
-| `05_protocol.md` | 25 | 17 | 2 | 3 | 3 | 15 | 40 |
+| `05_protocol.md` | 25 | 18 | 2 | 2 | 3 | 15 | 40 |
 | `06_client_engine.md` | 14 | 8 | 2 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
-| `09_security_privacy.md` | 31 | 13 | 0 | 8 | 10 | 18 | 49 |
+| `09_security_privacy.md` | 31 | 14 | 0 | 7 | 10 | 18 | 49 |
 | `10_testing_quality.md` | 18 | 10 | 2 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 5 | 2 | 0 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **88** | **9** | **18** | **127** | **309** | **551** |
+| **Total** | **242** | **90** | **9** | **16** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -110,14 +110,8 @@
 #### `test:unit` (1 rule)
 - **TST-008** (MUST, G2, PARTIAL) — Unit tests for domain, validation, and idempotency
 
-#### `test:websocket_refresh_grace` (1 rule)
-- **SEC-010** (MUST, G2, MISSING) — In-band access refresh
-
 #### `test:websocket_upgrade_auth` (1 rule)
 - **SEC-008** (MUST, G2, MISSING) — WebSocket upgrade credentials
-
-#### `test:ws-auth-refresh` (1 rule)
-- **PRO-032** (MUST, G2, MISSING) — Refresh access tokens in-band via auth.refresh within a 30 s grace window
 
 ### Review-only binding rules (MUST / MUST NOT, Gate <= G2, REVIEW-ONLY)
 
@@ -285,6 +279,7 @@
 ### (e) Protected files (`prj-docs/` and generated bridge) changed vs `origin/main`
 - `apps/mobile/lib/bridge/generated/api.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
 - `apps/mobile/lib/bridge/generated/api/account.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
+- `apps/mobile/lib/bridge/generated/api/chat.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
 - `apps/mobile/lib/bridge/generated/api/engine.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
 - `apps/mobile/lib/bridge/generated/frb_generated.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
 - `apps/mobile/lib/bridge/generated/frb_generated.io.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`

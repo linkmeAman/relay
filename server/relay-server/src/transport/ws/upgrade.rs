@@ -8,7 +8,7 @@ use std::{
 use axum::{
     Extension, Router,
     extract::{
-        WebSocketUpgrade,
+        State, WebSocketUpgrade,
         ws::{CloseFrame, Message, Utf8Bytes, WebSocket},
     },
     response::Response,
@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     infrastructure::outbox::WakeBus,
-    modules::auth::{AuthPorts, AuthenticatedCaller},
+    modules::auth::{AccessClaims, AuthPorts, AuthService},
     transport::http::state::AppState,
 };
 
@@ -101,7 +101,12 @@ where
         }
     }
 
-    async fn serve_socket(&self, caller: AuthenticatedCaller, mut socket: WebSocket) {
+    async fn serve_socket<P: AuthPorts>(
+        &self,
+        caller: AccessClaims,
+        auth: Arc<AuthService<P>>,
+        mut socket: WebSocket,
+    ) {
         let identity = ConnectionIdentity {
             user_id: caller.user_id,
             device_id: caller.device_id,
@@ -136,7 +141,14 @@ where
                 identity,
                 AxumSource(in_rx),
                 AxumSink(out_tx),
-                move |handle| WsHandler::new(identity, messaging, sync, wake_bus, handle),
+                move |handle| {
+                    super::authentication::AuthenticatedHandler::new(
+                        WsHandler::new(identity, messaging, sync, wake_bus, handle),
+                        auth,
+                        caller,
+                        super::authentication::REFRESH_GRACE,
+                    )
+                },
                 self.drain.clone(),
             );
         }
@@ -266,17 +278,19 @@ where
     W: WakeBus + 'static,
 {
     Router::new()
-        .route(paths::WS, get(upgrade::<M, S, W>))
+        .route(paths::WS, get(upgrade::<P, M, S, W>))
         .layer(Extension(ws))
         .with_state(state)
 }
 
-async fn upgrade<M, S, W>(
-    caller: AuthenticatedCaller,
+async fn upgrade<P, M, S, W>(
+    caller: AccessClaims,
+    State(state): State<AppState<P>>,
     Extension(ws_state): Extension<WsState<M, S, W>>,
     ws: WebSocketUpgrade,
 ) -> Response
 where
+    P: AuthPorts,
     M: MessageSender,
     S: EventSyncer,
     W: WakeBus + 'static,
@@ -284,7 +298,7 @@ where
     ws.max_frame_size(MAX_FRAME_BYTES)
         .max_message_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
-            ws_state.serve_socket(caller, socket).await;
+            ws_state.serve_socket(caller, state.auth, socket).await;
         })
 }
 
@@ -296,8 +310,8 @@ mod tests {
         infrastructure::outbox::InProcessWakeBus,
         modules::{
             auth::{
-                self, AccessClaims, AuthError, AuthPorts, AuthService, PasswordHasherPool,
-                TokenKeyring,
+                self, AccessClaims, AuthError, AuthPorts, AuthService, AuthenticatedCaller,
+                PasswordHasherPool, TokenKeyring,
                 email::RecordingEmailSender,
                 ports::{NewSession, RotateOutcome, RotatedSession, SessionRepository},
                 testing::{Fake, TxFake, harness},
@@ -368,7 +382,7 @@ mod tests {
         ws_state.shutdown().await;
     }
 
-    struct Sessions;
+    struct Sessions(std::sync::atomic::AtomicBool);
 
     impl SessionRepository<TxFake> for Arc<Sessions> {
         async fn insert(&self, _: &mut TxFake, _: NewSession) -> Result<(), AuthError> {
@@ -395,7 +409,7 @@ mod tests {
             Err(StorageError.into())
         }
         async fn is_active(&self, _: SessionId, _: OffsetDateTime) -> Result<bool, AuthError> {
-            Ok(true)
+            Ok(self.0.load(std::sync::atomic::Ordering::SeqCst))
         }
     }
 
@@ -448,12 +462,13 @@ mod tests {
         }
     }
 
-    fn auth_state() -> (AppState<Ports>, String, String) {
+    fn refresh_state() -> (AppState<Ports>, TokenKeyring, AccessClaims, Arc<Sessions>) {
         use pasetors::{
             keys::{AsymmetricKeyPair, Generate},
             version4::V4,
         };
         let fake = Fake::default();
+        let sessions = Arc::new(Sessions(std::sync::atomic::AtomicBool::new(true)));
         let ports = Ports {
             users: UserService::new(fake.clone()),
             devices: DeviceService::new(
@@ -463,40 +478,45 @@ mod tests {
                 SystemClock,
                 UuidV7Generator,
             ),
-            sessions: Arc::new(Sessions),
+            sessions: Arc::clone(&sessions),
             fake,
             email: RecordingEmailSender::default(),
         };
         let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+        let verifier =
+            TokenKeyring::new("test".into(), vec![("test".into(), pair.secret.clone())]).unwrap();
         let keys = TokenKeyring::new("test".into(), vec![("test".into(), pair.secret)]).unwrap();
         let now = OffsetDateTime::now_utc();
-        let claims = |issued_at: OffsetDateTime| AccessClaims {
+        let claims = AccessClaims {
             user_id: UserId(Uuid::from_u128(1)),
             device_id: DeviceId(Uuid::from_u128(2)),
             session_id: SessionId(Uuid::from_u128(3)),
-            issued_at,
-            expires_at: issued_at + auth::ACCESS_TOKEN_LIFETIME,
+            issued_at: now,
+            expires_at: now + auth::ACCESS_TOKEN_LIFETIME,
         };
-        let valid = keys.issue(&claims(now)).unwrap();
-        let expired = keys
-            .issue(&claims(
-                now - auth::ACCESS_TOKEN_LIFETIME
-                    - auth::ACCESS_TOKEN_LEEWAY
-                    - time::Duration::seconds(1),
-            ))
-            .unwrap();
         (
             AppState {
                 auth: Arc::new(AuthService::new(
                     ports,
                     PasswordHasherPool::new(2),
-                    keys,
+                    verifier,
                     "https://relay.example".into(),
                 )),
             },
-            valid,
-            expired,
+            keys,
+            claims,
+            sessions,
         )
+    }
+
+    fn auth_state() -> (AppState<Ports>, String, String) {
+        let (state, keys, mut claims, _) = refresh_state();
+        let valid = keys.issue(&claims).unwrap();
+        claims.issued_at -=
+            auth::ACCESS_TOKEN_LIFETIME + auth::ACCESS_TOKEN_LEEWAY + time::Duration::seconds(1);
+        claims.expires_at = claims.issued_at + auth::ACCESS_TOKEN_LIFETIME;
+        let expired = keys.issue(&claims).unwrap();
+        (state, valid, expired)
     }
 
     #[tokio::test]
@@ -557,4 +577,6 @@ mod tests {
             Err(ApiError::Unauthorized)
         ));
     }
+    #[path = "refresh_tests.rs"]
+    mod refresh_tests;
 }
