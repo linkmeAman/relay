@@ -24,6 +24,12 @@ impl AccountApi for NetworkAccountApi {
     async fn verify_email(&self, body: VerifyEmailRequest) -> Result<(), CoreError> {
         Ok(self.0.verify_email(&body).await?)
     }
+    async fn resend_verification(&self, body: VerifyEmailResendRequest) -> Result<(), CoreError> {
+        Ok(self.0.resend_verification(&body).await?)
+    }
+    async fn me(&self, access: String) -> Result<MeResponse, CoreError> {
+        Ok(self.0.me(&access).await?)
+    }
     async fn login(&self, body: LoginRequest) -> Result<LoginResponse, CoreError> {
         Ok(self.0.login(&body).await?)
     }

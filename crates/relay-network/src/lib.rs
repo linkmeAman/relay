@@ -101,9 +101,19 @@ impl ApiClient {
         self.post_empty(paths::REGISTER, body).await
     }
 
-    /// Consume an email-verification token.
+    /// Verify an email with a six-digit code (ADR-031).
     pub async fn verify_email(&self, body: &VerifyEmailRequest) -> Result<(), Error> {
         self.post_empty(paths::VERIFY_EMAIL, body).await
+    }
+
+    /// Ask for a new verification code; the server always answers `202`.
+    pub async fn resend_verification(&self, body: &VerifyEmailResendRequest) -> Result<(), Error> {
+        self.post_empty(paths::VERIFY_EMAIL_RESEND, body).await
+    }
+
+    /// Read the signed-in user's own handle and email (`GET /v1/me`).
+    pub async fn me(&self, access: &str) -> Result<MeResponse, Error> {
+        Self::json(self.request(Method::GET, paths::ME)?.bearer_auth(access)).await
     }
 
     /// Authenticate and create a device session.
@@ -131,7 +141,7 @@ impl ApiClient {
         self.post_empty(paths::PASSWORD_RESET_REQUEST, body).await
     }
 
-    /// Set a new password with a single-use reset token.
+    /// Set a new password with a single-use six-digit code.
     pub async fn confirm_password_reset(&self, body: &PasswordResetConfirm) -> Result<(), Error> {
         self.post_empty(paths::PASSWORD_RESET_CONFIRM, body).await
     }

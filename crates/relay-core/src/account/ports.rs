@@ -13,6 +13,11 @@ pub trait AccountApi: Send + Sync + 'static {
         &self,
         body: VerifyEmailRequest,
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
+    fn resend_verification(
+        &self,
+        body: VerifyEmailResendRequest,
+    ) -> impl Future<Output = Result<(), CoreError>> + Send;
+    fn me(&self, access: String) -> impl Future<Output = Result<MeResponse, CoreError>> + Send;
     fn login(
         &self,
         body: LoginRequest,

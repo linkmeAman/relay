@@ -60,9 +60,23 @@ impl<A: AccountApi> AccountService<A> {
             })
             .await
     }
-    /// Consume an email-verification token.
-    pub async fn verify_email(&self, token: String) -> Result<(), CoreError> {
-        self.api.verify_email(VerifyEmailRequest { token }).await
+    /// Verify an email with a six-digit code; failures collapse to `invalid_code`.
+    pub async fn verify_email(&self, email: String, code: String) -> Result<(), CoreError> {
+        self.api
+            .verify_email(VerifyEmailRequest { email, code })
+            .await
+    }
+    /// Ask for a new verification code; the server never reveals whether the account exists.
+    pub async fn resend_verification(&self, email: String) -> Result<(), CoreError> {
+        self.api
+            .resend_verification(VerifyEmailResendRequest { email })
+            .await
+    }
+    /// Read the signed-in user's own handle and email through `GET /v1/me`.
+    pub async fn me(&self) -> Result<MeResponse, CoreError> {
+        let mut session = self.session.lock().await;
+        self.authenticated(&mut session, |access| self.api.me(access))
+            .await
     }
     /// Log in and return the refresh credential exclusively for secure storage.
     pub async fn login(
@@ -172,15 +186,17 @@ impl<A: AccountApi> AccountService<A> {
             .forgot_password(PasswordResetRequest { email })
             .await
     }
-    /// Consume a reset token and replace the server credential.
+    /// Consume a reset code and replace the server credential.
     pub async fn reset_password(
         &self,
-        token: String,
+        email: String,
+        code: String,
         new_password: String,
     ) -> Result<(), CoreError> {
         self.api
             .reset_password(PasswordResetConfirm {
-                token,
+                email,
+                code,
                 new_password,
             })
             .await
