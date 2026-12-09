@@ -94,9 +94,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get actionCancel => 'Cancel';
 
   @override
-  String get actionLookUp => 'Look up';
-
-  @override
   String get actionPasteFromClipboard => 'Paste from clipboard';
 
   @override
@@ -167,9 +164,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get homeLoading => 'Loading your account';
 
   @override
-  String get homeSignedIn => 'Signed in';
-
-  @override
   String get homeLabelUser => 'User';
 
   @override
@@ -216,16 +210,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get signOutBody => 'You will need to sign in again on this device.';
 
   @override
-  String get lookupTitle => 'Look up a user';
-
-  @override
-  String get lookupBusy => 'Looking up';
-
-  @override
   String get lookupNotFound => 'No user matches that handle.';
-
-  @override
-  String get lookupUserId => 'User id';
 
   @override
   String get connectionBanner => 'Connecting…';

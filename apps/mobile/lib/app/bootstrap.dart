@@ -9,8 +9,6 @@ import '../features/devices/data/bridge_devices_repository.dart';
 import '../features/devices/data/devices_repository.dart';
 import '../features/profile/data/bridge_profile_repository.dart';
 import '../features/profile/data/profile_repository.dart';
-import '../features/settings/data/account_repository.dart';
-import '../features/settings/data/bridge_account_repository.dart';
 import '../features/settings/data/bridge_settings_repository.dart';
 import '../features/settings/data/settings_repository.dart';
 import '../services/engine/engine_service.dart';
@@ -32,9 +30,6 @@ class AppServices {
       engineServiceProvider.overrideWithValue(engineService),
       authRepositoryProvider.overrideWithValue(
         BridgeAuthRepository(engineService: engineService),
-      ),
-      accountRepositoryProvider.overrideWithValue(
-        const BridgeAccountRepository(),
       ),
       devicesRepositoryProvider.overrideWithValue(
         const BridgeDevicesRepository(),

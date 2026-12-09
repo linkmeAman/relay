@@ -1,11 +1,8 @@
 import 'dart:async';
 
 import 'package:relay/core/errors/relay_failure.dart';
-import 'package:relay/features/settings/data/account_models.dart';
-import 'package:relay/features/settings/data/account_repository.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
-import 'package:relay/features/devices/data/device_models.dart'
-    as devices_models;
+import 'package:relay/features/devices/data/device_models.dart';
 import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/features/profile/data/profile_models.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
@@ -177,12 +174,7 @@ class FakeAuthRepository implements AuthRepository {
   }
 }
 
-class FakeAccountRepository implements AccountRepository {
-  AccountIdentity identity = const AccountIdentity(
-    userId: 'user-1',
-    deviceId: 'device-1',
-    sessionId: 'session-1',
-  );
+class FakeDevicesRepository implements DevicesRepository {
   List<RelayDevice> deviceList = const [
     RelayDevice(
       id: 'device-1',
@@ -192,72 +184,13 @@ class FakeAccountRepository implements AccountRepository {
     ),
     RelayDevice(id: 'device-2', platform: 'ios', name: 'Old iPhone'),
   ];
-  UserLookup lookupResult = const UserLookup(userId: 'user-2', handle: 'alice');
-  final Map<String, RelayFailure> failures = {};
-  Completer<void>? gate;
-  int revokeCalls = 0;
-  String? revokedDeviceId;
-
-  RelayFailure? _failure(String method) => failures[method];
-
-  Future<void> _wait() async {
-    if (gate != null) await gate!.future;
-  }
-
-  @override
-  Future<AccountIdentity> whoami() async {
-    await _wait();
-    final failure = _failure('whoami');
-    if (failure != null) throw failure;
-    return identity;
-  }
-
-  @override
-  Future<List<RelayDevice>> devices() async {
-    await _wait();
-    final failure = _failure('devices');
-    if (failure != null) throw failure;
-    return deviceList;
-  }
-
-  @override
-  Future<void> revokeDevice(String deviceId) async {
-    revokeCalls += 1;
-    revokedDeviceId = deviceId;
-    final failure = _failure('revoke');
-    if (failure != null) throw failure;
-    deviceList = deviceList.where((device) => device.id != deviceId).toList();
-  }
-
-  @override
-  Future<UserLookup> lookup(String handle) async {
-    final failure = _failure('lookup');
-    if (failure != null) throw failure;
-    return lookupResult;
-  }
-}
-
-class FakeDevicesRepository implements DevicesRepository {
-  List<devices_models.RelayDevice> deviceList = const [
-    devices_models.RelayDevice(
-      id: 'device-1',
-      platform: 'android',
-      name: 'This phone',
-      current: true,
-    ),
-    devices_models.RelayDevice(
-      id: 'device-2',
-      platform: 'ios',
-      name: 'Old iPhone',
-    ),
-  ];
   final Map<String, RelayFailure> failures = {};
   Completer<void>? gate;
   int revokeCalls = 0;
   String? revokedDeviceId;
 
   @override
-  Future<List<devices_models.RelayDevice>> list() async {
+  Future<List<RelayDevice>> list() async {
     if (gate != null) await gate!.future;
     final failure = failures['list'];
     if (failure != null) throw failure;

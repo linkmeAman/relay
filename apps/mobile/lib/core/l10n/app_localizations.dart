@@ -259,12 +259,6 @@ abstract class AppLocalizations {
   /// **'Cancel'**
   String get actionCancel;
 
-  /// Tooltip of the user lookup button.
-  ///
-  /// In en, this message translates to:
-  /// **'Look up'**
-  String get actionLookUp;
-
   /// Button that fills the token field from the clipboard.
   ///
   /// In en, this message translates to:
@@ -385,12 +379,6 @@ abstract class AppLocalizations {
   /// **'Loading your account'**
   String get homeLoading;
 
-  /// Heading of the account card.
-  ///
-  /// In en, this message translates to:
-  /// **'Signed in'**
-  String get homeSignedIn;
-
   /// Label of the user id row.
   ///
   /// In en, this message translates to:
@@ -463,29 +451,11 @@ abstract class AppLocalizations {
   /// **'You will need to sign in again on this device.'**
   String get signOutBody;
 
-  /// Heading of the user lookup panel.
-  ///
-  /// In en, this message translates to:
-  /// **'Look up a user'**
-  String get lookupTitle;
-
-  /// Loading state of the user lookup panel.
-  ///
-  /// In en, this message translates to:
-  /// **'Looking up'**
-  String get lookupBusy;
-
   /// Empty state when no user has the looked-up handle.
   ///
   /// In en, this message translates to:
   /// **'No user matches that handle.'**
   String get lookupNotFound;
-
-  /// Label before the id of the looked-up user.
-  ///
-  /// In en, this message translates to:
-  /// **'User id'**
-  String get lookupUserId;
 
   /// Banner shown once the connection has been offline for two seconds.
   ///

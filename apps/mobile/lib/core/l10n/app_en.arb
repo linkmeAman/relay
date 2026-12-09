@@ -112,10 +112,6 @@
   "@actionCancel": {
     "description": "Button that dismisses a confirmation dialog."
   },
-  "actionLookUp": "Look up",
-  "@actionLookUp": {
-    "description": "Tooltip of the user lookup button."
-  },
   "actionPasteFromClipboard": "Paste from clipboard",
   "@actionPasteFromClipboard": {
     "description": "Button that fills the token field from the clipboard."
@@ -202,10 +198,6 @@
   "@homeLoading": {
     "description": "Loading state of the settings screen."
   },
-  "homeSignedIn": "Signed in",
-  "@homeSignedIn": {
-    "description": "Heading of the account card."
-  },
   "homeLabelUser": "User",
   "@homeLabelUser": {
     "description": "Label of the user id row."
@@ -266,21 +258,9 @@
   "@signOutBody": {
     "description": "Confirmation body before signing out of this device."
   },
-  "lookupTitle": "Look up a user",
-  "@lookupTitle": {
-    "description": "Heading of the user lookup panel."
-  },
-  "lookupBusy": "Looking up",
-  "@lookupBusy": {
-    "description": "Loading state of the user lookup panel."
-  },
   "lookupNotFound": "No user matches that handle.",
   "@lookupNotFound": {
     "description": "Empty state when no user has the looked-up handle."
-  },
-  "lookupUserId": "User id",
-  "@lookupUserId": {
-    "description": "Label before the id of the looked-up user."
   },
   "connectionBanner": "Connecting…",
   "@connectionBanner": {

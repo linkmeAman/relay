@@ -82,6 +82,20 @@ void main() {
     expect(providers.read(newChatProvider).notFound, isTrue);
   });
 
+  // Ported from the deleted settings lookup controller (design/12 §6).
+  test('new chat surfaces a failure other than not_found', () async {
+    final repository = FakeChatRepository()
+      ..failures['open'] = const RelayFailure(RelayErrorCode.network);
+    final providers = container(repository);
+
+    final result = await providers.read(newChatProvider.notifier).open('alice');
+    final state = providers.read(newChatProvider);
+
+    expect(result, isNull);
+    expect(state.notFound, isFalse);
+    expect(state.failure?.code, RelayErrorCode.network);
+  });
+
   test('new chat blocks chatting with yourself', () async {
     final repository = FakeChatRepository()..selfHandles = {'me'};
     final providers = container(repository);

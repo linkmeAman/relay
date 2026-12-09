@@ -107,6 +107,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   String selfUserId = 'u-1';
   Map<String, String> userIds = {'me': 'u-1', 'alice': 'u-2'};
+  bridge.BridgeError? lookupError;
 
   void emitChange(String kind, {String? conversationId}) {
     _changes.add(
@@ -248,6 +249,8 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   @override
   Future<String> lookupUserId(String handle) async {
+    final error = lookupError;
+    if (error != null) throw error;
     final userId = userIds[handle];
     if (userId == null) {
       throw const bridge.BridgeError(
@@ -603,6 +606,26 @@ void main() {
     expect(await repository.isSelf('me'), isTrue);
     expect(await repository.isSelf('alice'), isFalse);
     expect(await repository.isSelf('newcomer'), isFalse);
+  });
+
+  // Ported from the deleted settings lookup (design/12 §6): a lookup bridge
+  // error other than not_found maps to its RelayFailure.
+  test('isSelf maps any other lookup bridge error to RelayFailure', () async {
+    api.lookupError = const bridge.BridgeError(
+      code: 'network',
+      message: 'connection refused',
+    );
+
+    await expectLater(
+      repository.isSelf('alice'),
+      throwsA(
+        isA<RelayFailure>().having(
+          (f) => f.code,
+          'code',
+          RelayErrorCode.network,
+        ),
+      ),
+    );
   });
 
   test(
