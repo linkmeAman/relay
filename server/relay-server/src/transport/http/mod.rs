@@ -104,6 +104,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn login_uniformity() {
+        use axum::{body::to_bytes, response::IntoResponse};
+        let (auth, email, _) = harness();
+        let s = state::AppState {
+            auth: Arc::new(auth),
+        };
+        auth_routes::register(
+            State(s.clone()),
+            ApiJson(RegisterRequest {
+                handle: "alice".into(),
+                email: "alice@example.com".into(),
+                password: "valid password".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        s.auth.verify_email(&token(&email).await).await.unwrap();
+        for (handle, password) in [("missing", "valid password"), ("alice", "wrong password")] {
+            let error = auth_routes::login(
+                State(s.clone()),
+                ApiJson(LoginRequest {
+                    handle: handle.into(),
+                    password: password.into(),
+                    device: DeviceInfo {
+                        platform: "ios".into(),
+                        name: None,
+                    },
+                }),
+            )
+            .await
+            .err()
+            .unwrap();
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                serde_json::json!({"code": "invalid_credentials", "message": "invalid credentials"})
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn http_endpoints_and_bearer() {
         let (auth, email, fake) = harness();
         let s = state::AppState {
