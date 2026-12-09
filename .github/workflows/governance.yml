@@ -45,6 +45,10 @@ jobs:
       - name: Check protocol golden fixtures
         run: python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py
 
+      - name: Run todo-check for WF-029 tracking references
+        id: todo-check
+        run: python3 docs/governance/enforcement/scripts/check_todos.py
+
       - name: Check PR title against commit message rules
         if: github.event_name == 'pull_request'
         env:

@@ -15,7 +15,7 @@
 | `02_architecture.md` | 30 | 15 | 0 | 0 | 15 | 13 | 43 |
 | `03_solid.md` | 21 | 0 | 0 | 0 | 21 | 12 | 33 |
 | `04_backend.md` | 17 | 2 | 0 | 0 | 15 | 32 | 49 |
-| `05_protocol.md` | 25 | 5 | 3 | 14 | 3 | 15 | 40 |
+| `05_protocol.md` | 25 | 6 | 2 | 14 | 3 | 15 | 40 |
 | `06_client_engine.md` | 14 | 8 | 2 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
@@ -23,8 +23,8 @@
 | `10_testing_quality.md` | 18 | 9 | 3 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 5 | 2 | 0 | 9 | 32 | 48 |
-| `13_workflow.md` | 33 | 16 | 1 | 5 | 11 | 3 | 36 |
-| **Total** | **242** | **63** | **11** | **41** | **127** | **309** | **551** |
+| `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
+| **Total** | **242** | **65** | **10** | **40** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -64,9 +64,6 @@
 
 #### `ci:secret_scanning` (1 rule)
 - **SEC-032** (MUST NOT, G0, MISSING) — Secret placement
-
-#### `ci:todo-check` (1 rule)
-- **WF-029** (MUST NOT, G0, MISSING) — No TODO or FIXME without an issue or ADR reference
 
 #### `lint:missing-docs` (1 rule)
 - **WF-030** (MUST, G0, MISSING) — Document Rust public APIs and concurrency invariants
@@ -172,9 +169,6 @@
 
 #### `test:ws-close-codes` (1 rule)
 - **PRO-019** (MUST, G2, MISSING) — Close WebSockets only with documented private-range close codes
-
-#### `test:ws-error-codes` (1 rule)
-- **PRO-017** (MUST, G2, PARTIAL) — Conform error frames to the standard schema and code catalog
 
 #### `test:ws-heartbeat-ping` (1 rule)
 - **PRO-026** (MUST, G2, MISSING) — Send server WebSocket pings every 20 seconds

@@ -14,6 +14,7 @@ This directory holds the mechanical enforcement scripts, mirrored repository con
 | `docs/governance/enforcement/scripts/check_rules_format.py` (+ `test_check_rules_format.py`) | Stays in place | Active at `G0` (stays in place) | `00_README.md`, `waivers.md`, and all numbered rule files (`01`–`13`) |
 | `docs/governance/enforcement/scripts/check_protected_paths.py` (+ `test_check_protected_paths.py`) | Stays in place | Active at `G0` (stays in place) | `01_decision_governance.md` (`DEC`), `02_architecture.md` (`ARC`), `06_client_engine.md` (`CE`), `13_workflow.md` (`WF`) |
 | `docs/governance/enforcement/scripts/check_commit_messages.py` (+ `test_check_commit_messages.py`) | Stays in place | Active at `G0` (stays in place) | `13_workflow.md` (`WF`), `AGENTS.md` hard rule 3 |
+| `docs/governance/enforcement/scripts/check_todos.py` (+ `test_check_todos.py`) | Stays in place | Active at `G0` (stays in place) | `13_workflow.md` (`WF-029`) |
 | `docs/governance/enforcement/scripts/check_protocol_fixtures.py` (+ `test_check_protocol_fixtures.py`) | Stays in place | Active at `G2` (stays in place) | `05_protocol.md` (`PRO`), `10_testing_quality.md` (`TST`) |
 | `docs/governance/enforcement/scripts/check_sqlx_offline.py` (+ `test_check_sqlx_offline.py`) | Stays in place | Active at `G2` (stays in place) | `04_backend.md` (`BE`), `10_testing_quality.md` (`TST`), `12_release_gates.md` (`REL`), `13_workflow.md` (`WF`) |
 | `docs/governance/enforcement/scripts/check_architecture.py` (+ `test_check_architecture.py`, `fixtures/`) | Stays in place | Active when `Cargo.toml` exists (`G0`, stays in place) | `02_architecture.md` (`ARC`), `06_client_engine.md` (`CE`), `10_testing_quality.md` (`TST`) |
@@ -43,48 +44,52 @@ Run commands from the repository root.
    python3 docs/governance/enforcement/scripts/check_commit_messages.py --subject "feat(scope): summary (WF-005)"
    python3 docs/governance/enforcement/scripts/check_commit_messages.py origin/main..HEAD
    ```
-5. **Governance conformance report regeneration:**
+5. **TODO/FIXME tracking check** (flags whole-word `TODO`/`FIXME` in git-tracked files unless followed by `(#<digits>)` or `(ADR-<digits>)`; skips `prj-docs/`, generated bridge files, lockfiles, binaries, governance rule prose, and checker fixtures):
+   ```sh
+   python3 docs/governance/enforcement/scripts/check_todos.py
+   ```
+6. **Governance conformance report regeneration** (committed at `docs/governance/CONFORMANCE.md`):
    ```sh
    python3 docs/governance/enforcement/scripts/conformance_report.py
    ```
 
 ### Once the Rust workspace (`Cargo.toml`) exists (`G0`+)
 
-6. **Rust crate dependency-direction check:**
+7. **Rust crate dependency-direction check:**
    ```sh
    cargo metadata --format-version 1 | python3 docs/governance/enforcement/scripts/check_architecture.py
    ```
-7. **Rust dependency policy check** (requires `deny.toml` at repo root and `cargo-deny` installed):
+8. **Rust dependency policy check** (requires `deny.toml` at repo root and `cargo-deny` installed):
    ```sh
    cargo deny check
    ```
-8. **Protocol golden fixtures check** (valid JSON, test references under `crates/`, and `include_str!` path existence):
+9. **Protocol golden fixtures check** (valid JSON, test references under `crates/`, and `include_str!` path existence):
    ```sh
    python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py
    ```
-9. **SQLx offline metadata heuristic check** (run-free heuristic: `sqlx::query*!` macro count <= `.sqlx/query-*.json` count, and every `.sqlx` table reference exists in `server/relay-server/migrations/*.sql`):
-   ```sh
-   python3 docs/governance/enforcement/scripts/check_sqlx_offline.py
-   ```
-   **Authoritative SQLx offline and migration verification** (requires a running PostgreSQL instance and `DATABASE_URL` exported; run automatically in `.github/workflows/rust-ci.yml` job `postgres-migrations` for `REL-017`, `TST-036`, `TST-037`, `BE-035`, `WF-025`):
-   ```sh
-   # Fresh database migration + SQLx offline verification
-   cargo sqlx migrate run --source server/relay-server/migrations
-   cargo sqlx prepare --workspace --check -- --all-targets
+10. **SQLx offline metadata heuristic check** (run-free heuristic: `sqlx::query*!` macro count <= `.sqlx/query-*.json` count, and every `.sqlx` table reference exists in `server/relay-server/migrations/*.sql`):
+    ```sh
+    python3 docs/governance/enforcement/scripts/check_sqlx_offline.py
+    ```
+    **Authoritative SQLx offline and migration verification** (requires a running PostgreSQL instance and `DATABASE_URL` exported; run automatically in `.github/workflows/rust-ci.yml` job `postgres-migrations` for `REL-017`, `TST-036`, `TST-037`, `BE-035`, `WF-025`):
+    ```sh
+    # Fresh database migration + SQLx offline verification
+    cargo sqlx migrate run --source server/relay-server/migrations
+    cargo sqlx prepare --workspace --check -- --all-targets
 
-   # N-1 schema upgrade check on a second database (compute <N-1> from server/relay-server/migrations/*.sql)
-   cargo sqlx migrate run --source server/relay-server/migrations --target-version <N-1>
-   cargo sqlx migrate run --source server/relay-server/migrations
-   cargo sqlx prepare --workspace --check -- --all-targets
-   ```
+    # N-1 schema upgrade check on a second database (compute <N-1> from server/relay-server/migrations/*.sql)
+    cargo sqlx migrate run --source server/relay-server/migrations --target-version <N-1>
+    cargo sqlx migrate run --source server/relay-server/migrations
+    cargo sqlx prepare --workspace --check -- --all-targets
+    ```
 
 ### Once the Flutter app (`apps/mobile/lib`) exists (`G1` spike / Week 12+)
 
-10. **Dart layer, import, banned-package, and token check:**
+11. **Dart layer, import, banned-package, and token check:**
     ```sh
     python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib
     ```
-11. **Flutter analyzer and lints** (requires `apps/mobile/analysis_options.yaml` installed and `flutter pub get` run):
+12. **Flutter analyzer and lints** (requires `apps/mobile/analysis_options.yaml` installed and `flutter pub get` run):
     ```sh
     (cd apps/mobile && flutter analyze)
     ```
