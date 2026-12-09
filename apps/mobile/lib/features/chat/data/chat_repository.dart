@@ -21,6 +21,14 @@ abstract class ChatRepository {
   /// Opens (or finds) the direct conversation with [handle].
   Future<ConversationSummary> openDirect(String handle);
 
+  /// One stored conversation, or null when this device doesn't hold it
+  /// (ADR-032 §3).
+  Future<ConversationSummary?> conversation(String conversationId);
+
+  /// Moves the local read cursor up to [upToSequence]; it never moves
+  /// backwards and tells nothing to the server (ADR-032 §3).
+  Future<void> markRead(String conversationId, int upToSequence);
+
   /// The newest page of messages, newest first.
   Stream<List<ChatMessage>> watchMessages(String conversationId);
 
@@ -30,6 +38,11 @@ abstract class ChatRepository {
   Future<void> send(String conversationId, String text);
 
   Future<void> retry(String conversationId, String clientMessageId);
+
+  /// Deletes a failed send from this device (UID-020). A queued send or a
+  /// confirmed message is refused with an `invalid_input` failure and stays
+  /// (ADR-032 §3).
+  Future<void> discard(String conversationId, String clientMessageId);
 
   /// What the engine can do now: `live`, `connecting`, `updating`, `offline`
   /// or `updateRequired` (UID-018, UID-022).
@@ -60,6 +73,14 @@ class UnimplementedChatRepository implements ChatRepository {
   Future<ConversationSummary> openDirect(String handle) => _unavailable();
 
   @override
+  Future<ConversationSummary?> conversation(String conversationId) =>
+      _unavailable();
+
+  @override
+  Future<void> markRead(String conversationId, int upToSequence) =>
+      _unavailable();
+
+  @override
   Stream<List<ChatMessage>> watchMessages(String conversationId) =>
       _unavailable();
 
@@ -71,6 +92,10 @@ class UnimplementedChatRepository implements ChatRepository {
 
   @override
   Future<void> retry(String conversationId, String clientMessageId) =>
+      _unavailable();
+
+  @override
+  Future<void> discard(String conversationId, String clientMessageId) =>
       _unavailable();
 
   @override

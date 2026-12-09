@@ -421,7 +421,7 @@ async fn outbound_waits_for_catchup_and_confirms() {
             .await
             .unwrap()
             .unwrap(),
-        relay_core::chat::sync_driver::ChatChange::PendingChanged
+        relay_core::chat::sync_driver::ChatChange::PendingChanged(Some(conversation))
     );
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), handle.changes.recv())
@@ -445,7 +445,7 @@ async fn outbound_waits_for_catchup_and_confirms() {
             .await
             .unwrap()
             .unwrap(),
-        relay_core::chat::sync_driver::ChatChange::PendingChanged
+        relay_core::chat::sync_driver::ChatChange::PendingChanged(Some(conversation))
     );
     assert_eq!(
         chat.pending().await.unwrap()[0].status,

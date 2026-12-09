@@ -17,6 +17,10 @@ bridge_chat.ChatSummary summary({String peerHandle = 'alice'}) {
     peerHandle: peerHandle,
     lastSequence: BigInt.from(5),
     lastActivity: '2026-12-08T10:05:00Z',
+    lastMessageKind: 'none',
+    lastMessageState: 'none',
+    unreadCount: 0,
+    lastReadSequence: BigInt.zero,
   );
 }
 
@@ -93,6 +97,23 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
+  Future<bridge_chat.ChatSummary?> conversation(String conversationId) async {
+    _requireConfiguration();
+    for (final row in summaries) {
+      if (row.id == conversationId) return row;
+    }
+    return null;
+  }
+
+  @override
+  Future<void> markRead({
+    required String conversationId,
+    required BigInt upToSequence,
+  }) async {
+    _requireConfiguration();
+  }
+
+  @override
   Future<String> openDirect(String handle) async {
     _requireConfiguration();
     return 'c-1';
@@ -127,6 +148,14 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   @override
   Future<void> retry({
+    required String conversationId,
+    required String clientMessageId,
+  }) async {
+    _requireConfiguration();
+  }
+
+  @override
+  Future<void> discard({
     required String conversationId,
     required String clientMessageId,
   }) async {

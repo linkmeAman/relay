@@ -12,6 +12,15 @@ abstract class ChatBridgeApi {
 
   Future<List<bridge_chat.ChatSummary>> conversations();
 
+  /// One local conversation summary; null when it isn't stored.
+  Future<bridge_chat.ChatSummary?> conversation(String conversationId);
+
+  /// Moves the local read cursor forward only (ADR-032 §3).
+  Future<void> markRead({
+    required String conversationId,
+    required BigInt upToSequence,
+  });
+
   Future<void> refreshConversations();
 
   Future<String> openDirect(String handle);
@@ -27,6 +36,13 @@ abstract class ChatBridgeApi {
   Future<List<bridge_chat.PendingMessage>> pending(String conversationId);
 
   Future<void> retry({
+    required String conversationId,
+    required String clientMessageId,
+  });
+
+  /// Deletes a failed send; anything else fails with `invalid_input`
+  /// (ADR-032 §3).
+  Future<void> discard({
     required String conversationId,
     required String clientMessageId,
   });
@@ -57,6 +73,22 @@ class FrbChatBridgeApi implements ChatBridgeApi {
   @override
   Future<List<bridge_chat.ChatSummary>> conversations() {
     return bridge_chat.chatConversations();
+  }
+
+  @override
+  Future<bridge_chat.ChatSummary?> conversation(String conversationId) {
+    return bridge_chat.chatConversation(conversationId: conversationId);
+  }
+
+  @override
+  Future<void> markRead({
+    required String conversationId,
+    required BigInt upToSequence,
+  }) {
+    return bridge_chat.chatMarkRead(
+      conversationId: conversationId,
+      upToSequence: upToSequence,
+    );
   }
 
   @override
@@ -98,6 +130,17 @@ class FrbChatBridgeApi implements ChatBridgeApi {
     required String clientMessageId,
   }) {
     return bridge_chat.chatRetry(
+      conversationId: conversationId,
+      clientMessageId: clientMessageId,
+    );
+  }
+
+  @override
+  Future<void> discard({
+    required String conversationId,
+    required String clientMessageId,
+  }) {
+    return bridge_chat.chatDiscard(
       conversationId: conversationId,
       clientMessageId: clientMessageId,
     );

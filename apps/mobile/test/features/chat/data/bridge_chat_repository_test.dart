@@ -16,6 +16,11 @@ bridge_chat.ChatSummary summary({
   String peerHandle = 'alice',
   int lastSequence = 5,
   String lastActivity = '2026-12-08T10:05:00Z',
+  String? preview,
+  String kind = 'none',
+  String state = 'none',
+  int unreadCount = 0,
+  int lastReadSequence = 0,
 }) {
   return bridge_chat.ChatSummary(
     id: id,
@@ -23,6 +28,11 @@ bridge_chat.ChatSummary summary({
     peerHandle: peerHandle,
     lastSequence: BigInt.from(lastSequence),
     lastActivity: lastActivity,
+    lastMessagePreview: preview,
+    lastMessageKind: kind,
+    lastMessageState: state,
+    unreadCount: unreadCount,
+    lastReadSequence: BigInt.from(lastReadSequence),
   );
 }
 
@@ -74,6 +84,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   Object? configureError;
 
   List<bridge_chat.ChatSummary> summaries = [];
+  final List<({String conversationId, BigInt upToSequence})> markedRead = [];
   int refreshCalls = 0;
   Object? refreshError;
 
@@ -89,6 +100,10 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   final List<({String conversationId, String body})> sent = [];
   final List<({String conversationId, String clientMessageId})> retried = [];
   Object? sendError;
+
+  /// What the engine does after storing a send or a retry, set per test.
+  void Function(String conversationId, String body)? onSend;
+  void Function(String conversationId, String clientMessageId)? onRetry;
 
   String selfUserId = 'u-1';
   Map<String, String> userIds = {'me': 'u-1', 'alice': 'u-2'};
@@ -122,6 +137,25 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   @override
   Future<List<bridge_chat.ChatSummary>> conversations() async => summaries;
+
+  @override
+  Future<bridge_chat.ChatSummary?> conversation(String conversationId) async {
+    for (final row in summaries) {
+      if (row.id == conversationId) return row;
+    }
+    return null;
+  }
+
+  @override
+  Future<void> markRead({
+    required String conversationId,
+    required BigInt upToSequence,
+  }) async {
+    markedRead.add((
+      conversationId: conversationId,
+      upToSequence: upToSequence,
+    ));
+  }
 
   @override
   Future<void> refreshConversations() async {
@@ -164,6 +198,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
     final error = sendError;
     if (error != null) throw error;
     sent.add((conversationId: conversationId, body: body));
+    onSend?.call(conversationId, body);
     return 'client-1';
   }
 
@@ -176,6 +211,30 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
       conversationId: conversationId,
       clientMessageId: clientMessageId,
     ));
+    onRetry?.call(conversationId, clientMessageId);
+  }
+
+  /// Mirrors `chat_discard`: only a failed send of that conversation goes,
+  /// with a scoped `pending` change; anything else is `invalid_input`.
+  @override
+  Future<void> discard({
+    required String conversationId,
+    required String clientMessageId,
+  }) async {
+    final index = pendingRows.indexWhere(
+      (row) =>
+          row.clientMessageId == clientMessageId &&
+          row.conversationId == conversationId &&
+          row.status == 'failed',
+    );
+    if (index < 0) {
+      throw const bridge.BridgeError(
+        code: 'invalid_input',
+        message: 'only failed sends can be discarded',
+      );
+    }
+    pendingRows = [...pendingRows]..removeAt(index);
+    emitChange('pending', conversationId: conversationId);
   }
 
   @override
@@ -377,21 +436,27 @@ void main() {
       expect(events, hasLength(1));
       expect(api.refreshCalls, 1);
 
+      // The list previews pending and failed sends (ADR-032 §3).
       api.emitChange('pending', conversationId: 'c-1');
-      await pumpEventQueue();
-      expect(events, hasLength(1));
-
-      api.emitChange('conversations');
       await pumpEventQueue();
       expect(events, hasLength(2));
 
-      api.emitChange('messages', conversationId: 'c-1');
+      api.emitChange('conversations');
       await pumpEventQueue();
       expect(events, hasLength(3));
 
-      api.emitChange('resync_all');
+      api.emitChange('messages', conversationId: 'c-1');
       await pumpEventQueue();
       expect(events, hasLength(4));
+
+      api.emitChange('resync_all');
+      await pumpEventQueue();
+      expect(events, hasLength(5));
+
+      // Unknown kinds, such as `me`, leave the list alone.
+      api.emitChange('me');
+      await pumpEventQueue();
+      expect(events, hasLength(5));
 
       final second = repository.watchConversations().listen((_) {});
       await pumpEventQueue();
@@ -431,6 +496,11 @@ void main() {
       api.emitChange('resync_all');
       await pumpEventQueue();
       expect(events, hasLength(4));
+
+      // A pending change without a conversation means any of them.
+      api.emitChange('pending');
+      await pumpEventQueue();
+      expect(events, hasLength(5));
 
       await subscription.cancel();
     },
@@ -554,6 +624,181 @@ void main() {
       expect(fresh.unreadCount, 0);
     },
   );
+
+  test('maps the ADR-032 summary fields of every kind and state', () async {
+    api.summaries = [
+      summary(
+        id: 'c-1',
+        preview: 'See you at 12',
+        kind: 'peer',
+        state: 'sent',
+        unreadCount: 999,
+        lastSequence: 1200,
+        lastReadSequence: 3,
+      ),
+      summary(id: 'c-2', preview: 'outbox', kind: 'self', state: 'pending'),
+      summary(id: 'c-3', preview: 'oops', kind: 'self', state: 'failed'),
+      summary(id: 'c-4', kind: 'parked', state: 'sent'),
+      summary(id: 'c-5'),
+      // A kind or state from a newer engine shows as an empty preview.
+      summary(id: 'c-6', preview: 'x', kind: 'poll', state: 'queued'),
+    ];
+
+    final rows = await repository.watchConversations().first;
+
+    final peer = rows[0];
+    expect(peer.lastMessagePreview, 'See you at 12');
+    expect(peer.previewKind, PreviewKind.peer);
+    expect(peer.previewState, PreviewState.sent);
+    expect(peer.unreadCount, 999);
+    expect(peer.lastSequence, 1200);
+    expect(peer.lastReadSequence, 3);
+    expect(rows.skip(1).map((row) => (row.previewKind, row.previewState)), [
+      (PreviewKind.self, PreviewState.pending),
+      (PreviewKind.self, PreviewState.failed),
+      (PreviewKind.parked, PreviewState.sent),
+      (PreviewKind.none, PreviewState.none),
+      (PreviewKind.none, PreviewState.none),
+    ]);
+    expect(rows[3].lastMessagePreview, isNull);
+    expect(rows[4].lastMessagePreview, isNull);
+  });
+
+  test('conversation looks one summary up and is null when unknown', () async {
+    api.summaries = [summary(id: 'c-1', unreadCount: 2, lastReadSequence: 3)];
+
+    final found = await repository.conversation('c-1');
+    expect(found?.peerHandle, 'alice');
+    expect(found?.unreadCount, 2);
+    expect(found?.lastReadSequence, 3);
+    expect(await repository.conversation('c-404'), isNull);
+  });
+
+  test('markRead passes the sequence to the bridge as is', () async {
+    await repository.markRead('c-1', 7);
+
+    expect(api.markedRead.single.conversationId, 'c-1');
+    expect(api.markedRead.single.upToSequence, BigInt.from(7));
+  });
+
+  test('pending RFC3339 millisecond timestamps parse exactly', () async {
+    api.pendingRows = [pendingRow(createdAt: '2026-12-09T10:00:04.987Z')];
+
+    final messages = await repository.watchMessages('c-1').first;
+
+    expect(
+      messages.single.sentAt,
+      DateTime.utc(2026, 12, 9, 10, 0, 4, 987).toLocal(),
+    );
+    expect(messages.single.sentAt.isUtc, isFalse);
+  });
+
+  group('pending changes alone update the preview and the open timeline', () {
+    late List<List<ConversationSummary>> lists;
+    late List<List<ChatMessage>> timelines;
+    late StreamSubscription<List<ConversationSummary>> listSubscription;
+    late StreamSubscription<List<ChatMessage>> timelineSubscription;
+
+    /// Puts the engine's view of one own send in place: its row and the
+    /// summary that previews it.
+    void engineHolds(String state) {
+      api.pendingRows = [pendingRow(body: 'hi', status: state)];
+      api.summaries = [summary(preview: 'hi', kind: 'self', state: state)];
+    }
+
+    setUp(() async {
+      api.summaries = [summary()];
+      lists = [];
+      timelines = [];
+      listSubscription = repository.watchConversations().listen(lists.add);
+      timelineSubscription = repository
+          .watchMessages('c-1')
+          .listen(timelines.add);
+      await pumpEventQueue();
+      expect((lists.length, timelines.length), (1, 1));
+    });
+
+    tearDown(() async {
+      await listSubscription.cancel();
+      await timelineSubscription.cancel();
+    });
+
+    test('an offline enqueue', () async {
+      api.onSend = (conversationId, body) {
+        engineHolds('pending');
+        api.emitChange('pending', conversationId: conversationId);
+      };
+
+      await repository.send('c-1', 'hi');
+      await pumpEventQueue();
+
+      expect((lists.length, timelines.length), (2, 2));
+      expect(lists.last.single.lastMessagePreview, 'hi');
+      expect(lists.last.single.previewState, PreviewState.pending);
+      expect(timelines.last.single.status, ChatMessageStatus.pending);
+    });
+
+    test('a failure', () async {
+      engineHolds('failed');
+      api.emitChange('pending', conversationId: 'c-1');
+      await pumpEventQueue();
+
+      expect((lists.length, timelines.length), (2, 2));
+      expect(lists.last.single.previewState, PreviewState.failed);
+      expect(timelines.last.single.status, ChatMessageStatus.failed);
+    });
+
+    test('a retry', () async {
+      api.onRetry = (conversationId, clientMessageId) {
+        engineHolds('pending');
+        api.emitChange('pending', conversationId: conversationId);
+      };
+
+      await repository.retry('c-1', 'p-1');
+      await pumpEventQueue();
+
+      expect((lists.length, timelines.length), (2, 2));
+      expect(lists.last.single.previewState, PreviewState.pending);
+      expect(timelines.last.single.status, ChatMessageStatus.pending);
+    });
+  });
+
+  test('discard removes a failed send and rejects the rest', () async {
+    api.history = [confirmed(id: 'm-1')];
+    api.pendingRows = [
+      pendingRow(clientMessageId: 'p-queued'),
+      pendingRow(clientMessageId: 'p-failed', status: 'failed'),
+    ];
+    final timelines = <List<ChatMessage>>[];
+    final subscription = repository.watchMessages('c-1').listen(timelines.add);
+    await pumpEventQueue();
+    expect(timelines.single, hasLength(3));
+
+    for (final id in ['p-queued', 'm-1']) {
+      await expectLater(
+        repository.discard('c-1', id),
+        throwsA(
+          isA<RelayFailure>().having(
+            (failure) => failure.code,
+            'code',
+            RelayErrorCode.invalidInput,
+          ),
+        ),
+      );
+    }
+    await pumpEventQueue();
+    expect(timelines, hasLength(1));
+
+    await repository.discard('c-1', 'p-failed');
+    await pumpEventQueue();
+
+    expect(timelines, hasLength(2));
+    expect(timelines.last.map((message) => message.clientMessageId), [
+      'p-queued',
+      'm-1',
+    ]);
+    await subscription.cancel();
+  });
 
   test('send and retry reach the bridge and map bridge errors', () async {
     await repository.send('c-1', 'hello');

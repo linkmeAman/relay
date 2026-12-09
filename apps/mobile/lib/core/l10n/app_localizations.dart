@@ -559,6 +559,12 @@ abstract class AppLocalizations {
   /// **'Check the values you entered.'**
   String get errorInvalidInput;
 
+  /// Shown when the on-device chat database can't be opened or upgraded (ADR-032 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Your local data couldn\'t be opened. Try again, or sign out and back in.'**
+  String get errorStorage;
+
   /// Fallback for an internal or unknown error.
   ///
   /// In en, this message translates to:

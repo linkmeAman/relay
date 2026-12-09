@@ -112,15 +112,33 @@ pub async fn account_verify_email(email: String, code: String) -> Result<(), Bri
 pub async fn account_resend_verification(email: String) -> Result<(), BridgeError> {
     guard_async(async { Ok(service()?.resend_verification(email).await?) }).await
 }
-/// Read the signed-in user's own handle and email (ADR-031).
-pub async fn account_me() -> Result<Me, BridgeError> {
-    guard_async(async {
-        let me = service()?.me().await?;
-        Ok(Me {
+impl From<relay_core::Me> for Me {
+    fn from(me: relay_core::Me) -> Self {
+        Self {
             user_id: me.user_id.to_string(),
             handle: me.handle,
             email: me.email,
-        })
+        }
+    }
+}
+
+/// Read the signed-in user's own handle and email and refresh the local cache;
+/// a changed value emits a `me` chat change (ADR-031).
+pub async fn account_me() -> Result<Me, BridgeError> {
+    guard_async(async {
+        let _session = super::ACCOUNT_SWITCH.read().await;
+        Ok(EngineRuntime::global()?.account_me().await?.into())
+    })
+    .await
+}
+/// The cached `/me` value from the encrypted store, with no network call (ADR-031).
+pub async fn account_me_cached() -> Result<Option<Me>, BridgeError> {
+    guard_async(async {
+        let _session = super::ACCOUNT_SWITCH.read().await;
+        Ok(EngineRuntime::global()?
+            .account_me_cached()
+            .await?
+            .map(Into::into))
     })
     .await
 }

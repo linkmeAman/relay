@@ -34,6 +34,7 @@ fn uuid(name: &str) -> String {
         "new",
         "duplicate",
         "different",
+        "other",
     ]
     .iter()
     .position(|value| *value == name)
@@ -165,7 +166,8 @@ fn newer_schema_is_refused_without_modifying_data() {
     let conn = rusqlite::Connection::open(&path).unwrap();
     let key_value = format!("x'{}'", "04".repeat(32));
     conn.pragma_update(None, "key", key_value).unwrap();
-    conn.pragma_update(None, "user_version", 2).unwrap();
+    conn.pragma_update(None, "user_version", relay_storage::SCHEMA_VERSION + 1)
+        .unwrap();
     drop(conn);
     let before = std::fs::read(&path).unwrap();
     assert!(matches!(
@@ -384,12 +386,108 @@ fn requeue_only_resets_failed_sends() {
     store.enqueue(&pending()).unwrap();
     store.bump_attempt(client_id("one")).unwrap();
     let before = store.list_in_creation_order().unwrap();
-    store.requeue(client_id("one")).unwrap();
+    assert_eq!(store.requeue(client_id("one")).unwrap(), None);
     assert_eq!(store.list_in_creation_order().unwrap(), before);
     store.mark_failed(client_id("one"), "forbidden").unwrap();
-    store.requeue(client_id("one")).unwrap();
+    assert_eq!(
+        store.requeue(client_id("one")).unwrap(),
+        Some(conversation_id("c"))
+    );
     let row = &store.list_in_creation_order().unwrap()[0];
     assert_eq!(row.status, PendingStatus::Pending);
     assert_eq!(row.attempts, 0);
     assert_eq!(row.last_error, None);
+}
+
+#[test]
+fn settings_report_real_changes_and_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let store = Store::open(&path, &[13; 32]).unwrap();
+    assert_eq!(store.setting("me").unwrap(), None);
+    assert!(store.put_setting("me", "first").unwrap());
+    assert!(!store.put_setting("me", "first").unwrap());
+    assert!(store.put_setting("me", "second").unwrap());
+    drop(store);
+    let store = Store::open(&path, &[13; 32]).unwrap();
+    assert_eq!(store.setting("me").unwrap().as_deref(), Some("second"));
+    assert!(store.delete_setting("me").unwrap());
+    assert!(!store.delete_setting("me").unwrap());
+    assert_eq!(store.setting("me").unwrap(), None);
+}
+
+#[test]
+fn pending_order_follows_insertion_not_created_at_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[13; 32]).unwrap();
+    // The device clock went back between the two sends; FIFO order still holds
+    // and survives a delete of the newest row followed by another insert.
+    let first = relay_storage::PendingSend {
+        client_message_id: client_id("one"),
+        created_at: "2026-12-09T10:00:00.000Z".into(),
+        ..pending()
+    };
+    let second = relay_storage::PendingSend {
+        client_message_id: client_id("two"),
+        created_at: "2026-12-09T09:00:00.000Z".into(),
+        ..pending()
+    };
+    let third = relay_storage::PendingSend {
+        client_message_id: client_id("three"),
+        created_at: "2026-12-09T08:00:00.000Z".into(),
+        ..pending()
+    };
+    store.enqueue(&first).unwrap();
+    store.enqueue(&second).unwrap();
+    assert_eq!(
+        store.list_in_creation_order().unwrap(),
+        vec![first.clone(), second.clone()]
+    );
+    // Confirming our own message removes its pending row.
+    store.upsert_conversation(&conversation()).unwrap();
+    let confirmed = relay_storage::ConfirmedMessage {
+        sender_id: self_id(),
+        ..message("two", 1)
+    };
+    store.upsert_confirmed(&confirmed, self_id()).unwrap();
+    store.enqueue(&third).unwrap();
+    assert_eq!(store.list_in_creation_order().unwrap(), vec![first, third]);
+}
+
+#[test]
+fn discard_deletes_only_failed_sends_of_that_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[14; 32]).unwrap();
+    store.enqueue(&pending()).unwrap();
+    // Queued: never discarded.
+    assert!(
+        !store
+            .discard_failed(conversation_id("c"), client_id("one"))
+            .unwrap()
+    );
+    store.mark_failed(client_id("one"), "forbidden").unwrap();
+    // Failed, but named under another conversation: untouched.
+    assert!(
+        !store
+            .discard_failed(conversation_id("other"), client_id("one"))
+            .unwrap()
+    );
+    assert_eq!(store.list_in_creation_order().unwrap().len(), 1);
+    assert!(
+        store
+            .discard_failed(conversation_id("c"), client_id("one"))
+            .unwrap()
+    );
+    assert!(store.list_in_creation_order().unwrap().is_empty());
+    // Confirmed messages are not pending rows, so discard can't reach them.
+    store.upsert_conversation(&conversation()).unwrap();
+    store
+        .upsert_confirmed(&message("two", 1), self_id())
+        .unwrap();
+    assert!(
+        !store
+            .discard_failed(conversation_id("c"), client_id("two"))
+            .unwrap()
+    );
+    assert_eq!(store.page(conversation_id("c"), None, 10).unwrap().len(), 1);
 }

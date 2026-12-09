@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 
             // These functions are ignored because they are not marked as `pub`: `service`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `try_from`
 
 
             /// Register and request the verification email.
@@ -21,8 +21,12 @@ Future<void>  accountVerifyEmail({required String email , required String code }
 /// Ask for a new verification code; the server never says whether the account exists.
 Future<void>  accountResendVerification({required String email }) => RustLib.instance.api.crateApiAccountAccountResendVerification(email: email);
 
-/// Read the signed-in user's own handle and email (ADR-031).
+/// Read the signed-in user's own handle and email and refresh the local cache;
+/// a changed value emits a `me` chat change (ADR-031).
 Future<Me>  accountMe() => RustLib.instance.api.crateApiAccountAccountMe();
+
+/// The cached `/me` value from the encrypted store, with no network call (ADR-031).
+Future<Me?>  accountMeCached() => RustLib.instance.api.crateApiAccountAccountMeCached();
 
 /// Authenticate using platform/device configuration supplied at engine start.
 Future<StoredSession>  accountLogin({required String handle , required String password }) => RustLib.instance.api.crateApiAccountAccountLogin(handle: handle, password: password);

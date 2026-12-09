@@ -4,28 +4,58 @@ use super::{BridgeError, guard_async};
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
 use relay_core::chat::sync_driver::{ChatChange, SyncState};
+use relay_core::chat::timestamp;
 use relay_core::{
-    ChatService, ConfirmedMessage, ConversationRow, CoreError, EngineRuntime, NetworkAccountApi,
-    NetworkChatApi, PendingSend, PendingStatus, SequenceNumber, UserId,
+    ChatService, ConfirmedMessage, ConversationOverview, CoreError, EngineRuntime,
+    NetworkAccountApi, NetworkChatApi, PendingSend, PendingStatus, PreviewKind, PreviewState,
+    SequenceNumber, UserId,
 };
 
-/// Local conversation summary, ordered by the core's last-activity query.
+/// Local conversation summary, ordered by the core's last-activity query (ADR-032 §2).
 pub struct ChatSummary {
     pub id: String,
     pub peer_user_id: String,
     pub peer_handle: String,
     pub last_sequence: u64,
     pub last_activity: String,
+    /// Newest pending send, else newest confirmed message; `None` when empty or parked.
+    pub last_message_preview: Option<String>,
+    /// `none`, `self`, `peer` or `parked`.
+    pub last_message_kind: String,
+    /// `none`, `pending`, `failed` or `sent`.
+    pub last_message_state: String,
+    /// Peer messages after the read cursor, capped at 999; per device until ADR-016.
+    pub unread_count: u32,
+    /// Raw local read cursor, captured by the app when a chat opens.
+    pub last_read_sequence: u64,
 }
 
-impl From<ConversationRow> for ChatSummary {
-    fn from(row: ConversationRow) -> Self {
+impl From<ConversationOverview> for ChatSummary {
+    fn from(overview: ConversationOverview) -> Self {
+        let row = overview.conversation;
         Self {
             id: row.id.to_string(),
             peer_user_id: row.peer_user_id.to_string(),
             peer_handle: row.peer_handle,
             last_sequence: row.last_sequence.0,
             last_activity: row.last_activity,
+            last_message_preview: overview.preview,
+            last_message_kind: match overview.kind {
+                PreviewKind::None => "none",
+                PreviewKind::Own => "self",
+                PreviewKind::Peer => "peer",
+                PreviewKind::Parked => "parked",
+            }
+            .into(),
+            last_message_state: match overview.state {
+                PreviewState::None => "none",
+                PreviewState::Pending => "pending",
+                PreviewState::Failed => "failed",
+                PreviewState::Sent => "sent",
+            }
+            .into(),
+            unread_count: overview.unread_count,
+            last_read_sequence: overview.last_read_sequence.0,
         }
     }
 }
@@ -68,7 +98,9 @@ pub struct PendingMessage {
     pub last_error: Option<String>,
 }
 
-/// A bounded invalidation event; resync_all means reload all chat data.
+/// A bounded invalidation event; resync_all means reload all chat data. A
+/// `pending` event names its conversation; without one it means every
+/// conversation (ADR-032 §3).
 pub struct ChatChangeEvent {
     pub kind: String,
     pub conversation_id: Option<String>,
@@ -79,7 +111,8 @@ impl From<ChatChange> for ChatChangeEvent {
         let (kind, conversation_id) = match change {
             ChatChange::ConversationsChanged => ("conversations", None),
             ChatChange::MessagesChanged(id) => ("messages", Some(id.to_string())),
-            ChatChange::PendingChanged => ("pending", None),
+            ChatChange::PendingChanged(id) => ("pending", id.map(|id| id.to_string())),
+            ChatChange::MeChanged => ("me", None),
             ChatChange::ResyncAll => ("resync_all", None),
         };
         Self {
@@ -176,7 +209,7 @@ impl From<PendingSend> for PendingMessage {
             client_message_id: row.client_message_id.to_string(),
             conversation_id: row.conversation_id.to_string(),
             body: String::from_utf8_lossy(&row.body).into_owned(),
-            created_at: row.created_at,
+            created_at: timestamp::pending_created_at(&row.created_at),
             status: match row.status {
                 PendingStatus::Pending => "pending",
                 PendingStatus::Failed => "failed",
@@ -223,11 +256,39 @@ where
 pub async fn chat_conversations() -> Result<Vec<ChatSummary>, BridgeError> {
     guard_async(with_chat(|chat, _| async move {
         Ok(chat
-            .conversations()
+            .overviews()
             .await?
             .into_iter()
             .map(Into::into)
             .collect())
+    }))
+    .await
+}
+
+/// Read one local conversation summary; `None` when it is not stored (ADR-032 §3).
+pub async fn chat_conversation(
+    conversation_id: String,
+) -> Result<Option<ChatSummary>, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let id = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        Ok(chat.overview(id).await?.map(Into::into))
+    }))
+    .await
+}
+
+/// Move the local read cursor forward; it never moves backwards and sends nothing
+/// to the server. A real move emits a `conversations` change (ADR-032 §3).
+pub async fn chat_mark_read(
+    conversation_id: String,
+    up_to_sequence: u64,
+) -> Result<(), BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let id = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        Ok(chat.mark_read(id, SequenceNumber(up_to_sequence)).await?)
     }))
     .await
 }
@@ -321,6 +382,24 @@ pub async fn chat_retry(
     .await
 }
 
+/// Delete a failed send. Queued sends and confirmed messages are refused with
+/// `invalid_input` and stay unchanged; local only (ADR-032 §3, UID-020).
+pub async fn chat_discard(
+    conversation_id: String,
+    client_message_id: String,
+) -> Result<(), BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let conversation_id = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        let id = client_message_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        Ok(chat.discard(conversation_id, id).await?)
+    }))
+    .await
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
@@ -338,7 +417,13 @@ mod tests {
                 "messages",
                 Some(ID),
             ),
-            (C::PendingChanged, "pending", None),
+            (
+                C::PendingChanged(Some(ID.parse().unwrap())),
+                "pending",
+                Some(ID),
+            ),
+            (C::PendingChanged(None), "pending", None),
+            (C::MeChanged, "me", None),
             (C::ResyncAll, "resync_all", None),
         ] {
             let dto: ChatChangeEvent = change.into();
@@ -357,7 +442,7 @@ mod tests {
             assert_eq!((dto.state.as_str(), dto.retry_in_ms), (name, retry));
         }
         let (tx, mut rx) = tokio::sync::broadcast::channel(1);
-        tx.send(C::PendingChanged).unwrap();
+        tx.send(C::PendingChanged(None)).unwrap();
         tx.send(C::ConversationsChanged).unwrap();
         assert_eq!(next_change(&mut rx).await.unwrap().kind, "resync_all");
         assert_eq!(next_change(&mut rx).await.unwrap().kind, "conversations");
@@ -367,7 +452,7 @@ mod tests {
     async fn lagged_changes_receiver_emits_one_resync_then_continues() {
         use relay_core::chat::sync_driver::ChatChange as C;
         let (tx, mut rx) = tokio::sync::broadcast::channel(1);
-        tx.send(C::PendingChanged).unwrap();
+        tx.send(C::PendingChanged(None)).unwrap();
         tx.send(C::ConversationsChanged).unwrap();
         tx.send(C::MessagesChanged(ID.parse().unwrap())).unwrap();
         assert_eq!(next_change(&mut rx).await.unwrap().kind, "resync_all");
@@ -389,6 +474,50 @@ mod tests {
         drop(session);
         // No engine was started: reaching account() after the scope ends is typed.
         assert_eq!(logout.await, Err(CoreError::InvalidState.into()));
+    }
+
+    #[test]
+    fn summary_mapping_covers_every_kind_and_state() {
+        let overview = ConversationOverview {
+            conversation: relay_core::ConversationRow {
+                id: ID.parse().unwrap(),
+                peer_user_id: OTHER.parse().unwrap(),
+                peer_handle: "bob".into(),
+                last_sequence: SequenceNumber(9),
+                last_activity: "2026-12-09T00:00:00Z".into(),
+            },
+            last_read_sequence: SequenceNumber(4),
+            preview: Some("hi".into()),
+            kind: PreviewKind::Own,
+            state: PreviewState::Pending,
+            unread_count: 3,
+        };
+        let dto: ChatSummary = overview.clone().into();
+        assert_eq!((dto.id.as_str(), dto.peer_user_id.as_str()), (ID, OTHER));
+        assert_eq!((dto.last_sequence, dto.last_read_sequence), (9, 4));
+        assert_eq!(dto.last_message_preview.as_deref(), Some("hi"));
+        assert_eq!(dto.unread_count, 3);
+        for (kind, state, kind_name, state_name) in [
+            (PreviewKind::None, PreviewState::None, "none", "none"),
+            (PreviewKind::Own, PreviewState::Pending, "self", "pending"),
+            (PreviewKind::Own, PreviewState::Failed, "self", "failed"),
+            (PreviewKind::Peer, PreviewState::Sent, "peer", "sent"),
+            (PreviewKind::Parked, PreviewState::Sent, "parked", "sent"),
+        ] {
+            let dto: ChatSummary = ConversationOverview {
+                kind,
+                state,
+                ..overview.clone()
+            }
+            .into();
+            assert_eq!(
+                (
+                    dto.last_message_kind.as_str(),
+                    dto.last_message_state.as_str()
+                ),
+                (kind_name, state_name)
+            );
+        }
     }
 
     #[test]
@@ -448,5 +577,20 @@ mod tests {
         .into();
         assert_eq!(dto.status, "failed");
         assert_eq!(dto.last_error.as_deref(), Some("forbidden"));
+    }
+
+    #[test]
+    fn legacy_pending_timestamp_reaches_dart_as_rfc3339() {
+        let dto: PendingMessage = PendingSend {
+            client_message_id: ID.parse().unwrap(),
+            conversation_id: OTHER.parse().unwrap(),
+            body: b"hi".to_vec(),
+            created_at: "000000000000000000001764583204000000000".into(),
+            attempts: 0,
+            last_error: None,
+            status: PendingStatus::Pending,
+        }
+        .into();
+        assert_eq!(dto.created_at, "2025-12-01T10:00:04.000Z");
     }
 }

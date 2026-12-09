@@ -33,15 +33,13 @@ typedef ChatRetryDelay = Future<void> Function(Duration delay);
 
 Future<void> _wait(Duration delay) => Future<void>.delayed(delay);
 
-/// Wire code of a chat call made while the engine holds no configuration,
-/// which is what an engine restart leaves behind (CE-020).
-const String _notConfigured = 'chat_not_configured';
-
 /// One invalidation on the repository's own bus: an engine change event or a
 /// local reload published by [BridgeChatRepository.loadOlder].
 typedef _Invalidation = ({String kind, String? conversationId});
 
-/// Parses an RFC3339 server timestamp into the device's local zone (UID-015).
+/// Parses an RFC3339 timestamp into the device's local zone (UID-015): server
+/// times, and pending sends, which the engine stamps as RFC3339 UTC with
+/// milliseconds (ADR-032 §4).
 DateTime _localTimestamp(String value) {
   return DateTime.tryParse(value)?.toLocal() ?? DateTime.now();
 }
@@ -146,13 +144,30 @@ class BridgeChatRepository implements ChatRepository {
   Future<ConversationSummary> openDirect(String handle) async {
     await _ensureConfigured();
     final conversationId = await _call(() => _api.openDirect(handle));
-    for (final summary in await _conversations()) {
-      if (summary.id == conversationId) return summary;
-    }
+    final stored = await conversation(conversationId);
+    if (stored != null) return stored;
     return ConversationSummary(
       id: conversationId,
       peerHandle: handle,
       lastActivityAt: DateTime.now(),
+    );
+  }
+
+  @override
+  Future<ConversationSummary?> conversation(String conversationId) async {
+    await _ensureConfigured();
+    final dto = await _call(() => _api.conversation(conversationId));
+    return dto == null ? null : _mapConversation(dto);
+  }
+
+  @override
+  Future<void> markRead(String conversationId, int upToSequence) async {
+    await _ensureConfigured();
+    await _call(
+      () => _api.markRead(
+        conversationId: conversationId,
+        upToSequence: BigInt.from(upToSequence < 0 ? 0 : upToSequence),
+      ),
     );
   }
 
@@ -183,6 +198,17 @@ class BridgeChatRepository implements ChatRepository {
     await _ensureConfigured();
     await _call(
       () => _api.retry(
+        conversationId: conversationId,
+        clientMessageId: clientMessageId,
+      ),
+    );
+  }
+
+  @override
+  Future<void> discard(String conversationId, String clientMessageId) async {
+    await _ensureConfigured();
+    await _call(
+      () => _api.discard(
         conversationId: conversationId,
         clientMessageId: clientMessageId,
       ),
@@ -332,7 +358,12 @@ class BridgeChatRepository implements ChatRepository {
       try {
         return await action();
       } on Object catch (error) {
-        if (_unwrapBridgeError(error)?.code != _notConfigured) rethrow;
+        final fields = _unwrapBridgeError(error);
+        if (fields == null ||
+            RelayErrorCode.fromWire(fields.code) !=
+                RelayErrorCode.chatNotConfigured) {
+          rethrow;
+        }
         _configured = false;
         await _ensureConfigured();
         return action();
@@ -471,9 +502,12 @@ class BridgeChatRepository implements ChatRepository {
     bus.add((kind: kind, conversationId: conversationId));
   }
 
+  /// Pending changes count too: the list previews pending and failed sends
+  /// (ADR-032 §3).
   static bool _affectsConversations(_Invalidation invalidation) {
     return invalidation.kind == 'conversations' ||
         invalidation.kind == 'messages' ||
+        invalidation.kind == 'pending' ||
         invalidation.kind == _resyncAll;
   }
 
@@ -482,6 +516,10 @@ class BridgeChatRepository implements ChatRepository {
     String conversationId,
   ) {
     if (invalidation.kind == _resyncAll) return true;
+    // A pending change without a conversation means any of them (ADR-032 §3).
+    if (invalidation.kind == 'pending' && invalidation.conversationId == null) {
+      return true;
+    }
     if (invalidation.kind != 'messages' &&
         invalidation.kind != 'pending' &&
         invalidation.kind != _localMessages) {
@@ -501,7 +539,33 @@ class BridgeChatRepository implements ChatRepository {
       id: dto.id,
       peerHandle: dto.peerHandle,
       lastActivityAt: _localTimestamp(dto.lastActivity),
+      lastMessagePreview: dto.lastMessagePreview,
+      previewKind: _previewKind(dto.lastMessageKind),
+      previewState: _previewState(dto.lastMessageState),
+      unreadCount: dto.unreadCount,
+      lastSequence: dto.lastSequence.toInt(),
+      lastReadSequence: dto.lastReadSequence.toInt(),
     );
+  }
+
+  /// A kind this build doesn't know shows as an empty preview.
+  static PreviewKind _previewKind(String kind) {
+    return switch (kind) {
+      'self' => PreviewKind.self,
+      'peer' => PreviewKind.peer,
+      'parked' => PreviewKind.parked,
+      _ => PreviewKind.none,
+    };
+  }
+
+  /// A state this build doesn't know shows no delivery indicator.
+  static PreviewState _previewState(String state) {
+    return switch (state) {
+      'pending' => PreviewState.pending,
+      'failed' => PreviewState.failed,
+      'sent' => PreviewState.sent,
+      _ => PreviewState.none,
+    };
   }
 
   /// Pending rows on top of the confirmed page, both newest first, with rows

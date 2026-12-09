@@ -2,7 +2,7 @@
 
 use relay_domain::EventSeq;
 use relay_storage::{
-    OpenOutcome, PendingSend, PendingStatus, StorageError, Store, open_or_recover,
+    OpenOutcome, PendingSend, PendingStatus, SCHEMA_VERSION, StorageError, Store, open_or_recover,
 };
 use rusqlite::Connection;
 use std::path::Path;
@@ -116,7 +116,7 @@ fn newer_schema_never_recovers_or_changes_bytes() {
     let path = dir.path().join("store.db");
     drop(Store::open(&path, &KEY).unwrap());
     connection(&path)
-        .pragma_update(None, "user_version", 2)
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
         .unwrap();
     let before = std::fs::read(&path).unwrap();
     assert!(matches!(
@@ -181,7 +181,7 @@ fn failed_backup_move_keeps_pending_sends_in_place() {
     ));
     assert_eq!(std::fs::read(&path).unwrap(), before);
     connection(&path)
-        .pragma_update(None, "user_version", 1)
+        .pragma_update(None, "user_version", SCHEMA_VERSION)
         .unwrap();
     assert_eq!(
         Store::open(&path, &KEY)
@@ -324,7 +324,7 @@ fn failed_rebuild_restores_original_database() {
     assert!(staging.is_dir());
     assert!(!dir.path().join("store.db.corrupt").exists());
     connection(&path)
-        .pragma_update(None, "user_version", 1)
+        .pragma_update(None, "user_version", SCHEMA_VERSION)
         .unwrap();
     assert_eq!(
         Store::open(&path, &KEY)
