@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:relay/core/ui/brand/relay_mark.dart';
 import 'package:relay/features/auth/presentation/screens/update_required_screen.dart';
 
 import '../../../support/pump.dart';
@@ -11,6 +12,8 @@ void main() {
     await tester.pumpWidget(relayTestApp(const UpdateRequiredScreen()));
     await tester.pumpAndSettle();
 
+    expect(find.text('Update required'), findsOneWidget);
+    expect(find.byType(RelayMark), findsOneWidget);
     expect(
       find.text(
         "This version of Relay can't talk to the server any more. "
@@ -19,6 +22,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.byType(FilledButton), findsNothing);
+    expect(find.byType(TextButton), findsNothing);
     expect(
       find.descendant(
         of: find.byType(UpdateRequiredScreen),

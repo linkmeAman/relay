@@ -544,7 +544,7 @@ abstract class AppLocalizations {
   /// Blocking notice when the client protocol version is unsupported.
   ///
   /// In en, this message translates to:
-  /// **'Update required. This version is no longer supported.'**
+  /// **'Update required'**
   String get errorUpdateRequired;
 
   /// Tooltip of the password reveal toggle while the password is hidden.

@@ -263,8 +263,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorUnexpected => 'Something went wrong. Try again.';
 
   @override
-  String get errorUpdateRequired =>
-      'Update required. This version is no longer supported.';
+  String get errorUpdateRequired => 'Update required';
 
   @override
   String get a11yShowPassword => 'Show password';

@@ -371,7 +371,8 @@ void main() {
       expect(find.byType(RestoreScreen), findsOneWidget);
       expect(
         find.text(
-          'Cannot reach the server. Check the address and your connection.',
+          "Can't reach the server at http://127.0.0.1:8080. "
+          "Check the address and that you're on the same Wi-Fi.",
         ),
         findsOneWidget,
       );
@@ -445,15 +446,16 @@ void main() {
         expect(app.location, AppRoutes.restore);
         expect(
           find.text(
-            'Cannot reach the server. Check the address and your connection.',
+            "Can't reach the server at http://127.0.0.1:8080. "
+            "Check the address and that you're on the same Wi-Fi.",
           ),
           findsOneWidget,
         );
-        expect(find.widgetWithText(FilledButton, 'Retry'), findsOneWidget);
+        expect(find.widgetWithText(FilledButton, 'Try again'), findsOneWidget);
         expect(app.store.session, isNotNull);
 
         auth.failures.remove('restore');
-        await tester.tap(find.widgetWithText(FilledButton, 'Retry'));
+        await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
         await tester.pumpAndSettle();
 
         expect(app.location, AppRoutes.chats);

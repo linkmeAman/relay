@@ -330,7 +330,7 @@
   "@errorUnexpected": {
     "description": "Fallback for an internal or unknown error."
   },
-  "errorUpdateRequired": "Update required. This version is no longer supported.",
+  "errorUpdateRequired": "Update required",
   "@errorUpdateRequired": {
     "description": "Blocking notice when the client protocol version is unsupported."
   },
