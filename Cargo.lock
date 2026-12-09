@@ -2574,6 +2574,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-sync"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "relay-domain",
+ "relay-protocol",
+ "thiserror",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
