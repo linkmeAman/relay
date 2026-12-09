@@ -450,4 +450,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get licensesTitle => 'Open-source licenses';
+
+  @override
+  String get welcomeTitle => 'Pass it on.';
+
+  @override
+  String get welcomeBody => 'Private one-to-one chats that always get there.';
+
+  @override
+  String get updateRequiredBody =>
+      'This version of Relay can\'t talk to the server any more. Install the latest version to keep chatting.';
 }

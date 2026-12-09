@@ -876,6 +876,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open-source licenses'**
   String get licensesTitle;
+
+  /// Welcome screen title (design/13 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Pass it on.'**
+  String get welcomeTitle;
+
+  /// Welcome screen body (design/13 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Private one-to-one chats that always get there.'**
+  String get welcomeBody;
+
+  /// Body of the blocking update-required screen (design/12 §5, design/13 §10).
+  ///
+  /// In en, this message translates to:
+  /// **'This version of Relay can\'t talk to the server any more. Install the latest version to keep chatting.'**
+  String get updateRequiredBody;
 }
 
 class _AppLocalizationsDelegate

@@ -591,5 +591,17 @@
   "licensesTitle": "Open-source licenses",
   "@licensesTitle": {
     "description": "Title of the licenses screen and its row in Settings (design/15 §3)."
+  },
+  "welcomeTitle": "Pass it on.",
+  "@welcomeTitle": {
+    "description": "Welcome screen title (design/13 §2)."
+  },
+  "welcomeBody": "Private one-to-one chats that always get there.",
+  "@welcomeBody": {
+    "description": "Welcome screen body (design/13 §2)."
+  },
+  "updateRequiredBody": "This version of Relay can't talk to the server any more. Install the latest version to keep chatting.",
+  "@updateRequiredBody": {
+    "description": "Body of the blocking update-required screen (design/12 §5, design/13 §10)."
   }
 }
