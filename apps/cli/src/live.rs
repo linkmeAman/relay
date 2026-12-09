@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use relay_domain::{
-    ClientMessageId, ConversationId, EventSeq, IdGenerator, SequenceNumber, UuidV7Generator,
+    ClientMessageId, ConversationId, EventSeq, IdGenerator, SequenceNumber, UserId, UuidV7Generator,
 };
 use relay_network::{
     ApiClient,
@@ -12,6 +12,7 @@ use relay_network::{
 };
 use relay_protocol::{
     ErrorCode, ErrorFrame, Event, EventType, MessageAccepted, MessageSend, SyncAck, SyncHello,
+    http::{HistoryQuery, MessageSummary},
 };
 use time::OffsetDateTime;
 use tokio::time::Instant;
@@ -19,7 +20,7 @@ use tokio::time::Instant;
 use crate::{
     Error,
     args::EMPTY_BODY_USAGE,
-    commands::{clear_session, refresh},
+    commands::{clear_session, refresh, render_message_sender_and_body},
     session::{State, Store, needs_refresh},
 };
 
@@ -263,6 +264,7 @@ async fn listen_with_schedule(
         }
 
         let step = drive_listen_connection(
+            api,
             &sender,
             &mut receiver,
             store,
@@ -313,7 +315,9 @@ enum ListenStep {
     TransientDrop,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drive_listen_connection(
+    api: &ApiClient,
     sender: &WsSender,
     receiver: &mut WsReceiver,
     store: &Store,
@@ -334,6 +338,19 @@ async fn drive_listen_connection(
                     *refreshed_for_4001 = false;
                     *reset_retried = false;
                     println!("{}", format_event_line(&event));
+                    if event.event_type == EventType::MessageNew
+                        && let Some(seq) = event.sequence_number.into_opt()
+                    {
+                        let body_line = tokio::select! {
+                            biased;
+                            sig = tokio::signal::ctrl_c() => {
+                                let _ = sig;
+                                return Ok(ListenStep::CtrlC);
+                            }
+                            line = fetch_message_body_line(api, state, &event, seq) => line,
+                        };
+                        println!("{body_line}");
+                    }
                     *cursor = event.event_seq;
                     state.event_cursor = Some(*cursor);
                     store.persist(state)?;
@@ -438,6 +455,48 @@ fn format_event_line(event: &Event) -> String {
     )
 }
 
+fn format_message_body_line(
+    message: Option<(&MessageSummary, UserId)>,
+    seq: SequenceNumber,
+) -> String {
+    match message {
+        Some((message, my_user_id)) => {
+            let (sender, body) = render_message_sender_and_body(message, my_user_id);
+            format!("  {sender}: {body}")
+        }
+        None => format!("  (message #{} unavailable)", seq.0),
+    }
+}
+
+async fn fetch_message_body_line(
+    api: &ApiClient,
+    state: &State,
+    event: &Event,
+    seq: SequenceNumber,
+) -> String {
+    let Some(session) = state.session.as_ref() else {
+        return format_message_body_line(None, seq);
+    };
+    let Some(before) = seq.0.checked_add(1).map(SequenceNumber) else {
+        return format_message_body_line(None, seq);
+    };
+    let query = HistoryQuery {
+        before: Some(before),
+        limit: Some(1),
+    };
+    let found = match api
+        .history(&session.access_token, event.conversation_id, &query)
+        .await
+    {
+        Ok(page) => page
+            .messages
+            .into_iter()
+            .find(|message| message.sequence_number == seq),
+        Err(_) => None,
+    };
+    format_message_body_line(found.as_ref().map(|msg| (msg, session.user_id)), seq)
+}
+
 fn event_type_label(event_type: EventType) -> &'static str {
     match event_type {
         EventType::MessageNew => "message.new",
@@ -513,6 +572,61 @@ mod tests {
         assert_eq!(
             OptSequence::into_opt(Some(SequenceNumber(5))),
             Some(SequenceNumber(5))
+        );
+    }
+
+    #[test]
+    fn formats_message_body_lines_for_me_them_and_unavailable() {
+        let me = "019b0000-0000-7000-8000-000000000010"
+            .parse::<UserId>()
+            .unwrap();
+        let them = "019b0000-0000-7000-8000-000000000011"
+            .parse::<UserId>()
+            .unwrap();
+        let device = "019b0000-0000-7000-8000-000000000020"
+            .parse::<DeviceId>()
+            .unwrap();
+        let client_msg = "019b0000-0000-7000-8000-000000000030"
+            .parse::<ClientMessageId>()
+            .unwrap();
+        let msg_id = "019b0000-0000-7000-8000-000000000200"
+            .parse::<MessageId>()
+            .unwrap();
+
+        let make_msg =
+            |sender_id, body: Option<&str>, parked| relay_protocol::http::MessageSummary {
+                id: msg_id,
+                sequence_number: SequenceNumber(42),
+                sender_id,
+                sender_device_id: device,
+                client_message_id: client_msg,
+                content_type: "text/plain".into(),
+                body: body.map(str::to_owned),
+                created_at: "2026-12-09T00:00:00Z".into(),
+                parked,
+            };
+
+        let mine = make_msg(me, Some("hello"), false);
+        assert_eq!(
+            format_message_body_line(Some((&mine, me)), SequenceNumber(42)),
+            "  me: hello"
+        );
+
+        let theirs = make_msg(them, Some("hi\nthere"), false);
+        assert_eq!(
+            format_message_body_line(Some((&theirs, me)), SequenceNumber(42)),
+            "  them: hi\\nthere"
+        );
+
+        let parked = make_msg(them, None, true);
+        assert_eq!(
+            format_message_body_line(Some((&parked, me)), SequenceNumber(42)),
+            "  them: [removed]"
+        );
+
+        assert_eq!(
+            format_message_body_line(None, SequenceNumber(42)),
+            "  (message #42 unavailable)"
         );
     }
 

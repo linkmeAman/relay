@@ -1,3 +1,4 @@
+use relay_domain::UserId;
 use relay_network::ApiClient;
 use relay_protocol::http::*;
 use time::OffsetDateTime;
@@ -103,6 +104,28 @@ pub(crate) async fn execute(
         authenticated => execute_authenticated(authenticated, stdin_input, store, state).await?,
     }
     Ok(())
+}
+
+pub(crate) fn render_message_sender_and_body(
+    message: &MessageSummary,
+    my_user_id: UserId,
+) -> (&'static str, String) {
+    let sender = if message.sender_id == my_user_id {
+        "me"
+    } else {
+        "them"
+    };
+    let text = if message.parked {
+        "[removed]".to_owned()
+    } else {
+        message
+            .body
+            .as_deref()
+            .unwrap_or("[no content]")
+            .escape_default()
+            .to_string()
+    };
+    (sender, text)
 }
 
 pub(crate) fn clear_session(store: &Store, state: &mut State) -> Result<(), Error> {
@@ -220,26 +243,10 @@ async fn execute_authenticated(
                 println!("No messages yet.");
             }
             for message in &messages {
-                let text = if message.parked {
-                    "[removed]".to_owned()
-                } else {
-                    message
-                        .body
-                        .as_deref()
-                        .unwrap_or("[no content]")
-                        .escape_default()
-                        .to_string()
-                };
+                let (sender, text) = render_message_sender_and_body(message, session.user_id);
                 println!(
                     "#{}\t{}\t{}\t{}",
-                    message.sequence_number.0,
-                    message.created_at,
-                    if message.sender_id == session.user_id {
-                        "me"
-                    } else {
-                        "them"
-                    },
-                    text
+                    message.sequence_number.0, message.created_at, sender, text
                 );
             }
             if let Some(next_before) = page.next_before {
