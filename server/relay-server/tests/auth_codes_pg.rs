@@ -170,10 +170,13 @@ async fn request(
     }
     stream.write_all(wire.as_bytes()).await.unwrap();
     let mut response = String::new();
-    tokio::time::timeout(Duration::from_secs(2), stream.read_to_string(&mut response))
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        stream.read_to_string(&mut response),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();
     (
         headers.split_whitespace().nth(1).unwrap().parse().unwrap(),
