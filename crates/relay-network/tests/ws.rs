@@ -227,7 +227,7 @@ async fn typed_frames_round_trip() {
         receiver.recv().await.unwrap(),
         ServerFrame::SyncResetRequired {
             request_id: Some(refresh_id),
-            payload: SyncResetRequired {},
+            payload: SyncResetRequired::default(),
         }
     );
 
@@ -536,6 +536,90 @@ async fn unknown_frame_types_unknown_event_types_and_unknown_fields_are_tolerate
         ServerFrame::SyncCaughtUp {
             request_id: Some(uuid(3)),
             payload: SyncCaughtUp { head: EventSeq(99) },
+        }
+    );
+
+    receiver.close().await;
+}
+
+#[tokio::test]
+async fn sync_reset_required_network_preserves_head() {
+    let req_with_head = uuid(101);
+    let req_zero_head = uuid(102);
+    let req_missing_head = uuid(103);
+    let req_null_head = uuid(104);
+
+    let server = TestWsServer::start(
+        |_| UpgradeDecision::Accept,
+        move |mut ws| async move {
+            for frame in [
+                json!({
+                    "version": 1,
+                    "type": "sync.reset_required",
+                    "request_id": req_with_head.to_string(),
+                    "payload": { "head": 1017 }
+                }),
+                json!({
+                    "version": 1,
+                    "type": "sync.reset_required",
+                    "request_id": req_zero_head.to_string(),
+                    "payload": { "head": 0 }
+                }),
+                json!({
+                    "version": 1,
+                    "type": "sync.reset_required",
+                    "request_id": req_missing_head.to_string(),
+                    "payload": {}
+                }),
+                json!({
+                    "version": 1,
+                    "type": "sync.reset_required",
+                    "request_id": req_null_head.to_string(),
+                    "payload": { "head": null }
+                }),
+            ] {
+                ws.send(Message::Text(frame.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        },
+    )
+    .await;
+
+    let (_sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::SyncResetRequired {
+            request_id: Some(req_with_head),
+            payload: SyncResetRequired {
+                head: Some(EventSeq(1017)),
+            },
+        }
+    );
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::SyncResetRequired {
+            request_id: Some(req_zero_head),
+            payload: SyncResetRequired {
+                head: Some(EventSeq(0)),
+            },
+        }
+    );
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::SyncResetRequired {
+            request_id: Some(req_missing_head),
+            payload: SyncResetRequired { head: None },
+        }
+    );
+    assert_eq!(
+        receiver.recv().await.unwrap(),
+        ServerFrame::SyncResetRequired {
+            request_id: Some(req_null_head),
+            payload: SyncResetRequired { head: None },
         }
     );
 

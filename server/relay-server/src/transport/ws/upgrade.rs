@@ -330,7 +330,7 @@ mod tests {
     struct UnusedSyncer;
     impl EventSyncer for UnusedSyncer {
         async fn page(&self, _: UserId, _: EventSeq, _: usize) -> Result<EventPage, SyncError> {
-            Err(SyncError::ResetRequired)
+            Err(SyncError::ResetRequired { head: EventSeq(0) })
         }
     }
 
