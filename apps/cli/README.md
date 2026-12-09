@@ -64,11 +64,23 @@ remaining arguments with spaces (or reads one line from stdin when text is
 `-`), rejects empty/whitespace input with zero connections, waits up to 10 s for
 `message.accepted`, and retries once on timeout reusing the same
 `client_message_id`. `listen` sends `sync.hello` from `[cursor]` or the saved
-`event_cursor` (defaulting to `0`), prints each event, persists `event_cursor`
-before sending `sync.ack`, handles `sync.reset_required` by resetting the cursor
-to `0` and reconnecting once, refreshes once on close `4001`, clears the session
-on close `4002`, reconnects with `Reconnector` backoff (max 5 attempts), and
-exits cleanly on Ctrl-C.
+`event_cursor` (defaulting to `0`), prints each event (and for `message.new`
+events with a sequence number, fetches `#seq` via `history` and prints an extra
+`  <me|them>: <body>` line or `  (message #seq unavailable)` on error/missing),
+persists `event_cursor` before sending `sync.ack`, handles `sync.reset_required`
+by resetting the cursor to `0` and reconnecting once, refreshes once on close
+`4001`, clears the session on close `4002`, reconnects with `Reconnector`
+backoff (max 5 attempts), and exits cleanly on Ctrl-C.
+
+Example `listen` output:
+
+```text
+event	1	message.new	019b0000-0000-7000-8000-000000000100	#10
+  them: Hello
+event	2	message.new	019b0000-0000-7000-8000-000000000100	#11
+  (message #11 unavailable)
+caught up at 2
+```
 
 Only local development on a trusted LAN uses HTTP. Use HTTPS for deployed
 environments. This credential file is not production or mobile secure storage.
@@ -99,6 +111,7 @@ features, CLI commands/platform, configuration paths and refresh window.
 | WS send accepted, stdin `-`, error frame mapping, zero-connection empty check | `relay-cli/tests/live.rs::send_prints_accepted_sequence_and_message_id`, `send_reads_one_line_from_stdin_when_text_is_dash`, `send_error_frame_forbidden_exits_nonzero_with_friendly_message`, `send_empty_or_whitespace_body_fails_with_zero_connections` |
 | WS send timeout retry reuses `client_message_id` with fresh `request_id` | `live::tests::send_timeout_retry_reuses_client_message_id_with_fresh_request_id` |
 | WS listen backlog, `caught_up`, live event, `sync.ack`, persisted cursor | `relay-cli/tests/live.rs::listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor` |
+| WS listen `message.new` body lookup, `me`/`them`/unavailable formatting | `live::tests::formats_message_body_lines_for_me_them_and_unavailable`, `relay-cli/tests/live.rs::listen_fetches_and_prints_message_body_and_handles_unavailable` |
 | WS listen `4002` session clear, `4001` refresh, `sync.reset_required`, 5-attempt cap | `listen_clears_session_on_4002_and_exits_nonzero`, `listen_refreshes_once_on_4001_and_reconnects`, `listen_handles_sync_reset_required_and_reconnects_at_zero`, `live::tests::listen_transient_drops_exhaust_five_reconnect_attempts` |
 
 The initial parser, origin-validation and file-permission tests were run red

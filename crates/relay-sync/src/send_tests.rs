@@ -1,0 +1,208 @@
+use super::*;
+
+#[test]
+fn duplicate_local_send_keeps_original_payload_and_order() {
+    let mut m = SyncMachine::new(EventSeq(0));
+    m.handle(send(1));
+    m.handle(Input::LocalSend {
+        client_message_id: id(1),
+        conversation_id: conversation(),
+        body: "changed".into(),
+    });
+    m.handle(Input::Connected);
+    assert!(
+        m.handle(caught(0))
+            == vec![Action::SendMessage {
+                client_message_id: id(1),
+                conversation_id: conversation(),
+                body: "test body".into()
+            }]
+    );
+    assert!(m.handle(caught(0)).is_empty());
+}
+
+#[test]
+fn errors_use_catalog_and_keep_retryable_sends_for_resync() {
+    for code in [
+        ErrorCode::Forbidden,
+        ErrorCode::InvalidFrame,
+        ErrorCode::IdempotencyConflict,
+        ErrorCode::RateLimited,
+        ErrorCode::Internal,
+        ErrorCode::Unavailable,
+    ] {
+        let mut m = SyncMachine::new(EventSeq(0));
+        m.handle(send(1));
+        m.handle(Input::Connected);
+        m.handle(caught(0));
+        let mut payload = ErrorFrame::new(code, "ignored text");
+        payload.retryable = !code.retryable(); // Never trust the peer's redundant flag.
+        payload.retry_after_ms = Some(900);
+        let a = m.handle(Input::Frame(ServerFrame::Error {
+            client_message_id: Some(id(1)),
+            payload,
+        }));
+        if code.retryable() {
+            assert!(
+                a == vec![Action::Reconnect {
+                    retry_after_ms: if code == ErrorCode::RateLimited {
+                        Some(900)
+                    } else {
+                        None
+                    }
+                }]
+            );
+            m.handle(Input::Connected);
+            assert!(matches!(
+                m.handle(caught(0)).as_slice(),
+                [Action::SendMessage { .. }]
+            ));
+        } else {
+            assert!(
+                a == vec![Action::MarkFailed {
+                    client_message_id: id(1),
+                    code
+                }]
+            );
+            assert!(m.handle(accepted(1, 1)).is_empty());
+        }
+    }
+}
+
+#[test]
+fn unknown_and_non_message_events_advance_cursor_and_never_confirm_pending() {
+    let mut m = SyncMachine::new(EventSeq(0));
+    m.handle(send(1));
+    m.handle(Input::Connected);
+    assert!(m.handle(Input::Frame(ServerFrame::Unknown)).is_empty());
+    for (n, kind) in [
+        (1, EventType::Unknown),
+        (2, EventType::ConversationCreated),
+        (3, EventType::MessageRead),
+    ] {
+        let mut event = event(n);
+        event.event_type = kind;
+        event.message_id = None;
+        event.sequence_number = None;
+        assert!(
+            m.handle(Input::Frame(ServerFrame::Event {
+                event,
+                own_client_message_id: Some(id(1))
+            }))
+            .is_empty()
+        );
+    }
+    assert!(
+        matches!(m.handle(caught(3)).as_slice(), [Action::ApplyBatch { events, .. }] if events.len() == 3)
+    );
+    assert!(matches!(
+        m.handle(Input::BatchApplied { up_to: EventSeq(3) })
+            .as_slice(),
+        [Action::SendAck { .. }, Action::SendMessage { .. }]
+    ));
+}
+
+#[test]
+fn disconnected_frames_stale_completions_and_overflow_cannot_advance_cursor() {
+    let mut m = SyncMachine::new(EventSeq(u64::MAX));
+    assert!(m.handle(frame(1)).is_empty());
+    assert!(
+        m.handle(Input::BatchApplied { up_to: EventSeq(1) })
+            .is_empty()
+    );
+    assert!(m.handle(Input::BatchFailed).is_empty());
+    m.handle(Input::Connected);
+    assert!(
+        m.handle(frame(0))
+            == vec![Action::Reconnect {
+                retry_after_ms: None
+            }]
+    );
+    assert_eq!(m.cursor(), EventSeq(u64::MAX));
+}
+
+#[test]
+fn terminal_errors_are_once_only_and_auth_errors_never_automatically_retry() {
+    for code in [
+        ErrorCode::Forbidden,
+        ErrorCode::Unauthorized,
+        ErrorCode::UnsupportedVersion,
+    ] {
+        let mut m = SyncMachine::new(EventSeq(0));
+        m.handle(send(1));
+        m.handle(Input::Connected);
+        m.handle(caught(0));
+        let error = Input::Frame(ServerFrame::Error {
+            client_message_id: Some(id(1)),
+            payload: ErrorFrame::new(code, "ignored"),
+        });
+        m.handle(error.clone());
+        assert!(m.handle(error).is_empty());
+        assert!(m.handle(send(1)).is_empty());
+        if code != ErrorCode::Forbidden {
+            assert!(m.handle(send(2)).is_empty());
+        }
+    }
+}
+
+#[test]
+fn slow_persistence_bounds_buffer_and_finishes_inflight_before_resync() {
+    let mut m = SyncMachine::new(EventSeq(0));
+    m.handle(Input::Connected);
+    m.handle(caught(0));
+    m.handle(frame(1));
+    for n in 2..=501 {
+        assert!(m.handle(frame(n)).is_empty());
+    }
+    assert!(
+        m.handle(frame(502))
+            == vec![Action::Reconnect {
+                retry_after_ms: None
+            }]
+    );
+    assert!(m.handle(Input::Connected).is_empty());
+    assert!(m.handle(Input::BatchApplied { up_to: EventSeq(1) }) == hello(1));
+}
+
+#[test]
+fn acceptance_validates_conversation_and_both_dedupe_identities() {
+    let mut m = SyncMachine::new(EventSeq(0));
+    m.handle(send(1));
+    m.handle(send(2));
+    m.handle(Input::Connected);
+    let mut wrong = match accepted(1, 1) {
+        Input::Frame(ServerFrame::MessageAccepted { payload, .. }) => payload,
+        _ => unreachable!(),
+    };
+    wrong.conversation_id = id(2).to_string().parse().unwrap();
+    assert!(
+        m.handle(Input::Frame(ServerFrame::MessageAccepted {
+            client_message_id: id(1),
+            payload: wrong
+        }))
+        .is_empty()
+    );
+    assert_eq!(m.handle(accepted(1, 1)).len(), 1);
+    assert!(m.handle(accepted(2, 1)).is_empty());
+    assert_eq!(m.handle(accepted(2, 2)).len(), 1);
+}
+
+#[test]
+fn live_events_arriving_while_catchup_is_applying_do_not_stall_pending_sends() {
+    let mut m = SyncMachine::new(EventSeq(0));
+    m.handle(send(7));
+    m.handle(Input::Connected);
+    m.handle(frame(1));
+    m.handle(caught(1));
+    assert!(m.handle(frame(2)).is_empty());
+    assert!(matches!(
+        m.handle(Input::BatchApplied { up_to: EventSeq(1) })
+            .as_slice(),
+        [Action::SendAck { .. }, Action::ApplyBatch { .. }]
+    ));
+    assert!(matches!(
+        m.handle(Input::BatchApplied { up_to: EventSeq(2) })
+            .as_slice(),
+        [Action::SendAck { .. }, Action::SendMessage { .. }]
+    ));
+}
