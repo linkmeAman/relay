@@ -19,12 +19,12 @@
 | `06_client_engine.md` | 14 | 10 | 0 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
-| `09_security_privacy.md` | 31 | 16 | 0 | 5 | 10 | 18 | 49 |
+| `09_security_privacy.md` | 31 | 17 | 0 | 4 | 10 | 18 | 49 |
 | `10_testing_quality.md` | 18 | 10 | 2 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 6 | 1 | 0 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **96** | **5** | **14** | **127** | **309** | **551** |
+| **Total** | **242** | **97** | **5** | **13** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -82,9 +82,6 @@
 
 #### `test:session_revocation_control` (1 rule)
 - **SEC-011** (MUST, G2, MISSING) — Revocation control
-
-#### `test:signing_key_rotation` (1 rule)
-- **SEC-007** (MUST, G2, MISSING) — Signing key rotation
 
 #### `test:telemetry_redaction` (1 rule)
 - **SEC-001** (MUST NOT, G2, MISSING) — Observability redaction
