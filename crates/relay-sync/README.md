@@ -82,14 +82,14 @@ Behavioral sources:
   `crates/relay-protocol/src/lib.rs:50`, `:58`, `:66`, `:92`, `:174`, `:209`.
 
 Evidence: transition tests cover each input/action, including apply failures and
-the catch-up/live race. `arbitrary_transport_and_apply_crashes_converge` checks
+the catch-up/live race. `proptest_arbitrary_transport_and_apply_crashes_converge` checks
 random drops, duplication, reordering, reconnects and crashes before/after local
 commit, then reliable replay: exact server event state, no duplicate application,
 cursor equal to head, and each pending send confirmed once.
 `sync_snapshot_reset_completion_drops_frames_and_handles_disconnect` covers reset
 frame isolation and reconnect; `sync_snapshot_reset_rejects_completion_until_batch_finishes`
 covers the transaction barrier. The property test
-`sync_snapshot_reset_resends_pending_in_creation_order_after_caught_up` covers
+`proptest_sync_snapshot_reset_resends_pending_in_creation_order_after_caught_up` covers
 arbitrary snapshot heads and pending creation order across reset completion.
 
 The change exceeds WF-009's suggested 400 lines because this is one complete
