@@ -294,12 +294,40 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             status: PendingStatus::Pending,
         };
         self.store.run(move |s| s.enqueue(&pending)).await?;
+        // The open timeline and the chat-list preview show it at once, even
+        // offline (ADR-032 §3).
+        let _ = self
+            .changes
+            .send(ChatChange::PendingChanged(Some(conversation_id)));
         self.outbound.notify_one();
         Ok(id)
     }
     pub async fn retry(&self, id: ClientMessageId) -> Result<(), CoreError> {
-        self.store.run(move |s| s.requeue(id)).await?;
+        if let Some(conversation) = self.store.run(move |s| s.requeue(id)).await? {
+            let _ = self
+                .changes
+                .send(ChatChange::PendingChanged(Some(conversation)));
+        }
         self.outbound.notify_one();
+        Ok(())
+    }
+    /// Deletes a failed send; a queued or confirmed message is refused with
+    /// `InvalidInput` and left unchanged. Local only (ADR-032 §3, UID-020).
+    pub async fn discard(
+        &self,
+        conversation_id: ConversationId,
+        id: ClientMessageId,
+    ) -> Result<(), CoreError> {
+        if !self
+            .store
+            .run(move |s| s.discard_failed(conversation_id, id))
+            .await?
+        {
+            return Err(CoreError::InvalidInput);
+        }
+        let _ = self
+            .changes
+            .send(ChatChange::PendingChanged(Some(conversation_id)));
         Ok(())
     }
     pub async fn pending(&self) -> Result<Vec<PendingSend>, CoreError> {

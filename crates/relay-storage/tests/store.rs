@@ -34,6 +34,7 @@ fn uuid(name: &str) -> String {
         "new",
         "duplicate",
         "different",
+        "other",
     ]
     .iter()
     .position(|value| *value == name)
@@ -385,10 +386,13 @@ fn requeue_only_resets_failed_sends() {
     store.enqueue(&pending()).unwrap();
     store.bump_attempt(client_id("one")).unwrap();
     let before = store.list_in_creation_order().unwrap();
-    store.requeue(client_id("one")).unwrap();
+    assert_eq!(store.requeue(client_id("one")).unwrap(), None);
     assert_eq!(store.list_in_creation_order().unwrap(), before);
     store.mark_failed(client_id("one"), "forbidden").unwrap();
-    store.requeue(client_id("one")).unwrap();
+    assert_eq!(
+        store.requeue(client_id("one")).unwrap(),
+        Some(conversation_id("c"))
+    );
     let row = &store.list_in_creation_order().unwrap()[0];
     assert_eq!(row.status, PendingStatus::Pending);
     assert_eq!(row.attempts, 0);
@@ -448,4 +452,42 @@ fn pending_order_follows_insertion_not_created_at_text() {
     store.upsert_confirmed(&confirmed, self_id()).unwrap();
     store.enqueue(&third).unwrap();
     assert_eq!(store.list_in_creation_order().unwrap(), vec![first, third]);
+}
+
+#[test]
+fn discard_deletes_only_failed_sends_of_that_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[14; 32]).unwrap();
+    store.enqueue(&pending()).unwrap();
+    // Queued: never discarded.
+    assert!(
+        !store
+            .discard_failed(conversation_id("c"), client_id("one"))
+            .unwrap()
+    );
+    store.mark_failed(client_id("one"), "forbidden").unwrap();
+    // Failed, but named under another conversation: untouched.
+    assert!(
+        !store
+            .discard_failed(conversation_id("other"), client_id("one"))
+            .unwrap()
+    );
+    assert_eq!(store.list_in_creation_order().unwrap().len(), 1);
+    assert!(
+        store
+            .discard_failed(conversation_id("c"), client_id("one"))
+            .unwrap()
+    );
+    assert!(store.list_in_creation_order().unwrap().is_empty());
+    // Confirmed messages are not pending rows, so discard can't reach them.
+    store.upsert_conversation(&conversation()).unwrap();
+    store
+        .upsert_confirmed(&message("two", 1), self_id())
+        .unwrap();
+    assert!(
+        !store
+            .discard_failed(conversation_id("c"), client_id("two"))
+            .unwrap()
+    );
+    assert_eq!(store.page(conversation_id("c"), None, 10).unwrap().len(), 1);
 }

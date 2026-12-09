@@ -25,7 +25,9 @@ use tokio_util::sync::CancellationToken;
 pub enum ChatChange {
     ConversationsChanged,
     MessagesChanged(ConversationId),
-    PendingChanged,
+    /// Pending sends of one conversation changed; `None` means any of them
+    /// (ADR-032 §3 scoped pending changes).
+    PendingChanged(Option<ConversationId>),
     /// The cached `/me` value changed (ADR-031).
     MeChanged,
     ResyncAll,
@@ -357,7 +359,9 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             .run(move |s| s.upsert_confirmed(&row, own))
                             .await?;
                         conversations.remove(&client_message_id);
-                        let _ = self.changes.send(ChatChange::PendingChanged);
+                        let _ = self
+                            .changes
+                            .send(ChatChange::PendingChanged(Some(conversation)));
                         let _ = self.changes.send(ChatChange::MessagesChanged(conversation));
                     }
                     Action::MarkFailed {
@@ -376,8 +380,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 result => result,
                             })
                             .await?;
-                        conversations.remove(&client_message_id);
-                        let _ = self.changes.send(ChatChange::PendingChanged);
+                        let conversation = conversations.remove(&client_message_id);
+                        let _ = self.changes.send(ChatChange::PendingChanged(conversation));
                     }
                     Action::Reconnect { retry_after_ms } => {
                         return Ok(Disconnect::Retry(retry_after_ms));

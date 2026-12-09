@@ -271,8 +271,11 @@ mod tests {
 
         sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
             .unwrap();
-        drivers.send(0, ChatChange::PendingChanged);
-        assert_eq!(next_change(&mut changes).await, ChatChange::PendingChanged);
+        drivers.send(0, ChatChange::PendingChanged(Some(conversation)));
+        assert_eq!(
+            next_change(&mut changes).await,
+            ChatChange::PendingChanged(Some(conversation))
+        );
 
         sup.pause();
         sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)

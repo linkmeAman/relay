@@ -4,7 +4,7 @@ mod recovery;
 pub use recovery::*;
 
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
-use rusqlite::{Connection, Row, params, types::Type};
+use rusqlite::{Connection, OptionalExtension, Row, params, types::Type};
 use std::{fmt::Write, path::Path, str::FromStr};
 use thiserror::Error;
 
@@ -401,9 +401,25 @@ impl Store {
         self.conn.execute("UPDATE pending_sends SET status = 'failed', last_error = ?2 WHERE client_message_id = ?1", params![id.to_string(), error])?;
         Ok(())
     }
-    pub fn requeue(&self, id: ClientMessageId) -> Result<(), StorageError> {
-        self.conn.execute("UPDATE pending_sends SET status = 'pending', attempts = 0, last_error = NULL WHERE client_message_id = ?1 AND status = 'failed'", [id.to_string()])?;
-        Ok(())
+    /// Puts a failed send back in the queue; returns its conversation, or
+    /// `None` when no failed send has this id (ADR-032 §3 scoped changes).
+    pub fn requeue(&self, id: ClientMessageId) -> Result<Option<ConversationId>, StorageError> {
+        Ok(self
+            .conn
+            .query_row("UPDATE pending_sends SET status = 'pending', attempts = 0, last_error = NULL WHERE client_message_id = ?1 AND status = 'failed' RETURNING conversation_id", [id.to_string()], |r| decode_id(r, 0))
+            .optional()?)
+    }
+    /// Deletes a send only while it is failed in `conversation_id`; queued
+    /// sends and confirmed messages are never touched (ADR-032 §3, UID-020).
+    pub fn discard_failed(
+        &self,
+        conversation_id: ConversationId,
+        id: ClientMessageId,
+    ) -> Result<bool, StorageError> {
+        Ok(self.conn.execute(
+            "DELETE FROM pending_sends WHERE client_message_id = ?1 AND conversation_id = ?2 AND status = 'failed'",
+            params![id.to_string(), conversation_id.to_string()],
+        )? > 0)
     }
     pub fn bump_attempt(&self, id: ClientMessageId) -> Result<(), StorageError> {
         self.conn.execute(

@@ -98,7 +98,9 @@ pub struct PendingMessage {
     pub last_error: Option<String>,
 }
 
-/// A bounded invalidation event; resync_all means reload all chat data.
+/// A bounded invalidation event; resync_all means reload all chat data. A
+/// `pending` event names its conversation; without one it means every
+/// conversation (ADR-032 §3).
 pub struct ChatChangeEvent {
     pub kind: String,
     pub conversation_id: Option<String>,
@@ -109,7 +111,7 @@ impl From<ChatChange> for ChatChangeEvent {
         let (kind, conversation_id) = match change {
             ChatChange::ConversationsChanged => ("conversations", None),
             ChatChange::MessagesChanged(id) => ("messages", Some(id.to_string())),
-            ChatChange::PendingChanged => ("pending", None),
+            ChatChange::PendingChanged(id) => ("pending", id.map(|id| id.to_string())),
             ChatChange::MeChanged => ("me", None),
             ChatChange::ResyncAll => ("resync_all", None),
         };
@@ -397,7 +399,12 @@ mod tests {
                 "messages",
                 Some(ID),
             ),
-            (C::PendingChanged, "pending", None),
+            (
+                C::PendingChanged(Some(ID.parse().unwrap())),
+                "pending",
+                Some(ID),
+            ),
+            (C::PendingChanged(None), "pending", None),
             (C::MeChanged, "me", None),
             (C::ResyncAll, "resync_all", None),
         ] {
@@ -417,7 +424,7 @@ mod tests {
             assert_eq!((dto.state.as_str(), dto.retry_in_ms), (name, retry));
         }
         let (tx, mut rx) = tokio::sync::broadcast::channel(1);
-        tx.send(C::PendingChanged).unwrap();
+        tx.send(C::PendingChanged(None)).unwrap();
         tx.send(C::ConversationsChanged).unwrap();
         assert_eq!(next_change(&mut rx).await.unwrap().kind, "resync_all");
         assert_eq!(next_change(&mut rx).await.unwrap().kind, "conversations");
@@ -427,7 +434,7 @@ mod tests {
     async fn lagged_changes_receiver_emits_one_resync_then_continues() {
         use relay_core::chat::sync_driver::ChatChange as C;
         let (tx, mut rx) = tokio::sync::broadcast::channel(1);
-        tx.send(C::PendingChanged).unwrap();
+        tx.send(C::PendingChanged(None)).unwrap();
         tx.send(C::ConversationsChanged).unwrap();
         tx.send(C::MessagesChanged(ID.parse().unwrap())).unwrap();
         assert_eq!(next_change(&mut rx).await.unwrap().kind, "resync_all");

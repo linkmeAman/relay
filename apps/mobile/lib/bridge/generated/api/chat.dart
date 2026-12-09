@@ -49,7 +49,9 @@ Future<List<PendingMessage>>  chatPending({required String conversationId }) => 
 /// Retry a failed pending message belonging to the specified conversation.
 Future<void>  chatRetry({required String conversationId , required String clientMessageId }) => RustLib.instance.api.crateApiChatChatRetry(conversationId: conversationId, clientMessageId: clientMessageId);
 
-            /// A bounded invalidation event; resync_all means reload all chat data.
+            /// A bounded invalidation event; resync_all means reload all chat data. A
+/// `pending` event names its conversation; without one it means every
+/// conversation (ADR-032 §3).
 class ChatChangeEvent  {
                 final String kind;
 final String? conversationId;
