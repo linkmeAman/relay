@@ -197,6 +197,10 @@ impl<A: AccountApi> AccountService<A> {
             .clone())
     }
 
+    pub(crate) async fn force_refresh(&self) -> Result<(), CoreError> {
+        self.refresh(&mut *self.session.lock().await).await
+    }
+
     pub(crate) async fn with_access<T, F: Future<Output = Result<T, CoreError>>>(
         &self,
         operation: impl Fn(String) -> F,

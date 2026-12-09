@@ -1,0 +1,282 @@
+use super::*;
+use crate::transport::ws::{
+    InboundHandler,
+    authentication::{AuthenticatedHandler, REFRESH_GRACE},
+};
+use relay_protocol::{AuthRefresh, Envelope, FrameType};
+use std::{sync::atomic::Ordering, time::Duration};
+use tokio::time::{Instant, advance};
+
+struct Source(mpsc::Receiver<io::Result<WsFrame>>);
+impl FrameSource for Source {
+    async fn next(&mut self) -> io::Result<Option<WsFrame>> {
+        self.0.recv().await.transpose()
+    }
+}
+struct Sink(mpsc::Sender<WsFrame>);
+impl FrameSink for Sink {
+    async fn send(&mut self, frame: WsFrame) -> io::Result<()> {
+        self.0.send(frame).await.map_err(io::Error::other)
+    }
+    async fn close(&mut self, code: CloseCode) -> io::Result<()> {
+        self.send(WsFrame::Close(Some(code.as_u16()))).await
+    }
+}
+
+struct Fixture {
+    tasks: JoinSet<io::Result<()>>,
+    registry: ConnectionRegistry,
+    input: mpsc::Sender<io::Result<WsFrame>>,
+    output: mpsc::Receiver<WsFrame>,
+    deadline: Instant,
+}
+
+impl Fixture {
+    async fn new(state: AppState<Ports>, claims: AccessClaims, grace: Duration) -> Self {
+        let identity = ConnectionIdentity {
+            user_id: claims.user_id,
+            device_id: claims.device_id,
+            session_id: claims.session_id,
+        };
+        let registry = ConnectionRegistry::default();
+        let mut tasks = JoinSet::new();
+        let (input, source) = mpsc::channel(8);
+        let (sink, output) = mpsc::channel(16);
+        let mut deadline = None;
+        spawn_with(
+            &mut tasks,
+            registry.clone(),
+            identity,
+            Source(source),
+            Sink(sink),
+            |handle| {
+                let handler = AuthenticatedHandler::new(
+                    WsHandler::new(
+                        identity,
+                        Arc::new(UnusedSender),
+                        Arc::new(UnusedSyncer),
+                        Arc::new(InProcessWakeBus::default()),
+                        handle,
+                    ),
+                    state.auth,
+                    claims,
+                    grace,
+                );
+                deadline = handler.auth_deadline();
+                handler
+            },
+            CancellationToken::new(),
+        );
+        tokio::task::yield_now().await;
+        Self {
+            tasks,
+            registry,
+            input,
+            output,
+            deadline: deadline.unwrap(),
+        }
+    }
+
+    async fn refresh(&self, token: &str) {
+        self.input
+            .send(Ok(WsFrame::Text(
+                serde_json::to_string(&Envelope {
+                    version: relay_protocol::PROTOCOL_VERSION,
+                    frame_type: FrameType::AuthRefresh,
+                    request_id: None,
+                    payload: AuthRefresh {
+                        access_token: token.into(),
+                    },
+                })
+                .unwrap(),
+            )))
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+    }
+
+    async fn closed_4001(mut self) {
+        assert_eq!(self.output.recv().await, Some(WsFrame::Close(Some(4001))));
+        self.tasks.join_next().await.unwrap().unwrap().unwrap();
+        assert!(self.registry.is_empty());
+        assert!(self.output.try_recv().is_err());
+    }
+}
+
+fn near_expiry(claims: &AccessClaims) -> AccessClaims {
+    let mut claims = claims.clone();
+    claims.expires_at = OffsetDateTime::now_utc() + time::Duration::seconds(1);
+    claims.issued_at = claims.expires_at - auth::ACCESS_TOKEN_LIFETIME;
+    claims
+}
+
+#[tokio::test(start_paused = true)]
+async fn ws_auth_refresh_extends_connection_past_expiry() {
+    let (state, keys, claims, _) = refresh_state();
+    let mut f = Fixture::new(state, near_expiry(&claims), REFRESH_GRACE).await;
+    advance(Duration::from_secs(2)).await;
+    // Refresh during grace: successful refresh sends no acknowledgement.
+    f.refresh(&keys.issue(&claims).unwrap()).await;
+    advance(f.deadline - Instant::now() + Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(f.registry.len(), 1);
+    while let Ok(frame) = f.output.try_recv() {
+        assert!(matches!(frame, WsFrame::Ping(_)));
+    }
+    f.input.send(Ok(WsFrame::Close(Some(1000)))).await.unwrap();
+    assert_eq!(f.output.recv().await, Some(WsFrame::Close(Some(1000))));
+    f.tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(f.registry.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn websocket_refresh_grace_closes_4001_after_grace() {
+    assert_eq!(REFRESH_GRACE, Duration::from_secs(30));
+    let (state, _, claims, _) = refresh_state();
+    let mut f = Fixture::new(state, near_expiry(&claims), REFRESH_GRACE).await;
+    advance(f.deadline - Instant::now() - Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(f.registry.len(), 1);
+    while let Ok(frame) = f.output.try_recv() {
+        assert!(matches!(frame, WsFrame::Ping(_)));
+    }
+    advance(Duration::from_millis(1)).await;
+    f.closed_4001().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ws_auth_refresh_rejects_other_session_token() {
+    for field in ["session", "device", "user"] {
+        let (state, keys, claims, _) = refresh_state();
+        let f = Fixture::new(state, claims.clone(), REFRESH_GRACE).await;
+        let mut other = claims;
+        match field {
+            "session" => other.session_id = SessionId(Uuid::from_u128(99)),
+            "device" => other.device_id = DeviceId(Uuid::from_u128(99)),
+            _ => other.user_id = UserId(Uuid::from_u128(99)),
+        }
+        f.refresh(&keys.issue(&other).unwrap()).await;
+        f.closed_4001().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ws_auth_refresh_rejects_invalid_token() {
+    let (state, _, claims, _) = refresh_state();
+    let f = Fixture::new(state, claims, REFRESH_GRACE).await;
+    f.refresh("invalid-token").await;
+    f.closed_4001().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ws_auth_refresh_rejects_expired_unknown_key_and_revoked_tokens() {
+    for case in ["expired", "unknown_key", "bad_signature", "revoked"] {
+        let (state, keys, mut claims, sessions) = refresh_state();
+        let f = Fixture::new(state, claims.clone(), REFRESH_GRACE).await;
+        let token = match case {
+            "expired" => {
+                claims.expires_at = OffsetDateTime::now_utc()
+                    - auth::ACCESS_TOKEN_LEEWAY
+                    - time::Duration::seconds(1);
+                claims.issued_at = claims.expires_at - auth::ACCESS_TOKEN_LIFETIME;
+                keys.issue(&claims).unwrap()
+            }
+            "unknown_key" | "bad_signature" => {
+                use pasetors::{
+                    keys::{AsymmetricKeyPair, Generate},
+                    version4::V4,
+                };
+                let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+                let kid = if case == "unknown_key" {
+                    "other"
+                } else {
+                    "test"
+                };
+                TokenKeyring::new(kid.into(), vec![(kid.into(), pair.secret)])
+                    .unwrap()
+                    .issue(&claims)
+                    .unwrap()
+            }
+            _ => {
+                sessions.0.store(false, Ordering::SeqCst);
+                keys.issue(&claims).unwrap()
+            }
+        };
+        f.refresh(&token).await;
+        f.closed_4001().await;
+    }
+}
+
+#[test]
+fn ws_auth_refresh_debug_redacts_token() {
+    let token = "sensitive-refresh-access-token";
+    let payload = AuthRefresh {
+        access_token: token.into(),
+    };
+    let frame = WsFrame::Text(
+        serde_json::to_string(&Envelope {
+            version: relay_protocol::PROTOCOL_VERSION,
+            frame_type: FrameType::AuthRefresh,
+            request_id: None,
+            payload: &payload,
+        })
+        .unwrap(),
+    );
+    for debug in [format!("{payload:?}"), format!("{frame:?}")] {
+        assert!(!debug.contains(token));
+        assert!(debug.contains("[REDACTED]"));
+    }
+}
+
+#[tokio::test]
+async fn ws_upgrade_records_access_token_expiry() {
+    let (state, keys, claims, _) = refresh_state();
+    let token = keys.issue(&claims).unwrap();
+    let mut parts = Request::builder()
+        .uri("/v1/ws")
+        .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0;
+    let extracted = AccessClaims::from_request_parts(&mut parts, &state)
+        .await
+        .unwrap();
+    assert_eq!(extracted, claims);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ws_auth_refresh_rejects_malformed_payload() {
+    let (state, _, claims, _) = refresh_state();
+    let f = Fixture::new(state, claims, REFRESH_GRACE).await;
+    f.input
+        .send(Ok(WsFrame::Text(
+            serde_json::json!({
+                "version": relay_protocol::PROTOCOL_VERSION,
+                "type": "auth.refresh",
+                "payload": {"access_token": 42},
+            })
+            .to_string(),
+        )))
+        .await
+        .unwrap();
+    f.closed_4001().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ws_auth_refresh_new_deadline_also_expires() {
+    let (state, keys, mut claims, _) = refresh_state();
+    let mut f = Fixture::new(state, near_expiry(&claims), Duration::from_secs(5)).await;
+    claims.expires_at = OffsetDateTime::now_utc() + time::Duration::seconds(30);
+    claims.issued_at = claims.expires_at - auth::ACCESS_TOKEN_LIFETIME;
+    f.refresh(&keys.issue(&claims).unwrap()).await;
+    advance(f.deadline - Instant::now() + Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(f.registry.len(), 1);
+    assert!(f.output.try_recv().is_err());
+    advance(Duration::from_secs(14)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(f.output.recv().await, Some(WsFrame::Ping(vec![])));
+    advance(Duration::from_secs(16)).await;
+    f.closed_4001().await;
+}
