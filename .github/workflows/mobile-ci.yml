@@ -27,7 +27,12 @@ permissions:
 jobs:
   flutter:
     name: Flutter (Linux)
-    runs-on: ubuntu-latest
+    # Golden (screenshot) baselines in test/core/ui/goldens/components/ are rendered on
+    # this runner, so Linux owns them (UIA-040, UID-040): regenerate a changed baseline
+    # on Linux with `flutter test --update-goldens test/core/ui/goldens`, never on macOS,
+    # whose anti-aliasing differs by about 0.2% of pixels. The image is pinned so a runner
+    # upgrade cannot silently re-render every baseline.
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -75,7 +80,7 @@ jobs:
       - name: Set up Android NDK
         uses: android-actions/setup-android@v3
         with:
-          ndk: 28.2.13676358
+          packages: ndk;28.2.13676358
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --version 4.1.2 --locked
@@ -99,6 +104,12 @@ jobs:
         run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
       - name: Cross-compile relay-bridge for iOS
+        # Rust defaults the iOS deployment target to 10.0, but SQLCipher's objects
+        # reference ___chkstk_darwin, which libSystem exports only from iOS 14 on,
+        # so the link fails with "symbol(s) not found". Pin the app's own
+        # IPHONEOS_DEPLOYMENT_TARGET (apps/mobile/ios/Runner.xcodeproj) instead.
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '15.0'
         run: cargo build -p relay-bridge --target aarch64-apple-ios --target aarch64-apple-ios-sim --locked
 
   bridge-codegen-drift:
@@ -116,6 +127,12 @@ jobs:
 
       - name: Install flutter_rust_bridge_codegen
         run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
+
+      - name: Install Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+          channel: stable
 
       - name: Regenerate bridge bindings
         working-directory: crates/relay-bridge
