@@ -48,8 +48,6 @@ abstract class ChatRepository {
   /// or `updateRequired` (UID-018, UID-022).
   Stream<ConnectionPhase> watchConnection();
 
-  /// The live-only view of [watchConnection], kept until P8 (design/14).
-  @Deprecated('Use watchConnection() (design/14); removed in P8 if unused.')
   /// Whether [handle] belongs to the signed-in account, so the new chat form can
   /// block chatting with yourself inline. The account's own handle is not
   /// available to this feature any other way without importing another feature
