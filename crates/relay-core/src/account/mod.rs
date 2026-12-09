@@ -186,6 +186,21 @@ impl<A: AccountApi> AccountService<A> {
             .await
     }
 
+    pub(crate) async fn access_token(&self) -> Result<String, CoreError> {
+        Ok(self
+            .session
+            .lock()
+            .await
+            .as_ref()
+            .ok_or(CoreError::NotSignedIn)?
+            .access_token
+            .clone())
+    }
+
+    pub(crate) async fn force_refresh(&self) -> Result<(), CoreError> {
+        self.refresh(&mut *self.session.lock().await).await
+    }
+
     pub(crate) async fn with_access<T, F: Future<Output = Result<T, CoreError>>>(
         &self,
         operation: impl Fn(String) -> F,

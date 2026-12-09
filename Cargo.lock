@@ -2491,6 +2491,7 @@ dependencies = [
  "relay-network",
  "relay-protocol",
  "relay-storage",
+ "relay-sync",
  "tempfile",
  "thiserror",
  "tokio",
