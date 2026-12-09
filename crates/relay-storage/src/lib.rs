@@ -71,6 +71,49 @@ pub struct ConversationRow {
     pub last_sequence: SequenceNumber,
     pub last_activity: String,
 }
+/// Who wrote the newest item of a conversation (ADR-032 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewKind {
+    None,
+    Own,
+    Peer,
+    Parked,
+}
+/// Delivery state of the newest item of a conversation (ADR-032 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewState {
+    None,
+    Pending,
+    Failed,
+    Sent,
+}
+/// A conversation as the chat list shows it: preview, read cursor and unread count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationOverview {
+    pub conversation: ConversationRow,
+    pub last_read_sequence: SequenceNumber,
+    pub preview: Option<String>,
+    pub kind: PreviewKind,
+    pub state: PreviewState,
+    pub unread_count: u32,
+}
+/// Unread counts stop here (ADR-032 §2).
+pub const UNREAD_CAP: u32 = 999;
+/// Previews keep this many Unicode scalars before the ellipsis (ADR-032 §2).
+pub const PREVIEW_SCALARS: usize = 80;
+
+/// Collapse whitespace runs to one space and cut to [`PREVIEW_SCALARS`] plus `…`.
+pub fn preview_text(body: &[u8]) -> String {
+    let collapsed = String::from_utf8_lossy(body)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    match collapsed.char_indices().nth(PREVIEW_SCALARS) {
+        Some((cut, _)) => format!("{}…", &collapsed[..cut]),
+        None => collapsed,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfirmedMessage {
     pub id: MessageId,
@@ -106,6 +149,17 @@ where
     value.parse().map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
     })
+}
+
+fn invalid_text(column: usize) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        column,
+        Type::Text,
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid stored value",
+        )),
+    )
 }
 
 fn decode_sequence(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
@@ -177,6 +231,93 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+    /// Chat-list rows, newest activity first; `own` is the signed-in user (ADR-032 §2).
+    pub fn overviews(&self, own: UserId) -> Result<Vec<ConversationOverview>, StorageError> {
+        self.overview_query(own, None)
+    }
+    /// One chat-list row by id, from local storage only (ADR-032 §3).
+    pub fn overview(
+        &self,
+        own: UserId,
+        id: ConversationId,
+    ) -> Result<Option<ConversationOverview>, StorageError> {
+        Ok(self.overview_query(own, Some(id))?.pop())
+    }
+    fn overview_query(
+        &self,
+        own: UserId,
+        id: Option<ConversationId>,
+    ) -> Result<Vec<ConversationOverview>, StorageError> {
+        // The newest pending send wins over the newest confirmed message; pending
+        // rows are ordered by their internal insertion key (ADR-032 §4).
+        let mut s = self.conn.prepare(
+            "SELECT c.id, c.peer_user_id, c.peer_handle, c.last_sequence, c.last_activity, c.last_read_sequence, \
+             p.body, p.status, m.id, m.body, m.sender_id, m.parked, \
+             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)) \
+             FROM conversations c \
+             LEFT JOIN pending_sends p ON p.rowid = (SELECT rowid FROM pending_sends WHERE conversation_id = c.id ORDER BY rowid DESC LIMIT 1) \
+             LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages WHERE conversation_id = c.id ORDER BY sequence_number DESC LIMIT 1) \
+             WHERE ?2 IS NULL OR c.id = ?2 \
+             ORDER BY c.last_activity DESC, c.id",
+        )?;
+        let own_text = own.to_string();
+        let rows = s.query_map(
+            params![own_text, id.map(|id| id.to_string()), UNREAD_CAP],
+            |r| {
+                let conversation = ConversationRow {
+                    id: decode_id(r, 0)?,
+                    peer_user_id: decode_id(r, 1)?,
+                    peer_handle: r.get(2)?,
+                    last_sequence: SequenceNumber(decode_sequence(r, 3)?),
+                    last_activity: r.get(4)?,
+                };
+                let pending: Option<Vec<u8>> = r.get(6)?;
+                let confirmed: Option<String> = r.get(8)?;
+                let (preview, kind, state) = if let Some(body) = pending {
+                    let state = match r.get::<_, String>(7)?.as_str() {
+                        "pending" => PreviewState::Pending,
+                        "failed" => PreviewState::Failed,
+                        _ => return Err(invalid_text(7)),
+                    };
+                    (Some(preview_text(&body)), PreviewKind::Own, state)
+                } else if confirmed.is_some() {
+                    let sender: UserId = decode_id(r, 10)?;
+                    if r.get(11)? {
+                        (None, PreviewKind::Parked, PreviewState::Sent)
+                    } else {
+                        let body: Vec<u8> = r.get(9)?;
+                        let kind = if sender == own {
+                            PreviewKind::Own
+                        } else {
+                            PreviewKind::Peer
+                        };
+                        (Some(preview_text(&body)), kind, PreviewState::Sent)
+                    }
+                } else {
+                    (None, PreviewKind::None, PreviewState::None)
+                };
+                Ok(ConversationOverview {
+                    conversation,
+                    last_read_sequence: SequenceNumber(decode_sequence(r, 5)?),
+                    preview,
+                    kind,
+                    state,
+                    unread_count: r.get(12)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+    /// Move the read cursor forward to `min(up_to, last_sequence)`; it never moves
+    /// backwards. True only when the cursor changed (ADR-032 §3).
+    pub fn mark_read(
+        &self,
+        id: ConversationId,
+        up_to: SequenceNumber,
+    ) -> Result<bool, StorageError> {
+        let up_to = i64::try_from(up_to.0).unwrap_or(i64::MAX);
+        Ok(self.conn.execute("UPDATE conversations SET last_read_sequence = min(?2, last_sequence) WHERE id = ?1 AND last_read_sequence < min(?2, last_sequence)", params![id.to_string(), up_to])? > 0)
     }
     pub fn upsert_confirmed(
         &mut self,
