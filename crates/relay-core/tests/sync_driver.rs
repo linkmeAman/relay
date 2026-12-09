@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, dead_code)]
 
+#[path = "support/snapshot.rs"]
+mod snapshot;
 mod support;
 
 use relay_core::chat::{

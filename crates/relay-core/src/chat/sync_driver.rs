@@ -236,6 +236,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut requests = HashMap::new();
         let mut actions: VecDeque<_> = machine.handle(Input::Connected).into();
         let mut publish_live = false;
+        let mut snapshot_head = None;
         loop {
             while let Some(action) = actions.pop_front() {
                 match action {
@@ -277,10 +278,18 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             actions.push_front(next);
                         }
                     }
-                    // Interim: CE3c implements the ADR-029 snapshot reset (ADR-029 accepted 2026-12-09).
                     Action::ResetSnapshot => {
-                        self.state.send_replace(SyncState::ResetRequired);
-                        return Ok(Disconnect::Stop);
+                        let head = snapshot_head.take().ok_or(CoreError::Internal)?;
+                        self.state.send_replace(SyncState::CatchingUp);
+                        super::snapshot::reset(
+                            &self.api,
+                            &self.account,
+                            &self.store,
+                            head,
+                            &self.changes,
+                        )
+                        .await?;
+                        actions.extend(machine.handle(Input::SnapshotApplied { head }));
                     }
                     Action::SendMessage {
                         client_message_id,
@@ -380,7 +389,14 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     }
                 }
                 WireFrame::SyncCaughtUp { payload, .. } => ServerFrame::SyncCaughtUp(payload),
-                WireFrame::SyncResetRequired { .. } => ServerFrame::SyncResetRequired,
+                WireFrame::SyncResetRequired { payload, .. } => {
+                    let Some(head) = payload.head else {
+                        self.state.send_replace(SyncState::ResetRequired);
+                        return Ok(Disconnect::Stop);
+                    };
+                    snapshot_head = Some(head);
+                    ServerFrame::SyncResetRequired
+                }
                 WireFrame::MessageAccepted {
                     request_id,
                     payload,
