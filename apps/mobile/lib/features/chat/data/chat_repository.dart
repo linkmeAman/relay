@@ -2,9 +2,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'chat_models.dart';
 
-/// Chat data as the screens need it. Until a later task wires the Rust engine,
-/// the default provider throws [UnimplementedError] and the Chats tab shows a
-/// friendly "coming soon" state instead of crashing (UID-017).
+/// Chat data as the screens need it. `main.dart` binds the bridge-backed
+/// implementation over the Rust engine; this default stays a placeholder so the
+/// provider can be read before composition and widget tests can override it
+/// (UIA-015, UID-017).
 final chatRepositoryProvider = Provider<ChatRepository>(
   (ref) => const UnimplementedChatRepository(),
 );

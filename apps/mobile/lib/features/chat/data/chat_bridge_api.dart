@@ -1,0 +1,127 @@
+import 'dart:async';
+
+import '../../../bridge/generated/api/account.dart' as bridge_account;
+import '../../../bridge/generated/api/chat.dart' as bridge_chat;
+
+/// Seam over the generated chat and account bridge calls, so the chat
+/// repository can be tested without `RustLib` (UIA-015, UIA-018).
+abstract class ChatBridgeApi {
+  /// Supplies the private storage directory and exactly 32 key bytes; the call
+  /// is idempotent for the same pair (CE-020).
+  Future<void> configure({required String dataDir, required List<int> dbKey});
+
+  Future<List<bridge_chat.ChatSummary>> conversations();
+
+  Future<void> refreshConversations();
+
+  Future<String> openDirect(String handle);
+
+  Future<List<bridge_chat.ChatMessage>> messages({
+    required String conversationId,
+    BigInt? before,
+    required int limit,
+  });
+
+  Future<String> send({required String conversationId, required String body});
+
+  Future<List<bridge_chat.PendingMessage>> pending(String conversationId);
+
+  Future<void> retry({
+    required String conversationId,
+    required String clientMessageId,
+  });
+
+  /// Bounded chat invalidations until the listener goes away.
+  Stream<bridge_chat.ChatChangeEvent> changes();
+
+  /// The current sync state, then every change.
+  Stream<bridge_chat.ChatSyncState> states();
+
+  /// The signed-in account's own user id.
+  Future<String> currentUserId();
+
+  /// Resolves [handle] to its user id, failing with `not_found` when no
+  /// account holds it.
+  Future<String> lookupUserId(String handle);
+}
+
+/// Default [ChatBridgeApi] over the generated `flutter_rust_bridge` functions.
+class FrbChatBridgeApi implements ChatBridgeApi {
+  const FrbChatBridgeApi();
+
+  @override
+  Future<void> configure({required String dataDir, required List<int> dbKey}) {
+    return bridge_chat.chatConfigure(dataDir: dataDir, dbKey: dbKey);
+  }
+
+  @override
+  Future<List<bridge_chat.ChatSummary>> conversations() {
+    return bridge_chat.chatConversations();
+  }
+
+  @override
+  Future<void> refreshConversations() {
+    return bridge_chat.chatRefreshConversations();
+  }
+
+  @override
+  Future<String> openDirect(String handle) {
+    return bridge_chat.chatOpenDirect(handle: handle);
+  }
+
+  @override
+  Future<List<bridge_chat.ChatMessage>> messages({
+    required String conversationId,
+    BigInt? before,
+    required int limit,
+  }) {
+    return bridge_chat.chatMessages(
+      conversationId: conversationId,
+      before: before,
+      limit: limit,
+    );
+  }
+
+  @override
+  Future<String> send({required String conversationId, required String body}) {
+    return bridge_chat.chatSend(conversationId: conversationId, body: body);
+  }
+
+  @override
+  Future<List<bridge_chat.PendingMessage>> pending(String conversationId) {
+    return bridge_chat.chatPending(conversationId: conversationId);
+  }
+
+  @override
+  Future<void> retry({
+    required String conversationId,
+    required String clientMessageId,
+  }) {
+    return bridge_chat.chatRetry(
+      conversationId: conversationId,
+      clientMessageId: clientMessageId,
+    );
+  }
+
+  @override
+  Stream<bridge_chat.ChatChangeEvent> changes() {
+    return bridge_chat.chatChangesStream();
+  }
+
+  @override
+  Stream<bridge_chat.ChatSyncState> states() {
+    return bridge_chat.chatStateStream();
+  }
+
+  @override
+  Future<String> currentUserId() async {
+    final identity = await bridge_account.accountWhoami();
+    return identity.userId;
+  }
+
+  @override
+  Future<String> lookupUserId(String handle) async {
+    final user = await bridge_account.accountLookup(handle: handle);
+    return user.userId;
+  }
+}

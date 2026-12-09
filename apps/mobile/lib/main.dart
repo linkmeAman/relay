@@ -9,7 +9,10 @@ import 'features/settings/data/account_repository.dart';
 import 'features/settings/data/bridge_account_repository.dart';
 import 'features/auth/data/auth_repository.dart';
 import 'features/auth/data/bridge_auth_repository.dart';
+import 'features/chat/data/bridge_chat_repository.dart';
+import 'features/chat/data/chat_repository.dart';
 import 'services/engine/engine_service.dart';
+import 'services/secure_storage/database_key_store.dart';
 import 'services/secure_storage/secure_key_value_store.dart';
 import 'services/secure_storage/session_store.dart';
 
@@ -38,6 +41,11 @@ Future<void> main() async {
         ),
         accountRepositoryProvider.overrideWithValue(
           const BridgeAccountRepository(),
+        ),
+        chatRepositoryProvider.overrideWith(
+          (ref) => BridgeChatRepository(
+            keyStore: ref.watch(databaseKeyStoreProvider),
+          ),
         ),
       ],
       child: const RelayApp(),
