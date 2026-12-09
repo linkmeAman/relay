@@ -393,3 +393,20 @@ fn requeue_only_resets_failed_sends() {
     assert_eq!(row.attempts, 0);
     assert_eq!(row.last_error, None);
 }
+
+#[test]
+fn settings_report_real_changes_and_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let store = Store::open(&path, &[13; 32]).unwrap();
+    assert_eq!(store.setting("me").unwrap(), None);
+    assert!(store.put_setting("me", "first").unwrap());
+    assert!(!store.put_setting("me", "first").unwrap());
+    assert!(store.put_setting("me", "second").unwrap());
+    drop(store);
+    let store = Store::open(&path, &[13; 32]).unwrap();
+    assert_eq!(store.setting("me").unwrap().as_deref(), Some("second"));
+    assert!(store.delete_setting("me").unwrap());
+    assert!(!store.delete_setting("me").unwrap());
+    assert_eq!(store.setting("me").unwrap(), None);
+}

@@ -257,6 +257,28 @@ impl Store {
         )?;
         Ok(())
     }
+    /// Read one `settings` value (CE-022).
+    pub fn setting(&self, key: &str) -> Result<Option<String>, StorageError> {
+        let mut s = self
+            .conn
+            .prepare("SELECT value FROM settings WHERE key = ?1")?;
+        let mut rows = s.query([key])?;
+        Ok(match rows.next()? {
+            Some(row) => Some(row.get(0)?),
+            None => None,
+        })
+    }
+    /// Store one `settings` value; true only when the stored value changed.
+    pub fn put_setting(&self, key: &str, value: &str) -> Result<bool, StorageError> {
+        Ok(self.conn.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value IS NOT excluded.value", params![key, value])? > 0)
+    }
+    /// Remove one `settings` value; true only when a value was removed.
+    pub fn delete_setting(&self, key: &str) -> Result<bool, StorageError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM settings WHERE key = ?1", [key])?
+            > 0)
+    }
     pub fn cursor(&self) -> Result<EventSeq, StorageError> {
         Ok(self.conn.query_row(
             "SELECT event_cursor FROM sync_state WHERE id = 1",
