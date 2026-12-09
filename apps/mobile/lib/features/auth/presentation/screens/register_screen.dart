@@ -14,6 +14,8 @@ import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/validation/relay_validators.dart';
 import '../../application/register_controller.dart';
+import '../../application/session_controller.dart';
+import '../widgets/auth_server_address_field.dart';
 
 class RegisterScreen extends ConsumerStatefulWidget {
   const RegisterScreen({super.key});
@@ -23,6 +25,9 @@ class RegisterScreen extends ConsumerStatefulWidget {
 }
 
 class _RegisterScreenState extends ConsumerState<RegisterScreen> {
+  final _serverUrl = TextEditingController(
+    text: SessionController.defaultServerUrl,
+  );
   final _handle = TextEditingController();
   final _email = TextEditingController();
   final _password = TextEditingController();
@@ -38,7 +43,22 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   RelayFieldError? _confirmError;
 
   @override
+  void initState() {
+    super.initState();
+    _loadServerUrl();
+  }
+
+  Future<void> _loadServerUrl() async {
+    final url = await ref
+        .read(sessionControllerProvider.notifier)
+        .savedServerUrl();
+    if (!mounted) return;
+    _serverUrl.text = url;
+  }
+
+  @override
   void dispose() {
+    _serverUrl.dispose();
     _handle.dispose();
     _email.dispose();
     _password.dispose();
@@ -71,6 +91,11 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     setState(() => _submitted = true);
     _validate();
     if (!_valid) return;
+    // The address typed on this screen is the one the new account uses.
+    await ref
+        .read(sessionControllerProvider.notifier)
+        .saveServerUrl(_serverUrl.text);
+    if (!mounted) return;
     final ok = await ref
         .read(registerControllerProvider.notifier)
         .register(
@@ -83,6 +108,15 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
       AppRoutes.checkEmailName,
       queryParameters: {'email': _email.text.trim()},
     );
+  }
+
+  /// Keeps the typed address for sign-in, which prefills it in turn.
+  Future<void> _openSignIn() async {
+    await ref
+        .read(sessionControllerProvider.notifier)
+        .saveServerUrl(_serverUrl.text);
+    if (!mounted) return;
+    context.goNamed(AppRoutes.loginName);
   }
 
   /// The handle field lower-cases as the user types, keeping the caret at the
@@ -187,11 +221,21 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
             RelayBanner(
-              message: relayFailureText(l10n, failure),
+              message: relayFailureText(
+                l10n,
+                failure,
+                serverAddress: _serverUrl.text,
+              ),
               kind: RelayBannerKind.error,
             ),
           ],
-          const SizedBox(height: RelaySpacing.lg),
+          const SizedBox(height: RelaySpacing.sm),
+          AuthServerAddressField(
+            controller: _serverUrl,
+            enabled: !busy,
+            onSubmitted: _submit,
+          ),
+          const SizedBox(height: RelaySpacing.md),
           RelayButton(
             label: l10n.actionCreateAccount,
             loading: busy,
@@ -201,7 +245,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
           RelayButton(
             label: l10n.actionIAlreadyHaveAccount,
             variant: RelayButtonVariant.text,
-            onPressed: busy ? null : () => context.goNamed(AppRoutes.loginName),
+            onPressed: busy ? null : _openSignIn,
           ),
         ],
       ),

@@ -142,7 +142,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get resetPasswordHint =>
-      'Copy the reset token from the email and choose a new password.';
+      'Paste the code or the whole link from the reset email, then choose a new password.';
 
   @override
   String get resetPasswordDone =>
@@ -150,7 +150,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get verifyEmailHint =>
-      'Copy the token from the verification email and paste it here.';
+      'Paste the code or the whole link from the verification email.';
 
   @override
   String get verifyEmailDone => 'Email verified. You can sign in now.';
@@ -255,6 +255,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get errorNetwork =>
       'Cannot reach the server. Check the address and your connection.';
+
+  @override
+  String errorServerUnreachable(String address) {
+    return 'Can\'t reach the server at $address. Check the address and that you\'re on the same Wi-Fi.';
+  }
 
   @override
   String get errorInvalidInput => 'Check the values you entered.';

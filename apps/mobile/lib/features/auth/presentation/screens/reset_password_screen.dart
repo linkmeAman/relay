@@ -12,6 +12,7 @@ import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/validation/relay_validators.dart';
+import '../../application/email_token.dart';
 import '../../application/reset_password_controller.dart';
 
 class ResetPasswordScreen extends ConsumerStatefulWidget {
@@ -46,7 +47,7 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
 
   void _validate() {
     setState(() {
-      _tokenError = _token.text.trim().isEmpty
+      _tokenError = extractEmailToken(_token.text).isEmpty
           ? RelayFieldError.required
           : null;
       _passwordError = RelayValidators.password(_password.text);
@@ -67,7 +68,10 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
     }
     await ref
         .read(resetPasswordControllerProvider.notifier)
-        .reset(token: _token.text.trim(), newPassword: _password.text);
+        .reset(
+          token: extractEmailToken(_token.text),
+          newPassword: _password.text,
+        );
   }
 
   String? _errorText(RelayFieldError? error, AppLocalizations l10n) {

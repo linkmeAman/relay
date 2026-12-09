@@ -346,7 +346,7 @@ abstract class AppLocalizations {
   /// Explanation on the reset password screen.
   ///
   /// In en, this message translates to:
-  /// **'Copy the reset token from the email and choose a new password.'**
+  /// **'Paste the code or the whole link from the reset email, then choose a new password.'**
   String get resetPasswordHint;
 
   /// Confirmation shown once the password has been changed.
@@ -358,7 +358,7 @@ abstract class AppLocalizations {
   /// Explanation on the email verification screen.
   ///
   /// In en, this message translates to:
-  /// **'Copy the token from the verification email and paste it here.'**
+  /// **'Paste the code or the whole link from the verification email.'**
   String get verifyEmailHint;
 
   /// Confirmation shown once the email is verified.
@@ -540,6 +540,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Cannot reach the server. Check the address and your connection.'**
   String get errorNetwork;
+
+  /// The transport failed; names the server address the app tried.
+  ///
+  /// In en, this message translates to:
+  /// **'Can\'t reach the server at {address}. Check the address and that you\'re on the same Wi-Fi.'**
+  String errorServerUnreachable(String address);
 
   /// The server rejected the submitted values.
   ///

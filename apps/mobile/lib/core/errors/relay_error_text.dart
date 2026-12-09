@@ -3,8 +3,18 @@ import 'relay_failure.dart';
 
 /// Maps a typed [RelayFailure] to localized text (UID-041). Raw engine or
 /// server strings are never displayed, and the strings come from the screen's
-/// `AppLocalizations` instead of a global (UID-014).
-String relayFailureText(AppLocalizations l10n, RelayFailure failure) {
+/// `AppLocalizations` instead of a global (UID-014). A transport failure names
+/// the [serverAddress] the screen used, so the user can check the address and
+/// the Wi-Fi.
+String relayFailureText(
+  AppLocalizations l10n,
+  RelayFailure failure, {
+  String? serverAddress,
+}) {
+  final address = serverAddress?.trim() ?? '';
+  if (failure.code == RelayErrorCode.network && address.isNotEmpty) {
+    return l10n.errorServerUnreachable(address);
+  }
   switch (failure.code) {
     case RelayErrorCode.invalidCredentials:
       return l10n.errorInvalidCredentials;

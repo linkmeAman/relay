@@ -13,6 +13,7 @@ import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/validation/relay_validators.dart';
 import '../../application/session_controller.dart';
+import '../widgets/auth_server_address_field.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -143,7 +144,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),
             RelayBanner(
-              message: relayFailureText(l10n, failure),
+              message: relayFailureText(
+                l10n,
+                failure,
+                serverAddress: _serverUrl.text,
+              ),
               kind: RelayBannerKind.error,
             ),
           ],
@@ -153,14 +158,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             tilePadding: EdgeInsets.zero,
             childrenPadding: const EdgeInsets.only(bottom: RelaySpacing.md),
             children: [
-              RelayTextField(
-                label: l10n.fieldServerAddress,
+              AuthServerAddressField(
                 controller: _serverUrl,
-                helper: l10n.fieldServerAddressHint,
-                keyboardType: TextInputType.url,
-                textInputAction: TextInputAction.done,
                 enabled: !busy,
-                onSubmitted: (_) => _submit(),
+                onSubmitted: _submit,
               ),
             ],
           ),
