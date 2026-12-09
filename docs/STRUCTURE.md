@@ -66,6 +66,7 @@ Current folders only; planned crates/features are added with their first consume
 | `server/relay-server/src/modules/users/` | User rows and the handle/email/password value types. |
 | `server/relay-server/src/transport/` | HTTP and WS entrypoints wiring module facades to Axum. |
 | `server/relay-server/src/transport/http/` | Route handlers, Bearer auth extractor, and error mapping. |
+| `server/relay-server/src/telemetry/` | Redacting JSON log writer enforcing SEC-001 (no secrets in logs). |
 | `server/relay-server/src/transport/ws/` | WS upgrade/auth, connection registry, kicker, and message handler. |
 | `server/relay-server/tests/` | PostgreSQL repository, schema, and health integration tests. |
 | `docs/` | Evolving architecture, API, operational, test, and folder-map documentation. |
