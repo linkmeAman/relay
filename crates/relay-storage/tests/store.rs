@@ -361,3 +361,18 @@ fn server_message_activity_only_moves_forward() {
         newer.created_at
     );
 }
+
+#[test]
+fn older_conversation_summary_does_not_lower_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("store.db"), &[3; 32]).unwrap();
+    let mut summary = conversation();
+    summary.last_sequence = SequenceNumber(60);
+    store.upsert_conversation(&summary).unwrap();
+    summary.last_sequence = SequenceNumber(5);
+    store.upsert_conversation(&summary).unwrap();
+    assert_eq!(
+        store.conversations().unwrap()[0].last_sequence,
+        SequenceNumber(60)
+    );
+}

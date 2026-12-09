@@ -302,7 +302,7 @@ impl Store {
     }
 }
 fn upsert_conversation(conn: &Connection, c: &ConversationRow) -> Result<(), StorageError> {
-    conn.execute("INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, last_sequence=excluded.last_sequence, last_activity=max(last_activity, excluded.last_activity)", params![c.id.to_string(), c.peer_user_id.to_string(), c.peer_handle, encode_sequence(c.last_sequence.0)?, c.last_activity])?;
+    conn.execute("INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, last_sequence=max(last_sequence, excluded.last_sequence), last_activity=max(last_activity, excluded.last_activity)", params![c.id.to_string(), c.peer_user_id.to_string(), c.peer_handle, encode_sequence(c.last_sequence.0)?, c.last_activity])?;
     Ok(())
 }
 fn upsert_message(

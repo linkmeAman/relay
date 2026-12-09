@@ -147,3 +147,160 @@ async fn local_chat_backfill_and_pending_send() {
     assert_eq!(api.0.load(Ordering::SeqCst), after_history);
     drop(service);
 }
+
+#[derive(Clone)]
+struct HistoryFake {
+    calls: Arc<std::sync::Mutex<Vec<Option<SequenceNumber>>>>,
+    available: bool,
+}
+
+fn history_message(n: u64) -> MessageSummary {
+    let mut m = message(1, &format!("00000000-0000-0000-0001-{n:012}"));
+    m.id = format!("00000000-0000-0000-0002-{n:012}").parse().unwrap();
+    m.sequence_number = SequenceNumber(n);
+    m
+}
+
+impl ChatApi for HistoryFake {
+    async fn open_direct(
+        &self,
+        access: String,
+        handle: String,
+    ) -> Result<ConversationSummary, CoreError> {
+        FakeChat::default().open_direct(access, handle).await
+    }
+    async fn list_conversations(
+        &self,
+        access: String,
+        cursor: Option<String>,
+    ) -> Result<ConversationListResponse, CoreError> {
+        FakeChat::default().list_conversations(access, cursor).await
+    }
+    async fn history(
+        &self,
+        _: String,
+        _: ConversationId,
+        query: HistoryQuery,
+    ) -> Result<ConversationMessagesResponse, CoreError> {
+        self.calls.lock().unwrap().push(query.before);
+        let end = query.before.map_or(61, |n| n.0).min(61);
+        let messages = if self.available {
+            (1..end)
+                .rev()
+                .take(query.limit.unwrap() as usize)
+                .map(history_message)
+                .collect()
+        } else {
+            vec![]
+        };
+        Ok(ConversationMessagesResponse {
+            messages,
+            next_before: None,
+        })
+    }
+}
+
+async fn history_service(
+    sequences: &[u64],
+    available: bool,
+) -> (
+    tempfile::TempDir,
+    ChatService<HistoryFake, support::Fake>,
+    HistoryFake,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let mut store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    let summary = conversation();
+    store
+        .upsert_conversation(&relay_storage::ConversationRow {
+            id: summary.id,
+            peer_user_id: summary.peer.user_id,
+            peer_handle: summary.peer.handle,
+            last_sequence: summary.last_sequence,
+            last_activity: summary.created_at,
+        })
+        .unwrap();
+    for &n in sequences {
+        let m = history_message(n);
+        store
+            .upsert_confirmed(
+                &relay_storage::ConfirmedMessage {
+                    id: m.id,
+                    conversation_id: summary.id,
+                    sender_id: m.sender_id,
+                    client_message_id: m.client_message_id,
+                    sequence_number: m.sequence_number,
+                    body: m.body.unwrap().into_bytes(),
+                    created_at: m.created_at,
+                    parked: false,
+                },
+                support::stored("").user_id,
+            )
+            .unwrap();
+    }
+    drop(store);
+    let store = StoreHandle::open(path, [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let api = HistoryFake {
+        calls: Default::default(),
+        available,
+    };
+    let service = ChatService::new(api.clone(), account, support::stored("").user_id, store);
+    (dir, service, api)
+}
+
+#[tokio::test]
+async fn history_fills_internal_gap_even_when_page_ends_at_one() {
+    let sequences: Vec<_> = (1..=5).chain(50..=60).collect();
+    let (_dir, service, api) = history_service(&sequences, true).await;
+    let rows = service.messages(conversation().id, None, 50).await.unwrap();
+    assert_eq!(
+        rows.iter().map(|m| m.sequence_number.0).collect::<Vec<_>>(),
+        (11..=60).rev().collect::<Vec<_>>()
+    );
+    assert_eq!(*api.calls.lock().unwrap(), vec![Some(SequenceNumber(50))]);
+}
+
+#[tokio::test]
+async fn contiguous_history_needs_no_fetch() {
+    let (_dir, service, api) = history_service(&(1..=5).collect::<Vec<_>>(), true).await;
+    assert_eq!(
+        service
+            .messages(conversation().id, None, 50)
+            .await
+            .unwrap()
+            .len(),
+        5
+    );
+    assert!(api.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn history_backfill_stops_after_three_empty_responses() {
+    let (_dir, service, api) = history_service(&[1, 5], false).await;
+    assert_eq!(
+        service
+            .messages(conversation().id, None, 50)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(*api.calls.lock().unwrap(), vec![Some(SequenceNumber(5)); 3]);
+}
+
+#[tokio::test]
+async fn history_fills_gap_at_requested_upper_bound() {
+    let (_dir, service, api) = history_service(&(1..=5).collect::<Vec<_>>(), true).await;
+    let rows = service
+        .messages(conversation().id, Some(SequenceNumber(11)), 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|m| m.sequence_number.0).collect::<Vec<_>>(),
+        vec![10, 9, 8, 7, 6]
+    );
+    assert_eq!(*api.calls.lock().unwrap(), vec![Some(SequenceNumber(11))]);
+}

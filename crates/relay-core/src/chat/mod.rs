@@ -94,10 +94,29 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         if limit == 0 || limit > HISTORY_MAX_LIMIT {
             return Err(CoreError::InvalidInput);
         }
-        let local = self.store.run(move |s| s.page(id, before, limit)).await?;
-        if local.len() < limit as usize && local.last().is_none_or(|m| m.sequence_number.0 > 1) {
+        let mut local = self.store.run(move |s| s.page(id, before, limit)).await?;
+        for _ in 0..3 {
+            let top_gap = before.zip(local.first()).is_some_and(|(bound, first)| {
+                bound.0.checked_sub(1) != Some(first.sequence_number.0)
+            });
+            let gap = local
+                .windows(2)
+                .find(|pair| {
+                    pair[0].sequence_number.0.checked_sub(1) != Some(pair[1].sequence_number.0)
+                })
+                .map(|pair| pair[0].sequence_number);
+            let tail_gap = local.len() < limit as usize
+                && local.last().is_none_or(|m| m.sequence_number.0 > 1);
+            if !top_gap && gap.is_none() && !tail_gap {
+                break;
+            }
             let query = HistoryQuery {
-                before,
+                before: if top_gap {
+                    before
+                } else {
+                    gap.or_else(|| local.last().map(|m| m.sequence_number))
+                        .or(before)
+                },
                 limit: Some(limit),
             };
             let page = self
@@ -125,7 +144,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
                     .run(move |s| s.upsert_confirmed(&row, own))
                     .await?;
             }
-            return self.store.run(move |s| s.page(id, before, limit)).await;
+            local = self.store.run(move |s| s.page(id, before, limit)).await?;
         }
         Ok(local)
     }
