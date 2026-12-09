@@ -460,4 +460,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get updateRequiredBody =>
       'This version of Relay can\'t talk to the server any more. Install the latest version to keep chatting.';
+
+  @override
+  String get settingsServerLocked => 'Sign out to change the server.';
+
+  @override
+  String get settingsServerUnknown => 'No server set';
 }

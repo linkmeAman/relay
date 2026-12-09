@@ -603,5 +603,13 @@
   "updateRequiredBody": "This version of Relay can't talk to the server any more. Install the latest version to keep chatting.",
   "@updateRequiredBody": {
     "description": "Body of the blocking update-required screen (design/12 §5, design/13 §10)."
+  },
+  "settingsServerLocked": "Sign out to change the server.",
+  "@settingsServerLocked": {
+    "description": "Subtitle of the read-only server row in Settings (design/15 §3)."
+  },
+  "settingsServerUnknown": "No server set",
+  "@settingsServerUnknown": {
+    "description": "Server row in Settings when no address is stored."
   }
 }

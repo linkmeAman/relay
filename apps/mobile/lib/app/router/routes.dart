@@ -51,15 +51,4 @@ abstract final class AppRoutes {
   static const String devices = '$you/$devicesSegment';
   static const String settings = '$you/$settingsSegment';
   static const String licenses = '$settings/$licensesSegment';
-
-  // Legacy v1 names, removed when the router switches to the table above.
-  static const String loginName = 'login';
-  static const String registerName = 'register';
-  static const String checkEmailName = 'checkEmail';
-  static const String homeName = 'home';
-  static const String login = '/login';
-  static const String register = '/register';
-  static const String checkEmail = '/check-email';
-  static const String home = '/home';
-  static const String newChatLegacy = '/new-chat';
 }

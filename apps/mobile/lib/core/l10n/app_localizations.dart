@@ -894,6 +894,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This version of Relay can\'t talk to the server any more. Install the latest version to keep chatting.'**
   String get updateRequiredBody;
+
+  /// Subtitle of the read-only server row in Settings (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out to change the server.'**
+  String get settingsServerLocked;
+
+  /// Server row in Settings when no address is stored.
+  ///
+  /// In en, this message translates to:
+  /// **'No server set'**
+  String get settingsServerUnknown;
 }
 
 class _AppLocalizationsDelegate

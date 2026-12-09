@@ -1,111 +1,589 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/app.dart';
+import 'package:relay/app/router/app_router.dart';
+import 'package:relay/app/router/routes.dart';
+import 'package:relay/app/screens/boot_screen.dart';
 import 'package:relay/core/errors/relay_failure.dart';
-import 'package:relay/features/settings/data/account_repository.dart';
+import 'package:relay/core/ui/components/relay_avatar_button.dart';
+import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
+import 'package:relay/features/auth/presentation/screens/forgot_password_screen.dart';
+import 'package:relay/features/auth/presentation/screens/login_screen.dart';
+import 'package:relay/features/auth/presentation/screens/register_screen.dart';
+import 'package:relay/features/auth/presentation/screens/reset_password_screen.dart';
+import 'package:relay/features/auth/presentation/screens/restore_screen.dart';
+import 'package:relay/features/auth/presentation/screens/update_required_screen.dart';
+import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
+import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
+import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
+import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
+import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
+import 'package:relay/features/devices/data/devices_repository.dart';
+import 'package:relay/features/devices/presentation/screens/devices_screen.dart';
+import 'package:relay/features/profile/data/profile_repository.dart';
+import 'package:relay/features/profile/presentation/screens/you_screen.dart';
+import 'package:relay/features/settings/data/settings_repository.dart';
+import 'package:relay/features/settings/presentation/screens/licenses_screen.dart';
+import 'package:relay/features/settings/presentation/screens/settings_screen.dart';
 import 'package:relay/services/engine/engine_service.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../services/engine/engine_service_test.dart';
+import '../../support/chat_fakes.dart';
 import '../../support/fakes.dart';
 
-void main() {
-  testWidgets('signed-out user stays on login', (tester) async {
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
-          accountRepositoryProvider.overrideWithValue(FakeAccountRepository()),
-          sessionStoreProvider.overrideWithValue(FakeSessionStore()),
-        ],
-        child: const RelayApp(),
-      ),
-    );
-    await tester.pumpAndSettle();
+const _signedOutRoutes = [
+  AppRoutes.welcome,
+  AppRoutes.signUp,
+  AppRoutes.signIn,
+  AppRoutes.verifyEmail,
+  AppRoutes.forgotPassword,
+  AppRoutes.resetPassword,
+];
 
-    expect(find.text('Sign in'), findsWidgets);
-    expect(find.text('Devices'), findsNothing);
+const _signedInRoutes = [
+  AppRoutes.chats,
+  AppRoutes.newChat,
+  '/conversations/c-1',
+  AppRoutes.you,
+  AppRoutes.devices,
+  AppRoutes.settings,
+  AppRoutes.licenses,
+];
+
+String? _redirect(
+  SessionStatus status,
+  String location, {
+  bool updateRequired = false,
+}) => appRedirect(
+  status: status,
+  updateRequired: updateRequired,
+  uri: Uri.parse(location),
+);
+
+/// The app under one container, so tests can drive and read the router.
+class _App {
+  _App({
+    FakeAuthRepository? auth,
+    FakeSessionStore? store,
+    FakeChatRepository? chat,
+    EngineService? engine,
+  }) : auth = auth ?? FakeAuthRepository(),
+       store = store ?? FakeSessionStore(),
+       chat = chat ?? FakeChatRepository() {
+    container = ProviderContainer(
+      overrides: [
+        authRepositoryProvider.overrideWithValue(this.auth),
+        sessionStoreProvider.overrideWithValue(this.store),
+        chatRepositoryProvider.overrideWithValue(this.chat),
+        devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),
+        profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
+        settingsRepositoryProvider.overrideWithValue(FakeSettingsRepository()),
+        if (engine != null) engineServiceProvider.overrideWithValue(engine),
+      ],
+    );
+  }
+
+  final FakeAuthRepository auth;
+  final FakeSessionStore store;
+  final FakeChatRepository chat;
+  late final ProviderContainer container;
+
+  GoRouter get router => container.read(appRouterProvider);
+
+  String get location => router.state.uri.toString();
+
+  Future<void> pump(WidgetTester tester, {bool settle = true}) async {
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(container: container, child: const RelayApp()),
+    );
+    if (settle) await tester.pumpAndSettle();
+  }
+}
+
+_App _signedIn() => _App(store: FakeSessionStore()..session = sampleSession());
+
+void main() {
+  group('redirect table (design/12 §3)', () {
+    test('unknown always shows boot', () {
+      expect(_redirect(SessionStatus.unknown, AppRoutes.boot), isNull);
+      for (final location in [
+        ..._signedOutRoutes,
+        ..._signedInRoutes,
+        AppRoutes.restore,
+        AppRoutes.updateRequired,
+      ]) {
+        expect(
+          _redirect(SessionStatus.unknown, location),
+          AppRoutes.boot,
+          reason: location,
+        );
+      }
+    });
+
+    test('signed out leaves boot, restore and signed-in routes for '
+        'welcome', () {
+      for (final location in [
+        AppRoutes.boot,
+        AppRoutes.restore,
+        ..._signedInRoutes,
+      ]) {
+        expect(
+          _redirect(SessionStatus.signedOut, location),
+          AppRoutes.welcome,
+          reason: location,
+        );
+      }
+      expect(
+        _redirect(SessionStatus.signedOut, '/chats?email=a@example.com'),
+        AppRoutes.welcome,
+      );
+    });
+
+    test('signed out stays on every signed-out route', () {
+      for (final location in _signedOutRoutes) {
+        expect(
+          _redirect(SessionStatus.signedOut, location),
+          isNull,
+          reason: location,
+        );
+      }
+    });
+
+    test('signed out keeps ?email= only on the routes that use it', () {
+      expect(
+        _redirect(SessionStatus.signedOut, '/verify-email?email=a@example.com'),
+        isNull,
+      );
+      expect(
+        _redirect(
+          SessionStatus.signedOut,
+          '/reset-password?email=a@example.com',
+        ),
+        isNull,
+      );
+      expect(
+        _redirect(SessionStatus.signedOut, '/sign-in?email=a@example.com'),
+        AppRoutes.signIn,
+      );
+      expect(
+        _redirect(SessionStatus.signedOut, '/welcome?email=a@example.com'),
+        AppRoutes.welcome,
+      );
+      expect(
+        _redirect(
+          SessionStatus.signedOut,
+          '/verify-email?email=a@example.com&next=x',
+        ),
+        '/verify-email?email=a%40example.com',
+      );
+    });
+
+    test('signed in leaves boot, restore and signed-out routes for chats', () {
+      for (final location in [
+        AppRoutes.boot,
+        AppRoutes.restore,
+        ..._signedOutRoutes,
+        '/verify-email?email=a@example.com',
+        '/no-such-route',
+      ]) {
+        expect(
+          _redirect(SessionStatus.signedIn, location),
+          AppRoutes.chats,
+          reason: location,
+        );
+      }
+    });
+
+    test('signed in stays on every signed-in route', () {
+      for (final location in _signedInRoutes) {
+        expect(
+          _redirect(SessionStatus.signedIn, location),
+          isNull,
+          reason: location,
+        );
+      }
+    });
+
+    test('restore failed always shows restore', () {
+      expect(_redirect(SessionStatus.restoreFailed, AppRoutes.restore), isNull);
+      for (final location in [
+        AppRoutes.boot,
+        ..._signedOutRoutes,
+        ..._signedInRoutes,
+      ]) {
+        expect(
+          _redirect(SessionStatus.restoreFailed, location),
+          AppRoutes.restore,
+          reason: location,
+        );
+      }
+    });
+
+    test('the update-required flag wins over every session status', () {
+      for (final status in SessionStatus.values) {
+        expect(
+          _redirect(status, AppRoutes.updateRequired, updateRequired: true),
+          isNull,
+          reason: status.name,
+        );
+        for (final location in [
+          AppRoutes.boot,
+          AppRoutes.restore,
+          ..._signedOutRoutes,
+          ..._signedInRoutes,
+        ]) {
+          expect(
+            _redirect(status, location, updateRequired: true),
+            AppRoutes.updateRequired,
+            reason: '${status.name} $location',
+          );
+        }
+      }
+    });
   });
 
-  testWidgets(
-    'restored session redirects to home and sign out returns to login',
-    (tester) async {
+  group('routes', () {
+    testWidgets('every signed-out route resolves to its screen', (
+      tester,
+    ) async {
+      final app = _App();
+      await app.pump(tester);
+
+      final screens = <String, Type>{
+        AppRoutes.welcome: WelcomeScreen,
+        AppRoutes.signUp: RegisterScreen,
+        AppRoutes.signIn: LoginScreen,
+        AppRoutes.verifyEmail: VerifyEmailScreen,
+        AppRoutes.forgotPassword: ForgotPasswordScreen,
+        AppRoutes.resetPassword: ResetPasswordScreen,
+      };
+      for (final entry in screens.entries) {
+        app.router.go(entry.key);
+        await tester.pumpAndSettle();
+        expect(app.location, entry.key);
+        expect(find.byType(entry.value), findsOneWidget, reason: entry.key);
+      }
+    });
+
+    testWidgets('every signed-in route resolves to its screen', (tester) async {
+      final app = _signedIn();
+      await app.pump(tester);
+
+      final screens = <String, Type>{
+        AppRoutes.chats: ChatsScreen,
+        AppRoutes.newChat: NewChatScreen,
+        '/conversations/c-1': ConversationScreen,
+        AppRoutes.you: YouScreen,
+        AppRoutes.devices: DevicesScreen,
+        AppRoutes.settings: SettingsScreen,
+        AppRoutes.licenses: LicensesScreen,
+      };
+      for (final entry in screens.entries) {
+        app.router.go(entry.key);
+        await tester.pumpAndSettle();
+        expect(app.location, entry.key);
+        expect(find.byType(entry.value), findsOneWidget, reason: entry.key);
+      }
+    });
+
+    testWidgets('the email routes pass ?email= to their screens', (
+      tester,
+    ) async {
+      final app = _App();
+      await app.pump(tester);
+
+      app.router.go('/verify-email?email=a@example.com');
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<VerifyEmailScreen>(find.byType(VerifyEmailScreen)).email,
+        'a@example.com',
+      );
+
+      app.router.go('/reset-password?email=b@example.com');
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ResetPasswordScreen>(find.byType(ResetPasswordScreen))
+            .email,
+        'b@example.com',
+      );
+    });
+
+    testWidgets('settings receives the session server read-only', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      await app.pump(tester);
+
+      app.router.go(AppRoutes.settings);
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<SettingsScreen>(find.byType(SettingsScreen)).serverUrl,
+        'http://127.0.0.1:8080',
+      );
+      expect(find.text('http://127.0.0.1:8080'), findsOneWidget);
+    });
+  });
+
+  group('session flow', () {
+    testWidgets('boot shows while the session restores, then leaves', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      app.auth.restoreGate = Completer<void>();
+      await app.pump(tester, settle: false);
+      await tester.pump();
+
+      expect(app.location, AppRoutes.boot);
+      expect(find.byType(BootScreen), findsOneWidget);
+
+      app.auth.restoreGate!.complete();
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.chats);
+      expect(find.byType(BootScreen), findsNothing);
+    });
+
+    testWidgets('a restore that hangs leaves boot for restore after 10 s', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      app.auth.restoreGate = Completer<void>();
+      await app.pump(tester, settle: false);
+      await tester.pump(const Duration(seconds: 9));
+      expect(app.location, AppRoutes.boot);
+
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.restore);
+      expect(find.byType(RestoreScreen), findsOneWidget);
+      expect(
+        find.text(
+          'Cannot reach the server. Check the address and your connection.',
+        ),
+        findsOneWidget,
+      );
+
+      app.auth.restoreGate!.complete();
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.restore);
+    });
+
+    testWidgets('signed-out user lands on welcome', (tester) async {
+      final app = _App();
+      await app.pump(tester);
+
+      expect(app.location, AppRoutes.welcome);
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+      expect(find.text('Devices'), findsNothing);
+    });
+
+    testWidgets(
+      'restored session redirects to chats and sign out returns to welcome',
+      (tester) async {
+        final app = _signedIn();
+        await app.pump(tester);
+        expect(app.location, AppRoutes.chats);
+
+        await tester.tap(find.byType(RelayAvatarButton));
+        await tester.pumpAndSettle();
+        expect(find.text('@alice'), findsOneWidget);
+
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Technical details'));
+        await tester.pumpAndSettle();
+        expect(find.text('user-1'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(app.location, AppRoutes.you);
+
+        await tester.ensureVisible(find.text('Sign out'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sign out'));
+        await tester.pumpAndSettle();
+        expect(find.text('Sign out?'), findsOneWidget);
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.widgetWithText(TextButton, 'Sign out'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(app.location, AppRoutes.welcome);
+        expect(find.byType(WelcomeScreen), findsOneWidget);
+        expect(app.store.session, isNull);
+        expect(app.router.canPop(), isFalse);
+      },
+    );
+
+    testWidgets(
+      'transient restore error shows retry UI and recovers on retry',
+      (tester) async {
+        final auth = FakeAuthRepository()
+          ..failures['restore'] = failure(RelayErrorCode.network);
+        final app = _App(
+          auth: auth,
+          store: FakeSessionStore()..session = sampleSession(),
+        );
+        await app.pump(tester);
+
+        expect(app.location, AppRoutes.restore);
+        expect(
+          find.text(
+            'Cannot reach the server. Check the address and your connection.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.widgetWithText(FilledButton, 'Retry'), findsOneWidget);
+        expect(app.store.session, isNotNull);
+
+        auth.failures.remove('restore');
+        await tester.tap(find.widgetWithText(FilledButton, 'Retry'));
+        await tester.pumpAndSettle();
+
+        expect(app.location, AppRoutes.chats);
+        await tester.tap(find.byType(RelayAvatarButton));
+        await tester.pumpAndSettle();
+        expect(find.text('@alice'), findsOneWidget);
+      },
+    );
+
+    testWidgets('sign-in replaces the stack with chats', (tester) async {
+      final app = _App();
+      await app.pump(tester);
+
+      await tester.tap(find.text('I already have an account'));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.signIn);
+      expect(app.router.canPop(), isTrue);
+
+      await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'alice');
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Password'),
+        'password123',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+      await tester.pumpAndSettle();
+
+      expect(app.location, AppRoutes.chats);
+      expect(app.router.canPop(), isFalse);
+      expect(find.byType(WelcomeScreen), findsNothing);
+      expect(find.byType(LoginScreen), findsNothing);
+    });
+
+    testWidgets('a remote sign-out returns to welcome with the reason', (
+      tester,
+    ) async {
+      final bridge = FakeEngineBridge();
       final store = FakeSessionStore()..session = sampleSession();
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
-            accountRepositoryProvider.overrideWithValue(
-              FakeAccountRepository(),
-            ),
-            sessionStoreProvider.overrideWithValue(store),
-          ],
-          child: const RelayApp(),
-        ),
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
       );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final app = _App(store: store, engine: engine);
+      await app.pump(tester);
+      expect(app.location, AppRoutes.chats);
+
+      bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+      await tester.pump();
+      bridge.emit(const EngineSessionEvent.signedOut());
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Settings'));
-      await tester.pumpAndSettle();
-      expect(find.text('Signed in'), findsOneWidget);
-      await tester.tap(find.text('Technical details'));
-      await tester.pumpAndSettle();
-      expect(find.text('user-1'), findsOneWidget);
-
-      await tester.ensureVisible(find.text('Sign out'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Sign out'));
-      await tester.pumpAndSettle();
-      expect(find.text('Sign out?'), findsOneWidget);
-      await tester.tap(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.widgetWithText(TextButton, 'Sign out'),
-        ),
+      expect(app.location, AppRoutes.welcome);
+      expect(
+        find.text('Your session has ended. Sign in again.'),
+        findsOneWidget,
       );
+    });
+
+    testWidgets('the engine asking for an update blocks every route', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      expect(app.location, AppRoutes.chats);
+
+      app.chat.setPhase(ConnectionPhase.updateRequired);
       await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.updateRequired);
+      expect(find.byType(UpdateRequiredScreen), findsOneWidget);
 
-      expect(find.text('Sign in'), findsWidgets);
-      expect(store.session, isNull);
-    },
-  );
+      app.router.go(AppRoutes.you);
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.updateRequired);
+    });
+  });
 
-  testWidgets('transient restore error shows retry UI and recovers on retry', (
-    tester,
-  ) async {
-    final auth = FakeAuthRepository()
-      ..failures['restore'] = failure(RelayErrorCode.network);
-    final store = FakeSessionStore()..session = sampleSession();
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          authRepositoryProvider.overrideWithValue(auth),
-          accountRepositoryProvider.overrideWithValue(FakeAccountRepository()),
-          sessionStoreProvider.overrideWithValue(store),
-        ],
-        child: const RelayApp(),
-      ),
-    );
-    await tester.pumpAndSettle();
+  group('back behaviour (design/12 §4)', () {
+    testWidgets('back from a cold-opened chat goes to chats', (tester) async {
+      final app = _signedIn();
+      await app.pump(tester);
 
-    expect(
-      find.text(
-        'Cannot reach the server. Check the address and your connection.',
-      ),
-      findsOneWidget,
-    );
-    expect(find.widgetWithText(FilledButton, 'Retry'), findsOneWidget);
-    expect(store.session, isNotNull);
+      app.router.go('/conversations/c-1');
+      await tester.pumpAndSettle();
+      expect(app.router.canPop(), isFalse);
 
-    auth.failures.remove('restore');
-    await tester.tap(find.widgetWithText(FilledButton, 'Retry'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.chats);
 
-    await tester.tap(find.text('Settings'));
-    await tester.pumpAndSettle();
-    expect(find.text('Signed in'), findsOneWidget);
+      app.router.go('/conversations/c-1');
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.chats);
+    });
+
+    testWidgets('new chat is replaced by the chat it opens', (tester) async {
+      final app = _signedIn();
+      await app.pump(tester);
+
+      await tester.tap(find.text('New chat'));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.newChat);
+
+      await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'alice');
+      await tester.tap(find.widgetWithText(FilledButton, 'Start chat'));
+      await tester.pumpAndSettle();
+      expect(app.location, '/conversations/c-1');
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.chats);
+      expect(find.byType(NewChatScreen), findsNothing);
+    });
+
+    testWidgets('chats → you → devices and back again', (tester) async {
+      final app = _signedIn();
+      await app.pump(tester);
+
+      await tester.tap(find.byType(RelayAvatarButton));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Devices'));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.devices);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.you);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.chats);
+    });
   });
 
   testWidgets('app lifecycle pause and resume notify engine service', (
@@ -121,18 +599,7 @@ void main() {
     addTearDown(engine.dispose);
     await engine.ensureStarted();
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
-          accountRepositoryProvider.overrideWithValue(FakeAccountRepository()),
-          sessionStoreProvider.overrideWithValue(store),
-          engineServiceProvider.overrideWithValue(engine),
-        ],
-        child: const RelayApp(),
-      ),
-    );
-    await tester.pumpAndSettle();
+    await _App(store: store, engine: engine).pump(tester);
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
