@@ -210,18 +210,29 @@ void main() {
     });
   }
 
-  testWidgets('every screen meets the accessibility guidelines', (
-    tester,
-  ) async {
-    for (final MapEntry(key: name, value: location) in sweepScreens.entries) {
-      await pumpSweepScreen(tester, location);
-      expect(tester.takeException(), isNull, reason: '$name overflowed');
-      expect(tester, meetsGuideline(androidTapTargetGuideline), reason: name);
-      expect(tester, meetsGuideline(iOSTapTargetGuideline), reason: name);
-      expect(tester, meetsGuideline(labeledTapTargetGuideline), reason: name);
-      expect(tester, meetsGuideline(textContrastGuideline), reason: name);
-    }
-  });
+  for (final MapEntry(key: themeName, value: themeMode) in themes.entries) {
+    testWidgets('every screen meets the accessibility guidelines in '
+        '$themeName mode', (tester) async {
+      final failed = <String>[];
+      for (final MapEntry(key: name, value: location) in sweepScreens.entries) {
+        await pumpSweepScreen(tester, location, themeMode: themeMode);
+        expect(tester.takeException(), isNull, reason: '$name overflowed');
+        for (final guideline in [
+          androidTapTargetGuideline,
+          iOSTapTargetGuideline,
+          labeledTapTargetGuideline,
+          textContrastGuideline,
+        ]) {
+          try {
+            await expectLater(tester, meetsGuideline(guideline));
+          } on TestFailure {
+            failed.add('$name: ${guideline.description}');
+          }
+        }
+      }
+      expect(failed, isEmpty, reason: failed.join('; '));
+    });
+  }
 
   testWidgets('reduced motion is on for the sweep', (tester) async {
     await pumpSweepScreen(tester, AppRoutes.welcome);
