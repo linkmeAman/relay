@@ -583,10 +583,10 @@ abstract class AppLocalizations {
   /// **'Hide password'**
   String get a11yHidePassword;
 
-  /// Screen-reader label of an avatar.
+  /// Screen-reader label of an avatar: the username with its @ (design/11 §5).
   ///
   /// In en, this message translates to:
-  /// **'Avatar of {handle}'**
+  /// **'@{handle}'**
   String a11yAvatarOf(String handle);
 
   /// Screen-reader status of a message the server has not accepted yet.
@@ -780,6 +780,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Android'**
   String get devicesPlatformAndroid;
+
+  /// The lowercase wordmark next to the brand mark (ADR-030). Not translated.
+  ///
+  /// In en, this message translates to:
+  /// **'relay'**
+  String get brandWordmark;
+
+  /// Tooltip of the button that clears a search field.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get a11yClear;
+
+  /// Screen-reader value of the 6-digit code field; the digits themselves are never read.
+  ///
+  /// In en, this message translates to:
+  /// **'{entered} of {length} digits entered'**
+  String a11yCodeProgress(int entered, int length);
+
+  /// Screen-reader label of a multi-step progress bar.
+  ///
+  /// In en, this message translates to:
+  /// **'Step {step} of {count}'**
+  String a11yStepProgress(int step, int count);
+
+  /// Chat-row preview of your own last message.
+  ///
+  /// In en, this message translates to:
+  /// **'You: {preview}'**
+  String uiPreviewSelf(String preview);
+
+  /// Chat-row preview and bubble text of a parked (removed) message.
+  ///
+  /// In en, this message translates to:
+  /// **'Message removed'**
+  String get uiMessageRemoved;
+
+  /// Chat-row preview when your last message failed to send.
+  ///
+  /// In en, this message translates to:
+  /// **'Not sent'**
+  String get uiNotSent;
 }
 
 class _AppLocalizationsDelegate
