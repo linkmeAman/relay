@@ -19,9 +19,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get fieldServerAddress => 'Server address';
 
   @override
-  String get fieldHandle => 'Handle';
-
-  @override
   String get fieldEmail => 'Email';
 
   @override
@@ -177,9 +174,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get messageStatusFailed => 'Not sent';
-
-  @override
-  String get chatsTitle => 'Chats';
 
   @override
   String get settingsTitle => 'Settings';

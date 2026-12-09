@@ -109,12 +109,6 @@ abstract class AppLocalizations {
   /// **'Server address'**
   String get fieldServerAddress;
 
-  /// Label of the handle field.
-  ///
-  /// In en, this message translates to:
-  /// **'Handle'**
-  String get fieldHandle;
-
   /// Label of the email field.
   ///
   /// In en, this message translates to:
@@ -396,12 +390,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not sent'**
   String get messageStatusFailed;
-
-  /// Title of the chats tab.
-  ///
-  /// In en, this message translates to:
-  /// **'Chats'**
-  String get chatsTitle;
 
   /// Title of the settings tab.
   ///
