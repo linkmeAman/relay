@@ -15,16 +15,16 @@
 | `02_architecture.md` | 30 | 15 | 0 | 0 | 15 | 13 | 43 |
 | `03_solid.md` | 21 | 0 | 0 | 0 | 21 | 12 | 33 |
 | `04_backend.md` | 17 | 2 | 0 | 0 | 15 | 32 | 49 |
-| `05_protocol.md` | 25 | 16 | 2 | 4 | 3 | 15 | 40 |
+| `05_protocol.md` | 25 | 17 | 2 | 3 | 3 | 15 | 40 |
 | `06_client_engine.md` | 14 | 8 | 2 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
-| `09_security_privacy.md` | 31 | 3 | 0 | 18 | 10 | 18 | 49 |
+| `09_security_privacy.md` | 31 | 10 | 0 | 11 | 10 | 18 | 49 |
 | `10_testing_quality.md` | 18 | 9 | 3 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 5 | 2 | 0 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **76** | **10** | **29** | **127** | **309** | **551** |
+| **Total** | **242** | **84** | **10** | **21** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -62,9 +62,6 @@
 #### `lint:missing-docs` (1 rule)
 - **WF-030** (MUST, G0, MISSING) — Document Rust public APIs and concurrency invariants
 
-#### `test:access_token_claims_and_expiry` (1 rule)
-- **SEC-004** (MUST, G2, MISSING) — Access token claims and lifetime
-
 #### `test:authorization_per_operation` (1 rule)
 - **SEC-015** (MUST, G2, MISSING) — Authorization negative cases
 
@@ -83,14 +80,8 @@
 #### `test:conversation_membership_per_operation` (1 rule)
 - **SEC-014** (MUST, G2, MISSING) — Conversation authorization
 
-#### `test:device_list_and_revoke` (1 rule)
-- **SEC-013** (MUST, G2, MISSING) — Device session management
-
 #### `test:envelope-validation` (1 rule)
 - **PRO-007** (MUST, G2, PARTIAL) — Enforce the four-field envelope and event omission of request_id
-
-#### `test:login_uniformity` (1 rule)
-- **SEC-003** (MUST, G2, MISSING) — Login response and comparisons
 
 #### `test:opaque_protocol_payload` (1 rule)
 - **SEC-036** (MUST, G2, MISSING) — Opaque protocol payload
@@ -103,12 +94,6 @@
 
 #### `test:protocol-version-negotiation` (1 rule)
 - **PRO-015** (MUST, G2, MISSING) — Bump version on breaking changes and support N and N-1
-
-#### `test:refresh_family_reuse` (1 rule)
-- **SEC-006** (MUST, G2, MISSING) — Refresh family rotation
-
-#### `test:refresh_token_storage_and_expiry` (1 rule)
-- **SEC-005** (MUST, G2, MISSING) — Refresh token protection
 
 #### `test:revocation_during_redis_outage` (1 rule)
 - **SEC-012** (MUST, G2, MISSING) — Redis outage revocation
@@ -125,9 +110,6 @@
 #### `test:signing_key_rotation` (1 rule)
 - **SEC-007** (MUST, G2, MISSING) — Signing key rotation
 
-#### `test:startup_config_validation` (1 rule)
-- **SEC-033** (MUST, G2, MISSING) — Startup configuration
-
 #### `test:storage-encryption` (1 rule)
 - **CE-019** (MUST, G1, PARTIAL) — SQLCipher encryption always enabled
 
@@ -140,9 +122,6 @@
 #### `test:unit` (1 rule)
 - **TST-008** (MUST, G2, PARTIAL) — Unit tests for domain, validation, and idempotency
 
-#### `test:websocket_query_token_rejected` (1 rule)
-- **SEC-009** (MUST NOT, G2, MISSING) — No query-string tokens
-
 #### `test:websocket_refresh_grace` (1 rule)
 - **SEC-010** (MUST, G2, MISSING) — In-band access refresh
 
@@ -151,9 +130,6 @@
 
 #### `test:ws-auth-refresh` (1 rule)
 - **PRO-032** (MUST, G2, MISSING) — Refresh access tokens in-band via auth.refresh within a 30 s grace window
-
-#### `test:ws-upgrade-auth` (1 rule)
-- **PRO-031** (MUST, G2, MISSING) — Authenticate WebSocket upgrades via Bearer header or 30 s ticket
 
 ### Review-only binding rules (MUST / MUST NOT, Gate <= G2, REVIEW-ONLY)
 

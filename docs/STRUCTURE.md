@@ -43,6 +43,7 @@ Current folders only; planned crates/features are added with their first consume
 | `crates/relay-network/tests/` | Fake-server account, conversation, and WS integration tests. |
 | `crates/relay-network/tests/support/` | Test server and fixture helpers for the network crate. |
 | `crates/relay-core/` | EngineRuntime and account application orchestration. |
+| `crates/relay-core/src/chat/` | Chat use cases, transport port and encrypted store handle. |
 | `crates/relay-core/src/account/` | Account use cases, transport port/adapter, and memory session. |
 | `crates/relay-core/tests/` | Fake-backed account and runtime regression tests. |
 | `crates/relay-core/tests/support/` | AccountApi fake and deterministic credential fixtures. |

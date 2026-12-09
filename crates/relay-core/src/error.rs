@@ -14,6 +14,16 @@ pub enum CoreError {
     InvalidInput,
     #[error("the engine cannot perform this lifecycle transition")]
     InvalidState,
+    #[error("database is unreadable")]
+    StorageUnreadable,
+    #[error("database schema is newer than supported")]
+    StorageNewerSchema,
+    #[error("database is corrupt")]
+    StorageCorrupt,
+    #[error("database migration failed")]
+    StorageMigration,
+    #[error("storage operation failed")]
+    Storage,
     #[error("an internal error occurred")]
     Internal,
 }
@@ -26,6 +36,11 @@ impl CoreError {
             Self::Network => "network",
             Self::NotSignedIn => "not_signed_in",
             Self::InvalidInput | Self::InvalidState => "invalid_input",
+            Self::StorageUnreadable => "storage_unreadable",
+            Self::StorageNewerSchema => "storage_newer_schema",
+            Self::StorageCorrupt => "storage_corrupt",
+            Self::StorageMigration => "storage_migration",
+            Self::Storage => "storage",
             Self::Internal => "internal",
         }
     }

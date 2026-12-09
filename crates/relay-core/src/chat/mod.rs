@@ -1,0 +1,183 @@
+//! Local-first chat use cases.
+pub mod network;
+pub mod ports;
+pub mod store;
+
+use crate::{AccountApi, AccountService, CoreError};
+use ports::ChatApi;
+use relay_domain::{
+    ClientMessageId, ConversationId, IdGenerator, SequenceNumber, UserId, UuidV7Generator,
+};
+use relay_protocol::{
+    http::{ConversationSummary, HISTORY_MAX_LIMIT, HistoryQuery},
+    limits::MAX_BODY_BYTES,
+};
+use relay_storage::{ConfirmedMessage, ConversationRow, PendingSend, PendingStatus};
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use store::StoreHandle;
+use tokio::sync::Notify;
+
+/// Chat operations use the same authenticated session as account operations.
+pub struct ChatService<A: ChatApi, B: AccountApi> {
+    api: A,
+    account: Arc<AccountService<B>>,
+    self_user_id: UserId,
+    store: StoreHandle,
+    outbound: Arc<Notify>,
+}
+
+impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
+    pub fn new(
+        api: A,
+        account: Arc<AccountService<B>>,
+        self_user_id: UserId,
+        store: StoreHandle,
+    ) -> Self {
+        Self {
+            api,
+            account,
+            self_user_id,
+            store,
+            outbound: Arc::new(Notify::new()),
+        }
+    }
+    pub fn outbound_signal(&self) -> Arc<Notify> {
+        self.outbound.clone()
+    }
+    pub async fn conversations(&self) -> Result<Vec<ConversationRow>, CoreError> {
+        self.store.run(|s| s.conversations()).await
+    }
+    async fn save_conversation(&self, summary: ConversationSummary) -> Result<(), CoreError> {
+        let row = ConversationRow {
+            id: summary.id,
+            peer_user_id: summary.peer.user_id,
+            peer_handle: summary.peer.handle,
+            last_sequence: summary.last_sequence,
+            last_activity: summary.created_at,
+        };
+        self.store.run(move |s| s.upsert_conversation(&row)).await
+    }
+    pub async fn refresh_conversations(&self) -> Result<(), CoreError> {
+        let mut cursor = None;
+        loop {
+            let page = self
+                .account
+                .with_access(|access| self.api.list_conversations(access, cursor.clone()))
+                .await?;
+            for summary in page.conversations {
+                self.save_conversation(summary).await?;
+            }
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => return Ok(()),
+            }
+        }
+    }
+    pub async fn open_direct(&self, handle: String) -> Result<ConversationId, CoreError> {
+        let summary = self
+            .account
+            .with_access(|access| self.api.open_direct(access, handle.clone()))
+            .await?;
+        let id = summary.id;
+        self.save_conversation(summary).await?;
+        Ok(id)
+    }
+    pub async fn messages(
+        &self,
+        id: ConversationId,
+        before: Option<SequenceNumber>,
+        limit: u32,
+    ) -> Result<Vec<ConfirmedMessage>, CoreError> {
+        if limit == 0 || limit > HISTORY_MAX_LIMIT {
+            return Err(CoreError::InvalidInput);
+        }
+        let mut local = self.store.run(move |s| s.page(id, before, limit)).await?;
+        for _ in 0..3 {
+            let top_gap = before.zip(local.first()).is_some_and(|(bound, first)| {
+                bound.0.checked_sub(1) != Some(first.sequence_number.0)
+            });
+            let gap = local
+                .windows(2)
+                .find(|pair| {
+                    pair[0].sequence_number.0.checked_sub(1) != Some(pair[1].sequence_number.0)
+                })
+                .map(|pair| pair[0].sequence_number);
+            let tail_gap = local.len() < limit as usize
+                && local.last().is_none_or(|m| m.sequence_number.0 > 1);
+            if !top_gap && gap.is_none() && !tail_gap {
+                break;
+            }
+            let query = HistoryQuery {
+                before: if top_gap {
+                    before
+                } else {
+                    gap.or_else(|| local.last().map(|m| m.sequence_number))
+                        .or(before)
+                },
+                limit: Some(limit),
+            };
+            let page = self
+                .account
+                .with_access(|access| self.api.history(access, id, query.clone()))
+                .await?;
+            let own = self.self_user_id;
+            for message in page.messages {
+                let body = if message.parked {
+                    Vec::new()
+                } else {
+                    message.body.ok_or(CoreError::Internal)?.into_bytes()
+                };
+                let row = ConfirmedMessage {
+                    id: message.id,
+                    conversation_id: id,
+                    sender_id: message.sender_id,
+                    client_message_id: message.client_message_id,
+                    sequence_number: message.sequence_number,
+                    body,
+                    created_at: message.created_at,
+                    parked: message.parked,
+                };
+                self.store
+                    .run(move |s| s.upsert_confirmed(&row, own))
+                    .await?;
+            }
+            local = self.store.run(move |s| s.page(id, before, limit)).await?;
+        }
+        Ok(local)
+    }
+    pub async fn send(
+        &self,
+        conversation_id: ConversationId,
+        body: String,
+    ) -> Result<ClientMessageId, CoreError> {
+        if body.trim().is_empty() || body.len() > MAX_BODY_BYTES {
+            return Err(CoreError::InvalidInput);
+        }
+        let id = ClientMessageId(UuidV7Generator.new_id());
+        let created_at = format!(
+            "{:039}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| CoreError::Internal)?
+                .as_nanos()
+        );
+        let pending = PendingSend {
+            client_message_id: id,
+            conversation_id,
+            body: body.into_bytes(),
+            created_at,
+            attempts: 0,
+            last_error: None,
+            status: PendingStatus::Pending,
+        };
+        self.store.run(move |s| s.enqueue(&pending)).await?;
+        self.outbound.notify_one();
+        Ok(id)
+    }
+    pub async fn pending(&self) -> Result<Vec<PendingSend>, CoreError> {
+        self.store.run(|s| s.list_in_creation_order()).await
+    }
+}
