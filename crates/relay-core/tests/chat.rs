@@ -335,3 +335,43 @@ async fn retry_requeues_and_wakes_outbound() {
     assert_eq!(row.attempts, 0);
     assert_eq!(row.last_error, None);
 }
+
+#[tokio::test]
+async fn overview_and_mark_read_emit_only_on_a_real_change() {
+    use relay_core::chat::sync_driver::ChatChange;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let service = ChatService::new(
+        FakeChat::default(),
+        account,
+        "00000000-0000-0000-0000-0000000000aa".parse().unwrap(),
+        store,
+    );
+    let mut changes = service.subscribe_changes();
+    let id = conversation().id;
+    assert_eq!(service.overview(id).await.unwrap(), None);
+    service.refresh_conversations().await.unwrap();
+    // The fake's two history messages come from another user, so both are unread.
+    service.messages(id, None, 50).await.unwrap();
+    let row = service.overview(id).await.unwrap().unwrap();
+    assert_eq!(row.unread_count, 2);
+    assert_eq!(row.preview.as_deref(), Some("hello"));
+    assert_eq!(service.overviews().await.unwrap(), vec![row]);
+    service.mark_read(id, SequenceNumber(1)).await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    service.mark_read(id, SequenceNumber(1)).await.unwrap();
+    service.mark_read(id, SequenceNumber(0)).await.unwrap();
+    assert!(changes.try_recv().is_err());
+    let row = service.overview(id).await.unwrap().unwrap();
+    assert_eq!(
+        (row.unread_count, row.last_read_sequence),
+        (1, SequenceNumber(1))
+    );
+}

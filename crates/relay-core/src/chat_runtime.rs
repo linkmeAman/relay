@@ -37,7 +37,10 @@ impl DriverControl {
 }
 
 // Re-export storage values for bridge mapping without a second storage dependency (ARC-009).
-pub use relay_storage::{ConfirmedMessage, ConversationRow, PendingSend, PendingStatus};
+pub use relay_storage::{
+    ConfirmedMessage, ConversationOverview, ConversationRow, PendingSend, PendingStatus,
+    PreviewKind, PreviewState,
+};
 
 #[derive(PartialEq, Eq)]
 struct ChatConfig {
