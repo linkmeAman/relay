@@ -144,6 +144,44 @@ void main() {
     },
   );
 
+  test('startup survives an unusable stored server and asks for one', () async {
+    for (final storedUrl in ['', 'not a url']) {
+      final bridge = FakeEngineBridge();
+      bridge.invalidUrls.add(storedUrl);
+      final store = FakeSessionStore()..serverUrl = storedUrl;
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+
+      await service.ensureStarted();
+
+      expect(service.serverConfigured, isFalse);
+      expect(service.currentServerUrl, isNull);
+      expect(bridge.startedUrls, isEmpty);
+    }
+  });
+
+  test('a rotation is stored with the server that issued it', () async {
+    final bridge = FakeEngineBridge();
+    final store = FakeSessionStore()..serverUrl = 'http://10.0.2.2:8080';
+    final service = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+    );
+    addTearDown(service.dispose);
+    await service.ensureStarted();
+
+    bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+    await Future<void>.delayed(Duration.zero);
+    await service.flushEvents();
+
+    expect(store.session?.serverUrl, 'http://10.0.2.2:8080');
+  });
+
   test('sessionStream ignores initial signedOut, saves rotations, and notifies active sign-out', () async {
     final bridge = FakeEngineBridge();
     final stored = sampleSession(refreshToken: 'initial-refresh');
