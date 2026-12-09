@@ -97,7 +97,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: AppRoutes.homeName,
         routes: [
           GoRoute(
-            path: AppRoutes.newChat,
+            path: AppRoutes.newChatLegacy,
             name: AppRoutes.newChatName,
             builder: (context, state) => const NewChatScreen(),
           ),

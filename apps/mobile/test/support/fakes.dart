@@ -7,6 +7,8 @@ import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/devices/data/device_models.dart'
     as devices_models;
 import 'package:relay/features/devices/data/devices_repository.dart';
+import 'package:relay/features/profile/data/profile_models.dart';
+import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 StoredSession sampleSession({
@@ -267,6 +269,26 @@ class FakeDevicesRepository implements DevicesRepository {
     final failure = failures['revoke'];
     if (failure != null) throw failure;
     deviceList = deviceList.where((device) => device.id != deviceId).toList();
+  }
+}
+
+class FakeProfileRepository implements ProfileRepository {
+  Me profile = const Me(
+    userId: 'user-1',
+    handle: 'alice',
+    email: 'alice@example.com',
+  );
+  RelayFailure? failure;
+  Completer<void>? gate;
+  int meCalls = 0;
+
+  @override
+  Future<Me> me() async {
+    meCalls += 1;
+    if (gate != null) await gate!.future;
+    final failure = this.failure;
+    if (failure != null) throw failure;
+    return profile;
   }
 }
 

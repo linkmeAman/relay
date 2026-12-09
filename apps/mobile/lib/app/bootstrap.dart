@@ -7,6 +7,8 @@ import '../features/chat/data/bridge_chat_repository.dart';
 import '../features/chat/data/chat_repository.dart';
 import '../features/devices/data/bridge_devices_repository.dart';
 import '../features/devices/data/devices_repository.dart';
+import '../features/profile/data/bridge_profile_repository.dart';
+import '../features/profile/data/profile_repository.dart';
 import '../features/settings/data/account_repository.dart';
 import '../features/settings/data/bridge_account_repository.dart';
 import '../services/engine/engine_service.dart';
@@ -34,6 +36,9 @@ class AppServices {
       ),
       devicesRepositoryProvider.overrideWithValue(
         const BridgeDevicesRepository(),
+      ),
+      profileRepositoryProvider.overrideWithValue(
+        const BridgeProfileRepository(),
       ),
       chatRepositoryProvider.overrideWith(
         (ref) =>
