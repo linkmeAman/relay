@@ -80,11 +80,15 @@ Run commands from the repository root.
 
 ### Once the Flutter app (`apps/mobile/lib`) exists (`G1` spike / Week 12+)
 
-10. **Dart layer, import, banned-package, and token check:**
+10. **`deny_unknown_fields` guard** (`PRO-014`: protocol wire types must ignore unknown JSON fields; CI step `grep-no-deny-unknown-fields`):
+    ```sh
+    ! grep -rn deny_unknown_fields crates/relay-protocol
+    ```
+11. **Dart layer, import, banned-package, and token check:**
     ```sh
     python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib
     ```
-11. **Flutter analyzer and lints** (requires `apps/mobile/analysis_options.yaml` installed and `flutter pub get` run):
+12. **Flutter analyzer and lints** (requires `apps/mobile/analysis_options.yaml` installed and `flutter pub get` run):
     ```sh
     (cd apps/mobile && flutter analyze)
     ```
