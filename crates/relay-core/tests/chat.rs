@@ -304,3 +304,34 @@ async fn history_fills_gap_at_requested_upper_bound() {
     );
     assert_eq!(*api.calls.lock().unwrap(), vec![Some(SequenceNumber(11))]);
 }
+
+#[tokio::test]
+async fn retry_requeues_and_wakes_outbound() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let storage = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    let store = StoreHandle::open(path, [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    let service = ChatService::new(
+        FakeChat::default(),
+        account,
+        support::stored("").user_id,
+        store,
+    );
+    let signal = service.outbound_signal();
+    let id = service
+        .send(conversation().id, "hello".into())
+        .await
+        .unwrap();
+    signal.notified().await;
+    storage.bump_attempt(id).unwrap();
+    storage.mark_failed(id, "forbidden").unwrap();
+    service.retry(id).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), signal.notified())
+        .await
+        .unwrap();
+    let row = &service.pending().await.unwrap()[0];
+    assert_eq!(row.status, relay_storage::PendingStatus::Pending);
+    assert_eq!(row.attempts, 0);
+    assert_eq!(row.last_error, None);
+}

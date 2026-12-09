@@ -376,3 +376,20 @@ fn older_conversation_summary_does_not_lower_sequence() {
         SequenceNumber(60)
     );
 }
+
+#[test]
+fn requeue_only_resets_failed_sends() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("store.db"), &[5; 32]).unwrap();
+    store.enqueue(&pending()).unwrap();
+    store.bump_attempt(client_id("one")).unwrap();
+    let before = store.list_in_creation_order().unwrap();
+    store.requeue(client_id("one")).unwrap();
+    assert_eq!(store.list_in_creation_order().unwrap(), before);
+    store.mark_failed(client_id("one"), "forbidden").unwrap();
+    store.requeue(client_id("one")).unwrap();
+    let row = &store.list_in_creation_order().unwrap()[0];
+    assert_eq!(row.status, PendingStatus::Pending);
+    assert_eq!(row.attempts, 0);
+    assert_eq!(row.last_error, None);
+}

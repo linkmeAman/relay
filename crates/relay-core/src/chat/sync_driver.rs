@@ -26,6 +26,7 @@ pub enum ChatChange {
     ConversationsChanged,
     MessagesChanged(ConversationId),
     PendingChanged,
+    ResyncAll,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

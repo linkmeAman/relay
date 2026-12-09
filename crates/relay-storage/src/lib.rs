@@ -246,6 +246,10 @@ impl Store {
         self.conn.execute("UPDATE pending_sends SET status = 'failed', last_error = ?2 WHERE client_message_id = ?1", params![id.to_string(), error])?;
         Ok(())
     }
+    pub fn requeue(&self, id: ClientMessageId) -> Result<(), StorageError> {
+        self.conn.execute("UPDATE pending_sends SET status = 'pending', attempts = 0, last_error = NULL WHERE client_message_id = ?1 AND status = 'failed'", [id.to_string()])?;
+        Ok(())
+    }
     pub fn bump_attempt(&self, id: ClientMessageId) -> Result<(), StorageError> {
         self.conn.execute(
             "UPDATE pending_sends SET attempts = attempts + 1 WHERE client_message_id = ?1",

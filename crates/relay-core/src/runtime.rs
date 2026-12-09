@@ -9,7 +9,7 @@ use std::{
 };
 use tokio::{
     runtime::{Builder, Runtime},
-    sync::oneshot,
+    sync::{broadcast, oneshot, watch},
     task::{AbortHandle, JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
@@ -34,9 +34,10 @@ pub enum EngineState {
     Stopping,
 }
 
-struct Lifecycle {
-    state: EngineState,
-    config: Option<EngineConfig>,
+pub(crate) struct Lifecycle {
+    pub(crate) state: EngineState,
+    pub(crate) config: Option<EngineConfig>,
+    pub(crate) driver: Option<CancellationToken>,
     account: Option<Arc<AccountService<NetworkAccountApi>>>,
 }
 
@@ -50,7 +51,9 @@ struct Tasks {
 /// draining tasks; dispatch uses a separate short-lived registry lock.
 pub struct EngineRuntime {
     runtime: Runtime,
-    lifecycle: Mutex<Lifecycle>,
+    pub(crate) lifecycle: Mutex<Lifecycle>,
+    pub(crate) chat_changes: broadcast::Sender<crate::chat::sync_driver::ChatChange>,
+    pub(crate) chat_state: watch::Sender<crate::chat::sync_driver::SyncState>,
     tasks: Mutex<Tasks>,
     listener: Mutex<CancellationToken>,
     pub(crate) chat: Arc<tokio::sync::Mutex<ChatRuntime<NetworkAccountApi>>>,
@@ -75,6 +78,7 @@ impl EngineRuntime {
                     lifecycle: Mutex::new(Lifecycle {
                         state: EngineState::Stopped,
                         config: None,
+                        driver: None,
                         account: None,
                     }),
                     tasks: Mutex::new(Tasks {
@@ -83,6 +87,8 @@ impl EngineRuntime {
                         aborts: Vec::new(),
                     }),
                     listener: Mutex::new(CancellationToken::new()),
+                    chat_changes: broadcast::channel(64).0,
+                    chat_state: watch::channel(crate::chat::sync_driver::SyncState::SignedOut).0,
                     chat: Arc::new(tokio::sync::Mutex::new(ChatRuntime::default())),
                 }))
             })
@@ -146,6 +152,9 @@ impl EngineRuntime {
             return Err(CoreError::InvalidState);
         }
         life.state = EngineState::Paused;
+        if let Some(driver) = life.driver.take() {
+            driver.cancel();
+        }
         Ok(())
     }
 
@@ -157,6 +166,11 @@ impl EngineRuntime {
         }
         life.state = EngineState::Starting;
         life.state = EngineState::Offline;
+        drop(life);
+        let engine = Self::global()?;
+        self.spawn(async move {
+            let _ = engine.resume_chat().await;
+        });
         Ok(())
     }
 

@@ -18,6 +18,7 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
     config: Option<ChatConfig>,
     service: Option<(SessionIdentity, Arc<ChatService<NetworkChatApi, B>>)>,
     recovery: Arc<tokio::sync::Mutex<()>>,
+    driver: Option<tokio_util::sync::CancellationToken>,
 }
 
 impl<B: AccountApi> Default for ChatRuntime<B> {
@@ -26,14 +27,22 @@ impl<B: AccountApi> Default for ChatRuntime<B> {
             config: None,
             service: None,
             recovery: Arc::new(tokio::sync::Mutex::new(())),
+            driver: None,
         }
     }
 }
 
 impl<B: AccountApi> ChatRuntime<B> {
     pub(crate) fn clear(&mut self) {
+        self.stop_driver();
         self.service = None;
         self.config = None;
+    }
+
+    fn stop_driver(&mut self) {
+        if let Some(token) = self.driver.take() {
+            token.cancel();
+        }
     }
 
     fn session_changed(&mut self, event: &SessionEvent) {
@@ -46,6 +55,7 @@ impl<B: AccountApi> ChatRuntime<B> {
             .as_ref()
             .is_some_and(|(current, _)| Some(*current) != identity)
         {
+            self.stop_driver();
             self.service = None;
         }
     }
@@ -57,6 +67,7 @@ impl<B: AccountApi> ChatRuntime<B> {
         }
         let config = ChatConfig { data_dir, key };
         if self.config.as_ref() != Some(&config) {
+            self.stop_driver();
             self.service = None;
             self.config = Some(config);
         }
@@ -69,10 +80,11 @@ impl<B: AccountApi> ChatRuntime<B> {
         account: Arc<AccountService<B>>,
         api: NetworkChatApi,
     ) -> Result<Arc<ChatService<NetworkChatApi, B>>, CoreError> {
-        let config = self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
+        self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
         let identity = match account.whoami().await {
             Ok(identity) => identity,
             Err(error) => {
+                self.stop_driver();
                 self.service = None;
                 return Err(error);
             }
@@ -82,6 +94,8 @@ impl<B: AccountApi> ChatRuntime<B> {
         {
             return Ok(service.clone());
         }
+        self.stop_driver();
+        let config = self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
         self.service = None;
         let path = config
             .data_dir
@@ -124,13 +138,96 @@ impl EngineRuntime {
     ) -> Result<Arc<ChatService<NetworkChatApi, NetworkAccountApi>>, CoreError> {
         let account = self.account()?;
         let api = self.chat_api()?;
-        self.chat.lock().await.get(account, api).await
+        let mut chat = self.chat.lock().await;
+        let service = chat.get(account.clone(), api).await?;
+        self.start_chat_driver(&mut chat, account)?;
+        Ok(service)
+    }
+
+    pub fn chat_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<crate::chat::sync_driver::ChatChange> {
+        self.chat_changes.subscribe()
+    }
+
+    pub fn chat_state(&self) -> tokio::sync::watch::Receiver<crate::chat::sync_driver::SyncState> {
+        self.chat_state.subscribe()
+    }
+
+    pub(crate) async fn resume_chat(&self) -> Result<(), CoreError> {
+        let account = self.account()?;
+        let mut chat = self.chat.lock().await;
+        self.start_chat_driver(&mut chat, account)
+    }
+
+    fn start_chat_driver(
+        &self,
+        chat: &mut ChatRuntime<NetworkAccountApi>,
+        account: Arc<AccountService<NetworkAccountApi>>,
+    ) -> Result<(), CoreError> {
+        use crate::chat::{
+            network::NetworkSyncTransport,
+            sync_driver::{ChatChange, SyncDriver, SyncState},
+        };
+        let mut life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+        if !matches!(
+            life.state,
+            crate::EngineState::Offline | crate::EngineState::Online
+        ) {
+            return Ok(());
+        }
+        if chat
+            .driver
+            .as_ref()
+            .is_some_and(|token| !token.is_cancelled())
+        {
+            return Ok(());
+        }
+        let Some((identity, service)) = &chat.service else {
+            return Ok(());
+        };
+        let config = life.config.as_ref().ok_or(CoreError::InvalidState)?;
+        let url = config.server_url.clone();
+        let api = NetworkChatApi(
+            relay_network::ApiClient::new(url.clone()).map_err(|_| CoreError::InvalidInput)?,
+        );
+        let store = service.store.clone();
+        let outbound = service.outbound_signal();
+        let user_id = identity.user_id;
+        let token = self.cancellation_token()?;
+        chat.driver = Some(token.clone());
+        life.driver = Some(token.clone());
+        let changes = self.chat_changes.clone();
+        let state = self.chat_state.clone();
+        state.send_replace(SyncState::Connecting);
+        self.spawn(async move {
+            let mut handle = SyncDriver::spawn(NetworkSyncTransport::new(url), api, account, store, user_id, outbound, token.clone());
+            loop {
+                tokio::select! {
+                    result = handle.changes.recv() => match result {
+                        Ok(event) if !token.is_cancelled() => { let _ = changes.send(event); },
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) if !token.is_cancelled() => { let _ = changes.send(ChatChange::ResyncAll); },
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            if !token.is_cancelled() { state.send_replace(handle.state.borrow_and_update().clone()); }
+                            break;
+                        },
+                        _ => {}
+                    },
+                    result = handle.state.changed() => {
+                        if !token.is_cancelled() { state.send_replace(handle.state.borrow_and_update().clone()); }
+                        if result.is_err() { break; }
+                    }
+                }
+            }
+        });
+        Ok(())
     }
 
     pub(crate) fn watch_chat_sessions(&self) -> Result<(), CoreError> {
         let mut events = self.account()?.session_stream();
         let chat = self.chat.clone();
         let token = self.cancellation_token()?;
+        let state = self.chat_state.clone();
         self.spawn(async move {
             loop {
                 tokio::select! {
@@ -139,7 +236,11 @@ impl EngineRuntime {
                     result = events.changed() => {
                         if result.is_err() { break; }
                         let mut chat = chat.lock().await;
-                        chat.session_changed(&events.borrow_and_update());
+                        let event = events.borrow_and_update();
+                        chat.session_changed(&event);
+                        if matches!(*event, SessionEvent::SignedOut) {
+                            state.send_replace(crate::chat::sync_driver::SyncState::SignedOut);
+                        }
                     }
                 }
             }
@@ -159,6 +260,25 @@ mod tests {
     use super::*;
     use relay_network::ApiClient;
     use support::{Fake, stored};
+
+    #[tokio::test]
+    async fn session_change_cancels_the_chat_driver() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let session = account.restore(stored("refresh")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let api = NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+        chat.get(account, api).await.unwrap();
+        let token = tokio_util::sync::CancellationToken::new();
+        chat.driver = Some(token.clone());
+        chat.session_changed(&SessionEvent::Rotated(session));
+        assert!(!token.is_cancelled());
+        chat.session_changed(&SessionEvent::SignedOut);
+        assert!(token.is_cancelled());
+        assert!(chat.service.is_none());
+    }
 
     #[tokio::test]
     async fn configuration_session_account_paths_and_logout() {

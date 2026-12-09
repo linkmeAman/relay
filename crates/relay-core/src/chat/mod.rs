@@ -26,7 +26,7 @@ pub struct ChatService<A: ChatApi, B: AccountApi> {
     api: A,
     account: Arc<AccountService<B>>,
     self_user_id: UserId,
-    store: StoreHandle,
+    pub(crate) store: StoreHandle,
     outbound: Arc<Notify>,
 }
 
@@ -177,6 +177,11 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         self.store.run(move |s| s.enqueue(&pending)).await?;
         self.outbound.notify_one();
         Ok(id)
+    }
+    pub async fn retry(&self, id: ClientMessageId) -> Result<(), CoreError> {
+        self.store.run(move |s| s.requeue(id)).await?;
+        self.outbound.notify_one();
+        Ok(())
     }
     pub async fn pending(&self) -> Result<Vec<PendingSend>, CoreError> {
         self.store.run(|s| s.list_in_creation_order()).await
