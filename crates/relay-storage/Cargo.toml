@@ -1,0 +1,22 @@
+[package]
+name = "relay-storage"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rusqlite = { workspace = true, features = ["bundled-sqlcipher"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
