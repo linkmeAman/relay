@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,12 +7,14 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
+import 'package:relay/core/ui/components/relay_chat_row.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
 
 import '../../../support/chat_fakes.dart';
+import '../../../support/pump.dart';
 
 List<Override> overrides(FakeChatRepository repository) => [
   chatRepositoryProvider.overrideWithValue(repository),
@@ -19,8 +23,9 @@ List<Override> overrides(FakeChatRepository repository) => [
 /// Pumps the new chat screen inside a router so navigation can be asserted.
 Future<GoRouter> pumpRouted(
   WidgetTester tester,
-  FakeChatRepository repository,
-) async {
+  FakeChatRepository repository, {
+  TextScaler textScaler = TextScaler.noScaling,
+}) async {
   final router = GoRouter(
     initialLocation: '/new-chat',
     routes: [
@@ -46,6 +51,10 @@ Future<GoRouter> pumpRouted(
         theme: AppTheme.light(),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, inner) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+          child: inner!,
+        ),
         routerConfig: router,
       ),
     ),
@@ -54,44 +63,189 @@ Future<GoRouter> pumpRouted(
   return router;
 }
 
+final Finder field = find.byType(TextField);
+
+/// Types [text] and lets the 400 ms debounce and the lookup finish.
+Future<void> search(WidgetTester tester, String text) async {
+  await tester.enterText(field, text);
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.pumpAndSettle();
+}
+
 void main() {
-  testWidgets('new chat shows the handle field', (tester) async {
+  // Ported: "new chat shows the handle field".
+  testWidgets('new chat shows the username field and the idle helper', (
+    tester,
+  ) async {
     await pumpRouted(tester, FakeChatRepository());
     expect(find.text('New chat'), findsWidgets);
-    expect(find.text('Handle'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'friend_username'), findsOneWidget);
+    expect(find.text('@'), findsOneWidget);
+    expect(
+      find.text(
+        'Relay finds people by their exact username. Ask your friend for '
+        'theirs.',
+      ),
+      findsOneWidget,
+    );
   });
 
-  testWidgets('new chat reports a missing handle inline', (tester) async {
-    await pumpRouted(
-      tester,
-      FakeChatRepository()
-        ..failures['open'] = const RelayFailure(RelayErrorCode.notFound),
+  testWidgets('the lookup waits 400 ms after the last keystroke', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository();
+    await pumpRouted(tester, repository);
+
+    await tester.enterText(field, 'ali');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.enterText(field, 'alice');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(repository.lookups, isEmpty);
+    expect(find.text('Looking for @alice…'), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(repository.lookups, ['alice']);
+    expect(find.text('Tap to start chatting'), findsOneWidget);
+  });
+
+  testWidgets('typed capitals are lower-cased', (tester) async {
+    final repository = FakeChatRepository();
+    await pumpRouted(tester, repository);
+
+    await search(tester, 'Alice');
+
+    expect(tester.widget<TextField>(field).controller!.text, 'alice');
+    expect(repository.lookups, ['alice']);
+  });
+
+  testWidgets('text that is not a username errors after 400 ms', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository();
+    await pumpRouted(tester, repository);
+
+    await tester.enterText(field, 'a!');
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+      find.text('Use 3-32 lower-case letters, numbers or underscores.'),
+      findsNothing,
     );
 
-    await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'nobody');
-    await tester.tap(find.widgetWithText(FilledButton, 'Start chat'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('No user matches that handle.'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+      find.text('Use 3-32 lower-case letters, numbers or underscores.'),
+      findsOneWidget,
+    );
+    expect(repository.lookups, isEmpty);
   });
 
+  // Ported: "new chat reports a missing handle inline".
+  testWidgets('new chat reports a missing username', (tester) async {
+    await pumpRouted(tester, FakeChatRepository());
+
+    await search(tester, 'nobody');
+
+    expect(find.text("No one's using @nobody"), findsOneWidget);
+    expect(
+      find.text('Check the spelling, or ask your friend to sign up first.'),
+      findsOneWidget,
+    );
+  });
+
+  // Ported: "new chat blocks chatting with yourself".
   testWidgets('new chat blocks chatting with yourself', (tester) async {
     await pumpRouted(tester, FakeChatRepository()..selfHandles = {'myself'});
 
-    await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'myself');
-    await tester.tap(find.widgetWithText(FilledButton, 'Start chat'));
-    await tester.pumpAndSettle();
+    await search(tester, 'myself');
 
-    expect(find.text('That is your own handle.'), findsOneWidget);
+    expect(find.text("That's you!"), findsOneWidget);
+    expect(find.text("Try a friend's username instead."), findsOneWidget);
+    expect(find.byType(RelayChatRow), findsNothing);
   });
 
-  testWidgets('new chat opens the conversation it found', (tester) async {
+  testWidgets('a stale lookup result is ignored', (tester) async {
+    final gate = Completer<void>();
+    final repository = FakeChatRepository()..lookupGates['alice'] = gate;
+    await pumpRouted(tester, repository);
+
+    await tester.enterText(field, 'alice');
+    await tester.pump(const Duration(milliseconds: 400));
+    await search(tester, 'nobody');
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.text("No one's using @nobody"), findsOneWidget);
+    expect(find.text('Tap to start chatting'), findsNothing);
+  });
+
+  testWidgets('a failed lookup shows a banner that retries', (tester) async {
+    final repository = FakeChatRepository()
+      ..failures['lookup'] = const RelayFailure(RelayErrorCode.network);
+    await pumpRouted(tester, repository);
+
+    await search(tester, 'alice');
+    expect(
+      find.text(
+        'Cannot reach the server. Check the address and your connection.',
+      ),
+      findsOneWidget,
+    );
+
+    repository.failures.remove('lookup');
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tap to start chatting'), findsOneWidget);
+  });
+
+  // Ported: "new chat opens the conversation it found".
+  testWidgets('tapping the result replaces New chat with the chat', (
+    tester,
+  ) async {
     final router = await pumpRouted(tester, FakeChatRepository());
 
-    await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'alice');
-    await tester.tap(find.widgetWithText(FilledButton, 'Start chat'));
+    await search(tester, 'alice');
+    await tester.tap(find.text('Tap to start chatting'));
     await tester.pumpAndSettle();
 
     expect(router.state.uri.path, '/conversations/c-1');
+    expect(find.byType(NewChatScreen), findsNothing);
+  });
+
+  testWidgets('the keyboard submit opens the found chat', (tester) async {
+    final router = await pumpRouted(tester, FakeChatRepository());
+
+    await search(tester, 'alice');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+
+    expect(router.state.uri.path, '/conversations/c-1');
+  });
+
+  testWidgets('opening a chat that is refused as your own shows self', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()
+      ..failures['open'] = const RelayFailure(RelayErrorCode.invalidRequest);
+    final router = await pumpRouted(tester, repository);
+
+    await search(tester, 'alice');
+    await tester.tap(find.text('Tap to start chatting'));
+    await tester.pumpAndSettle();
+
+    expect(router.state.uri.path, '/new-chat');
+    expect(find.text("That's you!"), findsOneWidget);
+  });
+
+  testWidgets('new chat survives 200% text', (tester) async {
+    await pumpRouted(
+      tester,
+      FakeChatRepository(),
+      textScaler: doubleTextScaler,
+    );
+    await search(tester, 'alice');
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Tap to start chatting'), findsOneWidget);
   });
 }
