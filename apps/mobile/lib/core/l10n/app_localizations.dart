@@ -175,12 +175,6 @@ abstract class AppLocalizations {
   /// **'Sign out'**
   String get actionSignOut;
 
-  /// Button that revokes another device.
-  ///
-  /// In en, this message translates to:
-  /// **'Revoke'**
-  String get actionRevoke;
-
   /// Button that dismisses a confirmation dialog.
   ///
   /// In en, this message translates to:
@@ -205,7 +199,7 @@ abstract class AppLocalizations {
   /// **'Use at least 10 characters.'**
   String get validationPasswordLength;
 
-  /// Loading state of the settings screen.
+  /// Loading label of the You header and of Technical details in Settings (design/15 §1, §3).
   ///
   /// In en, this message translates to:
   /// **'Loading your account'**
@@ -229,58 +223,40 @@ abstract class AppLocalizations {
   /// **'Session'**
   String get homeLabelSession;
 
-  /// Expander title that reveals ids and session details.
+  /// Expandable Settings row that reveals the user, device and session ids (design/15 §3).
   ///
   /// In en, this message translates to:
   /// **'Technical details'**
   String get homeTechnicalDetails;
 
-  /// Heading of the active devices section.
+  /// Title of the Devices screen and of its row on You (design/15 §1, §2).
   ///
   /// In en, this message translates to:
   /// **'Devices'**
   String get devicesTitle;
 
-  /// Badge on the device the app is running on.
+  /// Title of the confirmation before signing another device out (design/15 §2, UID-025).
   ///
   /// In en, this message translates to:
-  /// **'This device'**
-  String get devicesThisDevice;
+  /// **'Sign out {name}?'**
+  String revokeDeviceTitle(String name);
 
-  /// Empty state when the device list has no rows.
+  /// Body of the confirmation before signing another device out (design/15 §2, UID-025).
   ///
   /// In en, this message translates to:
-  /// **'No active devices.'**
-  String get devicesEmpty;
+  /// **'That device will be signed out right away and will need the password to sign back in.'**
+  String get revokeDeviceBody;
 
-  /// How many devices are signed in to the account.
+  /// Title of the sign-out confirmation on You (design/15 §1).
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{1 device} other{{count} devices}}'**
-  String devicesCount(int count);
-
-  /// Title of the confirmation dialog before revoking a device.
-  ///
-  /// In en, this message translates to:
-  /// **'Revoke device?'**
-  String get revokeDeviceTitle;
-
-  /// Confirmation body before revoking another device.
-  ///
-  /// In en, this message translates to:
-  /// **'{name} will sign out and need to sign in again.'**
-  String revokeDeviceBody(String name);
-
-  /// Title of the confirmation dialog before signing out.
-  ///
-  /// In en, this message translates to:
-  /// **'Sign out?'**
+  /// **'Sign out of this device?'**
   String get signOutTitle;
 
-  /// Confirmation body before signing out of this device.
+  /// Body of the sign-out confirmation on You (design/15 §1).
   ///
   /// In en, this message translates to:
-  /// **'You will need to sign in again on this device.'**
+  /// **'You\'ll need your username and password to sign back in. Your chats stay on the server.'**
   String get signOutBody;
 
   /// Banner shown once the connection has been offline for two seconds.
@@ -433,12 +409,6 @@ abstract class AppLocalizations {
   /// **'Settings'**
   String get settingsTitle;
 
-  /// Tooltip of the button that reloads the device list.
-  ///
-  /// In en, this message translates to:
-  /// **'Refresh devices'**
-  String get actionRefresh;
-
   /// Explains how to get the first chat.
   ///
   /// In en, this message translates to:
@@ -492,18 +462,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This is required.'**
   String get validationRequired;
-
-  /// Platform label for an iOS device in the list.
-  ///
-  /// In en, this message translates to:
-  /// **'iPhone'**
-  String get devicesPlatformIos;
-
-  /// Platform label for an Android device in the list.
-  ///
-  /// In en, this message translates to:
-  /// **'Android'**
-  String get devicesPlatformAndroid;
 
   /// The lowercase wordmark next to the brand mark (ADR-030). Not translated.
   ///
@@ -1223,6 +1181,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No server set'**
   String get settingsServerUnknown;
+
+  /// Intro under the Devices title: how many devices are signed in, and the 5-device limit (design/15 §2, UID-016).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{You\'re signed in on 1 device.} other{You\'re signed in on {count} devices.}} Relay allows up to 5.'**
+  String devicesBody(int count);
+
+  /// Section title above the device the app is running on (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'This device'**
+  String get devicesThisSection;
+
+  /// Subtitle of this device's row on Devices (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Active now'**
+  String get devicesActiveNow;
+
+  /// Section title above the account's other signed-in devices (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Other devices'**
+  String get devicesOtherSection;
+
+  /// Subtitle of another device's row; relative is a chat-row style time such as 14:02, Yesterday or Mar 3 (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Last active {relative}'**
+  String devicesLastSeen(String relative);
+
+  /// Shown in Other devices when this is the only signed-in device (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'No other devices. Sign in on another phone and it\'ll show up here.'**
+  String get devicesOnlyThis;
+
+  /// Snackbar after another device was signed out (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'{name} signed out.'**
+  String devicesRevoked(String name);
+
+  /// Section title above the read-only server row in Settings (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Server'**
+  String get settingsServerSection;
+
+  /// Section title above version, licenses and technical details in Settings (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'About'**
+  String get settingsAboutSection;
+
+  /// The app version row in Settings; version is the release tag or 'dev' (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Version {version}'**
+  String settingsVersion(String version);
 }
 
 class _AppLocalizationsDelegate

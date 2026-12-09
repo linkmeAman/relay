@@ -334,7 +334,7 @@ void main() {
         tester.widget<SettingsScreen>(find.byType(SettingsScreen)).serverUrl,
         'http://127.0.0.1:8080',
       );
-      expect(find.text('http://127.0.0.1:8080'), findsOneWidget);
+      expect(find.text('127.0.0.1:8080'), findsOneWidget);
     });
   });
 
@@ -416,7 +416,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Sign out'));
         await tester.pumpAndSettle();
-        expect(find.text('Sign out?'), findsOneWidget);
+        expect(find.text('Sign out of this device?'), findsOneWidget);
         await tester.tap(
           find.descendant(
             of: find.byType(AlertDialog),

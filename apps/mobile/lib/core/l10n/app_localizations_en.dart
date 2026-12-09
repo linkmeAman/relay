@@ -52,9 +52,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get actionSignOut => 'Sign out';
 
   @override
-  String get actionRevoke => 'Revoke';
-
-  @override
   String get actionCancel => 'Cancel';
 
   @override
@@ -87,35 +84,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get devicesTitle => 'Devices';
 
   @override
-  String get devicesThisDevice => 'This device';
-
-  @override
-  String get devicesEmpty => 'No active devices.';
-
-  @override
-  String devicesCount(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count devices',
-      one: '1 device',
-    );
-    return '$_temp0';
+  String revokeDeviceTitle(String name) {
+    return 'Sign out $name?';
   }
 
   @override
-  String get revokeDeviceTitle => 'Revoke device?';
+  String get revokeDeviceBody =>
+      'That device will be signed out right away and will need the password to sign back in.';
 
   @override
-  String revokeDeviceBody(String name) {
-    return '$name will sign out and need to sign in again.';
-  }
+  String get signOutTitle => 'Sign out of this device?';
 
   @override
-  String get signOutTitle => 'Sign out?';
-
-  @override
-  String get signOutBody => 'You will need to sign in again on this device.';
+  String get signOutBody =>
+      'You\'ll need your username and password to sign back in. Your chats stay on the server.';
 
   @override
   String get connectionBanner => 'Connecting…';
@@ -203,9 +185,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsTitle => 'Settings';
 
   @override
-  String get actionRefresh => 'Refresh devices';
-
-  @override
   String get chatsEmptyBody =>
       'Start a chat with a friend\'s username. Your messages reach them even when they\'re offline.';
 
@@ -233,12 +212,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get validationRequired => 'This is required.';
-
-  @override
-  String get devicesPlatformIos => 'iPhone';
-
-  @override
-  String get devicesPlatformAndroid => 'Android';
 
   @override
   String get brandWordmark => 'relay';
@@ -668,4 +641,49 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsServerUnknown => 'No server set';
+
+  @override
+  String devicesBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'You\'re signed in on $count devices.',
+      one: 'You\'re signed in on 1 device.',
+    );
+    return '$_temp0 Relay allows up to 5.';
+  }
+
+  @override
+  String get devicesThisSection => 'This device';
+
+  @override
+  String get devicesActiveNow => 'Active now';
+
+  @override
+  String get devicesOtherSection => 'Other devices';
+
+  @override
+  String devicesLastSeen(String relative) {
+    return 'Last active $relative';
+  }
+
+  @override
+  String get devicesOnlyThis =>
+      'No other devices. Sign in on another phone and it\'ll show up here.';
+
+  @override
+  String devicesRevoked(String name) {
+    return '$name signed out.';
+  }
+
+  @override
+  String get settingsServerSection => 'Server';
+
+  @override
+  String get settingsAboutSection => 'About';
+
+  @override
+  String settingsVersion(String version) {
+    return 'Version $version';
+  }
 }
