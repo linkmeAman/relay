@@ -834,6 +834,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Yesterday'**
   String get uiYesterday;
+
+  /// Shown on the boot screen when restoring the session takes longer than 1.5 s (design/13 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Getting things ready…'**
+  String get bootLoading;
 }
 
 class _AppLocalizationsDelegate

@@ -563,5 +563,9 @@
   "uiYesterday": "Yesterday",
   "@uiYesterday": {
     "description": "Chat-row time and day chip for yesterday (design/11 §8)."
+  },
+  "bootLoading": "Getting things ready…",
+  "@bootLoading": {
+    "description": "Shown on the boot screen when restoring the session takes longer than 1.5 s (design/13 §1)."
   }
 }

@@ -428,4 +428,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get uiYesterday => 'Yesterday';
+
+  @override
+  String get bootLoading => 'Getting things ready…';
 }
