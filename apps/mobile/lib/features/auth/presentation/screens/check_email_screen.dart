@@ -30,16 +30,16 @@ class CheckEmailScreen extends StatelessWidget {
           const SizedBox(height: RelaySpacing.lg),
           RelayButton(
             label: l10n.actionContinue,
-            onPressed: () => context.goNamed(
+            onPressed: () => context.pushReplacementNamed(
               AppRoutes.verifyEmailName,
-              queryParameters: {'email': email},
+              queryParameters: {AppRoutes.emailParam: email},
             ),
           ),
           const SizedBox(height: RelaySpacing.sm),
           RelayButton(
             label: l10n.actionBackToSignIn,
             variant: RelayButtonVariant.text,
-            onPressed: () => context.goNamed(AppRoutes.loginName),
+            onPressed: () => context.pushReplacementNamed(AppRoutes.signInName),
           ),
         ],
       ),

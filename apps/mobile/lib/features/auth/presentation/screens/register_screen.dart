@@ -16,6 +16,7 @@ import '../../../../core/validation/relay_validators.dart';
 import '../../application/register_controller.dart';
 import '../../application/session_controller.dart';
 import '../widgets/auth_server_address_field.dart';
+import 'check_email_screen.dart';
 
 class RegisterScreen extends ConsumerStatefulWidget {
   const RegisterScreen({super.key});
@@ -31,6 +32,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   final _handle = TextEditingController();
   final _email = TextEditingController();
   final _password = TextEditingController();
+
+  /// Set once the account exists; the screen then shows the check-email step.
+  String? _registeredEmail;
   final _confirm = TextEditingController();
   final _emailFocus = FocusNode();
   final _passwordFocus = FocusNode();
@@ -104,10 +108,8 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
           password: _password.text,
         );
     if (!mounted || !ok) return;
-    context.goNamed(
-      AppRoutes.checkEmailName,
-      queryParameters: {'email': _email.text.trim()},
-    );
+    // The check-email step is part of sign-up, not a route (`design/12` §2).
+    setState(() => _registeredEmail = _email.text.trim());
   }
 
   /// Keeps the typed address for sign-in, which prefills it in turn.
@@ -116,7 +118,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
         .read(sessionControllerProvider.notifier)
         .saveServerUrl(_serverUrl.text);
     if (!mounted) return;
-    context.goNamed(AppRoutes.loginName);
+    context.pushReplacementNamed(AppRoutes.signInName);
   }
 
   /// The handle field lower-cases as the user types, keeping the caret at the
@@ -145,6 +147,10 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final registeredEmail = _registeredEmail;
+    if (registeredEmail != null) {
+      return CheckEmailScreen(email: registeredEmail);
+    }
     final l10n = AppLocalizations.of(context);
     final submit = ref.watch(registerControllerProvider);
     final busy = submit.busy;

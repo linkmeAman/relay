@@ -78,12 +78,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         );
   }
 
+  /// Forgot password and Verify email open over Sign in, so back returns
+  /// here; Create account replaces it (`design/12` §4).
   Future<void> _openSignedOutRoute(String routeName) async {
     await ref
         .read(sessionControllerProvider.notifier)
         .saveServerUrl(_serverUrl.text);
     if (!mounted) return;
-    context.goNamed(routeName);
+    if (routeName == AppRoutes.signUpName) {
+      context.pushReplacementNamed(routeName);
+    } else {
+      context.pushNamed(routeName);
+    }
   }
 
   String? _errorText(RelayFieldError? error, AppLocalizations l10n) {
@@ -179,7 +185,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               TextButton(
                 onPressed: busy
                     ? null
-                    : () => _openSignedOutRoute(AppRoutes.registerName),
+                    : () => _openSignedOutRoute(AppRoutes.signUpName),
                 child: Text(l10n.actionCreateAccount),
               ),
               TextButton(

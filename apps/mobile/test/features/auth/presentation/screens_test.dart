@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/auth/presentation/screens/check_email_screen.dart';
@@ -126,18 +127,18 @@ void main() {
       tester,
     ) async {
       final router = GoRouter(
-        initialLocation: '/register',
+        initialLocation: AppRoutes.signUp,
         routes: [
           GoRoute(
-            path: '/register',
-            name: 'register',
+            path: AppRoutes.signUp,
+            name: AppRoutes.signUpName,
             builder: (context, state) => const RegisterScreen(),
           ),
           GoRoute(
-            path: '/check-email',
-            name: 'checkEmail',
-            builder: (context, state) => CheckEmailScreen(
-              email: state.uri.queryParameters['email'] ?? '',
+            path: AppRoutes.verifyEmail,
+            name: AppRoutes.verifyEmailName,
+            builder: (context, state) => VerifyEmailScreen(
+              email: state.uri.queryParameters[AppRoutes.emailParam],
             ),
           ),
         ],
@@ -179,6 +180,24 @@ void main() {
           'Paste it on the next screen to finish.',
         ),
         findsOneWidget,
+      );
+      // Check email is a sign-up step, not a route (design/12 §2).
+      expect(router.state.uri.path, AppRoutes.signUp);
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+      await tester.pumpAndSettle();
+
+      expect(router.state.uri.path, AppRoutes.verifyEmail);
+      expect(
+        router.state.uri.queryParameters[AppRoutes.emailParam],
+        'alice@example.com',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, 'Email'))
+            .controller
+            ?.text,
+        'alice@example.com',
       );
     });
 
@@ -268,6 +287,28 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'Verify'));
       await tester.pumpAndSettle();
       expect(find.text('Email verified. You can sign in now.'), findsOneWidget);
+    });
+
+    testWidgets('verify email and reset password prefill the given email', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        relayTestApp(
+          const VerifyEmailScreen(email: 'alice@example.com'),
+          overrides: overrides(FakeAuthRepository()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('alice@example.com'), findsOneWidget);
+
+      await tester.pumpWidget(
+        relayTestApp(
+          const ResetPasswordScreen(email: 'bob@example.com'),
+          overrides: overrides(FakeAuthRepository()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('bob@example.com'), findsOneWidget);
     });
 
     testWidgets('reset password reports success', (tester) async {

@@ -1,8 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
-import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_banner.dart';
@@ -14,9 +12,13 @@ import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/validation/relay_validators.dart';
 import '../../application/session_controller.dart';
 import '../../application/verify_email_controller.dart';
+import '../widgets/auth_navigation.dart';
 
 class VerifyEmailScreen extends ConsumerStatefulWidget {
-  const VerifyEmailScreen({super.key});
+  const VerifyEmailScreen({super.key, this.email});
+
+  /// Prefills the email field from `/verify-email?email=` (`design/12` §2).
+  final String? email;
 
   @override
   ConsumerState<VerifyEmailScreen> createState() => _VerifyEmailScreenState();
@@ -35,6 +37,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
   @override
   void initState() {
     super.initState();
+    _email.text = widget.email ?? '';
     _loadServerUrl();
   }
 
@@ -94,7 +97,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
             const SizedBox(height: RelaySpacing.lg),
             RelayButton(
               label: l10n.actionBackToSignIn,
-              onPressed: () => context.goNamed(AppRoutes.loginName),
+              onPressed: () => backToSignIn(context),
             ),
           ],
         ),
@@ -158,7 +161,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
           RelayButton(
             label: l10n.actionBackToSignIn,
             variant: RelayButtonVariant.text,
-            onPressed: busy ? null : () => context.goNamed(AppRoutes.loginName),
+            onPressed: busy ? null : () => backToSignIn(context),
           ),
         ],
       ),

@@ -13,6 +13,7 @@ import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/validation/relay_validators.dart';
 import '../../application/forgot_password_controller.dart';
+import '../widgets/auth_navigation.dart';
 
 class ForgotPasswordScreen extends ConsumerStatefulWidget {
   const ForgotPasswordScreen({super.key});
@@ -78,13 +79,16 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
             const SizedBox(height: RelaySpacing.lg),
             RelayButton(
               label: l10n.actionEnterResetToken,
-              onPressed: () => context.goNamed(AppRoutes.resetPasswordName),
+              onPressed: () => context.pushReplacementNamed(
+                AppRoutes.resetPasswordName,
+                queryParameters: {AppRoutes.emailParam: _email.text.trim()},
+              ),
             ),
             const SizedBox(height: RelaySpacing.sm),
             RelayButton(
               label: l10n.actionBackToSignIn,
               variant: RelayButtonVariant.text,
-              onPressed: () => context.goNamed(AppRoutes.loginName),
+              onPressed: () => backToSignIn(context),
             ),
           ],
         ),
@@ -131,7 +135,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           RelayButton(
             label: l10n.actionBackToSignIn,
             variant: RelayButtonVariant.text,
-            onPressed: busy ? null : () => context.goNamed(AppRoutes.loginName),
+            onPressed: busy ? null : () => backToSignIn(context),
           ),
         ],
       ),
