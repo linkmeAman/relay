@@ -10,6 +10,8 @@ Account orchestration and the engine-owned Tokio runtime for Increment 2a. The a
 | `src/account/mod.rs` | Account use cases, one-refresh retry, and serialized session operations. |
 | `src/account/ports.rs` | AccountApi transport contract. |
 | `src/account/network.rs` | relay-network adapter; no HTTP implementation here. |
+| `src/chat/` | Chat HTTP port and adapter, asynchronous encrypted store handle, and local-first use cases. |
+| `tests/chat.rs` | Local chat, history, pending send, and encrypted store checks. |
 | `src/account/session.rs` | Memory-only access token, secure-storage DTO, identity, and session events. |
 | `tests/accounts.rs` | Account/fake regression suite. |
 | `tests/support/` | In-memory AccountApi fake with recorded calls and injected failures. |
@@ -30,3 +32,5 @@ cargo test --offline --locked -p relay-core
 ```
 
 Review notes: SOL-018 deviation: AccountApi has nine methods because it serves the single account caller role explicitly required by APP1. WF-009 deviation: the two-crate account/runtime/FFI slice exceeds 400 handwritten lines because its lifecycle, credential handoff, adapter, generated ABI, and tests must land together. Existing HTTP transport tests remain in relay-network; this suite uses its fake without sockets. No new external dependencies are added by this crate.
+
+Chat reads conversations and confirmed messages from SQLite; server history fills short local pages. Sends validate and persist pending rows before notifying the outbound driver (`src/chat/mod.rs`); the account service supplies refresh-on-unauthorized authentication. Tests: `local_chat_backfill_and_pending_send`, `wrong_key_is_a_typed_error`, `server_message_activity_only_moves_forward`. Server timestamps drive conversation activity; confirmed messages use sequence ordering (CE-008, CE-018, CE-027, CE-035, CE-036).
