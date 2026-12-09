@@ -78,11 +78,10 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
           ),
           if (state is NewChatInvalid)
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                RelaySpacing.lg,
-                RelaySpacing.xs,
-                RelaySpacing.lg,
-                0,
+              padding: const EdgeInsets.only(
+                left: RelaySpacing.lg,
+                top: RelaySpacing.xs,
+                right: RelaySpacing.lg,
               ),
               child: Semantics(
                 liveRegion: true,
