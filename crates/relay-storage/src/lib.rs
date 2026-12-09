@@ -18,7 +18,7 @@ pub enum StorageError {
     Migration,
     #[error("storage operation failed")]
     Database,
-    /// Returned when mark_failed receives an error that must remain queued for retry.
+    /// Returned by `mark_failed` for retryable codes so the caller keeps the row pending (CE-037).
     #[error("error is retryable")]
     Retryable,
 }
