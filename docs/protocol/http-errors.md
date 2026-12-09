@@ -10,16 +10,19 @@ Relay HTTP responses use a fixed error body shape:
 
 | Code | HTTP status | When | Endpoints |
 |---|---|---|---|
-| `invalid_request` | 400 | Malformed or invalid request body or field | All JSON endpoints (`POST /v1/auth/*`) |
-| `invalid_token` | 400 | Invalid, expired or already used email token | `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset/confirm` |
+| `invalid_request` | 400 | Malformed or invalid request body or field (for example a code that is not six digits) | All JSON endpoints (`POST /v1/auth/*`) |
+| `invalid_code` | 400 | Wrong, expired, burned, used or missing six-digit code, an already-verified account on verify, or an unknown email (one uniform body, ADR-031) | `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset/confirm` |
 | `invalid_credentials` | 401 | Unknown handle or wrong password (uniform response) | `POST /v1/auth/login` |
-| `unauthorized` | 401 | Missing, invalid or expired access token | Bearer endpoints (`POST /v1/auth/logout`, `GET /v1/devices`, `DELETE /v1/devices/{id}`) |
+| `unauthorized` | 401 | Missing, invalid or expired access token | Bearer endpoints (`POST /v1/auth/logout`, `GET /v1/me`, `GET /v1/devices`, `DELETE /v1/devices/{id}`) |
 | `token_reused` | 401 | A rotated refresh token was reused; its family is revoked | `POST /v1/auth/refresh` |
 | `email_not_verified` | 403 | Login attempted with an unverified email | `POST /v1/auth/login` |
 | `not_found` | 404 | The referenced device does not exist | `DELETE /v1/devices/{id}` |
 | `handle_taken` | 409 | The handle is already registered | `POST /v1/auth/register` |
 | `device_limit` | 409 | The user already has the maximum number of active devices | `POST /v1/auth/login` |
 | `internal` | 500 | Unexpected server error | Any endpoint |
+
+`POST /v1/auth/verify-email/resend` always answers `202`, whether or not the
+account exists, is verified or is inside the resend limits (ADR-031).
 
 ## Rules for clients
 

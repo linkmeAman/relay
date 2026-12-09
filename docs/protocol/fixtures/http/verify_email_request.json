@@ -1,3 +1,4 @@
 {
-  "token": "opaque-verify-email-token-example"
+  "email": "alice@example.com",
+  "code": "483920"
 }
