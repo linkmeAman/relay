@@ -300,15 +300,19 @@ void main() {
       final app = _App();
       await app.pump(tester);
 
+      // The focused code field's caret blinks without end, so pump past the
+      // page transition instead of settling.
       app.router.go('/verify-email?email=a@example.com');
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
       expect(
         tester.widget<VerifyEmailScreen>(find.byType(VerifyEmailScreen)).email,
         'a@example.com',
       );
 
       app.router.go('/reset-password?email=b@example.com');
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
       expect(
         tester
             .widget<ResetPasswordScreen>(find.byType(ResetPasswordScreen))

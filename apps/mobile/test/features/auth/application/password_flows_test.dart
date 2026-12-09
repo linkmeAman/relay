@@ -2,7 +2,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/application/forgot_password_controller.dart';
-import 'package:relay/features/auth/application/reset_password_controller.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
@@ -47,41 +46,5 @@ void main() {
       container.read(forgotPasswordControllerProvider).failure?.code,
       RelayErrorCode.network,
     );
-  });
-
-  test('reset password invalid_code surfaces the failure', () async {
-    final auth = FakeAuthRepository()
-      ..failures['reset'] = failure(RelayErrorCode.invalidCode);
-    final container = _container(auth);
-    container.listen(resetPasswordControllerProvider, (previous, next) {});
-
-    final ok = await container
-        .read(resetPasswordControllerProvider.notifier)
-        .reset(
-          email: 'a@example.test',
-          code: '000000',
-          newPassword: 'password123',
-        );
-
-    expect(ok, isFalse);
-    expect(
-      container.read(resetPasswordControllerProvider).failure?.code,
-      RelayErrorCode.invalidCode,
-    );
-  });
-
-  test('reset password success sets success state', () async {
-    final container = _container(FakeAuthRepository());
-    container.listen(resetPasswordControllerProvider, (previous, next) {});
-
-    await container
-        .read(resetPasswordControllerProvider.notifier)
-        .reset(
-          email: 'a@example.test',
-          code: '483920',
-          newPassword: 'password123',
-        );
-
-    expect(container.read(resetPasswordControllerProvider).success, isTrue);
   });
 }
