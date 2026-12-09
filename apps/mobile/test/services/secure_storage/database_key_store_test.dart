@@ -10,12 +10,30 @@ import 'package:relay/services/secure_storage/session_store.dart';
 
 class _FakeKeyValueStore implements SecureKeyValueStore {
   final Map<String, String> values = {};
+  int readCount = 0;
+  int writeCount = 0;
+  Object? readError;
+  Object? writeError;
 
   @override
-  Future<String?> read(String key) async => values[key];
+  Future<String?> read(String key) async {
+    readCount += 1;
+    final error = readError;
+    if (error != null) {
+      throw error;
+    }
+    return values[key];
+  }
 
   @override
-  Future<void> write(String key, String value) async => values[key] = value;
+  Future<void> write(String key, String value) async {
+    writeCount += 1;
+    final error = writeError;
+    if (error != null) {
+      throw error;
+    }
+    values[key] = value;
+  }
 
   @override
   Future<void> delete(String key) async => values.remove(key);
@@ -150,4 +168,89 @@ void main() {
       expect(keyValue.values.containsKey(storageKey), isTrue);
     },
   );
+
+  test(
+    'two concurrent readOrCreate calls return identical bytes with one write',
+    () async {
+      final keyValue = _FakeKeyValueStore();
+      final store = SecureDatabaseKeyStore(
+        keyValue,
+        random: _SequentialRandom(1),
+      );
+
+      final results = await Future.wait([
+        store.readOrCreate(),
+        store.readOrCreate(),
+      ]);
+
+      expect(results[0], hasLength(32));
+      expect(results[1], equals(results[0]));
+      expect(keyValue.readCount, 1);
+      expect(keyValue.writeCount, 1);
+
+      results[0][0] ^= 0xff;
+      expect(results[1][0], isNot(equals(results[0][0])));
+    },
+  );
+
+  test(
+    'readOrCreate caches key after success and returns defensive copies',
+    () async {
+      final keyValue = _FakeKeyValueStore();
+      final store = SecureDatabaseKeyStore(
+        keyValue,
+        random: _SequentialRandom(5),
+      );
+
+      final first = await store.readOrCreate();
+      final originalFirstByte = first[0];
+      first[0] ^= 0xff;
+
+      final second = await store.readOrCreate();
+      expect(second[0], originalFirstByte);
+      expect(keyValue.readCount, 1);
+      expect(keyValue.writeCount, 1);
+    },
+  );
+
+  test(
+    'failed readOrCreate clears cached future so a later call can retry',
+    () async {
+      final keyValue = _FakeKeyValueStore()
+        ..readError = StateError('temporary keychain failure');
+      final store = SecureDatabaseKeyStore(
+        keyValue,
+        random: _SequentialRandom(3),
+      );
+
+      await expectLater(
+        Future.wait([store.readOrCreate(), store.readOrCreate()]),
+        throwsStateError,
+      );
+      expect(keyValue.readCount, 1);
+      expect(keyValue.writeCount, 0);
+
+      keyValue.readError = null;
+      final recovered = await store.readOrCreate();
+      expect(recovered, hasLength(32));
+      expect(keyValue.readCount, 2);
+      expect(keyValue.writeCount, 1);
+    },
+  );
+
+  test('delete clears the cached key so subsequent readOrCreate generates a new key', () async {
+    final keyValue = _FakeKeyValueStore();
+    final store = SecureDatabaseKeyStore(
+      keyValue,
+      random: _SequentialRandom(1),
+    );
+
+    final first = await store.readOrCreate();
+    await store.delete();
+    final second = await store.readOrCreate();
+
+    expect(second, isNot(equals(first)));
+    expect(keyValue.readCount, 2);
+    expect(keyValue.writeCount, 2);
+  });
 }

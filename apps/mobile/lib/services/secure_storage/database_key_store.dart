@@ -43,23 +43,58 @@ class SecureDatabaseKeyStore implements DatabaseKeyStore {
   final SecureKeyValueStore _store;
   final Random _random;
 
+  Future<Uint8List>? _inFlight;
+  Uint8List? _cachedKey;
+  int _generation = 0;
+
   @override
   Future<Uint8List> readOrCreate() async {
-    final raw = await _store.read(_storageKey);
-    if (raw != null) {
-      return _decodeKey(raw);
+    final cached = _cachedKey;
+    if (cached != null) {
+      return Uint8List.fromList(cached);
     }
 
-    final key = Uint8List(_keyLengthBytes);
-    for (var i = 0; i < _keyLengthBytes; i += 1) {
-      key[i] = _random.nextInt(256);
+    var future = _inFlight;
+    if (future == null) {
+      final generation = _generation;
+      future = _loadOrCreate(generation).whenComplete(() {
+        if (generation == _generation) {
+          _inFlight = null;
+        }
+      });
+      _inFlight = future;
     }
-    await _store.write(_storageKey, _encodeKey(key));
+
+    final key = await future;
+    return Uint8List.fromList(key);
+  }
+
+  Future<Uint8List> _loadOrCreate(int generation) async {
+    final raw = await _store.read(_storageKey);
+    final Uint8List key;
+    if (raw != null) {
+      key = _decodeKey(raw);
+    } else {
+      key = Uint8List(_keyLengthBytes);
+      for (var i = 0; i < _keyLengthBytes; i += 1) {
+        key[i] = _random.nextInt(256);
+      }
+      await _store.write(_storageKey, _encodeKey(key));
+    }
+
+    if (generation == _generation) {
+      _cachedKey = key;
+    }
     return key;
   }
 
   @override
-  Future<void> delete() => _store.delete(_storageKey);
+  Future<void> delete() async {
+    _generation += 1;
+    _cachedKey = null;
+    _inFlight = null;
+    await _store.delete(_storageKey);
+  }
 
   static String _encodeKey(Uint8List key) =>
       base64UrlEncode(key).replaceAll('=', '');
