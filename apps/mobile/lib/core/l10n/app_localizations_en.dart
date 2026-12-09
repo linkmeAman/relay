@@ -204,10 +204,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get signOutTitle => 'Sign out?';
+  String get signOutTitle => 'Sign out of this device?';
 
   @override
-  String get signOutBody => 'You will need to sign in again on this device.';
+  String get signOutBody =>
+      'You\'ll need your username and password to sign back in. Your chats stay on the server.';
 
   @override
   String get lookupNotFound => 'No user matches that handle.';

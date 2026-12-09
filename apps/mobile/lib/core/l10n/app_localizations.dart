@@ -439,16 +439,16 @@ abstract class AppLocalizations {
   /// **'{name} will sign out and need to sign in again.'**
   String revokeDeviceBody(String name);
 
-  /// Title of the confirmation dialog before signing out.
+  /// Title of the sign-out confirmation on You (design/15 §1).
   ///
   /// In en, this message translates to:
-  /// **'Sign out?'**
+  /// **'Sign out of this device?'**
   String get signOutTitle;
 
-  /// Confirmation body before signing out of this device.
+  /// Body of the sign-out confirmation on You (design/15 §1).
   ///
   /// In en, this message translates to:
-  /// **'You will need to sign in again on this device.'**
+  /// **'You\'ll need your username and password to sign back in. Your chats stay on the server.'**
   String get signOutBody;
 
   /// Empty state when no user has the looked-up handle.

@@ -250,13 +250,13 @@
       }
     }
   },
-  "signOutTitle": "Sign out?",
+  "signOutTitle": "Sign out of this device?",
   "@signOutTitle": {
-    "description": "Title of the confirmation dialog before signing out."
+    "description": "Title of the sign-out confirmation on You (design/15 §1)."
   },
-  "signOutBody": "You will need to sign in again on this device.",
+  "signOutBody": "You'll need your username and password to sign back in. Your chats stay on the server.",
   "@signOutBody": {
-    "description": "Confirmation body before signing out of this device."
+    "description": "Body of the sign-out confirmation on You (design/15 §1)."
   },
   "lookupNotFound": "No user matches that handle.",
   "@lookupNotFound": {
