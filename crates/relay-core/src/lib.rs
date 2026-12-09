@@ -3,6 +3,7 @@
 
 /// Account use cases, transport port, and memory-only session management.
 pub mod account;
+pub mod chat;
 mod error;
 mod runtime;
 
@@ -12,6 +13,7 @@ pub use account::{
     ports::AccountApi,
     session::{SessionEvent, SessionIdentity, StoredSession},
 };
+pub use chat::{ChatService, network::NetworkChatApi, ports::ChatApi, store::StoreHandle};
 pub use error::CoreError;
 pub use relay_domain::{DeviceId, SessionId, UserId};
 pub use relay_protocol::http;

@@ -295,14 +295,25 @@ mod tests {
     use crate::{
         infrastructure::outbox::InProcessWakeBus,
         modules::{
-            auth::testing::harness,
+            auth::{
+                self, AccessClaims, AuthError, AuthPorts, AuthService, PasswordHasherPool,
+                TokenKeyring,
+                email::RecordingEmailSender,
+                ports::{NewSession, RotateOutcome, RotatedSession, SessionRepository},
+                testing::{Fake, TxFake, harness},
+            },
+            devices::DeviceService,
             messaging::{MessagingError, SendCommand, SendOutcome},
             sync::{EventPage, SyncError},
+            uow::StorageError,
+            users::UserService,
         },
         transport::http::error::ApiError,
     };
     use axum::{extract::FromRequestParts, http::Request};
-    use relay_domain::{DeviceId, EventSeq, UserId};
+    use relay_domain::{DeviceId, EventSeq, SessionId, SystemClock, UserId, UuidV7Generator};
+    use sqlx::types::Uuid;
+    use time::OffsetDateTime;
 
     struct UnusedSender;
     impl MessageSender for UnusedSender {
@@ -355,5 +366,195 @@ mod tests {
         }
 
         ws_state.shutdown().await;
+    }
+
+    struct Sessions;
+
+    impl SessionRepository<TxFake> for Arc<Sessions> {
+        async fn insert(&self, _: &mut TxFake, _: NewSession) -> Result<(), AuthError> {
+            Err(StorageError.into())
+        }
+        async fn rotate(
+            &self,
+            _: &mut TxFake,
+            _: &[u8; 32],
+            _: RotatedSession,
+            _: OffsetDateTime,
+        ) -> Result<RotateOutcome, AuthError> {
+            Err(StorageError.into())
+        }
+        async fn revoke_session(&self, _: SessionId, _: OffsetDateTime) -> Result<(), AuthError> {
+            Err(StorageError.into())
+        }
+        async fn revoke_all_for_user(
+            &self,
+            _: &mut TxFake,
+            _: UserId,
+            _: OffsetDateTime,
+        ) -> Result<(), AuthError> {
+            Err(StorageError.into())
+        }
+        async fn is_active(&self, _: SessionId, _: OffsetDateTime) -> Result<bool, AuthError> {
+            Ok(true)
+        }
+    }
+
+    struct Ports {
+        fake: Fake,
+        users: UserService<Fake, TxFake>,
+        devices: DeviceService<Fake, Fake, Fake, SystemClock, UuidV7Generator>,
+        sessions: Arc<Sessions>,
+        email: RecordingEmailSender,
+    }
+
+    impl AuthPorts for Ports {
+        type Uow = Fake;
+        type Users = Fake;
+        type Devices = Fake;
+        type Revoker = Fake;
+        type Sessions = Arc<Sessions>;
+        type EmailTokens = Fake;
+        type Email = RecordingEmailSender;
+        type Clock = SystemClock;
+        type Ids = UuidV7Generator;
+        type Kicker = Fake;
+
+        fn uow(&self) -> &Fake {
+            &self.fake
+        }
+        fn users(&self) -> &UserService<Fake, TxFake> {
+            &self.users
+        }
+        fn devices(&self) -> &DeviceService<Fake, Fake, Fake, SystemClock, UuidV7Generator> {
+            &self.devices
+        }
+        fn sessions(&self) -> &Arc<Sessions> {
+            &self.sessions
+        }
+        fn email_tokens(&self) -> &Fake {
+            &self.fake
+        }
+        fn email(&self) -> &RecordingEmailSender {
+            &self.email
+        }
+        fn clock(&self) -> &SystemClock {
+            &SystemClock
+        }
+        fn ids(&self) -> &UuidV7Generator {
+            &UuidV7Generator
+        }
+        fn kicker(&self) -> &Fake {
+            &self.fake
+        }
+    }
+
+    fn auth_state() -> (AppState<Ports>, String, String) {
+        use pasetors::{
+            keys::{AsymmetricKeyPair, Generate},
+            version4::V4,
+        };
+        let fake = Fake::default();
+        let ports = Ports {
+            users: UserService::new(fake.clone()),
+            devices: DeviceService::new(
+                fake.clone(),
+                fake.clone(),
+                fake.clone(),
+                SystemClock,
+                UuidV7Generator,
+            ),
+            sessions: Arc::new(Sessions),
+            fake,
+            email: RecordingEmailSender::default(),
+        };
+        let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+        let keys = TokenKeyring::new("test".into(), vec![("test".into(), pair.secret)]).unwrap();
+        let now = OffsetDateTime::now_utc();
+        let claims = |issued_at: OffsetDateTime| AccessClaims {
+            user_id: UserId(Uuid::from_u128(1)),
+            device_id: DeviceId(Uuid::from_u128(2)),
+            session_id: SessionId(Uuid::from_u128(3)),
+            issued_at,
+            expires_at: issued_at + auth::ACCESS_TOKEN_LIFETIME,
+        };
+        let valid = keys.issue(&claims(now)).unwrap();
+        let expired = keys
+            .issue(&claims(
+                now - auth::ACCESS_TOKEN_LIFETIME
+                    - auth::ACCESS_TOKEN_LEEWAY
+                    - time::Duration::seconds(1),
+            ))
+            .unwrap();
+        (
+            AppState {
+                auth: Arc::new(AuthService::new(
+                    ports,
+                    PasswordHasherPool::new(2),
+                    keys,
+                    "https://relay.example".into(),
+                )),
+            },
+            valid,
+            expired,
+        )
+    }
+
+    #[tokio::test]
+    async fn ws_upgrade_auth_websocket_query_token_rejected() {
+        let (state, valid, expired) = auth_state();
+        let caller = {
+            let mut parts = Request::builder()
+                .uri("/v1/ws")
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0;
+            parts.headers.insert(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {valid}").parse().unwrap(),
+            );
+            AuthenticatedCaller::from_request_parts(&mut parts, &state)
+                .await
+                .unwrap()
+        };
+        assert_eq!(caller.session_id, SessionId(Uuid::from_u128(3)));
+
+        for (case, token) in [
+            ("missing", None),
+            ("invalid", Some("invalid-token")),
+            ("expired", Some(expired.as_str())),
+        ] {
+            let mut parts = Request::builder()
+                .uri("/v1/ws")
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0;
+            if let Some(token) = token {
+                parts.headers.insert(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {token}").parse().unwrap(),
+                );
+            }
+            assert!(
+                matches!(
+                    AuthenticatedCaller::from_request_parts(&mut parts, &state).await,
+                    Err(ApiError::Unauthorized)
+                ),
+                "{case}"
+            );
+        }
+
+        // A valid access token in the query string must not authenticate the upgrade.
+        let mut parts = Request::builder()
+            .uri(format!("/v1/ws?token={valid}"))
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        assert!(matches!(
+            AuthenticatedCaller::from_request_parts(&mut parts, &state).await,
+            Err(ApiError::Unauthorized)
+        ));
     }
 }

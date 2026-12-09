@@ -325,3 +325,54 @@ fn invalid_stored_values_are_corrupt() {
         Err(StorageError::Corrupt)
     ));
 }
+
+#[test]
+fn server_message_activity_only_moves_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[12; 32]).unwrap();
+    store.upsert_conversation(&conversation()).unwrap();
+    let mut newer = message("one", 1);
+    newer.created_at = "2026-02-01T00:00:00Z".into();
+    store.upsert_confirmed(&newer, self_id()).unwrap();
+    assert_eq!(
+        store.conversations().unwrap()[0].last_activity,
+        newer.created_at
+    );
+    let mut older = message("two", 2);
+    older.created_at = "2026-01-02T00:00:00Z".into();
+    store.upsert_confirmed(&older, self_id()).unwrap();
+    store.upsert_confirmed(&newer, self_id()).unwrap();
+    store.upsert_conversation(&conversation()).unwrap();
+    assert_eq!(
+        store.conversations().unwrap()[0].last_activity,
+        newer.created_at
+    );
+    store
+        .reset_snapshot(
+            &Snapshot {
+                conversations: vec![conversation()],
+                messages: vec![newer.clone()],
+            },
+            EventSeq(0),
+        )
+        .unwrap();
+    assert_eq!(
+        store.conversations().unwrap()[0].last_activity,
+        newer.created_at
+    );
+}
+
+#[test]
+fn older_conversation_summary_does_not_lower_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("store.db"), &[3; 32]).unwrap();
+    let mut summary = conversation();
+    summary.last_sequence = SequenceNumber(60);
+    store.upsert_conversation(&summary).unwrap();
+    summary.last_sequence = SequenceNumber(5);
+    store.upsert_conversation(&summary).unwrap();
+    assert_eq!(
+        store.conversations().unwrap()[0].last_sequence,
+        SequenceNumber(60)
+    );
+}
