@@ -49,6 +49,10 @@ Future<List<PendingMessage>>  chatPending({required String conversationId }) => 
 /// Retry a failed pending message belonging to the specified conversation.
 Future<void>  chatRetry({required String conversationId , required String clientMessageId }) => RustLib.instance.api.crateApiChatChatRetry(conversationId: conversationId, clientMessageId: clientMessageId);
 
+/// Delete a failed send. Queued sends and confirmed messages are refused with
+/// `invalid_input` and stay unchanged; local only (ADR-032 §3, UID-020).
+Future<void>  chatDiscard({required String conversationId , required String clientMessageId }) => RustLib.instance.api.crateApiChatChatDiscard(conversationId: conversationId, clientMessageId: clientMessageId);
+
             /// A bounded invalidation event; resync_all means reload all chat data. A
 /// `pending` event names its conversation; without one it means every
 /// conversation (ADR-032 §3).

@@ -382,6 +382,24 @@ pub async fn chat_retry(
     .await
 }
 
+/// Delete a failed send. Queued sends and confirmed messages are refused with
+/// `invalid_input` and stay unchanged; local only (ADR-032 §3, UID-020).
+pub async fn chat_discard(
+    conversation_id: String,
+    client_message_id: String,
+) -> Result<(), BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let conversation_id = conversation_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        let id = client_message_id
+            .parse()
+            .map_err(|_| CoreError::InvalidInput)?;
+        Ok(chat.discard(conversation_id, id).await?)
+    }))
+    .await
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
