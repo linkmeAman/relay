@@ -120,3 +120,41 @@ fn retryable_errors_do_not_fail_pending_sends() {
     store.mark_failed("one", "forbidden").unwrap();
     assert_eq!(store.list_in_creation_order().unwrap()[0].status, "failed");
 }
+
+#[test]
+fn snapshot_replacement_is_atomic_and_preserves_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[6; 32]).unwrap();
+    store.enqueue(&pending()).unwrap();
+    store.upsert_conversation(&conversation()).unwrap();
+    store.upsert_confirmed(&message("old", 1)).unwrap();
+    let bad = message("bad", 1);
+    assert!(store.replace_snapshot(&[], &[bad], 7).is_err());
+    assert_eq!(store.page("c", None, 10).unwrap(), vec![message("old", 1)]);
+    assert_eq!(store.cursor().unwrap(), 0);
+    store
+        .replace_snapshot(&[conversation()], &[message("new", 2)], 7)
+        .unwrap();
+    assert_eq!(store.page("c", None, 10).unwrap(), vec![message("new", 2)]);
+    assert_eq!(store.cursor().unwrap(), 7);
+    assert_eq!(store.list_in_creation_order().unwrap(), vec![pending()]);
+}
+
+#[test]
+fn replayed_older_batch_does_not_revert_state_or_cursor() {
+    use relay_storage::Event;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[7; 32]).unwrap();
+    let old = conversation();
+    let mut newer = old.clone();
+    newer.last_sequence = 9;
+    store
+        .apply_batch(&[Event::Conversation(old.clone())], 1)
+        .unwrap();
+    store
+        .apply_batch(&[Event::Conversation(newer.clone())], 2)
+        .unwrap();
+    store.apply_batch(&[Event::Conversation(old)], 1).unwrap();
+    assert_eq!(store.conversations().unwrap(), vec![newer]);
+    assert_eq!(store.cursor().unwrap(), 2);
+}

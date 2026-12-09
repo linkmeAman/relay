@@ -197,6 +197,14 @@ impl Store {
     }
     pub fn apply_batch(&mut self, events: &[Event], new_cursor: i64) -> Result<(), StorageError> {
         let tx = self.conn.transaction()?;
+        let cursor: i64 = tx.query_row(
+            "SELECT event_cursor FROM sync_state WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        if new_cursor <= cursor {
+            return Ok(());
+        }
         for event in events {
             match event {
                 Event::Conversation(c) => upsert_conversation(&tx, c)?,
@@ -211,10 +219,27 @@ impl Store {
         Ok(())
     }
     pub fn reset_snapshot(&mut self) -> Result<(), StorageError> {
+        self.replace_snapshot(&[], &[], 0)
+    }
+    pub fn replace_snapshot(
+        &mut self,
+        conversations: &[Conversation],
+        messages: &[Message],
+        cursor: i64,
+    ) -> Result<(), StorageError> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM messages", [])?;
         tx.execute("DELETE FROM conversations", [])?;
-        tx.execute("UPDATE sync_state SET event_cursor = 0 WHERE id = 1", [])?;
+        for conversation in conversations {
+            upsert_conversation(&tx, conversation)?;
+        }
+        for message in messages {
+            insert_message(&tx, message)?;
+        }
+        tx.execute(
+            "UPDATE sync_state SET event_cursor = ?1 WHERE id = 1",
+            [cursor],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -224,6 +249,14 @@ fn upsert_conversation(conn: &Connection, c: &Conversation) -> Result<(), Storag
     Ok(())
 }
 fn upsert_message(conn: &Connection, m: &Message) -> Result<(), StorageError> {
+    insert_message(conn, m)?;
+    conn.execute(
+        "DELETE FROM pending_sends WHERE client_message_id = ?1",
+        [&m.client_message_id],
+    )?;
+    Ok(())
+}
+fn insert_message(conn: &Connection, m: &Message) -> Result<(), StorageError> {
     let existing: Option<String> = conn
         .query_row(
             "SELECT id FROM messages WHERE sender_id = ?1 AND client_message_id = ?2",
@@ -235,9 +268,5 @@ fn upsert_message(conn: &Connection, m: &Message) -> Result<(), StorageError> {
         return Err(StorageError::Database);
     }
     conn.execute("INSERT INTO messages (id, conversation_id, sender_id, client_message_id, sequence_number, body, created_at, parked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(id) DO UPDATE SET conversation_id=excluded.conversation_id, sender_id=excluded.sender_id, client_message_id=excluded.client_message_id, sequence_number=excluded.sequence_number, body=excluded.body, created_at=excluded.created_at, parked=excluded.parked", params![m.id, m.conversation_id, m.sender_id, m.client_message_id, m.sequence_number, m.body, m.created_at, m.parked])?;
-    conn.execute(
-        "DELETE FROM pending_sends WHERE client_message_id = ?1",
-        [&m.client_message_id],
-    )?;
     Ok(())
 }
