@@ -45,6 +45,17 @@ jobs:
       - name: Check protocol golden fixtures
         run: python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py
 
+      - name: Run todo-check for WF-029 tracking references
+        id: todo-check
+        run: python3 docs/governance/enforcement/scripts/check_todos.py
+
+      - name: grep-no-deny-unknown-fields (PRO-014)
+        run: |
+          if grep -rn deny_unknown_fields crates/relay-protocol; then
+            echo "::error::PRO-014 forbids deny_unknown_fields in crates/relay-protocol"
+            exit 1
+          fi
+
       - name: Check PR title against commit message rules
         if: github.event_name == 'pull_request'
         env:

@@ -23,8 +23,8 @@
 | `10_testing_quality.md` | 18 | 9 | 3 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 5 | 2 | 0 | 9 | 32 | 48 |
-| `13_workflow.md` | 33 | 16 | 1 | 5 | 11 | 3 | 36 |
-| **Total** | **242** | **80** | **10** | **25** | **127** | **309** | **551** |
+| `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
+| **Total** | **242** | **81** | **10** | **24** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -61,9 +61,6 @@
 
 #### `ci:secret_scanning` (1 rule)
 - **SEC-032** (MUST NOT, G0, MISSING) — Secret placement
-
-#### `ci:todo-check` (1 rule)
-- **WF-029** (MUST NOT, G0, MISSING) — No TODO or FIXME without an issue or ADR reference
 
 #### `lint:missing-docs` (1 rule)
 - **WF-030** (MUST, G0, MISSING) — Document Rust public APIs and concurrency invariants

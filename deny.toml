@@ -56,6 +56,13 @@ allow = [
     "0BSD",
     "CDLA-Permissive-2.0",
 ]
+# Crate-scoped licence exceptions (never widen `allow` for these).
+# sqlcipher-src: bundled SQLCipher for relay-storage (ADR-026 Accepted, CE-019).
+# "blessing" = SQLite public-domain dedication; "WTFPL" = bundled libtomcrypt. Both permissive, no copyleft.
+# Owner decision 2026-12-09 (G5 licence item from ADR-026); review: docs/security/dependency-review-sqlcipher.md.
+exceptions = [
+    { crate = "sqlcipher-src", allow = ["blessing", "WTFPL"] },
+]
 
 [bans]
 multiple-versions = "warn"
