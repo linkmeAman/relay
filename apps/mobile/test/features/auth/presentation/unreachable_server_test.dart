@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
-import 'package:relay/features/auth/presentation/screens/login_screen.dart';
 import 'package:relay/features/auth/presentation/screens/register_screen.dart';
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
@@ -21,36 +20,6 @@ const String unreachableAtPhone =
     "Check the address and that you're on the same Wi-Fi.";
 
 void main() {
-  testWidgets('login names the typed address when the server is unreachable', (
-    tester,
-  ) async {
-    final auth = FakeAuthRepository()
-      ..failures['login'] = failure(RelayErrorCode.network);
-    await tester.pumpWidget(
-      relayTestApp(
-        const LoginScreen(),
-        overrides: overrides(auth, FakeSessionStore()),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Server'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Server address'),
-      'http://192.168.1.20:8080',
-    );
-    await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'alice');
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Password'),
-      'password123',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
-    await tester.pumpAndSettle();
-
-    expect(find.text(unreachableAtPhone), findsOneWidget);
-  });
-
   testWidgets(
     'register names the typed address when the server is unreachable',
     (tester) async {

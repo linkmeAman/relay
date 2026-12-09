@@ -39,6 +39,11 @@ abstract final class AppRoutes {
   /// The query parameter the email-code auth routes read.
   static const String emailParam = 'email';
 
+  /// Sign in's query parameters: the handle to prefill, and `1` after an
+  /// email was verified (`design/13` §5).
+  static const String handleParam = 'handle';
+  static const String verifiedParam = 'verified';
+
   // Nested segments: `/chats/new`, `/you/devices`, `/you/settings` and
   // `/you/settings/licenses`.
   static const String newChatSegment = 'new';

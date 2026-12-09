@@ -4,7 +4,7 @@
   "@appTitle": {
     "description": "Product name shown in the app bar and as the window title."
   },
-  "signInTitle": "Sign in",
+  "signInTitle": "Welcome back",
   "@signInTitle": {
     "description": "Title of the sign-in screen."
   },
@@ -266,11 +266,11 @@
   "@connectionBanner": {
     "description": "Banner shown once the connection has been offline for two seconds."
   },
-  "errorInvalidCredentials": "Wrong handle or password.",
+  "errorInvalidCredentials": "Wrong username or password.",
   "@errorInvalidCredentials": {
     "description": "The server rejected the handle and password."
   },
-  "errorEmailNotVerified": "Verify your email before signing in.",
+  "errorEmailNotVerified": "Verify your email to finish signing up.",
   "@errorEmailNotVerified": {
     "description": "The account exists but its email is not verified."
   },
@@ -292,7 +292,7 @@
   "@errorInvalidToken": {
     "description": "A verification or reset token was rejected."
   },
-  "errorDeviceLimit": "This account already has the maximum of 5 devices.",
+  "errorDeviceLimit": "You're signed in on 5 devices, the most Relay allows. Remove one from another phone (You → Devices), or reset your password to sign out everywhere.",
   "@errorDeviceLimit": {
     "description": "Signing in would exceed the per-account device limit."
   },

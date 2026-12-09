@@ -13,7 +13,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appTitle => 'Relay';
 
   @override
-  String get signInTitle => 'Sign in';
+  String get signInTitle => 'Welcome back';
 
   @override
   String get createAccountTitle => 'Create account';
@@ -216,10 +216,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get connectionBanner => 'Connecting…';
 
   @override
-  String get errorInvalidCredentials => 'Wrong handle or password.';
+  String get errorInvalidCredentials => 'Wrong username or password.';
 
   @override
-  String get errorEmailNotVerified => 'Verify your email before signing in.';
+  String get errorEmailNotVerified => 'Verify your email to finish signing up.';
 
   @override
   String errorHandleTaken(String handle) {
@@ -235,7 +235,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorDeviceLimit =>
-      'This account already has the maximum of 5 devices.';
+      'You\'re signed in on 5 devices, the most Relay allows. Remove one from another phone (You → Devices), or reset your password to sign out everywhere.';
 
   @override
   String get errorNotFound => 'No user matches that handle.';

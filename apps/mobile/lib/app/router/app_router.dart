@@ -7,10 +7,10 @@ import '../../core/ui/motion/relay_transitions.dart';
 import '../../features/auth/application/session_controller.dart';
 import '../../features/auth/application/session_state.dart';
 import '../../features/auth/presentation/screens/forgot_password_screen.dart';
-import '../../features/auth/presentation/screens/login_screen.dart';
 import '../../features/auth/presentation/screens/register_screen.dart';
 import '../../features/auth/presentation/screens/reset_password_screen.dart';
 import '../../features/auth/presentation/screens/restore_screen.dart';
+import '../../features/auth/presentation/screens/sign_in_screen.dart';
 import '../../features/auth/presentation/screens/update_required_screen.dart';
 import '../../features/auth/presentation/screens/verify_email_screen.dart';
 import '../../features/auth/presentation/screens/welcome_screen.dart';
@@ -35,10 +35,12 @@ const Set<String> _signedOutPaths = {
   AppRoutes.resetPassword,
 };
 
-/// The signed-out routes that read `?email=`.
-const Set<String> _emailPaths = {
-  AppRoutes.verifyEmail,
-  AppRoutes.resetPassword,
+/// The query parameters each signed-out route reads; every other parameter
+/// is dropped (`design/12` §3, `design/13` §5).
+const Map<String, Set<String>> _signedOutParams = {
+  AppRoutes.verifyEmail: {AppRoutes.emailParam},
+  AppRoutes.resetPassword: {AppRoutes.emailParam},
+  AppRoutes.signIn: {AppRoutes.handleParam, AppRoutes.verifiedParam},
 };
 
 /// Screens only a signed-in user may see: Chats, New chat, a conversation and
@@ -72,11 +74,12 @@ String? appRedirect({
       return _isSignedInPath(path) ? null : AppRoutes.chats;
     case SessionStatus.signedOut:
       if (!_signedOutPaths.contains(path)) return AppRoutes.welcome;
-      // Only the email-code routes keep `?email=`; nothing else rides along.
-      final email = uri.queryParameters[AppRoutes.emailParam];
-      final keep = _emailPaths.contains(path) && email != null
-          ? {AppRoutes.emailParam: email}
-          : const <String, String>{};
+      // Each route keeps only the parameters it reads.
+      final allowed = _signedOutParams[path] ?? const <String>{};
+      final keep = {
+        for (final entry in uri.queryParameters.entries)
+          if (allowed.contains(entry.key)) entry.key: entry.value,
+      };
       if (mapEquals(uri.queryParameters, keep)) return null;
       return Uri(
         path: path,
@@ -142,8 +145,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.signIn,
         name: AppRoutes.signInName,
-        pageBuilder: (context, state) =>
-            _sharedAxis(state, const LoginScreen()),
+        pageBuilder: (context, state) => _sharedAxis(
+          state,
+          SignInScreen(
+            handle: state.uri.queryParameters[AppRoutes.handleParam],
+            verified: state.uri.queryParameters[AppRoutes.verifiedParam] == '1',
+          ),
+        ),
       ),
       GoRoute(
         path: AppRoutes.verifyEmail,

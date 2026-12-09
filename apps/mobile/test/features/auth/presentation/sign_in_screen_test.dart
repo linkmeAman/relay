@@ -1,0 +1,355 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/app/router/routes.dart';
+import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/l10n/app_localizations.dart';
+import 'package:relay/core/ui/components/relay_banner.dart';
+import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/features/auth/data/auth_repository.dart';
+import 'package:relay/features/auth/presentation/screens/sign_in_screen.dart';
+import 'package:relay/services/secure_storage/session_store.dart';
+
+import '../../../support/fakes.dart';
+import '../../../support/pump.dart';
+
+class _App {
+  _App({FakeAuthRepository? auth, FakeSessionStore? store})
+    : auth = auth ?? FakeAuthRepository(),
+      store = store ?? FakeSessionStore();
+
+  final FakeAuthRepository auth;
+  final FakeSessionStore store;
+  late final GoRouter router;
+
+  Future<void> pump(
+    WidgetTester tester, {
+    String location = AppRoutes.signIn,
+    TextScaler textScaler = TextScaler.noScaling,
+    ThemeMode themeMode = ThemeMode.light,
+  }) async {
+    Widget stub(String label) => Scaffold(body: Text(label));
+    router = GoRouter(
+      initialLocation: AppRoutes.welcome,
+      routes: [
+        GoRoute(
+          path: AppRoutes.welcome,
+          builder: (context, state) => stub('welcome route'),
+        ),
+        GoRoute(
+          path: AppRoutes.signIn,
+          name: AppRoutes.signInName,
+          builder: (context, state) => SignInScreen(
+            handle: state.uri.queryParameters[AppRoutes.handleParam],
+            verified: state.uri.queryParameters[AppRoutes.verifiedParam] == '1',
+          ),
+        ),
+        for (final (path, name) in [
+          (AppRoutes.signUp, AppRoutes.signUpName),
+          (AppRoutes.verifyEmail, AppRoutes.verifyEmailName),
+          (AppRoutes.forgotPassword, AppRoutes.forgotPasswordName),
+        ])
+          GoRoute(
+            path: path,
+            name: name,
+            builder: (context, state) => stub('$name route'),
+          ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(auth),
+          sessionStoreProvider.overrideWithValue(store),
+        ],
+        child: MaterialApp.router(
+          theme: AppTheme.light(),
+          darkTheme: AppTheme.dark(),
+          themeMode: themeMode,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+            child: child!,
+          ),
+          routerConfig: router,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    router.push(location);
+    await tester.pumpAndSettle();
+  }
+
+  String get location => router.state.uri.toString();
+}
+
+Finder _username() => find.widgetWithText(TextField, 'Username');
+Finder _password() => find.widgetWithText(TextField, 'Password');
+Finder _signIn() => find.widgetWithText(FilledButton, 'Sign in');
+
+Future<void> _fill(
+  WidgetTester tester, {
+  String handle = 'alice',
+  String password = 'password123',
+}) async {
+  await tester.enterText(_username(), handle);
+  await tester.enterText(_password(), password);
+}
+
+Future<void> _submit(WidgetTester tester) async {
+  await tester.tap(_signIn());
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  // Ported from login_screen_test "login shows the form with the default
+  // server address": the address is now on the server chip.
+  testWidgets('shows the form and the default server', (tester) async {
+    await _App().pump(tester);
+
+    expect(find.text('Welcome back'), findsOneWidget);
+    expect(find.text('Sign in with your username.'), findsOneWidget);
+    expect(_signIn(), findsOneWidget);
+    expect(_username(), findsOneWidget);
+    expect(_password(), findsOneWidget);
+    expect(
+      find.text(
+        'Server: ${Uri.parse(SecureSessionStore.defaultServerUrl).host}:'
+        '${Uri.parse(SecureSessionStore.defaultServerUrl).port}',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  // Ported from login_screen_test "login busy state shows a spinner".
+  testWidgets('busy state shows a spinner on the button', (tester) async {
+    final app = _App(auth: FakeAuthRepository()..loginGate = Completer());
+    await app.pump(tester);
+    await _fill(tester);
+
+    await tester.tap(_signIn());
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(tester.widget<TextField>(_username()).enabled, isFalse);
+
+    app.auth.loginGate!.complete();
+    await tester.pumpAndSettle();
+  });
+
+  // Ported from login_screen_test "login invalid_credentials shows mapped
+  // text"; the copy now says "username" (design/13 §5).
+  testWidgets('invalid_credentials shows its banner', (tester) async {
+    final app = _App(
+      auth: FakeAuthRepository()
+        ..failures['login'] = failure(RelayErrorCode.invalidCredentials),
+    );
+    await app.pump(tester);
+    await _fill(tester, password: 'wrong-password');
+    await _submit(tester);
+
+    expect(find.text('Wrong username or password.'), findsOneWidget);
+    expect(find.byType(RelayBanner), findsOneWidget);
+  });
+
+  testWidgets('email_not_verified offers Enter code', (tester) async {
+    final app = _App(
+      auth: FakeAuthRepository()
+        ..failures['login'] = failure(RelayErrorCode.emailNotVerified),
+    );
+    await app.pump(tester);
+    await _fill(tester);
+    await _submit(tester);
+
+    expect(
+      find.text('Verify your email to finish signing up.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Enter code'));
+    await tester.pumpAndSettle();
+    expect(app.location, AppRoutes.verifyEmail);
+    expect(app.router.canPop(), isTrue);
+  });
+
+  testWidgets('device_limit offers Reset password', (tester) async {
+    final app = _App(
+      auth: FakeAuthRepository()
+        ..failures['login'] = failure(RelayErrorCode.deviceLimit),
+    );
+    await app.pump(tester);
+    await _fill(tester);
+    await _submit(tester);
+
+    expect(
+      find.text(
+        "You're signed in on 5 devices, the most Relay allows. Remove one "
+        'from another phone (You → Devices), or reset your password to sign '
+        'out everywhere.',
+      ),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(find.text('Reset password'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reset password'));
+    await tester.pumpAndSettle();
+    expect(app.location, AppRoutes.forgotPassword);
+  });
+
+  // Ported from unreachable_server_test "login names the typed address when
+  // the server is unreachable": the address is now saved from the sheet.
+  testWidgets('network names the saved address and offers Server', (
+    tester,
+  ) async {
+    final app = _App(
+      auth: FakeAuthRepository()
+        ..failures['login'] = failure(RelayErrorCode.network),
+    );
+    await app.pump(tester);
+    await tester.tap(find.textContaining('Server: '));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server address'),
+      'http://192.168.1.20:8080',
+    );
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    await _fill(tester);
+    await _submit(tester);
+
+    expect(
+      find.text(
+        "Can't reach the server at http://192.168.1.20:8080. "
+        "Check the address and that you're on the same Wi-Fi.",
+      ),
+      findsOneWidget,
+    );
+    expect(app.auth.lastServerUrl, 'http://192.168.1.20:8080');
+    await tester.tap(find.widgetWithText(TextButton, 'Server'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Server address'), findsOneWidget);
+  });
+
+  testWidgets('internal shows the generic text', (tester) async {
+    final app = _App(
+      auth: FakeAuthRepository()
+        ..failures['login'] = failure(RelayErrorCode.internal),
+    );
+    await app.pump(tester);
+    await _fill(tester);
+    await _submit(tester);
+
+    expect(
+      find.text('Something went wrong on our side. Try again.'),
+      findsOneWidget,
+    );
+  });
+
+  // Ported from login_screen_test "login empty submit shows a validation
+  // message".
+  testWidgets('empty submit shows a validation message per field', (
+    tester,
+  ) async {
+    final app = _App();
+    await app.pump(tester);
+
+    await _submit(tester);
+
+    expect(find.text('This is required.'), findsNWidgets(2));
+    expect(app.auth.loginCalls, 0);
+  });
+
+  testWidgets('the username is lower-cased and a pasted @ is dropped', (
+    tester,
+  ) async {
+    await _App().pump(tester);
+
+    await tester.enterText(_username(), '@Alice');
+
+    expect(tester.widget<TextField>(_username()).controller?.text, 'alice');
+  });
+
+  // Ported from login_screen_test "login success stores the session".
+  testWidgets('success stores the session', (tester) async {
+    final app = _App();
+    await app.pump(tester);
+    await _fill(tester);
+    await _submit(tester);
+
+    expect(app.store.session?.userId, 'user-1');
+    expect(app.auth.loginCalls, 1);
+  });
+
+  testWidgets('a verified handoff prefills the handle and shows the banner', (
+    tester,
+  ) async {
+    final app = _App();
+    await app.pump(tester, location: '/sign-in?handle=alice&verified=1');
+
+    expect(tester.widget<TextField>(_username()).controller?.text, 'alice');
+    expect(tester.widget<TextField>(_password()).controller?.text, isEmpty);
+    expect(find.text('Email verified. Sign in to continue.'), findsOneWidget);
+  });
+
+  testWidgets('no verified banner without the flag', (tester) async {
+    await _App().pump(tester);
+
+    expect(find.text('Email verified. Sign in to continue.'), findsNothing);
+  });
+
+  testWidgets('the links navigate by name', (tester) async {
+    final app = _App();
+    await app.pump(tester);
+
+    await tester.tap(find.text('Forgot password?'));
+    await tester.pumpAndSettle();
+    expect(app.location, AppRoutes.forgotPassword);
+    app.router.pop();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Have a code? Verify email'));
+    await tester.pumpAndSettle();
+    expect(app.location, AppRoutes.verifyEmail);
+    app.router.pop();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('New here? Create account'));
+    await tester.pumpAndSettle();
+    expect(app.location, AppRoutes.signUp);
+    app.router.pop();
+    await tester.pumpAndSettle();
+    expect(app.location, AppRoutes.welcome);
+  });
+
+  testWidgets('the password field hides its text with a labelled toggle', (
+    tester,
+  ) async {
+    await _App().pump(tester);
+
+    expect(find.byTooltip('Show password'), findsOneWidget);
+    final semantics = tester.ensureSemantics();
+    expect(find.bySemanticsLabel(RegExp('Username')), findsWidgets);
+    expect(find.bySemanticsLabel(RegExp('Password')), findsWidgets);
+    semantics.dispose();
+  });
+
+  testWidgets('sign in fits at 200% text in dark mode', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await _App().pump(
+      tester,
+      textScaler: doubleTextScaler,
+      themeMode: ThemeMode.dark,
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(_signIn(), findsOneWidget);
+  });
+}

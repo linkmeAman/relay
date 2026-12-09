@@ -100,7 +100,7 @@ abstract class AppLocalizations {
   /// Title of the sign-in screen.
   ///
   /// In en, this message translates to:
-  /// **'Sign in'**
+  /// **'Welcome back'**
   String get signInTitle;
 
   /// Title of the account creation screen.
@@ -466,13 +466,13 @@ abstract class AppLocalizations {
   /// The server rejected the handle and password.
   ///
   /// In en, this message translates to:
-  /// **'Wrong handle or password.'**
+  /// **'Wrong username or password.'**
   String get errorInvalidCredentials;
 
   /// The account exists but its email is not verified.
   ///
   /// In en, this message translates to:
-  /// **'Verify your email before signing in.'**
+  /// **'Verify your email to finish signing up.'**
   String get errorEmailNotVerified;
 
   /// handle_taken on sign-up, naming the username (design/13 §4.1).
@@ -496,7 +496,7 @@ abstract class AppLocalizations {
   /// Signing in would exceed the per-account device limit.
   ///
   /// In en, this message translates to:
-  /// **'This account already has the maximum of 5 devices.'**
+  /// **'You\'re signed in on 5 devices, the most Relay allows. Remove one from another phone (You → Devices), or reset your password to sign out everywhere.'**
   String get errorDeviceLimit;
 
   /// A lookup or conversation target does not exist.
