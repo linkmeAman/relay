@@ -71,7 +71,7 @@ void main() {
   testWidgets('the connecting banner waits two seconds offline', (
     tester,
   ) async {
-    final repository = FakeChatRepository()..connected = false;
+    final repository = FakeChatRepository()..phase = ConnectionPhase.offline;
     await tester.pumpWidget(
       relayTestApp(
         const Scaffold(body: ChatsScreen()),
@@ -87,7 +87,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(find.text('Connecting…'), findsOneWidget);
 
-    repository.setConnected(true);
+    repository.setPhase(ConnectionPhase.live);
     await tester.pump();
     expect(find.text('Connecting…'), findsNothing);
   });

@@ -7,6 +7,7 @@ import 'package:relay/bridge/generated/api/chat.dart' as bridge_chat;
 import 'package:relay/features/chat/data/bridge_chat_repository.dart';
 import 'package:relay/features/chat/data/chat_bridge_api.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
+import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/services/secure_storage/database_key_store.dart';
 
 bridge_chat.ChatSummary summary({String peerHandle = 'alice'}) {
@@ -278,26 +279,30 @@ void main() {
     await subscription.cancel();
   });
 
-  test('watchConnected reports the restart and reconnects', () async {
-    final states = <bool>[];
-    final subscription = repository.watchConnected().listen(states.add);
+  test('watchConnection reports the restart and reconnects', () async {
+    final phases = <ConnectionPhase>[];
+    final subscription = repository.watchConnection().listen(phases.add);
     await pumpEventQueue();
     expect(api.configureCalls, 1);
     expect(api.statesCalls, 1);
 
     api.emitState('catching_up');
     await pumpEventQueue();
-    expect(states, [false]);
+    expect(phases, [ConnectionPhase.updating]);
 
     api.restart();
     await pumpEventQueue();
-    expect(states, [false, false]);
+    expect(phases, [ConnectionPhase.updating, ConnectionPhase.offline]);
     expect(api.configureCalls, 2);
     expect(api.statesCalls, 2);
 
     api.emitState('live');
     await pumpEventQueue();
-    expect(states, [false, false, true]);
+    expect(phases, [
+      ConnectionPhase.updating,
+      ConnectionPhase.offline,
+      ConnectionPhase.live,
+    ]);
 
     await subscription.cancel();
   });
@@ -321,10 +326,10 @@ void main() {
     expect(api.changesCalls, 1);
   });
 
-  test('a cancelled watchConnected stops the resubscription', () async {
+  test('a cancelled watchConnection stops the resubscription', () async {
     delay.gated = true;
 
-    final subscription = repository.watchConnected().listen((_) {});
+    final subscription = repository.watchConnection().listen((_) {});
     await pumpEventQueue();
     expect(api.statesCalls, 1);
 

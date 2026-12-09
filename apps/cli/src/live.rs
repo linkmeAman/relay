@@ -388,7 +388,9 @@ async fn drive_listen_connection(
                 Ok(ServerFrame::MessageAccepted { .. } | ServerFrame::Unknown { .. }) | Ok(_) => {}
                 Err(WsError::Unauthorized) => return Ok(ListenStep::Unauthorized),
                 Err(WsError::SessionRevoked) => return Ok(ListenStep::SessionRevoked),
-                Err(WsError::Closed(4003)) => return Err(Error::Ws(WsError::Closed(4003))),
+                Err(WsError::UnsupportedVersion) => {
+                    return Err(Error::Ws(WsError::UnsupportedVersion));
+                }
                 Err(_) => return Ok(ListenStep::TransientDrop),
             }
         }

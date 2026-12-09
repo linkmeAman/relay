@@ -10,6 +10,10 @@ final chatRepositoryProvider = Provider<ChatRepository>(
   (ref) => const UnimplementedChatRepository(),
 );
 
+/// What the engine can do right now (UID-018, UID-022): `updateRequired` is the
+/// server's close 4003, which blocks the app on the update screen.
+enum ConnectionPhase { live, connecting, updating, offline, updateRequired }
+
 abstract class ChatRepository {
   /// Conversations ordered by last activity, newest first.
   Stream<List<ConversationSummary>> watchConversations();
@@ -27,7 +31,12 @@ abstract class ChatRepository {
 
   Future<void> retry(String conversationId, String clientMessageId);
 
-  /// Whether the engine is online (drives the connecting banner, UID-018).
+  /// What the engine can do now: `live`, `connecting`, `updating`, `offline`
+  /// or `updateRequired` (UID-018, UID-022).
+  Stream<ConnectionPhase> watchConnection();
+
+  /// The live-only view of [watchConnection], kept until P8 (design/14).
+  @Deprecated('Use watchConnection() (design/14); removed in P8 if unused.')
   Stream<bool> watchConnected();
 
   /// Whether [handle] belongs to the signed-in account, so the new chat form can
@@ -63,6 +72,9 @@ class UnimplementedChatRepository implements ChatRepository {
   @override
   Future<void> retry(String conversationId, String clientMessageId) =>
       _unavailable();
+
+  @override
+  Stream<ConnectionPhase> watchConnection() => _unavailable();
 
   @override
   Stream<bool> watchConnected() => _unavailable();

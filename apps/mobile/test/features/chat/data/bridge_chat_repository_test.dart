@@ -8,6 +8,7 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/chat/data/bridge_chat_repository.dart';
 import 'package:relay/features/chat/data/chat_bridge_api.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
+import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/services/secure_storage/database_key_store.dart';
 
 bridge_chat.ChatSummary summary({
@@ -490,24 +491,40 @@ void main() {
     await subscription.cancel();
   });
 
-  test('watchConnected follows the engine sync state', () async {
-    final states = <bool>[];
-    final subscription = repository.watchConnected().listen(states.add);
+  test('watchConnection maps every engine sync state', () async {
+    final phases = <ConnectionPhase>[];
+    final subscription = repository.watchConnection().listen(phases.add);
     await pumpEventQueue();
-    expect(states, isEmpty);
+    expect(phases, isEmpty);
     expect(api.configureCalls, 1);
+
+    api.emitState('connecting');
+    await pumpEventQueue();
+    expect(phases, [ConnectionPhase.connecting]);
 
     api.emitState('catching_up');
     await pumpEventQueue();
-    expect(states, [false]);
+    expect(phases, [ConnectionPhase.connecting, ConnectionPhase.updating]);
 
     api.emitState('live');
     await pumpEventQueue();
-    expect(states, [false, true]);
+    expect(phases.last, ConnectionPhase.live);
 
     api.emitState('offline');
     await pumpEventQueue();
-    expect(states, [false, true, false]);
+    expect(phases.last, ConnectionPhase.offline);
+
+    api.emitState('reset_required');
+    await pumpEventQueue();
+    expect(phases.last, ConnectionPhase.updating);
+
+    api.emitState('signed_out');
+    await pumpEventQueue();
+    expect(phases.last, ConnectionPhase.offline);
+
+    api.emitState('update_required');
+    await pumpEventQueue();
+    expect(phases.last, ConnectionPhase.updateRequired);
 
     await subscription.cancel();
   });

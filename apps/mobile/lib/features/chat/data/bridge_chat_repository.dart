@@ -46,6 +46,19 @@ DateTime _localTimestamp(String value) {
   return DateTime.tryParse(value)?.toLocal() ?? DateTime.now();
 }
 
+/// Maps the engine's sync state to the app's phase (design/14); a state this
+/// build does not know keeps the last known phase.
+ConnectionPhase? _phase(String state) {
+  return switch (state) {
+    'live' => ConnectionPhase.live,
+    'connecting' => ConnectionPhase.connecting,
+    'catching_up' || 'reset_required' => ConnectionPhase.updating,
+    'offline' || 'signed_out' => ConnectionPhase.offline,
+    'update_required' => ConnectionPhase.updateRequired,
+    _ => null,
+  };
+}
+
 /// Bridge-backed [ChatRepository] delegating to the Rust engine through
 /// [ChatBridgeApi], which keeps working across engine restarts by configuring
 /// and resubscribing again (UIA-015, UIA-018, UIA-029, UID-018, UID-037,
@@ -177,8 +190,8 @@ class BridgeChatRepository implements ChatRepository {
   }
 
   @override
-  Stream<bool> watchConnected() {
-    late final StreamController<bool> controller;
+  Stream<ConnectionPhase> watchConnection() {
+    late final StreamController<ConnectionPhase> controller;
     var attempt = 0;
     var generation = 0;
     var cancelled = false;
@@ -211,14 +224,15 @@ class BridgeChatRepository implements ChatRepository {
       if (cancelled) return;
       if (restart) {
         _configured = false;
-        controller.add(false);
+        controller.add(ConnectionPhase.offline);
         if (!await reconnect(current)) return;
         if (cancelled || current != generation) return;
       }
       subscription = _api.states().listen(
         (state) {
           attempt = 0;
-          if (!cancelled) controller.add(state.state == 'live');
+          final phase = _phase(state.state);
+          if (!cancelled && phase != null) controller.add(phase);
         },
         // A dead stream is a restart as well: the runtime cleared the chat
         // configuration and ended the subscription (CE-020).
@@ -241,7 +255,7 @@ class BridgeChatRepository implements ChatRepository {
       await follow(restart: false);
     }
 
-    controller = StreamController<bool>(
+    controller = StreamController<ConnectionPhase>(
       onListen: () => unawaited(start()),
       onCancel: () {
         generation += 1;
@@ -253,6 +267,10 @@ class BridgeChatRepository implements ChatRepository {
     );
     return controller.stream;
   }
+
+  @override
+  Stream<bool> watchConnected() =>
+      watchConnection().map((phase) => phase == ConnectionPhase.live);
 
   @override
   Future<bool> isSelf(String handle) async {

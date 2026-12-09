@@ -51,12 +51,12 @@ class FakeChatRepository implements ChatRepository {
   };
   Set<String> selfHandles = {'me'};
   final Map<String, RelayFailure> failures = {};
-  bool connected = true;
+  ConnectionPhase phase = ConnectionPhase.live;
   bool unimplemented = false;
 
   final _conversations = StreamController<void>.broadcast();
   final _messages = StreamController<String>.broadcast();
-  final _connected = StreamController<void>.broadcast();
+  final _connection = StreamController<void>.broadcast();
   Completer<void>? sendGate;
   int loadOlderCalls = 0;
   int retryCalls = 0;
@@ -78,10 +78,14 @@ class FakeChatRepository implements ChatRepository {
   }
 
   @override
-  Stream<bool> watchConnected() async* {
-    yield connected;
-    yield* _connected.stream.map((_) => connected);
+  Stream<ConnectionPhase> watchConnection() async* {
+    yield phase;
+    yield* _connection.stream.map((_) => phase);
   }
+
+  @override
+  Stream<bool> watchConnected() =>
+      watchConnection().map((phase) => phase == ConnectionPhase.live);
 
   @override
   Future<bool> isSelf(String handle) async => selfHandles.contains(handle);
@@ -139,9 +143,9 @@ class FakeChatRepository implements ChatRepository {
     _messages.add(conversationId);
   }
 
-  void setConnected(bool value) {
-    connected = value;
-    _connected.add(null);
+  void setPhase(ConnectionPhase value) {
+    phase = value;
+    _connection.add(null);
   }
 
   void _throwIfUnimplemented() {

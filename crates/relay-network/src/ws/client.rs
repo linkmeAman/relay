@@ -71,6 +71,11 @@ pub enum WsError {
     /// Server closed with `4002` (`CloseCode::SessionRevoked`).
     #[error("WebSocket session revoked")]
     SessionRevoked,
+    /// Server closed with `4003` (`CloseCode::ProtocolViolation`): this client's
+    /// protocol version is unsupported, so it must stop retrying and ask for an
+    /// update (`CE-043`, `PRO-020`, `UID-022`).
+    #[error("WebSocket protocol version unsupported")]
+    UnsupportedVersion,
     /// Server closed the WebSocket with another close code.
     #[error("WebSocket closed with code {0}")]
     Closed(u16),
@@ -493,6 +498,8 @@ fn map_close_frame(frame: Option<CloseFrame>) -> WsError {
                 WsError::Unauthorized
             } else if code == CloseCode::SessionRevoked.as_u16() {
                 WsError::SessionRevoked
+            } else if code == CloseCode::ProtocolViolation.as_u16() {
+                WsError::UnsupportedVersion
             } else {
                 WsError::Closed(code)
             }
@@ -613,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn close_code_mapping_covers_4001_4002_and_other_codes() {
+    fn close_code_mapping_covers_4001_4002_4003_and_other_codes() {
         assert_eq!(
             map_close_frame(Some(CloseFrame {
                 code: WsCloseCode::from(4001),
@@ -627,6 +634,13 @@ mod tests {
                 reason: Default::default(),
             })),
             WsError::SessionRevoked
+        );
+        assert_eq!(
+            map_close_frame(Some(CloseFrame {
+                code: WsCloseCode::from(4003),
+                reason: Default::default(),
+            })),
+            WsError::UnsupportedVersion
         );
         assert_eq!(
             map_close_frame(Some(CloseFrame {

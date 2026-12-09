@@ -34,8 +34,14 @@ pub enum SyncState {
     Connecting,
     CatchingUp,
     Live,
-    Offline { retry_in_ms: u64 },
+    Offline {
+        retry_in_ms: u64,
+    },
     ResetRequired,
+    /// The server closed with `4003`: this build is too old to talk to it, so the
+    /// driver stops and the app blocks on the update screen (`CE-043`,
+    /// `PRO-020`, `UID-022`).
+    UpdateRequired,
     SignedOut,
 }
 
@@ -202,6 +208,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 Disconnect::Socket(WsError::Unauthorized) => {
                     self.account.clear_if(self.identity).await;
                     self.state.send_replace(SyncState::SignedOut);
+                    return;
+                }
+                Disconnect::Socket(WsError::UnsupportedVersion) => {
+                    // An app update, not a sign-out: keep the stored session and
+                    // stop reconnecting (`CE-043`, `PRO-020`, `UID-022`).
+                    self.state.send_replace(SyncState::UpdateRequired);
                     return;
                 }
                 Disconnect::Retry(delay) => delay,

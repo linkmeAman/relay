@@ -103,6 +103,7 @@ impl From<SyncState> for ChatSyncState {
             SyncState::Live => ("live", None),
             SyncState::Offline { retry_in_ms } => ("offline", Some(retry_in_ms)),
             SyncState::ResetRequired => ("reset_required", None),
+            SyncState::UpdateRequired => ("update_required", None),
             SyncState::SignedOut => ("signed_out", None),
         };
         Self {

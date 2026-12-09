@@ -113,14 +113,14 @@ final connectionStatusProvider =
 
 class ConnectionStatusController extends Notifier<ConnectionStatus> {
   Timer? _ticker;
-  StreamSubscription<bool>? _subscription;
+  StreamSubscription<ConnectionPhase>? _subscription;
 
   @override
   ConnectionStatus build() {
     final repository = ref.watch(chatRepositoryProvider);
     try {
-      _subscription = repository.watchConnected().listen(
-        _onConnected,
+      _subscription = repository.watchConnection().listen(
+        (phase) => _onConnected(phase == ConnectionPhase.live),
         onError: (Object _) {},
       );
     } on UnimplementedError {

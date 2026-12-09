@@ -145,7 +145,7 @@ fn friendly_ws_error(error: WsError) -> &'static str {
         WsError::Unauthorized => "unauthorized: Your session is no longer valid; log in again.",
         WsError::SessionRevoked => "session_revoked: Your session was revoked; log in again.",
         WsError::FrameTooLarge => "invalid_frame: Message is empty or too long.",
-        WsError::Closed(4003) => {
+        WsError::UnsupportedVersion => {
             "unsupported_version: Client protocol version is unsupported; update relay."
         }
         WsError::InvalidUrl => "invalid_url: Invalid server URL; check relay server.",

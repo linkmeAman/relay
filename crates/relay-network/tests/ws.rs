@@ -266,11 +266,14 @@ async fn typed_frames_round_trip() {
 }
 
 #[tokio::test]
-async fn close_codes_map_4001_4002_and_others() {
+async fn close_codes_map_4001_4002_4003_and_others() {
     for (code, expected) in [
         (CloseCode::Unauthorized.as_u16(), WsError::Unauthorized),
         (CloseCode::SessionRevoked.as_u16(), WsError::SessionRevoked),
-        (CloseCode::ProtocolViolation.as_u16(), WsError::Closed(4003)),
+        (
+            CloseCode::ProtocolViolation.as_u16(),
+            WsError::UnsupportedVersion,
+        ),
         (CloseCode::SlowConsumer.as_u16(), WsError::Closed(4008)),
         (CloseCode::RateLimited.as_u16(), WsError::Closed(4009)),
         (CloseCode::ServerDraining.as_u16(), WsError::Closed(4010)),
