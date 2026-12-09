@@ -101,7 +101,7 @@ fn keygen(path: &Path) -> anyhow::Result<()> {
 
 pub async fn migrate() -> anyhow::Result<()> {
     let db_config = DatabaseConfig::from_env(|name| std::env::var(name).ok())?;
-    let _ = tracing_subscriber::fmt().json().try_init();
+    crate::telemetry::init_tracing();
     let pool = postgres::connect_pool(&db_config).await?;
     let result = postgres::run_migrations(&pool).await;
     pool.close().await;
@@ -115,7 +115,7 @@ pub async fn run() -> anyhow::Result<()> {
     let auth_config = AuthConfig::from_env(|name| std::env::var(name).ok())?;
     let email = SmtpEmailSender::from_url(&auth_config.smtp_url, &auth_config.smtp_from)?;
     let keys = TokenKeyring::from_file(&auth_config.token_keys_file)?;
-    tracing_subscriber::fmt().json().init();
+    crate::telemetry::init_tracing();
     let pool = postgres::connect_pool(&db_config).await?;
     let registry = ConnectionRegistry::default();
     let ports = PgAuthPorts::new(pool.clone(), email, RegistryKicker::new(registry.clone()));

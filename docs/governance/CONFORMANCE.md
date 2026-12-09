@@ -19,12 +19,12 @@
 | `06_client_engine.md` | 14 | 8 | 2 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
-| `09_security_privacy.md` | 31 | 15 | 0 | 6 | 10 | 18 | 49 |
+| `09_security_privacy.md` | 31 | 16 | 0 | 5 | 10 | 18 | 49 |
 | `10_testing_quality.md` | 18 | 10 | 2 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 5 | 2 | 0 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **90** | **9** | **16** | **127** | **309** | **551** |
+| **Total** | **242** | **91** | **9** | **15** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -94,9 +94,6 @@
 
 #### `test:storage-encryption` (1 rule)
 - **CE-019** (MUST, G1, PARTIAL) — SQLCipher encryption always enabled
-
-#### `test:telemetry_redaction` (1 rule)
-- **SEC-001** (MUST NOT, G2, MISSING) — Observability redaction
 
 #### `test:token-reuse-and-revocation` (1 rule)
 - **REL-015** (MUST, G2, PARTIAL) — Refresh token rotation with reuse detection tested
@@ -274,11 +271,12 @@
 - None.
 
 ### (d) SEC-001 — Tracing/log macro arguments mentioning `token|password|body|secret|key`
-- None.
+- `server/relay-server/tests/telemetry_redaction.rs:210: `info!` arguments mention `password``
 
 ### (e) Protected files (`prj-docs/` and generated bridge) changed vs `origin/main`
 - `apps/mobile/lib/bridge/generated/api.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
 - `apps/mobile/lib/bridge/generated/api/account.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
+- `apps/mobile/lib/bridge/generated/api/chat.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
 - `apps/mobile/lib/bridge/generated/api/engine.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
 - `apps/mobile/lib/bridge/generated/frb_generated.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`
 - `apps/mobile/lib/bridge/generated/frb_generated.io.dart:1: generated bridge file changed vs `origin/main` — verify codegen-only (ARC-038/WF-026)`

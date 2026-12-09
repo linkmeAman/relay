@@ -3,4 +3,5 @@ pub mod bootstrap;
 pub mod config;
 pub mod infrastructure;
 pub mod modules;
+pub mod telemetry;
 pub mod transport;
