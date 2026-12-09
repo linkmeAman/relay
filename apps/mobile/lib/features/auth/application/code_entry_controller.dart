@@ -1,0 +1,117 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/errors/relay_failure.dart';
+import '../data/auth_repository.dart';
+import 'session_controller.dart';
+
+/// What a 6-digit code is for (ADR-031).
+enum CodePurpose {
+  /// Verifies the email: sign-up step 4 and Verify email.
+  verifyEmail,
+
+  /// Resets the password: Forgot and Reset password.
+  resetPassword,
+}
+
+/// One code screen's state (UIA-019): a verify or resend in flight, its
+/// failure, and whether the code was accepted.
+@immutable
+class CodeEntryState {
+  const CodeEntryState({
+    this.busy = false,
+    this.resending = false,
+    this.failure,
+    this.done = false,
+  });
+
+  final bool busy;
+  final bool resending;
+  final RelayFailure? failure;
+  final bool done;
+}
+
+final codeEntryControllerProvider = NotifierProvider.autoDispose
+    .family<CodeEntryController, CodeEntryState, CodePurpose>(
+      CodeEntryController.new,
+    );
+
+/// Verifies a code and sends a new one, for one [CodePurpose]. Codes and
+/// passwords are arguments only; they are never kept in state (SEC-001).
+class CodeEntryController extends Notifier<CodeEntryState> {
+  CodeEntryController(this.purpose);
+
+  final CodePurpose purpose;
+
+  @override
+  CodeEntryState build() => const CodeEntryState();
+
+  /// Checks [code] for [email]. A reset also sets [newPassword]. Each try
+  /// clears the last failure first, so a repeated wrong code is a new error.
+  Future<bool> verify(String email, String code, {String? newPassword}) {
+    if (state.busy) return Future.value(false);
+    return _run(busy: true, (repository, serverUrl) async {
+      switch (purpose) {
+        case CodePurpose.verifyEmail:
+          await repository.verifyEmail(
+            serverUrl: serverUrl,
+            email: email,
+            code: code,
+          );
+        case CodePurpose.resetPassword:
+          await repository.resetPassword(
+            serverUrl: serverUrl,
+            email: email,
+            code: code,
+            newPassword: newPassword ?? '',
+          );
+      }
+    });
+  }
+
+  /// Asks for a new code. The server answers the same whether or not the
+  /// account exists (ADR-031).
+  Future<bool> resend(String email) {
+    if (state.resending) return Future.value(false);
+    return _run(busy: false, (repository, serverUrl) async {
+      switch (purpose) {
+        case CodePurpose.verifyEmail:
+          await repository.resendVerification(
+            serverUrl: serverUrl,
+            email: email,
+          );
+        case CodePurpose.resetPassword:
+          await repository.forgotPassword(serverUrl: serverUrl, email: email);
+      }
+    });
+  }
+
+  void clearFailure() {
+    if (state.failure == null) return;
+    state = CodeEntryState(done: state.done);
+  }
+
+  Future<bool> _run(
+    Future<void> Function(AuthRepository repository, String serverUrl) action, {
+    required bool busy,
+  }) async {
+    state = CodeEntryState(busy: busy, resending: !busy, done: state.done);
+    try {
+      final serverUrl = await ref
+          .read(sessionControllerProvider.notifier)
+          .savedServerUrl();
+      await action(ref.read(authRepositoryProvider), serverUrl);
+      state = CodeEntryState(done: busy || state.done);
+      return true;
+    } on RelayFailure catch (failure) {
+      state = CodeEntryState(failure: failure, done: state.done);
+      return false;
+    } on Object {
+      state = CodeEntryState(
+        failure: const RelayFailure(RelayErrorCode.internal),
+        done: state.done,
+      );
+      return false;
+    }
+  }
+}
