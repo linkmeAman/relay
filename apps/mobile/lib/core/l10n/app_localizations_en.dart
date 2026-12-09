@@ -435,4 +435,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get bootLoading => 'Getting things ready…';
+
+  @override
+  String get devicesLoading => 'Loading your devices';
 }

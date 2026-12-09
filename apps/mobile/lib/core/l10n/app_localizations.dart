@@ -846,6 +846,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Getting things ready…'**
   String get bootLoading;
+
+  /// Loading state of the devices screen (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Loading your devices'**
+  String get devicesLoading;
 }
 
 class _AppLocalizationsDelegate
