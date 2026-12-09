@@ -306,6 +306,8 @@ impl EngineRuntime {
             }
             self.chat.lock().await.clear();
         });
+        self.chat_state
+            .send_replace(crate::chat::sync_driver::SyncState::SignedOut);
         self.lifecycle
             .lock()
             .map_err(|_| CoreError::Internal)?
@@ -328,6 +330,10 @@ mod tests {
     #[test]
     fn shutdown_aborts_stalled_tasks_and_waits_for_future_drop() {
         let engine = EngineRuntime::global().unwrap();
+        let mut state = engine.chat_state();
+        engine
+            .chat_state
+            .send_replace(crate::chat::sync_driver::SyncState::Live);
         let (started, rx) = std::sync::mpsc::channel();
         let (dropped, completed) = std::sync::mpsc::channel();
         struct OnDrop(std::sync::mpsc::Sender<()>);
@@ -348,6 +354,10 @@ mod tests {
         completed.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(task.is_finished());
         assert_eq!(engine.state().unwrap(), EngineState::Stopped);
+        assert_eq!(
+            *state.borrow_and_update(),
+            crate::chat::sync_driver::SyncState::SignedOut
+        );
         assert!(engine.cancellation_token().unwrap().is_cancelled());
         assert_eq!(engine.runtime.metrics().num_workers(), 2);
         let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
