@@ -15,7 +15,7 @@
 | `02_architecture.md` | 30 | 15 | 0 | 0 | 15 | 13 | 43 |
 | `03_solid.md` | 21 | 0 | 0 | 0 | 21 | 12 | 33 |
 | `04_backend.md` | 17 | 2 | 0 | 0 | 15 | 32 | 49 |
-| `05_protocol.md` | 25 | 6 | 2 | 14 | 3 | 15 | 40 |
+| `05_protocol.md` | 25 | 16 | 2 | 4 | 3 | 15 | 40 |
 | `06_client_engine.md` | 14 | 8 | 2 | 3 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
@@ -24,7 +24,7 @@
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 5 | 2 | 0 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **65** | **10** | **40** | **127** | **309** | **551** |
+| **Total** | **242** | **75** | **10** | **30** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -52,9 +52,6 @@
 #### `test:server-integration` (2 rules)
 - **REL-016** (MUST, G2, PARTIAL) — Two authenticated test clients exchange a message
 - **TST-009** (MUST, G2, PARTIAL) — Server integration tests use real PostgreSQL and Redis via testcontainers
-
-#### `ci:grep-no-deny-unknown-fields` (1 rule)
-- **PRO-014** (MUST NOT, G2, MISSING) — Ignore unknown fields and unknown event types
 
 #### `ci:pr-label-check` (1 rule)
 - **WF-010** (MUST, G0, MISSING) — Apply required labels for compatibility, migration, and security PRs
@@ -107,15 +104,6 @@
 #### `test:proptest` (1 rule)
 - **CE-028** (MUST, G0, PARTIAL) — Sans-I/O sync state machine with ports
 
-#### `test:protocol-forward-compat` (1 rule)
-- **PRO-014** (MUST NOT, G2, MISSING) — Ignore unknown fields and unknown event types
-
-#### `test:protocol-limits` (1 rule)
-- **PRO-022** (MUST, G2, MISSING) — Validate 8 KiB message body limit and types before persistence
-
-#### `test:protocol-roundtrip` (1 rule)
-- **PRO-008** (MUST, G2, MISSING) — Echo request_id on responses and request-triggered errors
-
 #### `test:protocol-version-negotiation` (1 rule)
 - **PRO-015** (MUST, G2, MISSING) — Bump version on breaking changes and support N and N-1
 
@@ -166,33 +154,6 @@
 
 #### `test:ws-auth-refresh` (1 rule)
 - **PRO-032** (MUST, G2, MISSING) — Refresh access tokens in-band via auth.refresh within a 30 s grace window
-
-#### `test:ws-close-codes` (1 rule)
-- **PRO-019** (MUST, G2, MISSING) — Close WebSockets only with documented private-range close codes
-
-#### `test:ws-heartbeat-ping` (1 rule)
-- **PRO-026** (MUST, G2, MISSING) — Send server WebSocket pings every 20 seconds
-
-#### `test:ws-idle-timeout` (1 rule)
-- **PRO-028** (MUST, G2, MISSING) — Close idle server connections after 60 seconds
-
-#### `test:ws-invalid-payload` (1 rule)
-- **PRO-022** (MUST, G2, MISSING) — Validate 8 KiB message body limit and types before persistence
-
-#### `test:ws-oversize-frame` (1 rule)
-- **PRO-021** (MUST, G2, MISSING) — Reject frames over 64 KiB before JSON parsing
-
-#### `test:ws-send-ack` (1 rule)
-- **PRO-008** (MUST, G2, MISSING) — Echo request_id on responses and request-triggered errors
-
-#### `test:ws-session-revocation-4002` (1 rule)
-- **PRO-033** (MUST, G2, MISSING) — Close revoked device or session connections with 4002
-
-#### `test:ws-slow-consumer-4008` (1 rule)
-- **PRO-024** (MUST, G2, MISSING) — Bound outbound connection queues to 256 frames and close slow consumers with 4008
-
-#### `test:ws-unsupported-version` (1 rule)
-- **PRO-016** (MUST, G2, MISSING) — Reject unsupported protocol versions with error then close 4003
 
 #### `test:ws-upgrade-auth` (1 rule)
 - **PRO-031** (MUST, G2, MISSING) — Authenticate WebSocket upgrades via Bearer header or 30 s ticket
