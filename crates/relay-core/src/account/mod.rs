@@ -186,6 +186,14 @@ impl<A: AccountApi> AccountService<A> {
             .await
     }
 
+    pub(crate) async fn with_access<T, F: Future<Output = Result<T, CoreError>>>(
+        &self,
+        operation: impl Fn(String) -> F,
+    ) -> Result<T, CoreError> {
+        self.authenticated(&mut *self.session.lock().await, operation)
+            .await
+    }
+
     async fn authenticated<T, F: Future<Output = Result<T, CoreError>>>(
         &self,
         session: &mut Option<Session>,

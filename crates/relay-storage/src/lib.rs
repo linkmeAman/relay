@@ -291,6 +291,7 @@ impl Store {
             if insert_message(&tx, message)? == 0 {
                 return Err(StorageError::Database);
             }
+            update_activity(&tx, message)?;
         }
         tx.execute(
             "UPDATE sync_state SET event_cursor = ?1 WHERE id = 1",
@@ -301,7 +302,7 @@ impl Store {
     }
 }
 fn upsert_conversation(conn: &Connection, c: &ConversationRow) -> Result<(), StorageError> {
-    conn.execute("INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, last_sequence=excluded.last_sequence, last_activity=excluded.last_activity", params![c.id.to_string(), c.peer_user_id.to_string(), c.peer_handle, encode_sequence(c.last_sequence.0)?, c.last_activity])?;
+    conn.execute("INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, last_sequence=excluded.last_sequence, last_activity=max(last_activity, excluded.last_activity)", params![c.id.to_string(), c.peer_user_id.to_string(), c.peer_handle, encode_sequence(c.last_sequence.0)?, c.last_activity])?;
     Ok(())
 }
 fn upsert_message(
@@ -310,6 +311,7 @@ fn upsert_message(
     self_user_id: UserId,
 ) -> Result<(), StorageError> {
     insert_message(conn, m)?;
+    update_activity(conn, m)?;
     conn.execute(
         "UPDATE conversations SET last_sequence = max(last_sequence, ?2) WHERE id = ?1",
         params![
@@ -323,6 +325,13 @@ fn upsert_message(
             [m.client_message_id.to_string()],
         )?;
     }
+    Ok(())
+}
+fn update_activity(conn: &Connection, m: &ConfirmedMessage) -> Result<(), StorageError> {
+    conn.execute(
+        "UPDATE conversations SET last_activity = max(last_activity, ?2) WHERE id = ?1",
+        params![m.conversation_id.to_string(), m.created_at],
+    )?;
     Ok(())
 }
 fn insert_message(conn: &Connection, m: &ConfirmedMessage) -> Result<usize, StorageError> {
