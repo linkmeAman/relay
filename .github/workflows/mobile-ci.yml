@@ -104,6 +104,12 @@ jobs:
         run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 
       - name: Cross-compile relay-bridge for iOS
+        # Rust defaults the iOS deployment target to 10.0, but SQLCipher's objects
+        # reference ___chkstk_darwin, which libSystem exports only from iOS 14 on,
+        # so the link fails with "symbol(s) not found". Pin the app's own
+        # IPHONEOS_DEPLOYMENT_TARGET (apps/mobile/ios/Runner.xcodeproj) instead.
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '15.0'
         run: cargo build -p relay-bridge --target aarch64-apple-ios --target aarch64-apple-ios-sim --locked
 
   bridge-codegen-drift:
