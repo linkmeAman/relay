@@ -783,7 +783,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn message_send_accepted_duplicate_and_errors() {
+    async fn protocol_roundtrip_ws_send_ack_protocol_limits_ws_invalid_payload_message_send_accepted_duplicate_and_errors()
+     {
         let mut h = Harness::start();
         let req_id = Uuid::from_u128(0xAA);
         let client_msg_id = Uuid::from_u128(0xBB);
@@ -1135,7 +1136,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_unknown_oversize_and_unsupported_version_frames() {
+    async fn ws_oversize_frame_ws_unsupported_version_malformed_unknown_and_unsupported_version_frames()
+     {
         let mut h = Harness::start();
 
         // Unknown frame type is ignored.

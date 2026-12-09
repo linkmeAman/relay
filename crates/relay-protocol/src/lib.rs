@@ -327,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn ws_tolerant_readers_ignore_unknown_fields_and_unknown_frame_types() {
+    fn protocol_forward_compat_ws_tolerant_readers_ignore_unknown_fields_and_unknown_frame_types() {
         let mut hello: Value = serde_json::from_str(include_str!(
             "../../../docs/protocol/fixtures/ws/sync_hello.json"
         ))

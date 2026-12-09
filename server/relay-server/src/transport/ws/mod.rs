@@ -119,7 +119,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn ws_ping_every_twenty_seconds_and_idle_normal_close_at_sixty() {
+    async fn ws_heartbeat_ping_ws_idle_timeout_ping_every_twenty_seconds_and_idle_normal_close_at_sixty()
+     {
         let mut f = Fixture::new();
         let (_, _input, mut output) = f.connect(identity(1), false);
         tokio::task::yield_now().await;
@@ -175,7 +176,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn ws_queue_is_256_frames_and_overflow_closes_4008() {
+    async fn ws_slow_consumer_4008_queue_is_256_frames_and_overflow_closes() {
         let mut f = Fixture::new();
         let (handle, _input, mut output) = f.connect(identity(1), false);
         for _ in 0..OUTBOUND_BUFFER_FRAMES {
@@ -201,7 +202,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn ws_revocation_closes_only_matching_session_or_device_4002() {
+    async fn ws_session_revocation_4002_revocation_closes_only_matching_session_or_device() {
         for revoke_device in [false, true] {
             let mut f = Fixture::new();
             let (_, _in1, mut out1) = f.connect(identity(1), false);

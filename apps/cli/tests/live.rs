@@ -265,7 +265,41 @@ fn send_empty_or_whitespace_body_fails_with_zero_connections() {
 #[test]
 fn listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor() {
     let (ack_tx, ack_rx) = mpsc::channel();
-    let (url, thread) = start_server(1, move |_idx, info| {
+    let (url, thread) = start_server(3, move |idx, info| {
+        if idx > 0 {
+            let (seq, sender_id, body_text) = match idx {
+                1 => (10, USER, "backlog message"),
+                2 => (12, "019b0000-0000-7000-8000-000000000011", "live message"),
+                _ => panic!("unexpected connection {idx}"),
+            };
+            assert!(!info.is_ws_upgrade);
+            assert_eq!(info.method, "GET");
+            assert_eq!(
+                info.path_and_query,
+                format!(
+                    "/v1/conversations/{CONVERSATION}/messages?before={}&limit=1",
+                    seq + 1
+                )
+            );
+            assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
+            return ServerAction::Http {
+                status: 200,
+                body: json!({
+                    "messages": [{
+                        "id": MESSAGE,
+                        "sequence_number": seq,
+                        "sender_id": sender_id,
+                        "sender_device_id": DEVICE,
+                        "client_message_id": SESSION,
+                        "content_type": "text/plain",
+                        "body": body_text,
+                        "created_at": "2026-12-09T00:00:00Z",
+                        "parked": false
+                    }]
+                })
+                .to_string(),
+            };
+        }
         assert!(info.is_ws_upgrade);
         assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
         let ack_tx = ack_tx.clone();
@@ -354,10 +388,12 @@ fn listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
-            "event\t1\tmessage.new\t{CONVERSATION}\t#10\n\
+            "event\t1\tmessage.new\t{CONVERSATION}\t#10\n  \
+             me: backlog message\n\
              event\t2\tmessage.delivered\t{CONVERSATION}\t#11\n\
              caught up at 2\n\
-             event\t3\tmessage.new\t{CONVERSATION}\t#12\n"
+             event\t3\tmessage.new\t{CONVERSATION}\t#12\n  \
+             them: live message\n"
         )
     );
     assert_eq!(cli.state()["event_cursor"], 3);
@@ -542,5 +578,158 @@ fn listen_handles_sync_reset_required_and_reconnects_at_zero() {
         .unwrap();
     assert_no_secrets(out.as_bytes(), &stderr);
     assert_eq!(cli.state()["event_cursor"], 0);
+    thread.join().unwrap();
+}
+
+#[test]
+fn listen_fetches_and_prints_message_body_and_handles_unavailable() {
+    let (done_tx, done_rx) = mpsc::channel();
+    let peer = "019b0000-0000-7000-8000-000000000011";
+    let (url, thread) = start_server(3, move |idx, info| match idx {
+        0 => {
+            assert!(info.is_ws_upgrade);
+            assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
+            let done_tx = done_tx.clone();
+            ServerAction::Ws(Box::new(move |mut conn| {
+                let Some(WsMsg::Text(hello_raw)) = conn.recv() else {
+                    panic!("expected sync.hello");
+                };
+                let hello: Value = serde_json::from_str(&hello_raw).unwrap();
+                assert_eq!(hello["type"], "sync.hello");
+
+                conn.send_json(&json!({
+                    "version": 1,
+                    "type": "event",
+                    "payload": {
+                        "event_seq": 1,
+                        "event_type": "message.new",
+                        "conversation_id": CONVERSATION,
+                        "message_id": MESSAGE,
+                        "sequence_number": 10
+                    }
+                }));
+                let Some(WsMsg::Text(ack1)) = conn.recv() else {
+                    panic!("expected ack 1");
+                };
+                assert_eq!(
+                    serde_json::from_str::<Value>(&ack1).unwrap()["payload"]["cursor"],
+                    1
+                );
+
+                conn.send_json(&json!({
+                    "version": 1,
+                    "type": "event",
+                    "payload": {
+                        "event_seq": 2,
+                        "event_type": "message.new",
+                        "conversation_id": CONVERSATION,
+                        "message_id": MESSAGE,
+                        "sequence_number": 11
+                    }
+                }));
+                let Some(WsMsg::Text(ack2)) = conn.recv() else {
+                    panic!("expected ack 2");
+                };
+                assert_eq!(
+                    serde_json::from_str::<Value>(&ack2).unwrap()["payload"]["cursor"],
+                    2
+                );
+
+                conn.send_json(&json!({
+                    "version": 1,
+                    "type": "event",
+                    "payload": {
+                        "event_seq": 3,
+                        "event_type": "message.delivered",
+                        "conversation_id": CONVERSATION,
+                        "message_id": MESSAGE,
+                        "sequence_number": 12
+                    }
+                }));
+                let Some(WsMsg::Text(ack3)) = conn.recv() else {
+                    panic!("expected ack 3");
+                };
+                assert_eq!(
+                    serde_json::from_str::<Value>(&ack3).unwrap()["payload"]["cursor"],
+                    3
+                );
+
+                conn.send_json(&json!({
+                    "version": 1,
+                    "type": "sync.caught_up",
+                    "payload": { "head": 3 }
+                }));
+                done_tx.send(()).unwrap();
+                let _ = conn.recv();
+            }))
+        }
+        1 => {
+            assert!(!info.is_ws_upgrade);
+            assert_eq!(info.method, "GET");
+            assert_eq!(
+                info.path_and_query,
+                format!("/v1/conversations/{CONVERSATION}/messages?before=11&limit=1")
+            );
+            assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
+            ServerAction::Http {
+                status: 200,
+                body: json!({
+                    "messages": [{
+                        "id": MESSAGE,
+                        "sequence_number": 10,
+                        "sender_id": peer,
+                        "sender_device_id": DEVICE,
+                        "client_message_id": SESSION,
+                        "content_type": "text/plain",
+                        "body": "Hello from peer",
+                        "created_at": "2026-12-09T00:00:00Z",
+                        "parked": false
+                    }]
+                })
+                .to_string(),
+            }
+        }
+        2 => {
+            assert!(!info.is_ws_upgrade);
+            assert_eq!(info.method, "GET");
+            assert_eq!(
+                info.path_and_query,
+                format!("/v1/conversations/{CONVERSATION}/messages?before=12&limit=1")
+            );
+            ServerAction::Http {
+                status: 500,
+                body: json!({
+                    "code": "internal",
+                    "message": "secret-server-message"
+                })
+                .to_string(),
+            }
+        }
+        _ => panic!("unexpected connection {idx}"),
+    });
+
+    let cli = Cli::new("listen-body");
+    cli.configure(&url, None);
+    let child = cli.spawn(&["listen"], None);
+    done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    send_sigint(&child);
+    let output = child.wait_with_output().unwrap();
+    assert_no_secrets(&output.stdout, &output.stderr);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "event\t1\tmessage.new\t{CONVERSATION}\t#10\n  \
+             them: Hello from peer\n\
+             event\t2\tmessage.new\t{CONVERSATION}\t#11\n  \
+             (message #11 unavailable)\n\
+             event\t3\tmessage.delivered\t{CONVERSATION}\t#12\n\
+             caught up at 3\n"
+        )
+    );
     thread.join().unwrap();
 }
