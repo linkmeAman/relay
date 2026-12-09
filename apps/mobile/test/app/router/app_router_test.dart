@@ -567,8 +567,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(app.location, AppRoutes.newChat);
 
-      await tester.enterText(find.widgetWithText(TextField, 'Handle'), 'alice');
-      await tester.tap(find.widgetWithText(FilledButton, 'Start chat'));
+      await tester.enterText(find.byType(TextField), 'alice');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tap to start chatting'));
       await tester.pumpAndSettle();
       expect(app.location, '/conversations/c-1');
 

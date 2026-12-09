@@ -133,12 +133,6 @@ abstract class AppLocalizations {
   /// **'New password'**
   String get fieldNewPassword;
 
-  /// Label of the message composer field.
-  ///
-  /// In en, this message translates to:
-  /// **'Message'**
-  String get fieldMessage;
-
   /// Button that signs in with handle and password.
   ///
   /// In en, this message translates to:
@@ -289,12 +283,6 @@ abstract class AppLocalizations {
   /// **'You will need to sign in again on this device.'**
   String get signOutBody;
 
-  /// Empty state when no user has the looked-up handle.
-  ///
-  /// In en, this message translates to:
-  /// **'No user matches that handle.'**
-  String get lookupNotFound;
-
   /// Banner shown once the connection has been offline for two seconds.
   ///
   /// In en, this message translates to:
@@ -433,30 +421,6 @@ abstract class AppLocalizations {
   /// **'Not sent'**
   String get messageStatusFailed;
 
-  /// Hint on a failed message that can be sent again.
-  ///
-  /// In en, this message translates to:
-  /// **'Tap to retry'**
-  String get messageTapToRetry;
-
-  /// Placeholder for a message the sender deleted.
-  ///
-  /// In en, this message translates to:
-  /// **'This message was removed'**
-  String get messageRemoved;
-
-  /// Shown while the chat engine is not connected to the app yet.
-  ///
-  /// In en, this message translates to:
-  /// **'Chat is coming soon'**
-  String get chatComingSoon;
-
-  /// Explains the chat empty state.
-  ///
-  /// In en, this message translates to:
-  /// **'Messages arrive here once the engine is connected.'**
-  String get chatComingSoonBody;
-
   /// Title of the chats tab.
   ///
   /// In en, this message translates to:
@@ -475,16 +439,10 @@ abstract class AppLocalizations {
   /// **'Refresh devices'**
   String get actionRefresh;
 
-  /// Empty state of the chats list.
-  ///
-  /// In en, this message translates to:
-  /// **'No chats yet'**
-  String get chatsEmpty;
-
   /// Explains how to get the first chat.
   ///
   /// In en, this message translates to:
-  /// **'Start a conversation with someone\'s handle.'**
+  /// **'Start a chat with a friend\'s username. Your messages reach them even when they\'re offline.'**
   String get chatsEmptyBody;
 
   /// Title of the new chat screen.
@@ -493,22 +451,10 @@ abstract class AppLocalizations {
   /// **'New chat'**
   String get newChatTitle;
 
-  /// Explanation on the new chat screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter the handle of the person you want to talk to.'**
-  String get newChatHint;
-
-  /// Shown when the handle entered is the signed-in user.
-  ///
-  /// In en, this message translates to:
-  /// **'That is your own handle.'**
-  String get newChatSelf;
-
   /// Button that opens a direct conversation.
   ///
   /// In en, this message translates to:
-  /// **'Start chat'**
+  /// **'Start a chat'**
   String get actionStartChat;
 
   /// Tooltip of the button that opens the new chat screen.
@@ -546,12 +492,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This is required.'**
   String get validationRequired;
-
-  /// Screen-reader label of the unread badge on a conversation.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 unread message} other{{count} unread messages}}'**
-  String unreadMessages(int count);
 
   /// Platform label for an iOS device in the list.
   ///
@@ -618,6 +558,221 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Yesterday'**
   String get uiYesterday;
+
+  /// Loading state of the chat list (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Loading your chats'**
+  String get chatsLoading;
+
+  /// Empty chat list title when the own username is not known yet (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'No chats yet'**
+  String get chatsEmptyTitle;
+
+  /// Empty chat list title with the own username (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Welcome, @{handle}!'**
+  String chatsEmptyTitleNamed(String handle);
+
+  /// Chat row preview of a chat without messages (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'No messages yet'**
+  String get chatRowNoMessages;
+
+  /// Screen-reader label of one chat row (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'{handle}, {unread, plural, =0{} =1{1 unread message, } other{{unread} unread messages, }}{time}, {preview}'**
+  String chatRowSemantics(
+    String handle,
+    int unread,
+    String time,
+    String preview,
+  );
+
+  /// Row of the chat row long-press sheet (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Copy username'**
+  String get actionCopyUsername;
+
+  /// Snackbar after copying a username (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Username copied.'**
+  String get usernameCopied;
+
+  /// Connection banner while the engine catches up (design/12 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Updating…'**
+  String get connectionUpdating;
+
+  /// Connection banner while offline (design/12 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for network…'**
+  String get connectionOffline;
+
+  /// Hint of the New chat search field, after the @ prefix (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'friend_username'**
+  String get newChatSearchHint;
+
+  /// Helper under the empty New chat field (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Relay finds people by their exact username. Ask your friend for theirs.'**
+  String get newChatHelp;
+
+  /// New chat while a lookup is in flight (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Looking for @{handle}…'**
+  String newChatSearching(String handle);
+
+  /// Preview line of the New chat result row (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to start chatting'**
+  String get newChatTapToStart;
+
+  /// New chat when the username is your own (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'That\'s you!'**
+  String get newChatSelfTitle;
+
+  /// New chat body when the username is your own (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Try a friend\'s username instead.'**
+  String get newChatSelfBody;
+
+  /// New chat when no account holds the username (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'No one\'s using @{handle}'**
+  String newChatNotFoundTitle(String handle);
+
+  /// New chat body when no account holds the username (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Check the spelling, or ask your friend to sign up first.'**
+  String get newChatNotFoundBody;
+
+  /// Chat header when this device doesn't hold the chat (design/14 §3.1).
+  ///
+  /// In en, this message translates to:
+  /// **'Chat'**
+  String get conversationFallbackTitle;
+
+  /// Loading state of a chat (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Loading messages'**
+  String get conversationLoading;
+
+  /// Empty chat title (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Say hi to @{handle}'**
+  String conversationEmptyTitle(String handle);
+
+  /// Empty chat body (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Messages are delivered even if they\'re offline right now.'**
+  String get conversationEmptyBody;
+
+  /// Divider above the first unread message when a chat opens (design/11 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'New messages'**
+  String get conversationNewMessages;
+
+  /// Tooltip of the button that scrolls a chat to its newest message (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Jump to latest'**
+  String get actionJumpToLatest;
+
+  /// Screen-reader label of the jump-to-latest badge (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 new message} other{{count} new messages}}'**
+  String jumpToLatestBadge(int count);
+
+  /// Title of the message long-press sheet (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Message'**
+  String get messageOptionsTitle;
+
+  /// Message sheet row that copies the text (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Copy text'**
+  String get actionCopyText;
+
+  /// Snackbar after copying a message (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Copied.'**
+  String get textCopied;
+
+  /// Retries restoring the session (design/13 §9).
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get actionTryAgain;
+
+  /// Message sheet row and confirm button that delete a failed send (design/14 §3.2, UID-020).
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get actionDeleteMessage;
+
+  /// Title of the confirmation before deleting a failed send (UID-020).
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this message?'**
+  String get deleteFailedTitle;
+
+  /// Body of the confirmation before deleting a failed send (UID-020).
+  ///
+  /// In en, this message translates to:
+  /// **'It was never sent, so only you can see it.'**
+  String get deleteFailedBody;
+
+  /// Status line of a failed bubble (design/11 §5, UID-020).
+  ///
+  /// In en, this message translates to:
+  /// **'Not sent · Tap for options'**
+  String get messageFailedOptions;
+
+  /// Sender read by screen readers before your own bubbles (design/10 §12).
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get messageSenderYou;
+
+  /// Composer helper above 7,000 UTF-8 bytes (design/14 §3.3).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 byte left} other{{count} bytes left}}'**
+  String composerBytesLeft(int count);
+
+  /// Composer error above 8,192 UTF-8 bytes (design/14 §3.3).
+  ///
+  /// In en, this message translates to:
+  /// **'That message is too long.'**
+  String get composerTooLong;
 
   /// Shown on the boot screen when restoring the session takes longer than 1.5 s (design/13 §1).
   ///
@@ -1044,12 +1199,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Couldn\'t reach your account'**
   String get restoreTitle;
-
-  /// Retries restoring the session (design/13 §9).
-  ///
-  /// In en, this message translates to:
-  /// **'Try again'**
-  String get actionTryAgain;
 
   /// Title of the sign-out dialog on Restore (design/13 §9).
   ///
