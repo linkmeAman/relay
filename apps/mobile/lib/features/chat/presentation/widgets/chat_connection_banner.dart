@@ -1,0 +1,32 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/ui/components/relay_connection_banner.dart';
+import '../../application/chat_providers.dart';
+
+/// The connection banner of Chats and a chat: it shows only after the engine
+/// has not been live for 2 s, and never while live (UID-018, `design/12`
+/// §5).
+class ChatConnectionBanner extends ConsumerWidget {
+  const ChatConnectionBanner({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final status = ref.watch(connectionStatusProvider);
+    return RelayConnectionBanner(
+      phase: switch (status.phase) {
+        ChatConnection.live => RelayConnectionPhase.live,
+        ChatConnection.connecting => RelayConnectionPhase.connecting,
+        ChatConnection.updating => RelayConnectionPhase.updating,
+        ChatConnection.offline => RelayConnectionPhase.offline,
+      },
+      notLiveFor: status.notLiveFor,
+      threshold: ConnectionStatus.bannerThreshold,
+      connectingLabel: l10n.connectionBanner,
+      updatingLabel: l10n.connectionUpdating,
+      offlineLabel: l10n.connectionOffline,
+    );
+  }
+}

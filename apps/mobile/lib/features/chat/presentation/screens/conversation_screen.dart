@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,87 +7,135 @@ import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/ui/brand/relay_illustration.dart';
+import '../../../../core/ui/components/relay_app_bar.dart';
 import '../../../../core/ui/components/relay_avatar.dart';
-import '../../../../core/ui/components/relay_banner.dart';
-import '../../../../core/ui/components/relay_connection_banner.dart';
-import '../../../../core/ui/components/relay_date_separator.dart';
+import '../../../../core/ui/components/relay_badge.dart';
+import '../../../../core/ui/components/relay_dialog.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_error_view.dart';
+import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_message_bubble.dart';
-import '../../../../core/ui/components/relay_text_field.dart';
+import '../../../../core/ui/components/relay_settings_row.dart';
+import '../../../../core/ui/components/relay_sheet.dart';
+import '../../../../core/ui/components/relay_snackbar.dart';
+import '../../../../core/ui/components/relay_date_chip.dart';
+import '../../../../core/ui/components/relay_unread_divider.dart';
+import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
+import '../../../../core/ui/motion/relay_enter.dart';
+import '../../../../core/ui/motion/relay_motion.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
+import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
+import '../../application/conversation_controller.dart';
+import '../../application/timeline_builder.dart';
+import '../widgets/chat_connection_banner.dart';
+import '../widgets/composer.dart';
 
-/// One-to-one conversation: timeline, older-message paging and the composer
-/// (UID-027, UID-019, UID-020, UIA-029).
+/// Scroll offset under which the newest message counts as in view, so the
+/// chat is marked read (`design/14` §3.2).
+const double _bottomSlop = 48;
+
+/// Distance from the top of the history that asks for an older page.
+const double _loadOlderExtent = 600;
+
+/// A one-to-one chat (`design/14` §3): the header with the peer's username,
+/// the timeline with date chips and the unread divider, jump-to-latest and the
+/// composer (UID-019, UID-020, UID-027, UIA-029).
 class ConversationScreen extends ConsumerStatefulWidget {
-  const ConversationScreen({
-    super.key,
-    required this.conversationId,
-    this.peerHandle,
-  });
+  const ConversationScreen({super.key, required this.conversationId});
 
   final String conversationId;
-  final String? peerHandle;
 
   @override
   ConsumerState<ConversationScreen> createState() => _ConversationScreenState();
 }
 
 class _ConversationScreenState extends ConsumerState<ConversationScreen> {
-  final _scrollController = ScrollController();
-  final _composer = TextEditingController();
-  bool _loadingOlder = false;
+  final _scroll = ScrollController();
+  late final AppLifecycleListener _lifecycle;
+
+  /// Pending bubbles newer than this were sent here and rise in.
+  final DateTime _openedAt = DateTime.now();
+  bool _showJump = false;
+
+  ConversationController get _controller =>
+      ref.read(conversationControllerProvider(widget.conversationId).notifier);
 
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_onScroll);
+    _scroll.addListener(_onScroll);
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) =>
+          _controller.setResumed(state == AppLifecycleState.resumed),
+    );
+    // After the first frame, when build keeps the controller alive.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (mounted && lifecycle != null) {
+        _controller.setResumed(lifecycle == AppLifecycleState.resumed);
+      }
+    });
   }
 
   @override
   void dispose() {
-    _scrollController.removeListener(_onScroll);
-    _scrollController.dispose();
-    _composer.dispose();
+    _lifecycle.dispose();
+    _scroll.removeListener(_onScroll);
+    _scroll.dispose();
     super.dispose();
   }
 
-  /// The timeline is reversed, so the top is the end of the scroll extent and
-  /// reaching it asks for one older page (UIA-029).
   void _onScroll() {
-    if (_loadingOlder || !_scrollController.hasClients) return;
-    if (_scrollController.position.extentAfter > RelaySpacing.xxl * 4) return;
-    _loadingOlder = true;
-    ref
-        .read(chatActionsProvider)
-        .loadOlder(widget.conversationId)
-        .whenComplete(() => _loadingOlder = false);
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    _controller.setAtBottom(position.pixels < _bottomSlop);
+    final showJump = position.pixels > position.viewportDimension;
+    if (showJump != _showJump) setState(() => _showJump = showJump);
+    // The list is reversed, so the top of the history is the end of its
+    // extent (UIA-029).
+    if (position.extentAfter < _loadOlderExtent) {
+      _controller.loadOlder();
+    }
   }
 
-  Future<void> _send() async {
-    final controller = ref.read(
-      composerProvider(widget.conversationId).notifier,
-    );
-    _composer.clear();
-    await controller.send();
+  /// Animates to the newest message, or jumps when it is more than three
+  /// screens away or motion is reduced (`design/14` §3.2).
+  void _jumpToLatest() {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    if (RelayMotion.reduced(context) ||
+        position.pixels > position.viewportDimension * 3) {
+      _scroll.jumpTo(0);
+    } else {
+      _scroll.animateTo(
+        0,
+        duration: RelayMotion.medium,
+        curve: RelayMotion.standard,
+      );
+    }
+  }
+
+  void _onSent() {
+    if (_scroll.hasClients && _scroll.position.pixels >= _bottomSlop) {
+      _scroll.jumpTo(0);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final connection = ref.watch(connectionStatusProvider);
-    final messages = ref.watch(messagesProvider(widget.conversationId));
-    final composer = ref.watch(composerProvider(widget.conversationId));
-    final peerHandle = widget.peerHandle ?? l10n.chatsTitle;
+    // The controller owns markRead for as long as the chat is open.
+    ref.listen(
+      conversationControllerProvider(widget.conversationId),
+      (_, _) {},
+    );
     final router = GoRouter.maybeOf(context);
-    // Opened cold (a push deep link) there is nothing below this chat, so
-    // back goes to Chats instead of leaving the app (`design/12` §4).
     final scaffold = Scaffold(
-      appBar: AppBar(
+      appBar: RelayAppBar(
         leading: router == null
             ? null
             : IconButton(
@@ -94,73 +143,41 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
                 icon: const Icon(Icons.arrow_back_rounded),
                 onPressed: () => _back(router),
               ),
-        title: Row(
-          children: [
-            RelayAvatar(handle: peerHandle, size: RelaySpacing.xl),
-            const SizedBox(width: RelaySpacing.sm),
-            Expanded(child: Text('@$peerHandle')),
-          ],
-        ),
+        title: _Header(conversationId: widget.conversationId),
       ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            RelayConnectionBanner(
-              connected: connection.connected,
-              offlineFor: connection.offlineFor,
-              message: l10n.connectionBanner,
-            ),
-            if (composer.failure != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: RelaySpacing.lg,
-                  vertical: RelaySpacing.sm,
-                ),
-                child: RelayBanner(
-                  message: relayFailureText(l10n, composer.failure!),
-                  kind: RelayBannerKind.error,
-                ),
-              ),
-            Expanded(
-              child: messages.when(
-                loading: () => RelayLoadingView(label: l10n.chatsTitle),
-                error: (error, stackTrace) => RelayErrorView(
-                  message: relayFailureText(
-                    l10n,
-                    error is RelayFailure
-                        ? error
-                        : const RelayFailure(RelayErrorCode.internal),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SafeArea(bottom: false, child: ChatConnectionBanner()),
+          Expanded(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: _Body(
+                    conversationId: widget.conversationId,
+                    scroll: _scroll,
+                    openedAt: _openedAt,
                   ),
                 ),
-                data: (items) => items.isEmpty
-                    ? RelayEmptyView(
-                        icon: Icons.chat_bubble_outline,
-                        title: l10n.chatsEmpty,
-                        message: l10n.chatsEmptyBody,
-                      )
-                    : _Timeline(
-                        messages: items,
-                        controller: _scrollController,
-                        peerHandle: peerHandle,
-                        onRetry: (clientMessageId) => ref
-                            .read(
-                              composerProvider(widget.conversationId).notifier,
-                            )
-                            .retry(clientMessageId),
-                      ),
-              ),
+                if (_showJump)
+                  PositionedDirectional(
+                    end: RelaySpacing.lg,
+                    bottom: RelaySpacing.lg,
+                    child: _JumpToLatest(
+                      conversationId: widget.conversationId,
+                      onPressed: _jumpToLatest,
+                    ),
+                  ),
+              ],
             ),
-            _Composer(
-              controller: _composer,
-              conversationId: widget.conversationId,
-              sending: composer.sending,
-              onSend: _send,
-            ),
-          ],
-        ),
+          ),
+          Composer(conversationId: widget.conversationId, onSent: _onSent),
+        ],
       ),
     );
     if (router == null) return scaffold;
+    // Opened cold (a push deep link) there is nothing below this chat, so
+    // back goes to Chats instead of leaving the app (`design/12` §4).
     return PopScope(
       canPop: router.canPop(),
       onPopInvokedWithResult: (didPop, result) {
@@ -179,168 +196,398 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   }
 }
 
-class _Timeline extends StatelessWidget {
-  const _Timeline({
-    required this.messages,
-    required this.controller,
-    required this.peerHandle,
-    required this.onRetry,
-  });
+/// The peer's avatar and "@handle" from the stored summary: empty while it
+/// loads, "Chat" when this device doesn't hold the chat (`design/14` §3.1).
+class _Header extends ConsumerWidget {
+  const _Header({required this.conversationId});
 
-  final List<MessageItem> messages;
-  final ScrollController controller;
-  final String peerHandle;
-  final ValueChanged<String> onRetry;
+  final String conversationId;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
-    final locale = Localizations.localeOf(context);
-    // Newest first, rendered bottom-up so the list stays anchored there
-    // (UID-027). A day divider precedes the first message of each day.
-    final rows = <Widget>[];
-    for (var index = 0; index < messages.length; index += 1) {
-      final message = messages[index];
-      rows.add(
-        Padding(
-          key: ValueKey(message.id),
-          padding: const EdgeInsets.only(bottom: RelaySpacing.sm),
-          child: RelayMessageBubble(
-            text: message.text,
-            time: relayClockLabel(message.sentAt, locale: locale),
-            outgoing: message.senderIsMe,
-            parked: message.parked,
-            status: _statusOf(message.state),
-            statusLabel: _statusLabel(l10n, message.state),
-            retryLabel: l10n.messageTapToRetry,
-            removedLabel: l10n.messageRemoved,
-            senderLabel: message.senderIsMe ? null : peerHandle,
-            onRetry: message.state == MessageState.failed
-                ? () => onRetry(message.clientMessageId)
-                : null,
-          ),
-        ),
-      );
-      final older = index + 1 < messages.length ? messages[index + 1] : null;
-      if (older == null || !_sameDay(older.sentAt, message.sentAt)) {
-        rows.add(
-          RelayDateSeparator(
-            label: relayDayLabel(message.sentAt, locale: locale),
+    final peer = ref.watch(
+      conversationSummaryProvider(conversationId)
+          .select((state) => state.whenData((item) => item?.peerHandle)),
+    );
+    if (peer.isLoading) return const SizedBox.shrink();
+    final handle = peer.value;
+    if (handle == null) return Text(l10n.conversationFallbackTitle);
+    return Row(
+      children: [
+        RelayAvatar(handle: handle, size: RelayAvatarSize.md),
+        const SizedBox(width: RelaySpacing.md),
+        Flexible(child: Text('@$handle')),
+      ],
+    );
+  }
+}
+
+class _Body extends ConsumerWidget {
+  const _Body({
+    required this.conversationId,
+    required this.scroll,
+    required this.openedAt,
+  });
+
+  final String conversationId;
+  final ScrollController scroll;
+  final DateTime openedAt;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final shape = ref.watch(
+      timelineProvider(conversationId).select(
+        (state) => state.whenData((timeline) => timeline.entries.length),
+      ),
+    );
+    return shape.when(
+      loading: () => Center(
+        child: RelayLoadingView(label: l10n.conversationLoading, compact: true),
+      ),
+      error: (error, _) {
+        final failure = error is RelayFailure
+            ? error
+            : const RelayFailure(RelayErrorCode.internal);
+        return Center(
+          child: SingleChildScrollView(
+            child: RelayErrorView(
+              message: relayFailureText(l10n, failure),
+              onRetry: relayFailureRetryable(failure)
+                  ? () => ref.invalidate(messagesProvider(conversationId))
+                  : null,
+            ),
           ),
         );
-      }
-    }
-    return ListView.builder(
-      controller: controller,
-      reverse: true,
-      padding: const EdgeInsets.symmetric(
-        horizontal: RelaySpacing.lg,
-        vertical: RelaySpacing.md,
-      ),
-      itemCount: rows.length,
-      itemBuilder: (context, index) => Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            maxWidth: RelayLayout.maxContentWidth,
-          ),
-          child: rows[index],
+      },
+      data: (count) => count == 0
+          ? _Empty(conversationId: conversationId)
+          : _Timeline(
+              conversationId: conversationId,
+              count: count,
+              scroll: scroll,
+              openedAt: openedAt,
+            ),
+    );
+  }
+}
+
+class _Empty extends ConsumerWidget {
+  const _Empty({required this.conversationId});
+
+  final String conversationId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final handle = ref.watch(
+      conversationSummaryProvider(conversationId)
+          .select((state) => state.value?.peerHandle),
+    );
+    return Center(
+      child: SingleChildScrollView(
+        child: RelayEmptyView(
+          illustration: RelayIllustrationKind.handoff,
+          title: handle == null
+              ? l10n.conversationFallbackTitle
+              : l10n.conversationEmptyTitle(handle),
+          message: l10n.conversationEmptyBody,
         ),
       ),
     );
   }
-
-  static bool _sameDay(DateTime a, DateTime b) =>
-      a.toLocal().year == b.toLocal().year &&
-      a.toLocal().month == b.toLocal().month &&
-      a.toLocal().day == b.toLocal().day;
-
-  static RelayMessageStatus _statusOf(MessageState status) {
-    return switch (status) {
-      MessageState.pending => RelayMessageStatus.pending,
-      MessageState.sent => RelayMessageStatus.sent,
-      MessageState.delivered => RelayMessageStatus.delivered,
-      MessageState.read => RelayMessageStatus.read,
-      MessageState.failed => RelayMessageStatus.failed,
-    };
-  }
-
-  static String _statusLabel(AppLocalizations l10n, MessageState status) {
-    return switch (status) {
-      MessageState.pending => l10n.messageStatusPending,
-      MessageState.sent => l10n.messageStatusSent,
-      MessageState.delivered => l10n.messageStatusDelivered,
-      MessageState.read => l10n.messageStatusRead,
-      MessageState.failed => l10n.messageStatusFailed,
-    };
-  }
 }
 
-class _Composer extends ConsumerStatefulWidget {
-  const _Composer({
-    required this.controller,
+class _Timeline extends ConsumerWidget {
+  const _Timeline({
     required this.conversationId,
-    required this.sending,
-    required this.onSend,
+    required this.count,
+    required this.scroll,
+    required this.openedAt,
   });
 
-  final TextEditingController controller;
   final String conversationId;
-  final bool sending;
-  final Future<void> Function() onSend;
+  final int count;
+  final ScrollController scroll;
+  final DateTime openedAt;
 
   @override
-  ConsumerState<_Composer> createState() => _ComposerState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final loadingOlder = ref.watch(
+      conversationControllerProvider(conversationId)
+          .select((state) => state.loadingOlder),
+    );
+    return ListView.builder(
+      controller: scroll,
+      reverse: true,
+      padding: const EdgeInsets.symmetric(vertical: RelaySpacing.md),
+      itemCount: count + (loadingOlder ? 1 : 0),
+      itemBuilder: (context, index) {
+        final Widget row = index == count
+            ? const Padding(
+                padding: EdgeInsets.all(RelaySpacing.md),
+                child: Center(
+                  child: SizedBox.square(
+                    dimension: RelaySize.icon,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              )
+            : _TimelineRow(
+                conversationId: conversationId,
+                index: index,
+                openedAt: openedAt,
+              );
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: RelayLayout.listWidth),
+            child: row,
+          ),
+        );
+      },
+    );
+  }
 }
 
-class _ComposerState extends ConsumerState<_Composer> {
+/// One timeline row, rebuilt only when its own entry changes (UID-030,
+/// UIA-023).
+class _TimelineRow extends ConsumerWidget {
+  const _TimelineRow({
+    required this.conversationId,
+    required this.index,
+    required this.openedAt,
+  });
+
+  final String conversationId;
+  final int index;
+  final DateTime openedAt;
+
   @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final draft = ref.watch(
-      composerProvider(widget.conversationId).select((state) => state.draft),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final entry = ref.watch(
+      timelineProvider(conversationId)
+          .select((state) => state.value?.entries.elementAtOrNull(index)),
     );
-    final canSend = draft.trim().isNotEmpty && !widget.sending;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        RelaySpacing.lg,
-        RelaySpacing.sm,
-        RelaySpacing.lg,
-        RelaySpacing.md,
-      ),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            maxWidth: RelayLayout.maxContentWidth,
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: RelayTextField(
-                  label: l10n.composerHint,
-                  controller: widget.controller,
-                  keyboardType: TextInputType.multiline,
-                  textInputAction: TextInputAction.newline,
-                  onChanged: ref
-                      .read(composerProvider(widget.conversationId).notifier)
-                      .setDraft,
-                ),
-              ),
-              const SizedBox(width: RelaySpacing.sm),
-              IconButton.filled(
-                tooltip: l10n.actionSend,
-                onPressed: canSend ? widget.onSend : null,
-                icon: widget.sending
-                    ? const SizedBox.square(
-                        dimension: RelaySpacing.lg,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.send),
-              ),
-            ],
-          ),
+    final l10n = AppLocalizations.of(context);
+    final locale = Localizations.localeOf(context);
+    return switch (entry) {
+      null => const SizedBox.shrink(),
+      TimelineDateChip(:final day) => RelayDateChip(
+        label: relayDayLabel(
+          day,
+          locale: locale,
+          todayLabel: l10n.uiToday,
+          yesterdayLabel: l10n.uiYesterday,
         ),
       ),
+      TimelineUnreadDivider() => RelayUnreadDivider(
+        label: l10n.conversationNewMessages,
+      ),
+      TimelineBubble(:final item, :final position) => _Bubble(
+        conversationId: conversationId,
+        item: item,
+        position: position,
+        openedAt: openedAt,
+      ),
+    };
+  }
+}
+
+class _Bubble extends ConsumerWidget {
+  const _Bubble({
+    required this.conversationId,
+    required this.item,
+    required this.position,
+    required this.openedAt,
+  });
+
+  final String conversationId;
+  final MessageItem item;
+  final BubblePosition position;
+  final DateTime openedAt;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final locale = Localizations.localeOf(context);
+    final relayPosition = switch (position) {
+      BubblePosition.single => RelayBubblePosition.single,
+      BubblePosition.first => RelayBubblePosition.first,
+      BubblePosition.middle => RelayBubblePosition.middle,
+      BubblePosition.last => RelayBubblePosition.last,
+    };
+    final failed = item.state == MessageState.failed;
+    final peer = ref.watch(
+      conversationSummaryProvider(conversationId)
+          .select((state) => state.value?.peerHandle),
+    );
+    return Padding(
+      padding: EdgeInsets.only(
+        left: RelaySpacing.lg,
+        right: RelaySpacing.lg,
+        bottom: RelayMessageBubble.spacingAfter(relayPosition),
+      ),
+      child: RelayEnter(
+        key: ValueKey(item.clientMessageId),
+        animate:
+            item.senderIsMe &&
+            item.state == MessageState.pending &&
+            !item.sentAt.isBefore(openedAt),
+        child: RelayMessageBubble(
+          text: item.text,
+          time: relayClockLabel(item.sentAt, locale: locale),
+          outgoing: item.senderIsMe,
+          parked: item.parked,
+          position: relayPosition,
+          status: switch (item.state) {
+            MessageState.pending => RelayMessageStatus.pending,
+            MessageState.sent => RelayMessageStatus.sent,
+            MessageState.delivered => RelayMessageStatus.delivered,
+            MessageState.read => RelayMessageStatus.read,
+            MessageState.failed => RelayMessageStatus.failed,
+          },
+          statusLabel: switch (item.state) {
+            MessageState.pending => l10n.messageStatusPending,
+            MessageState.sent => l10n.messageStatusSent,
+            MessageState.delivered => l10n.messageStatusDelivered,
+            MessageState.read => l10n.messageStatusRead,
+            MessageState.failed => l10n.messageStatusFailed,
+          },
+          retryLabel: l10n.messageFailedOptions,
+          removedLabel: l10n.uiMessageRemoved,
+          senderLabel: item.senderIsMe
+              ? l10n.messageSenderYou
+              : (peer == null ? null : '@$peer'),
+          onRetry: failed ? () => _showOptions(context, ref) : null,
+          onLongPress: () {
+            RelayHaptics.selection();
+            _showOptions(context, ref);
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Copy for any message with text; Try again and Delete for your own
+  /// failed sends (`design/14` §3.2, UID-020).
+  void _showOptions(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final text = item.text;
+    final failed = item.senderIsMe && item.state == MessageState.failed;
+    if (item.parked && !failed) return;
+    RelaySheet.show<void>(
+      context,
+      title: l10n.messageOptionsTitle,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!item.parked && text != null)
+            RelaySettingsRow(
+              title: l10n.actionCopyText,
+              icon: Icons.content_copy_rounded,
+              onTap: () async {
+                await Clipboard.setData(ClipboardData(text: text));
+                if (!context.mounted) return;
+                Navigator.of(context).pop();
+                RelaySnackbar.show(context, message: l10n.textCopied);
+              },
+            ),
+          if (failed) ...[
+            RelaySettingsRow(
+              title: l10n.actionTryAgain,
+              icon: Icons.refresh_rounded,
+              onTap: () {
+                Navigator.of(context).pop();
+                _retry(context, ref);
+              },
+            ),
+            RelaySettingsRow(
+              title: l10n.actionDeleteMessage,
+              icon: Icons.delete_outline_rounded,
+              destructive: true,
+              onTap: () {
+                Navigator.of(context).pop();
+                _delete(context, ref);
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _retry(BuildContext context, WidgetRef ref) async {
+    final l10n = AppLocalizations.of(context);
+    final result = await ref
+        .read(composerProvider(conversationId).notifier)
+        .retry(item.clientMessageId);
+    if (result is SendFailed && context.mounted) {
+      RelaySnackbar.show(
+        context,
+        message: relayFailureText(l10n, result.failure),
+      );
+    }
+  }
+
+  Future<void> _delete(BuildContext context, WidgetRef ref) async {
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await RelayDialog.confirm(
+      context,
+      title: l10n.deleteFailedTitle,
+      body: l10n.deleteFailedBody,
+      confirmLabel: l10n.actionDeleteMessage,
+      cancelLabel: l10n.actionCancel,
+      destructive: true,
+    );
+    if (!confirmed || !context.mounted) return;
+    final result = await ref
+        .read(composerProvider(conversationId).notifier)
+        .discard(item.clientMessageId);
+    if (result is SendFailed && context.mounted) {
+      RelaySnackbar.show(
+        context,
+        message: relayFailureText(l10n, result.failure),
+      );
+    }
+  }
+}
+
+/// The 48 dp jump button, with a badge counting peer messages that arrived
+/// while scrolled up (`design/14` §3.2).
+class _JumpToLatest extends ConsumerWidget {
+  const _JumpToLatest({required this.conversationId, required this.onPressed});
+
+  final String conversationId;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final count = ref.watch(
+      conversationControllerProvider(conversationId)
+          .select((state) => state.newWhileAway),
+    );
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        RelayIconButton(
+          icon: Icons.arrow_downward_rounded,
+          tooltip: l10n.actionJumpToLatest,
+          style: RelayIconButtonStyle.tonal,
+          onPressed: onPressed,
+        ),
+        if (count > 0)
+          PositionedDirectional(
+            top: -RelaySpacing.xs,
+            end: -RelaySpacing.xs,
+            child: RelayBadge(
+              count: count,
+              semanticsLabel: l10n.jumpToLatestBadge(count),
+            ),
+          ),
+      ],
     );
   }
 }

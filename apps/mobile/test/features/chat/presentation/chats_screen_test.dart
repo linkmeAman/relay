@@ -1,7 +1,13 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_badge.dart';
+import 'package:relay/core/ui/components/relay_chat_row.dart';
+import 'package:relay/core/ui/components/relay_fab.dart';
+import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 
@@ -12,37 +18,85 @@ List<Override> overrides(FakeChatRepository repository) => [
   chatRepositoryProvider.overrideWithValue(repository),
 ];
 
+Future<void> pumpChats(
+  WidgetTester tester,
+  FakeChatRepository repository, {
+  VoidCallback? onSignOut,
+  TextScaler textScaler = TextScaler.noScaling,
+}) async {
+  await tester.pumpWidget(
+    relayTestApp(
+      ChatsScreen(onSignOut: onSignOut),
+      overrides: overrides(repository),
+      textScaler: textScaler,
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  // Ported unchanged.
   testWidgets('chats show the unavailable state before the engine is wired', (
     tester,
   ) async {
-    await tester.pumpWidget(
-      relayTestApp(
-        const ChatsScreen(),
-        overrides: overrides(FakeChatRepository()..unimplemented = true),
-      ),
-    );
-    await tester.pumpAndSettle();
+    await pumpChats(tester, FakeChatRepository()..unimplemented = true);
 
     expect(find.text('Chat is coming soon'), findsOneWidget);
   });
 
-  testWidgets('chats show the empty state with a start action', (tester) async {
+  testWidgets('chats show the loading state', (tester) async {
     await tester.pumpWidget(
       relayTestApp(
         const ChatsScreen(),
-        overrides: overrides(FakeChatRepository()..conversations = const []),
+        overrides: overrides(_PendingChatRepository()),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
 
-    expect(find.text('No chats yet'), findsOneWidget);
-    expect(find.text('Start chat'), findsOneWidget);
+    expect(find.text('Loading your chats'), findsOneWidget);
   });
 
+  // Ported: "chats show the empty state with a start action" (copy per
+  // design/14 §1). The FAB is hidden so the start action is the one hero.
+  testWidgets('chats show the empty state with a start action', (tester) async {
+    await pumpChats(
+      tester,
+      FakeChatRepository()
+        ..conversations = const []
+        ..myHandle = null,
+    );
+
+    expect(find.text('No chats yet'), findsOneWidget);
+    expect(find.text('Start a chat'), findsOneWidget);
+    expect(find.byType(RelayFab), findsNothing);
+  });
+
+  testWidgets('the empty state welcomes you by username once known', (
+    tester,
+  ) async {
+    await pumpChats(
+      tester,
+      FakeChatRepository()
+        ..conversations = const []
+        ..myHandle = 'asha',
+    );
+
+    expect(find.text('Welcome, @asha!'), findsOneWidget);
+    expect(
+      find.text(
+        "Start a chat with a friend's username. Your messages reach them even "
+        "when they're offline.",
+      ),
+      findsOneWidget,
+    );
+  });
+
+  // Ported: "chats list shows handle, preview, time and unread badge". The
+  // weekday is now the short one (design/11 §8).
   testWidgets('chats list shows handle, preview, time and unread badge', (
     tester,
   ) async {
+    final earlier = DateTime.now().subtract(const Duration(days: 3));
     final repository = FakeChatRepository()
       ..conversations = [
         conversation(peerHandle: 'alice', preview: 'See you at 12', unread: 2),
@@ -50,22 +104,94 @@ void main() {
           id: 'c-2',
           peerHandle: 'bob',
           preview: 'Earlier',
-          at: DateTime(2026, 12, 7, 9, 0),
+          at: earlier,
         ),
       ];
-    await tester.pumpWidget(
-      relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
-    );
-    await tester.pumpAndSettle();
+    await pumpChats(tester, repository);
 
     expect(find.text('@alice'), findsOneWidget);
     expect(find.text('See you at 12'), findsOneWidget);
     expect(find.text('@bob'), findsOneWidget);
-    expect(find.text('Monday'), findsOneWidget);
-    expect(find.byType(Badge), findsOneWidget);
+    expect(find.text(DateFormat.E('en').format(earlier)), findsOneWidget);
+    expect(find.byType(RelayBadge), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
   });
 
-  testWidgets('the connecting banner waits two seconds offline', (
+  testWidgets('a row is one node with the unread count in its label', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    final today = DateTime.now();
+    final repository = FakeChatRepository()
+      ..conversations = [
+        conversation(preview: 'See you at 12', unread: 2, at: today),
+        conversation(id: 'c-2', peerHandle: 'bob', preview: 'Hi', at: today),
+      ];
+    await pumpChats(tester, repository);
+    final time = DateFormat.jm('en').format(today);
+
+    expect(
+      find.bySemanticsLabel('@alice, 2 unread messages, $time, See you at 12'),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel('@bob, $time, Hi'), findsOneWidget);
+    handle.dispose();
+  });
+
+  testWidgets('previews show each kind', (tester) async {
+    final repository = FakeChatRepository()
+      ..conversations = [
+        conversation(
+          peerHandle: 'self_sent',
+          preview: 'on my way',
+          kind: PreviewKind.self,
+          state: PreviewState.sent,
+        ),
+        conversation(
+          id: 'c-2',
+          peerHandle: 'self_pending',
+          preview: 'queued',
+          kind: PreviewKind.self,
+          state: PreviewState.pending,
+        ),
+        conversation(
+          id: 'c-3',
+          peerHandle: 'failed',
+          preview: 'never left',
+          kind: PreviewKind.self,
+          state: PreviewState.failed,
+        ),
+        conversation(
+          id: 'c-4',
+          peerHandle: 'parked',
+          preview: null,
+          kind: PreviewKind.parked,
+          state: PreviewState.none,
+        ),
+        conversation(
+          id: 'c-5',
+          peerHandle: 'nobody_yet',
+          preview: null,
+          kind: PreviewKind.none,
+          state: PreviewState.none,
+        ),
+      ];
+    await pumpChats(tester, repository);
+
+    expect(find.text('You: on my way'), findsOneWidget);
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    expect(find.text('You: queued'), findsOneWidget);
+    expect(find.byIcon(Icons.schedule_rounded), findsOneWidget);
+    expect(find.text('Not sent'), findsOneWidget);
+    expect(find.text('never left'), findsNothing);
+    expect(find.text('You: never left'), findsNothing);
+    expect(find.text('Message removed'), findsOneWidget);
+    expect(find.text('No messages yet'), findsOneWidget);
+  });
+
+  // Ported: "the connecting banner waits two seconds offline"; offline now
+  // says "Waiting for network…" (design/12 §5).
+  testWidgets('the connection banner waits two seconds offline', (
     tester,
   ) async {
     final repository = FakeChatRepository()..phase = ConnectionPhase.offline;
@@ -73,25 +199,41 @@ void main() {
       relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
     );
     await tester.pump();
-    expect(find.text('Connecting…'), findsNothing);
+    expect(find.text('Waiting for network…'), findsNothing);
 
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('Connecting…'), findsNothing);
+    expect(find.text('Waiting for network…'), findsNothing);
 
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('Connecting…'), findsOneWidget);
+    expect(find.text('Waiting for network…'), findsOneWidget);
 
     repository.setPhase(ConnectionPhase.live);
     await tester.pump();
-    expect(find.text('Connecting…'), findsNothing);
+    expect(find.text('Waiting for network…'), findsNothing);
   });
 
-  testWidgets('chat transport errors offer a retry', (tester) async {
-    final repository = _FailingChatRepository();
+  testWidgets('the banner names connecting and updating', (tester) async {
+    final repository = FakeChatRepository()..phase = ConnectionPhase.connecting;
     await tester.pumpWidget(
       relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Connecting…'), findsOneWidget);
+
+    repository.setPhase(ConnectionPhase.updating);
+    await tester.pump();
+    expect(find.text('Updating…'), findsOneWidget);
+
+    // An update requirement is the router's business, not the banner's.
+    repository.setPhase(ConnectionPhase.updateRequired);
+    await tester.pump();
+    expect(find.text('Updating…'), findsOneWidget);
+  });
+
+  // Ported unchanged.
+  testWidgets('chat transport errors offer a retry', (tester) async {
+    await pumpChats(tester, _FailingChatRepository(), onSignOut: () {});
 
     expect(
       find.text(
@@ -100,12 +242,103 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Retry'), findsOneWidget);
+    // Only a storage error offers sign out.
+    expect(find.text('Sign out'), findsNothing);
+  });
+
+  testWidgets('a storage error adds sign out next to retry', (tester) async {
+    var signedOut = false;
+    await pumpChats(
+      tester,
+      _FailingChatRepository(const RelayFailure(RelayErrorCode.storage)),
+      onSignOut: () => signedOut = true,
+    );
+
+    expect(find.text('Retry'), findsOneWidget);
+    await tester.tap(find.text('Sign out'));
+    expect(signedOut, isTrue);
+  });
+
+  testWidgets('the FAB collapses on scroll down and extends on scroll up', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()
+      ..conversations = [
+        for (var index = 0; index < 30; index += 1)
+          conversation(id: 'c-$index', peerHandle: 'friend_$index'),
+      ];
+    await pumpChats(tester, repository);
+    bool extended() => tester.widget<RelayFab>(find.byType(RelayFab)).extended;
+    expect(extended(), isTrue);
+
+    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(extended(), isFalse);
+
+    await tester.drag(find.byType(ListView), const Offset(0, 100));
+    await tester.pumpAndSettle();
+    expect(extended(), isTrue);
+  });
+
+  testWidgets('long-press opens the copy sheet and copies the username', (
+    tester,
+  ) async {
+    final copied = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await pumpChats(tester, FakeChatRepository());
+
+    await tester.longPress(find.byType(RelayChatRow));
+    await tester.pumpAndSettle();
+    expect(find.text('@alice'), findsNWidgets(2));
+    await tester.tap(find.text('Copy username'));
+    await tester.pumpAndSettle();
+
+    expect(copied, ['alice']);
+    expect(find.text('Username copied.'), findsOneWidget);
+  });
+
+  testWidgets('chats survive 200% text', (tester) async {
+    final repository = FakeChatRepository()
+      ..conversations = [
+        conversation(preview: 'A preview long enough to wrap', unread: 12),
+      ];
+    await pumpChats(tester, repository, textScaler: doubleTextScaler);
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('@alice'), findsOneWidget);
   });
 }
 
+/// Holds the list stream open so the loading state stays on screen.
+class _PendingChatRepository extends FakeChatRepository {
+  @override
+  Stream<List<ConversationSummary>> watchConversations() =>
+      const Stream<List<ConversationSummary>>.empty().asBroadcastStream();
+}
+
 class _FailingChatRepository extends FakeChatRepository {
+  _FailingChatRepository([
+    this.failure = const RelayFailure(RelayErrorCode.network),
+  ]);
+
+  final RelayFailure failure;
+
   @override
   Stream<List<Never>> watchConversations() async* {
-    throw const RelayFailure(RelayErrorCode.network);
+    throw failure;
   }
 }

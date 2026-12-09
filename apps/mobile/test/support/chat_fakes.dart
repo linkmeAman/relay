@@ -10,13 +10,21 @@ ConversationSummary conversation({
   String? preview = 'See you at 12',
   int unread = 0,
   DateTime? at,
+  PreviewKind kind = PreviewKind.peer,
+  PreviewState state = PreviewState.sent,
+  int lastSequence = 0,
+  int lastRead = 0,
 }) {
   return ConversationSummary(
     id: id,
     peerHandle: peerHandle,
     lastMessagePreview: preview,
     lastActivityAt: at ?? DateTime(2026, 12, 9, 9, 41),
+    previewKind: kind,
+    previewState: state,
     unreadCount: unread,
+    lastSequence: lastSequence,
+    lastReadSequence: lastRead,
   );
 }
 
@@ -29,6 +37,7 @@ ChatMessage message({
   ChatMessageStatus status = ChatMessageStatus.sent,
   DateTime? at,
   bool parked = false,
+  int? sequence,
 }) {
   return ChatMessage(
     id: id,
@@ -39,6 +48,7 @@ ChatMessage message({
     sentAt: at ?? DateTime(2026, 12, 9, 9, 41),
     status: status,
     parked: parked,
+    sequence: sequence,
   );
 }
 
@@ -54,6 +64,14 @@ class FakeChatRepository implements ChatRepository {
     'c-1': [message()],
   };
   Set<String> selfHandles = {'me'};
+
+  /// Handles that belong to another account; anything else is not found.
+  Set<String> knownHandles = {'alice', 'bob'};
+  final List<String> lookups = [];
+
+  /// When set, `lookup` waits for it, so a test can hold a lookup in flight.
+  final Map<String, Completer<void>> lookupGates = {};
+  String? myHandle = 'me';
   final Map<String, RelayFailure> failures = {};
   ConnectionPhase phase = ConnectionPhase.live;
   bool unimplemented = false;
@@ -61,7 +79,9 @@ class FakeChatRepository implements ChatRepository {
   final _conversations = StreamController<void>.broadcast();
   final _messages = StreamController<String>.broadcast();
   final _connection = StreamController<void>.broadcast();
+  final _myHandle = StreamController<void>.broadcast();
   Completer<void>? sendGate;
+  Completer<void>? loadOlderGate;
   int loadOlderCalls = 0;
   int retryCalls = 0;
   final List<String> discarded = [];
@@ -97,6 +117,29 @@ class FakeChatRepository implements ChatRepository {
   Future<bool> isSelf(String handle) async => selfHandles.contains(handle);
 
   @override
+  Future<UserLookupResult> lookup(String handle) async {
+    lookups.add(handle);
+    final gate = lookupGates[handle];
+    if (gate != null) await gate.future;
+    final failure = failures['lookup'];
+    if (failure != null) throw failure;
+    if (selfHandles.contains(handle)) return const UserIsSelf();
+    if (knownHandles.contains(handle)) return UserFound(handle);
+    return const UserNotFound();
+  }
+
+  @override
+  Stream<String?> watchMyHandle() async* {
+    yield myHandle;
+    yield* _myHandle.stream.map((_) => myHandle);
+  }
+
+  void setMyHandle(String? value) {
+    myHandle = value;
+    _myHandle.add(null);
+  }
+
+  @override
   Future<ConversationSummary> openDirect(String handle) async {
     final failure = failures['open'];
     if (failure != null) throw failure;
@@ -119,6 +162,8 @@ class FakeChatRepository implements ChatRepository {
   @override
   Future<void> loadOlder(String conversationId) async {
     loadOlderCalls += 1;
+    final gate = loadOlderGate;
+    if (gate != null) await gate.future;
   }
 
   @override
@@ -130,6 +175,8 @@ class FakeChatRepository implements ChatRepository {
       id: 'pending-$text',
       text: text,
       status: ChatMessageStatus.pending,
+      // The engine stamps a pending send with the device clock.
+      at: DateTime.now(),
     );
     messages[conversationId] = [pending, ...list];
     _messages.add(conversationId);
@@ -173,6 +220,12 @@ class FakeChatRepository implements ChatRepository {
     if (index < 0) throw const RelayFailure(RelayErrorCode.invalidInput);
     discarded.add(clientMessageId);
     messages[conversationId] = [...list]..removeAt(index);
+    _messages.add(conversationId);
+  }
+
+  /// Replaces a conversation's messages, as an engine change would.
+  void setMessages(String conversationId, List<ChatMessage> value) {
+    messages[conversationId] = value;
     _messages.add(conversationId);
   }
 

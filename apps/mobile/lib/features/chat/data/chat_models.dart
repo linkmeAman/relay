@@ -100,3 +100,25 @@ class ChatMessage {
     );
   }
 }
+
+/// What looking a username up found (`design/14` §0, §2).
+sealed class UserLookupResult {
+  const UserLookupResult();
+}
+
+/// Another account holds [handle].
+final class UserFound extends UserLookupResult {
+  const UserFound(this.handle);
+
+  final String handle;
+}
+
+/// The handle belongs to the signed-in account.
+final class UserIsSelf extends UserLookupResult {
+  const UserIsSelf();
+}
+
+/// No account holds the handle.
+final class UserNotFound extends UserLookupResult {
+  const UserNotFound();
+}

@@ -1,3 +1,5 @@
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,84 +8,108 @@ import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/ui/brand/relay_illustration.dart';
+import '../../../../core/ui/brand/relay_wordmark.dart';
+import '../../../../core/ui/components/relay_app_bar.dart';
 import '../../../../core/ui/components/relay_avatar_button.dart';
-import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_button.dart';
-import '../../../../core/ui/components/relay_connection_banner.dart';
+import '../../../../core/ui/components/relay_chat_row.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
+import '../../../../core/ui/components/relay_error_view.dart';
 import '../../../../core/ui/components/relay_fab.dart';
-import '../../../../core/ui/components/relay_list_tile.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
-import '../../../../core/ui/components/relay_scaffold.dart';
+import '../../../../core/ui/components/relay_settings_row.dart';
+import '../../../../core/ui/components/relay_sheet.dart';
+import '../../../../core/ui/components/relay_snackbar.dart';
+import '../../../../core/ui/components/relay_status_icon.dart';
+import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
+import '../widgets/chat_connection_banner.dart';
 
-/// Chats, the signed-in home (`design/12` §1): conversations by last
-/// activity under the connection banner, the avatar that opens You and the
-/// New chat FAB (UIA-018, UIA-039). It is the root, so back exits the app.
-class ChatsScreen extends ConsumerWidget {
-  const ChatsScreen({super.key});
+/// Height of the wordmark in the Chats app bar (`design/14` §1).
+const double _wordmarkHeight = 22;
+
+/// Chats, the signed-in home (`design/14` §1): chats by latest activity
+/// under the connection banner, the avatar that opens You and the New chat
+/// FAB (UIA-039). It is the root, so back exits the app.
+class ChatsScreen extends ConsumerStatefulWidget {
+  const ChatsScreen({super.key, this.onSignOut});
+
+  /// Offered next to a local storage error, which only signing out fixes.
+  final VoidCallback? onSignOut;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context);
-    final connection = ref.watch(connectionStatusProvider);
-    final conversations = ref.watch(conversationsProvider);
-    return RelayScaffold(
-      title: l10n.chatsTitle,
-      width: RelayContentWidth.list,
-      scroll: false,
-      actions: [
-        RelayAvatarButton(
-          handle: null,
-          tooltip: l10n.youTitle,
-          onPressed: () => context.pushNamed(AppRoutes.youName),
-        ),
-      ],
-      floatingActionButton: RelayFab(
-        label: l10n.actionNewChat,
-        icon: Icons.add_comment_rounded,
-        onPressed: () => context.pushNamed(AppRoutes.newChatName),
-      ),
-      topBanner: RelayConnectionBanner(
-        connected: connection.connected,
-        offlineFor: connection.offlineFor,
-        message: l10n.connectionBanner,
-      ),
-      child: conversations.when(
-        loading: () => RelayLoadingView(label: l10n.chatsTitle),
-        error: (error, stackTrace) => error is UnimplementedError
-            ? _ComingSoon(l10n: l10n)
-            : _ChatsError(error: error),
-        data: (items) => items.isEmpty
-            ? _NoChats(l10n: l10n)
-            : _ConversationList(conversations: items),
-      ),
-    );
-  }
+  ConsumerState<ChatsScreen> createState() => _ChatsScreenState();
 }
 
-class _ComingSoon extends StatelessWidget {
-  const _ComingSoon({required this.l10n});
+class _ChatsScreenState extends ConsumerState<ChatsScreen> {
+  bool _fabExtended = true;
 
-  final AppLocalizations l10n;
+  /// Scrolling down collapses the FAB to its icon; scrolling up extends it.
+  bool _onScroll(UserScrollNotification notification) {
+    final extended = switch (notification.direction) {
+      ScrollDirection.reverse => false,
+      ScrollDirection.forward => true,
+      ScrollDirection.idle => _fabExtended,
+    };
+    if (extended != _fabExtended) setState(() => _fabExtended = extended);
+    return false;
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(RelaySpacing.lg),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            maxWidth: RelayLayout.maxContentWidth,
+    final l10n = AppLocalizations.of(context);
+    final count = ref.watch(
+      conversationsProvider.select((state) => state.whenData((v) => v.length)),
+    );
+    final myHandle = ref.watch(myHandleProvider.select((state) => state.value));
+    final hasChats = (count.value ?? 0) > 0;
+    return Scaffold(
+      appBar: RelayAppBar(
+        title: const Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: RelayWordmark(height: _wordmarkHeight),
+        ),
+        actions: [
+          RelayAvatarButton(
+            handle: myHandle,
+            tooltip: l10n.youTitle,
+            onPressed: () => context.pushNamed(AppRoutes.youName),
           ),
-          child: RelayEmptyView(
-            icon: Icons.forum_outlined,
-            title: l10n.chatUnavailable,
-            message: l10n.chatUnavailableBody,
-          ),
+          const SizedBox(width: RelaySpacing.sm),
+        ],
+      ),
+      // One hero when empty: the empty state's button, not the FAB.
+      floatingActionButton: hasChats
+          ? RelayFab(
+              label: l10n.actionNewChat,
+              icon: Icons.add_comment_rounded,
+              extended: _fabExtended,
+              onPressed: () => context.pushNamed(AppRoutes.newChatName),
+            )
+          : null,
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const ChatConnectionBanner(),
+            Expanded(
+              child: count.when(
+                loading: () => RelayLoadingView(label: l10n.chatsLoading),
+                error: (error, _) =>
+                    _ChatsError(error: error, onSignOut: widget.onSignOut),
+                data: (length) => length == 0
+                    ? _NoChats(myHandle: myHandle)
+                    : NotificationListener<UserScrollNotification>(
+                        onNotification: _onScroll,
+                        child: _ConversationList(length: length),
+                      ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -91,26 +117,30 @@ class _ComingSoon extends StatelessWidget {
 }
 
 class _NoChats extends StatelessWidget {
-  const _NoChats({required this.l10n});
+  const _NoChats({required this.myHandle});
 
-  final AppLocalizations l10n;
+  final String? myHandle;
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final handle = myHandle;
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(RelaySpacing.lg),
+      child: SingleChildScrollView(
         child: ConstrainedBox(
           constraints: const BoxConstraints(
             maxWidth: RelayLayout.maxContentWidth,
           ),
           child: RelayEmptyView(
-            icon: Icons.chat_bubble_outline,
-            title: l10n.chatsEmpty,
+            illustration: RelayIllustrationKind.emptyChats,
+            title: handle == null
+                ? l10n.chatsEmptyTitle
+                : l10n.chatsEmptyTitleNamed(handle),
             message: l10n.chatsEmptyBody,
             action: RelayButton(
               label: l10n.actionStartChat,
-              icon: Icons.add,
+              icon: Icons.add_comment_rounded,
+              size: RelayButtonSize.large,
               onPressed: () => context.pushNamed(AppRoutes.newChatName),
             ),
           ),
@@ -121,42 +151,49 @@ class _NoChats extends StatelessWidget {
 }
 
 class _ChatsError extends ConsumerWidget {
-  const _ChatsError({required this.error});
+  const _ChatsError({required this.error, required this.onSignOut});
 
   final Object error;
+  final VoidCallback? onSignOut;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
-    final retryable = relayFailureRetryable(error);
+    final error = this.error;
+    // Before the engine is wired (tests, early boot) there is nothing to
+    // retry.
+    if (error is UnimplementedError) {
+      return Center(
+        child: SingleChildScrollView(
+          child: RelayErrorView(
+            title: l10n.chatUnavailable,
+            message: l10n.chatUnavailableBody,
+          ),
+        ),
+      );
+    }
+    final failure = error is RelayFailure
+        ? error
+        : const RelayFailure(RelayErrorCode.internal);
+    final signOut = onSignOut;
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(RelaySpacing.lg),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            maxWidth: RelayLayout.maxContentWidth,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              RelayBanner(
-                message: relayFailureText(
-                  l10n,
-                  error is RelayFailure
-                      ? error as RelayFailure
-                      : const RelayFailure(RelayErrorCode.internal),
-                ),
-                kind: RelayBannerKind.error,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            RelayErrorView(
+              message: relayFailureText(l10n, failure),
+              onRetry: relayFailureRetryable(failure)
+                  ? () => ref.invalidate(conversationsProvider)
+                  : null,
+            ),
+            if (failure.code == RelayErrorCode.storage && signOut != null)
+              RelayButton(
+                label: l10n.actionSignOut,
+                variant: RelayButtonVariant.text,
+                onPressed: signOut,
               ),
-              if (retryable) ...[
-                const SizedBox(height: RelaySpacing.md),
-                RelayButton(
-                  label: l10n.actionRetry,
-                  onPressed: () => ref.invalidate(conversationsProvider),
-                ),
-              ],
-            ],
-          ),
+          ],
         ),
       ),
     );
@@ -164,38 +201,112 @@ class _ChatsError extends ConsumerWidget {
 }
 
 class _ConversationList extends StatelessWidget {
-  const _ConversationList({required this.conversations});
+  const _ConversationList({required this.length});
 
-  final List<ConversationItem> conversations;
+  final int length;
 
   @override
   Widget build(BuildContext context) {
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: RelayLayout.listWidth),
+        child: ListView.builder(
+          padding: const EdgeInsets.symmetric(vertical: RelaySpacing.xs),
+          itemCount: length,
+          itemBuilder: (context, index) => _ChatRowItem(index: index),
+        ),
+      ),
+    );
+  }
+}
+
+/// One row, rebuilt only when its own conversation changes (UID-030).
+class _ChatRowItem extends ConsumerWidget {
+  const _ChatRowItem({required this.index});
+
+  final int index;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final item = ref.watch(
+      conversationsProvider.select(
+        (state) => state.value?.elementAtOrNull(index),
+      ),
+    );
+    if (item == null) return const SizedBox.shrink();
     final l10n = AppLocalizations.of(context);
     final locale = Localizations.localeOf(context);
-    return ListView.builder(
-      itemCount: conversations.length,
-      itemBuilder: (context, index) {
-        final conversation = conversations[index];
-        return RelayListTile(
-          handle: conversation.peerHandle,
-          title: '@${conversation.peerHandle}',
-          subtitle: conversation.lastMessagePreview,
-          time: relayTimestampLabel(
-            conversation.lastActivityAt,
-            locale: locale,
-          ),
-          badge: conversation.unreadCount == 0
-              ? null
-              : Semantics(
-                  label: l10n.unreadMessages(conversation.unreadCount),
-                  child: Badge(label: Text('${conversation.unreadCount}')),
-                ),
-          onTap: () => context.pushNamed(
-            AppRoutes.conversationName,
-            pathParameters: {AppRoutes.conversationIdParam: conversation.id},
-          ),
-        );
+    final handle = '@${item.peerHandle}';
+    final time = relayTimestampLabel(
+      item.lastActivityAt,
+      locale: locale,
+      yesterdayLabel: l10n.uiYesterday,
+    );
+    final kind = _kindOf(item);
+    final preview = item.lastMessagePreview ?? '';
+    final spokenPreview = switch (kind) {
+      RelayPreviewKind.self => l10n.uiPreviewSelf(preview),
+      RelayPreviewKind.parked => l10n.uiMessageRemoved,
+      RelayPreviewKind.failed => l10n.uiNotSent,
+      RelayPreviewKind.none => l10n.chatRowNoMessages,
+      RelayPreviewKind.peer => preview,
+    };
+    return RelayChatRow(
+      handle: item.peerHandle,
+      title: handle,
+      preview: kind == RelayPreviewKind.none ? l10n.chatRowNoMessages : preview,
+      previewKind: kind,
+      previewStatus: switch (item.previewState) {
+        ChatPreviewState.pending => RelayMessageStatus.pending,
+        ChatPreviewState.sent => RelayMessageStatus.sent,
+        ChatPreviewState.failed => RelayMessageStatus.failed,
+        ChatPreviewState.none => null,
       },
+      time: time,
+      unreadCount: item.unreadCount,
+      semanticsLabel: l10n.chatRowSemantics(
+        handle,
+        item.unreadCount,
+        time,
+        spokenPreview,
+      ),
+      onTap: () => context.pushNamed(
+        AppRoutes.conversationName,
+        pathParameters: {AppRoutes.conversationIdParam: item.id},
+      ),
+      onLongPress: () => _showActions(context, item.peerHandle),
+    );
+  }
+
+  /// A failed send replaces the preview, whoever's message it previews.
+  static RelayPreviewKind _kindOf(ConversationItem item) {
+    if (item.previewState == ChatPreviewState.failed) {
+      return RelayPreviewKind.failed;
+    }
+    return switch (item.previewKind) {
+      ChatPreviewKind.none => RelayPreviewKind.none,
+      ChatPreviewKind.self => RelayPreviewKind.self,
+      ChatPreviewKind.peer => RelayPreviewKind.peer,
+      ChatPreviewKind.parked => RelayPreviewKind.parked,
+    };
+  }
+
+  static void _showActions(BuildContext context, String peerHandle) {
+    final l10n = AppLocalizations.of(context);
+    RelayHaptics.selection();
+    RelaySheet.show<void>(
+      context,
+      title: '@$peerHandle',
+      child: RelaySettingsRow(
+        title: l10n.actionCopyUsername,
+        icon: Icons.content_copy_rounded,
+        onTap: () async {
+          await Clipboard.setData(ClipboardData(text: peerHandle));
+          if (!context.mounted) return;
+          Navigator.of(context).pop();
+          RelaySnackbar.show(context, message: l10n.usernameCopied);
+        },
+      ),
     );
   }
 }

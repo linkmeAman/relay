@@ -59,6 +59,14 @@ abstract class ChatBridgeApi {
   /// Resolves [handle] to its user id, failing with `not_found` when no
   /// account holds it.
   Future<String> lookupUserId(String handle);
+
+  /// The signed-in account's handle from the engine's encrypted cache, with
+  /// no network call; null before the first `/v1/me` (ADR-031).
+  Future<String?> cachedMyHandle();
+
+  /// Reads `/v1/me` and refreshes the engine's cache; a changed value emits a
+  /// `me` change (ADR-031).
+  Future<String> refreshMyHandle();
 }
 
 /// Default [ChatBridgeApi] over the generated `flutter_rust_bridge` functions.
@@ -166,5 +174,17 @@ class FrbChatBridgeApi implements ChatBridgeApi {
   Future<String> lookupUserId(String handle) async {
     final user = await bridge_account.accountLookup(handle: handle);
     return user.userId;
+  }
+
+  @override
+  Future<String?> cachedMyHandle() async {
+    final me = await bridge_account.accountMeCached();
+    return me?.handle;
+  }
+
+  @override
+  Future<String> refreshMyHandle() async {
+    final me = await bridge_account.accountMe();
+    return me.handle;
   }
 }

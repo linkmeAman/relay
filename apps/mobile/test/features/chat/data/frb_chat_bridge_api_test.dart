@@ -55,4 +55,11 @@ void main() {
 
     expect(await chatApi.currentUserId(), 'u-1');
   });
+
+  test('refreshMyHandle reads /v1/me through account_me', () async {
+    api.onMe = () async =>
+        const bridge_account.Me(userId: 'u-1', handle: 'asha', email: 'a@x.io');
+
+    expect(await chatApi.refreshMyHandle(), 'asha');
+  });
 }
