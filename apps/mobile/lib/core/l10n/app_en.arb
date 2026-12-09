@@ -56,10 +56,6 @@
   "@actionSignOut": {
     "description": "Button and tooltip that signs out of this device."
   },
-  "actionRevoke": "Revoke",
-  "@actionRevoke": {
-    "description": "Button that revokes another device."
-  },
   "actionCancel": "Cancel",
   "@actionCancel": {
     "description": "Button that dismisses a confirmation dialog."
@@ -78,7 +74,7 @@
   },
   "homeLoading": "Loading your account",
   "@homeLoading": {
-    "description": "Loading state of the settings screen."
+    "description": "Loading label of the You header and of Technical details in Settings (design/15 §1, §3)."
   },
   "homeLabelUser": "User",
   "@homeLabelUser": {
@@ -94,37 +90,15 @@
   },
   "homeTechnicalDetails": "Technical details",
   "@homeTechnicalDetails": {
-    "description": "Expander title that reveals ids and session details."
+    "description": "Expandable Settings row that reveals the user, device and session ids (design/15 §3)."
   },
   "devicesTitle": "Devices",
   "@devicesTitle": {
-    "description": "Heading of the active devices section."
+    "description": "Title of the Devices screen and of its row on You (design/15 §1, §2)."
   },
-  "devicesThisDevice": "This device",
-  "@devicesThisDevice": {
-    "description": "Badge on the device the app is running on."
-  },
-  "devicesEmpty": "No active devices.",
-  "@devicesEmpty": {
-    "description": "Empty state when the device list has no rows."
-  },
-  "devicesCount": "{count, plural, =1{1 device} other{{count} devices}}",
-  "@devicesCount": {
-    "description": "How many devices are signed in to the account.",
-    "placeholders": {
-      "count": {
-        "type": "int",
-        "example": "3"
-      }
-    }
-  },
-  "revokeDeviceTitle": "Revoke device?",
+  "revokeDeviceTitle": "Sign out {name}?",
   "@revokeDeviceTitle": {
-    "description": "Title of the confirmation dialog before revoking a device."
-  },
-  "revokeDeviceBody": "{name} will sign out and need to sign in again.",
-  "@revokeDeviceBody": {
-    "description": "Confirmation body before revoking another device.",
+    "description": "Title of the confirmation before signing another device out (design/15 §2, UID-025).",
     "placeholders": {
       "name": {
         "type": "String",
@@ -132,13 +106,17 @@
       }
     }
   },
-  "signOutTitle": "Sign out?",
-  "@signOutTitle": {
-    "description": "Title of the confirmation dialog before signing out."
+  "revokeDeviceBody": "That device will be signed out right away and will need the password to sign back in.",
+  "@revokeDeviceBody": {
+    "description": "Body of the confirmation before signing another device out (design/15 §2, UID-025)."
   },
-  "signOutBody": "You will need to sign in again on this device.",
+  "signOutTitle": "Sign out of this device?",
+  "@signOutTitle": {
+    "description": "Title of the sign-out confirmation on You (design/15 §1)."
+  },
+  "signOutBody": "You'll need your username and password to sign back in. Your chats stay on the server.",
   "@signOutBody": {
-    "description": "Confirmation body before signing out of this device."
+    "description": "Body of the sign-out confirmation on You (design/15 §1)."
   },
   "connectionBanner": "Connecting…",
   "@connectionBanner": {
@@ -258,10 +236,6 @@
   "@settingsTitle": {
     "description": "Title of the settings tab."
   },
-  "actionRefresh": "Refresh devices",
-  "@actionRefresh": {
-    "description": "Tooltip of the button that reloads the device list."
-  },
   "chatsEmptyBody": "Start a chat with a friend's username. Your messages reach them even when they're offline.",
   "@chatsEmptyBody": {
     "description": "Explains how to get the first chat."
@@ -297,14 +271,6 @@
   "validationRequired": "This is required.",
   "@validationRequired": {
     "description": "Inline error when a required field is empty."
-  },
-  "devicesPlatformIos": "iPhone",
-  "@devicesPlatformIos": {
-    "description": "Platform label for an iOS device in the list."
-  },
-  "devicesPlatformAndroid": "Android",
-  "@devicesPlatformAndroid": {
-    "description": "Platform label for an Android device in the list."
   },
   "brandWordmark": "relay",
   "@brandWordmark": {
@@ -895,5 +861,69 @@
   "settingsServerUnknown": "No server set",
   "@settingsServerUnknown": {
     "description": "Server row in Settings when no address is stored."
+  },
+  "devicesBody": "{count, plural, =1{You're signed in on 1 device.} other{You're signed in on {count} devices.}} Relay allows up to 5.",
+  "@devicesBody": {
+    "description": "Intro under the Devices title: how many devices are signed in, and the 5-device limit (design/15 §2, UID-016).",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "3"
+      }
+    }
+  },
+  "devicesThisSection": "This device",
+  "@devicesThisSection": {
+    "description": "Section title above the device the app is running on (design/15 §2)."
+  },
+  "devicesActiveNow": "Active now",
+  "@devicesActiveNow": {
+    "description": "Subtitle of this device's row on Devices (design/15 §2)."
+  },
+  "devicesOtherSection": "Other devices",
+  "@devicesOtherSection": {
+    "description": "Section title above the account's other signed-in devices (design/15 §2)."
+  },
+  "devicesLastSeen": "Last active {relative}",
+  "@devicesLastSeen": {
+    "description": "Subtitle of another device's row; relative is a chat-row style time such as 14:02, Yesterday or Mar 3 (design/15 §2).",
+    "placeholders": {
+      "relative": {
+        "type": "String",
+        "example": "Yesterday"
+      }
+    }
+  },
+  "devicesOnlyThis": "No other devices. Sign in on another phone and it'll show up here.",
+  "@devicesOnlyThis": {
+    "description": "Shown in Other devices when this is the only signed-in device (design/15 §2)."
+  },
+  "devicesRevoked": "{name} signed out.",
+  "@devicesRevoked": {
+    "description": "Snackbar after another device was signed out (design/15 §2).",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Old iPhone"
+      }
+    }
+  },
+  "settingsServerSection": "Server",
+  "@settingsServerSection": {
+    "description": "Section title above the read-only server row in Settings (design/15 §3)."
+  },
+  "settingsAboutSection": "About",
+  "@settingsAboutSection": {
+    "description": "Section title above version, licenses and technical details in Settings (design/15 §3)."
+  },
+  "settingsVersion": "Version {version}",
+  "@settingsVersion": {
+    "description": "The app version row in Settings; version is the release tag or 'dev' (design/15 §3).",
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.1.0"
+      }
+    }
   }
 }

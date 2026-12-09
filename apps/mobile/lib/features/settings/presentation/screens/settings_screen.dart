@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../app/app_version.dart';
 import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
@@ -11,12 +12,16 @@ import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
+import '../../../../core/ui/motion/relay_motion.dart';
+import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
+import '../../../../core/ui/tokens/relay_typography.dart';
+import '../../application/server_address.dart';
 import '../../application/technical_details_controller.dart';
 
-/// Settings (`design/15` §3): the read-only server, licenses and the
-/// technical ids. [serverUrl] is injected by the router because the session
-/// belongs to the auth feature (UIA-010). P5 brings the final layout.
+/// Settings (`design/15` §3): the read-only server, the version, the licenses
+/// and the expandable technical ids. [serverUrl] is injected by the router
+/// because the session belongs to the auth feature (UIA-010).
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, this.serverUrl});
 
@@ -25,27 +30,29 @@ class SettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final serverUrl = this.serverUrl;
     return RelayScaffold(
       title: l10n.settingsTitle,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           RelaySection(
-            title: l10n.fieldServerAddress,
+            title: l10n.settingsServerSection,
             children: [
               RelaySettingsRow(
                 icon: Icons.dns_rounded,
-                title: serverUrl == null || serverUrl.isEmpty
-                    ? l10n.settingsServerUnknown
-                    : serverUrl,
+                title:
+                    serverAddressLabel(serverUrl) ?? l10n.settingsServerUnknown,
                 subtitle: l10n.settingsServerLocked,
               ),
             ],
           ),
-          const SizedBox(height: RelaySpacing.lg),
           RelaySection(
+            title: l10n.settingsAboutSection,
             children: [
+              RelaySettingsRow(
+                icon: Icons.info_outline_rounded,
+                title: l10n.settingsVersion(appVersion),
+              ),
               RelaySettingsRow(
                 icon: Icons.description_rounded,
                 title: l10n.licensesTitle,
@@ -61,61 +68,106 @@ class SettingsScreen extends StatelessWidget {
   }
 }
 
-class _TechnicalDetails extends ConsumerWidget {
+/// The expandable technical ids. Expansion is widget-local state (UID-034);
+/// the ids load only once the row is opened. Ids are not secrets, and tokens
+/// are never part of them.
+class _TechnicalDetails extends StatefulWidget {
   const _TechnicalDetails();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  State<_TechnicalDetails> createState() => _TechnicalDetailsState();
+}
+
+class _TechnicalDetailsState extends State<_TechnicalDetails> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    return ExpansionTile(
-      leading: const Icon(Icons.code_rounded),
-      title: Text(l10n.homeTechnicalDetails),
-      childrenPadding: const EdgeInsets.symmetric(
-        horizontal: RelaySpacing.lg,
-        vertical: RelaySpacing.sm,
-      ),
+    final duration = RelayMotion.of(context, RelayMotion.short);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        ref
-            .watch(technicalDetailsControllerProvider)
-            .when(
-              loading: () =>
-                  RelayLoadingView(label: l10n.homeLoading, compact: true),
-              error: (error, stackTrace) => RelayBanner(
-                message: relayFailureText(
-                  l10n,
-                  error is RelayFailure
-                      ? error
-                      : const RelayFailure(RelayErrorCode.internal),
-                ),
-                kind: RelayBannerKind.error,
-                actionLabel: relayFailureRetryable(error)
-                    ? l10n.actionRetry
-                    : null,
-                onAction: () =>
-                    ref.invalidate(technicalDetailsControllerProvider),
-              ),
-              data: (details) => Column(
-                children: [
-                  _IdentityRow(
-                    label: l10n.homeLabelUser,
-                    value: details.userId,
-                  ),
-                  _IdentityRow(
-                    label: l10n.homeLabelDevice,
-                    value: details.deviceId,
-                  ),
-                  _IdentityRow(
-                    label: l10n.homeLabelSession,
-                    value: details.sessionId,
-                  ),
-                ],
+        Semantics(
+          expanded: _expanded,
+          child: RelaySettingsRow(
+            icon: Icons.code_rounded,
+            title: l10n.homeTechnicalDetails,
+            trailing: AnimatedRotation(
+              turns: _expanded ? 0.5 : 0,
+              duration: duration,
+              child: Icon(
+                Icons.expand_more_rounded,
+                size: RelaySize.icon,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
+            onTap: () => setState(() => _expanded = !_expanded),
+          ),
+        ),
+        AnimatedSize(
+          duration: duration,
+          curve: RelayMotion.standard,
+          alignment: AlignmentDirectional.topStart,
+          child: _expanded
+              ? const Padding(
+                  padding: EdgeInsetsDirectional.only(
+                    start: RelaySpacing.lg,
+                    end: RelaySpacing.lg,
+                    bottom: RelaySpacing.md,
+                  ),
+                  child: _TechnicalIds(),
+                )
+              : const SizedBox(width: double.infinity),
+        ),
       ],
     );
   }
 }
 
+class _TechnicalIds extends ConsumerWidget {
+  const _TechnicalIds();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    return ref
+        .watch(technicalDetailsControllerProvider)
+        .when(
+          loading: () =>
+              RelayLoadingView(label: l10n.homeLoading, compact: true),
+          error: (error, stackTrace) => RelayBanner(
+            message: relayFailureText(
+              l10n,
+              error is RelayFailure
+                  ? error
+                  : const RelayFailure(RelayErrorCode.internal),
+            ),
+            kind: RelayBannerKind.error,
+            actionLabel: relayFailureRetryable(error) ? l10n.actionRetry : null,
+            onAction: () => ref.invalidate(technicalDetailsControllerProvider),
+          ),
+          data: (details) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _IdentityRow(label: l10n.homeLabelUser, value: details.userId),
+              _IdentityRow(
+                label: l10n.homeLabelDevice,
+                value: details.deviceId,
+              ),
+              _IdentityRow(
+                label: l10n.homeLabelSession,
+                value: details.sessionId,
+              ),
+            ],
+          ),
+        );
+  }
+}
+
+/// One id: its label above, the value selectable in tabular figures, so it
+/// wraps cleanly at any text size.
 class _IdentityRow extends StatelessWidget {
   const _IdentityRow({required this.label, required this.value});
 
@@ -124,16 +176,24 @@ class _IdentityRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: RelaySpacing.xs),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: RelaySpacing.xxl * 2,
-            child: Text(label, style: Theme.of(context).textTheme.labelLarge),
+          Text(
+            label,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-          Expanded(child: SelectableText(value)),
+          SelectableText(
+            value,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontFeatures: RelayTypography.tabular,
+            ),
+          ),
         ],
       ),
     );

@@ -175,14 +175,20 @@ class FakeAuthRepository implements AuthRepository {
 }
 
 class FakeDevicesRepository implements DevicesRepository {
-  List<RelayDevice> deviceList = const [
-    RelayDevice(
+  List<RelayDevice> deviceList = [
+    const RelayDevice(
       id: 'device-1',
       platform: 'android',
       name: 'This phone',
       current: true,
     ),
-    RelayDevice(id: 'device-2', platform: 'ios', name: 'Old iPhone'),
+    RelayDevice(
+      id: 'device-2',
+      platform: 'ios',
+      name: 'Old iPhone',
+      createdAt: DateTime.utc(2020, 1, 2, 12),
+      lastSeenAt: DateTime.utc(2020, 3, 3, 12),
+    ),
   ];
   final Map<String, RelayFailure> failures = {};
   Completer<void>? gate;
