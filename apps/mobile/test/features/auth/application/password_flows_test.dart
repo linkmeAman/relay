@@ -49,20 +49,24 @@ void main() {
     );
   });
 
-  test('reset password invalid_token surfaces the failure', () async {
+  test('reset password invalid_code surfaces the failure', () async {
     final auth = FakeAuthRepository()
-      ..failures['reset'] = failure(RelayErrorCode.invalidToken);
+      ..failures['reset'] = failure(RelayErrorCode.invalidCode);
     final container = _container(auth);
     container.listen(resetPasswordControllerProvider, (previous, next) {});
 
     final ok = await container
         .read(resetPasswordControllerProvider.notifier)
-        .reset(token: 'bad-token', newPassword: 'password123');
+        .reset(
+          email: 'a@example.test',
+          code: '000000',
+          newPassword: 'password123',
+        );
 
     expect(ok, isFalse);
     expect(
       container.read(resetPasswordControllerProvider).failure?.code,
-      RelayErrorCode.invalidToken,
+      RelayErrorCode.invalidCode,
     );
   });
 
@@ -72,7 +76,11 @@ void main() {
 
     await container
         .read(resetPasswordControllerProvider.notifier)
-        .reset(token: 'good-token', newPassword: 'password123');
+        .reset(
+          email: 'a@example.test',
+          code: '483920',
+          newPassword: 'password123',
+        );
 
     expect(container.read(resetPasswordControllerProvider).success, isTrue);
   });

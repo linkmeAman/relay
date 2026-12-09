@@ -44,13 +44,13 @@
   "@fieldConfirmPassword": {
     "description": "Label of the password confirmation field."
   },
-  "fieldVerificationToken": "Verification token",
-  "@fieldVerificationToken": {
-    "description": "Label of the email verification token field."
+  "fieldVerificationCode": "Verification code",
+  "@fieldVerificationCode": {
+    "description": "Label of the six-digit email verification code field."
   },
-  "fieldResetToken": "Reset token",
-  "@fieldResetToken": {
-    "description": "Label of the password reset token field."
+  "fieldResetCode": "Reset code",
+  "@fieldResetCode": {
+    "description": "Label of the six-digit password reset code field."
   },
   "fieldNewPassword": "New password",
   "@fieldNewPassword": {
@@ -168,7 +168,7 @@
   "@forgotPasswordSent": {
     "description": "Confirmation shown once a reset email has been requested."
   },
-  "resetPasswordHint": "Paste the code or the whole link from the reset email, then choose a new password.",
+  "resetPasswordHint": "Enter the 6-digit code from the reset email, then choose a new password.",
   "@resetPasswordHint": {
     "description": "Explanation on the reset password screen."
   },
@@ -176,7 +176,7 @@
   "@resetPasswordDone": {
     "description": "Confirmation shown once the password has been changed."
   },
-  "verifyEmailHint": "Paste the code or the whole link from the verification email.",
+  "verifyEmailHint": "Enter the 6-digit code from the verification email.",
   "@verifyEmailHint": {
     "description": "Explanation on the email verification screen."
   },
@@ -297,6 +297,10 @@
   "errorHandleTaken": "That handle is already taken.",
   "@errorHandleTaken": {
     "description": "Another account already uses this handle."
+  },
+  "errorInvalidCode": "That code didn't work. Check it, or send a new one.",
+  "@errorInvalidCode": {
+    "description": "Banner shown when the six-digit email code is wrong, expired or used up (ADR-031)."
   },
   "errorInvalidToken": "That token is invalid or has expired.",
   "@errorInvalidToken": {

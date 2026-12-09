@@ -8,7 +8,10 @@ class FakeRustLibApi implements RustLibApi {
     required String password,
   })?
   onRegister;
-  Future<void> Function({required String token})? onVerifyEmail;
+  Future<void> Function({required String email, required String code})?
+  onVerifyEmail;
+  Future<void> Function({required String email})? onResendVerification;
+  Future<Me> Function()? onMe;
   Future<StoredSession> Function({
     required String handle,
     required String password,
@@ -16,7 +19,11 @@ class FakeRustLibApi implements RustLibApi {
   onLogin;
   Future<StoredSession> Function({required StoredSession stored})? onRestore;
   Future<void> Function({required String email})? onForgotPassword;
-  Future<void> Function({required String token, required String newPassword})?
+  Future<void> Function({
+    required String email,
+    required String code,
+    required String newPassword,
+  })?
   onResetPassword;
   Future<void> Function()? onLogout;
   Future<Identity> Function()? onWhoami;
@@ -53,9 +60,10 @@ class FakeRustLibApi implements RustLibApi {
 
   @override
   Future<void> crateApiAccountAccountResetPassword({
-    required String token,
+    required String email,
+    required String code,
     required String newPassword,
-  }) => onResetPassword!(token: token, newPassword: newPassword);
+  }) => onResetPassword!(email: email, code: code, newPassword: newPassword);
 
   @override
   Future<StoredSession> crateApiAccountAccountRestore({
@@ -67,8 +75,18 @@ class FakeRustLibApi implements RustLibApi {
       onRevokeDevice!(id: id);
 
   @override
-  Future<void> crateApiAccountAccountVerifyEmail({required String token}) =>
-      onVerifyEmail!(token: token);
+  Future<void> crateApiAccountAccountVerifyEmail({
+    required String email,
+    required String code,
+  }) => onVerifyEmail!(email: email, code: code);
+
+  @override
+  Future<void> crateApiAccountAccountResendVerification({
+    required String email,
+  }) => onResendVerification!(email: email);
+
+  @override
+  Future<Me> crateApiAccountAccountMe() => onMe!();
 
   @override
   Future<Identity> crateApiAccountAccountWhoami() => onWhoami!();

@@ -3,6 +3,7 @@
 enum RelayErrorCode {
   invalidRequest('invalid_request'),
   invalidToken('invalid_token'),
+  invalidCode('invalid_code'),
   invalidCredentials('invalid_credentials'),
   unauthorized('unauthorized'),
   tokenReused('token_reused'),

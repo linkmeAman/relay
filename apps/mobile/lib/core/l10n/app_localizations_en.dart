@@ -43,10 +43,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get fieldConfirmPassword => 'Confirm password';
 
   @override
-  String get fieldVerificationToken => 'Verification token';
+  String get fieldVerificationCode => 'Verification code';
 
   @override
-  String get fieldResetToken => 'Reset token';
+  String get fieldResetCode => 'Reset code';
 
   @override
   String get fieldNewPassword => 'New password';
@@ -142,7 +142,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get resetPasswordHint =>
-      'Paste the code or the whole link from the reset email, then choose a new password.';
+      'Enter the 6-digit code from the reset email, then choose a new password.';
 
   @override
   String get resetPasswordDone =>
@@ -150,7 +150,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get verifyEmailHint =>
-      'Paste the code or the whole link from the verification email.';
+      'Enter the 6-digit code from the verification email.';
 
   @override
   String get verifyEmailDone => 'Email verified. You can sign in now.';
@@ -238,6 +238,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorHandleTaken => 'That handle is already taken.';
+
+  @override
+  String get errorInvalidCode =>
+      'That code didn\'t work. Check it, or send a new one.';
 
   @override
   String get errorInvalidToken => 'That token is invalid or has expired.';

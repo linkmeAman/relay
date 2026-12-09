@@ -21,6 +21,7 @@ void main() {
     const cases = <(String, RelayErrorCode)>[
       ('invalid_request', RelayErrorCode.invalidRequest),
       ('invalid_token', RelayErrorCode.invalidToken),
+      ('invalid_code', RelayErrorCode.invalidCode),
       ('invalid_credentials', RelayErrorCode.invalidCredentials),
       ('unauthorized', RelayErrorCode.unauthorized),
       ('token_reused', RelayErrorCode.tokenReused),

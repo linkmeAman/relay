@@ -52,11 +52,24 @@ class BridgeAuthRepository implements AuthRepository {
   @override
   Future<void> verifyEmail({
     required String serverUrl,
-    required String token,
+    required String email,
+    required String code,
   }) async {
     await _engineService.ensureStarted(serverUrl);
     await guardBridgeCall(
-      () => bridge_account.accountVerifyEmail(token: token),
+      () => bridge_account.accountVerifyEmail(email: email, code: code),
+      unwrapBridgeError: _unwrapBridgeError,
+    );
+  }
+
+  @override
+  Future<void> resendVerification({
+    required String serverUrl,
+    required String email,
+  }) async {
+    await _engineService.ensureStarted(serverUrl);
+    await guardBridgeCall(
+      () => bridge_account.accountResendVerification(email: email),
       unwrapBridgeError: _unwrapBridgeError,
     );
   }
@@ -112,13 +125,15 @@ class BridgeAuthRepository implements AuthRepository {
   @override
   Future<void> resetPassword({
     required String serverUrl,
-    required String token,
+    required String email,
+    required String code,
     required String newPassword,
   }) async {
     await _engineService.ensureStarted(serverUrl);
     await guardBridgeCall(
       () => bridge_account.accountResetPassword(
-        token: token,
+        email: email,
+        code: code,
         newPassword: newPassword,
       ),
       unwrapBridgeError: _unwrapBridgeError,

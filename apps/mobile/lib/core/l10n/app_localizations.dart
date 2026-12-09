@@ -157,17 +157,17 @@ abstract class AppLocalizations {
   /// **'Confirm password'**
   String get fieldConfirmPassword;
 
-  /// Label of the email verification token field.
+  /// Label of the six-digit email verification code field.
   ///
   /// In en, this message translates to:
-  /// **'Verification token'**
-  String get fieldVerificationToken;
+  /// **'Verification code'**
+  String get fieldVerificationCode;
 
-  /// Label of the password reset token field.
+  /// Label of the six-digit password reset code field.
   ///
   /// In en, this message translates to:
-  /// **'Reset token'**
-  String get fieldResetToken;
+  /// **'Reset code'**
+  String get fieldResetCode;
 
   /// Label of the new password field on the reset screen.
   ///
@@ -346,7 +346,7 @@ abstract class AppLocalizations {
   /// Explanation on the reset password screen.
   ///
   /// In en, this message translates to:
-  /// **'Paste the code or the whole link from the reset email, then choose a new password.'**
+  /// **'Enter the 6-digit code from the reset email, then choose a new password.'**
   String get resetPasswordHint;
 
   /// Confirmation shown once the password has been changed.
@@ -358,7 +358,7 @@ abstract class AppLocalizations {
   /// Explanation on the email verification screen.
   ///
   /// In en, this message translates to:
-  /// **'Paste the code or the whole link from the verification email.'**
+  /// **'Enter the 6-digit code from the verification email.'**
   String get verifyEmailHint;
 
   /// Confirmation shown once the email is verified.
@@ -510,6 +510,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'That handle is already taken.'**
   String get errorHandleTaken;
+
+  /// Banner shown when the six-digit email code is wrong, expired or used up (ADR-031).
+  ///
+  /// In en, this message translates to:
+  /// **'That code didn\'t work. Check it, or send a new one.'**
+  String get errorInvalidCode;
 
   /// A verification or reset token was rejected.
   ///

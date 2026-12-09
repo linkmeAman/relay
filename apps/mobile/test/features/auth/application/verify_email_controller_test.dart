@@ -8,9 +8,9 @@ import 'package:relay/services/secure_storage/session_store.dart';
 import '../../../support/fakes.dart';
 
 void main() {
-  test('verify invalid_token surfaces the failure', () async {
+  test('verify invalid_code surfaces the failure', () async {
     final auth = FakeAuthRepository()
-      ..failures['verify'] = failure(RelayErrorCode.invalidToken);
+      ..failures['verify'] = failure(RelayErrorCode.invalidCode);
     final container = ProviderContainer(
       overrides: [
         authRepositoryProvider.overrideWithValue(auth),
@@ -22,12 +22,12 @@ void main() {
 
     final ok = await container
         .read(verifyEmailControllerProvider.notifier)
-        .verify('bad-token');
+        .verify('a@example.test', '000000');
 
     expect(ok, isFalse);
     expect(
       container.read(verifyEmailControllerProvider).failure?.code,
-      RelayErrorCode.invalidToken,
+      RelayErrorCode.invalidCode,
     );
   });
 
@@ -43,7 +43,7 @@ void main() {
 
     await container
         .read(verifyEmailControllerProvider.notifier)
-        .verify('good-token');
+        .verify('a@example.test', '483920');
 
     expect(container.read(verifyEmailControllerProvider).success, isTrue);
   });

@@ -24,6 +24,8 @@ String relayFailureText(
       return l10n.errorHandleTaken;
     case RelayErrorCode.invalidToken:
       return l10n.errorInvalidToken;
+    case RelayErrorCode.invalidCode:
+      return l10n.errorInvalidCode;
     case RelayErrorCode.deviceLimit:
       return l10n.errorDeviceLimit;
     case RelayErrorCode.notFound:

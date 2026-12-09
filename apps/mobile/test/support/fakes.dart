@@ -57,12 +57,16 @@ class FakeAuthRepository implements AuthRepository {
   int restoreCalls = 0;
   int registerCalls = 0;
   int verifyCalls = 0;
+  int resendCalls = 0;
   int logoutCalls = 0;
   String? lastServerUrl;
   String? lastPlatform;
   String? lastDeviceName;
-  String? lastVerifyToken;
-  String? lastResetToken;
+  String? lastVerifyCode;
+  String? lastVerifyEmail;
+  String? lastResetCode;
+  String? lastResetEmail;
+  String? lastResendEmail;
 
   RelayFailure? _failure(String method) => failures[method];
 
@@ -82,10 +86,12 @@ class FakeAuthRepository implements AuthRepository {
   @override
   Future<void> verifyEmail({
     required String serverUrl,
-    required String token,
+    required String email,
+    required String code,
   }) async {
     verifyCalls += 1;
-    lastVerifyToken = token;
+    lastVerifyCode = code;
+    lastVerifyEmail = email;
     final failure = _failure('verify');
     if (failure != null) throw failure;
   }
@@ -130,12 +136,25 @@ class FakeAuthRepository implements AuthRepository {
   }
 
   @override
+  Future<void> resendVerification({
+    required String serverUrl,
+    required String email,
+  }) async {
+    resendCalls += 1;
+    lastResendEmail = email;
+    final failure = _failure('resend');
+    if (failure != null) throw failure;
+  }
+
+  @override
   Future<void> resetPassword({
     required String serverUrl,
-    required String token,
+    required String email,
+    required String code,
     required String newPassword,
   }) async {
-    lastResetToken = token;
+    lastResetCode = code;
+    lastResetEmail = email;
     final failure = _failure('reset');
     if (failure != null) throw failure;
   }

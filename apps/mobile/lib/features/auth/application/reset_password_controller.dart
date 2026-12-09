@@ -10,7 +10,11 @@ final resetPasswordControllerProvider =
     );
 
 class ResetPasswordController extends SubmitController {
-  Future<bool> reset({required String token, required String newPassword}) {
+  Future<bool> reset({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) {
     return run(() async {
       final serverUrl =
           await ref.read(sessionStoreProvider).readServerUrl() ??
@@ -19,7 +23,8 @@ class ResetPasswordController extends SubmitController {
           .read(authRepositoryProvider)
           .resetPassword(
             serverUrl: serverUrl,
-            token: token,
+            email: email,
+            code: code,
             newPassword: newPassword,
           );
     });

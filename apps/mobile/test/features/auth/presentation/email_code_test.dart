@@ -15,7 +15,7 @@ List<Override> overrides(FakeAuthRepository auth) => [
 ];
 
 void main() {
-  testWidgets('verify email submits only the token of a pasted link', (
+  testWidgets('verify email submits the typed email and six-digit code', (
     tester,
   ) async {
     final auth = FakeAuthRepository();
@@ -25,18 +25,23 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Verification token'),
-      'http://10.0.2.2:8080/verify-email?token=token-1',
+      find.widgetWithText(TextField, 'Email'),
+      'alice@example.com',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Verification code'),
+      '483920',
     );
     await tester.tap(find.widgetWithText(FilledButton, 'Verify'));
     await tester.pumpAndSettle();
 
     expect(auth.verifyCalls, 1);
-    expect(auth.lastVerifyToken, 'token-1');
+    expect(auth.lastVerifyEmail, 'alice@example.com');
+    expect(auth.lastVerifyCode, '483920');
     expect(find.text('Email verified. You can sign in now.'), findsOneWidget);
   });
 
-  testWidgets('reset password submits only the token of a pasted link', (
+  testWidgets('reset password submits the typed email and code', (
     tester,
   ) async {
     final auth = FakeAuthRepository();
@@ -46,8 +51,12 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Reset token'),
-      'http://10.0.2.2:8080/reset-password?token=token-1',
+      find.widgetWithText(TextField, 'Email'),
+      'alice@example.com',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Reset code'),
+      '720145',
     );
     await tester.enterText(
       find.widgetWithText(TextField, 'New password'),
@@ -60,7 +69,8 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Set new password'));
     await tester.pumpAndSettle();
 
-    expect(auth.lastResetToken, 'token-1');
+    expect(auth.lastResetEmail, 'alice@example.com');
+    expect(auth.lastResetCode, '720145');
     expect(
       find.text('Password changed. Sign in with the new password.'),
       findsOneWidget,

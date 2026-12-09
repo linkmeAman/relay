@@ -103,8 +103,12 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Verification token'),
-      'token-1',
+      find.widgetWithText(TextField, 'Email'),
+      'alice@example.com',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Verification code'),
+      '483920',
     );
     await tester.tap(find.widgetWithText(FilledButton, 'Verify'));
     await tester.pumpAndSettle();

@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -13,7 +12,6 @@ import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/validation/relay_validators.dart';
-import '../../application/email_token.dart';
 import '../../application/session_controller.dart';
 import '../../application/verify_email_controller.dart';
 
@@ -26,8 +24,10 @@ class VerifyEmailScreen extends ConsumerStatefulWidget {
 
 class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
   final _token = TextEditingController();
+  final _email = TextEditingController();
   bool _submitted = false;
   RelayFieldError? _tokenError;
+  RelayFieldError? _emailError;
 
   /// The saved address a transport failure names, loaded on open.
   String _serverUrl = SessionController.defaultServerUrl;
@@ -49,37 +49,28 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
   @override
   void dispose() {
     _token.dispose();
+    _email.dispose();
     super.dispose();
   }
 
   void _validate() {
     setState(() {
-      _tokenError = extractEmailToken(_token.text).isEmpty
-          ? RelayFieldError.required
-          : null;
+      _emailError = _email.text.trim().contains('@')
+          ? null
+          : RelayFieldError.emailFormat;
+      _tokenError = _token.text.trim().length == 6
+          ? null
+          : RelayFieldError.required;
     });
   }
 
   Future<void> _submit() async {
     setState(() => _submitted = true);
     _validate();
-    if (_tokenError != null) return;
+    if (_tokenError != null || _emailError != null) return;
     await ref
         .read(verifyEmailControllerProvider.notifier)
-        .verify(extractEmailToken(_token.text));
-  }
-
-  /// Fills the field from the clipboard, which is how the token arrives.
-  Future<void> _paste() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text?.trim();
-    if (text == null || text.isEmpty || !mounted) return;
-    setState(() {
-      _token.text = text;
-      if (_submitted) {
-        _tokenError = null;
-      }
-    });
+        .verify(_email.text.trim(), _token.text.trim());
   }
 
   @override
@@ -89,6 +80,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
     final busy = submit.busy;
     final failure = submit.failure;
     final tokenError = _submitted ? _tokenError : null;
+    final emailError = _submitted ? _emailError : null;
     if (submit.success) {
       return RelayScaffold(
         title: l10n.verifyEmailTitle,
@@ -122,7 +114,18 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
           ),
           const SizedBox(height: RelaySpacing.md),
           RelayTextField(
-            label: l10n.fieldVerificationToken,
+            label: l10n.fieldEmail,
+            controller: _email,
+            error: emailError == null ? null : l10n.validationEmailInvalid,
+            keyboardType: TextInputType.emailAddress,
+            autofillHints: const [AutofillHints.email],
+            textInputAction: TextInputAction.next,
+            enabled: !busy,
+            onChanged: _submitted ? (_) => _validate() : null,
+          ),
+          const SizedBox(height: RelaySpacing.md),
+          RelayTextField(
+            label: l10n.fieldVerificationCode,
             controller: _token,
             error: tokenError == null ? null : l10n.validationRequired,
             textInputAction: TextInputAction.done,
@@ -133,16 +136,6 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
                   }
                 : null,
             onSubmitted: (_) => _submit(),
-          ),
-          const SizedBox(height: RelaySpacing.sm),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: RelayButton(
-              label: l10n.actionPasteFromClipboard,
-              variant: RelayButtonVariant.text,
-              icon: Icons.content_paste,
-              onPressed: busy ? null : _paste,
-            ),
           ),
           if (failure != null) ...[
             const SizedBox(height: RelaySpacing.md),

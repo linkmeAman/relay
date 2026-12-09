@@ -26,7 +26,8 @@ class _SlowResetRepository extends FakeAuthRepository {
   @override
   Future<void> resetPassword({
     required String serverUrl,
-    required String token,
+    required String email,
+    required String code,
     required String newPassword,
   }) async {
     await resetGate.future;
@@ -247,20 +248,22 @@ void main() {
       );
     });
 
-    testWidgets('verify email pastes the token and confirms', (tester) async {
+    testWidgets('verify email submits the six-digit code and confirms', (
+      tester,
+    ) async {
       final auth = FakeAuthRepository();
       await tester.pumpWidget(
         relayTestApp(const VerifyEmailScreen(), overrides: overrides(auth)),
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Paste from clipboard'));
-      await tester.pumpAndSettle();
-      expect(find.text('Paste the token from the email.'), findsNothing);
-
       await tester.enterText(
-        find.widgetWithText(TextField, 'Verification token'),
-        'token-1',
+        find.widgetWithText(TextField, 'Email'),
+        'alice@example.com',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Verification code'),
+        '483920',
       );
       await tester.tap(find.widgetWithText(FilledButton, 'Verify'));
       await tester.pumpAndSettle();
@@ -275,8 +278,12 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.enterText(
-        find.widgetWithText(TextField, 'Reset token'),
-        'token-1',
+        find.widgetWithText(TextField, 'Email'),
+        'alice@example.com',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Reset code'),
+        '720145',
       );
       await tester.enterText(
         find.widgetWithText(TextField, 'New password'),
@@ -304,8 +311,12 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.enterText(
-        find.widgetWithText(TextField, 'Reset token'),
-        'token-1',
+        find.widgetWithText(TextField, 'Email'),
+        'alice@example.com',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Reset code'),
+        '720145',
       );
       await tester.enterText(
         find.widgetWithText(TextField, 'New password'),

@@ -12,7 +12,6 @@ import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../../../core/validation/relay_validators.dart';
-import '../../application/email_token.dart';
 import '../../application/reset_password_controller.dart';
 
 class ResetPasswordScreen extends ConsumerStatefulWidget {
@@ -25,6 +24,7 @@ class ResetPasswordScreen extends ConsumerStatefulWidget {
 
 class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
   final _token = TextEditingController();
+  final _email = TextEditingController();
   final _password = TextEditingController();
   final _confirm = TextEditingController();
   final _passwordFocus = FocusNode();
@@ -32,12 +32,14 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
 
   bool _submitted = false;
   RelayFieldError? _tokenError;
+  RelayFieldError? _emailError;
   RelayFieldError? _passwordError;
   RelayFieldError? _confirmError;
 
   @override
   void dispose() {
     _token.dispose();
+    _email.dispose();
     _password.dispose();
     _confirm.dispose();
     _passwordFocus.dispose();
@@ -47,9 +49,12 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
 
   void _validate() {
     setState(() {
-      _tokenError = extractEmailToken(_token.text).isEmpty
-          ? RelayFieldError.required
-          : null;
+      _emailError = _email.text.trim().contains('@')
+          ? null
+          : RelayFieldError.emailFormat;
+      _tokenError = _token.text.trim().length == 6
+          ? null
+          : RelayFieldError.required;
       _passwordError = RelayValidators.password(_password.text);
       _confirmError = RelayValidators.confirmation(
         _confirm.text,
@@ -62,6 +67,7 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
     setState(() => _submitted = true);
     _validate();
     if (_tokenError != null ||
+        _emailError != null ||
         _passwordError != null ||
         _confirmError != null) {
       return;
@@ -69,7 +75,8 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
     await ref
         .read(resetPasswordControllerProvider.notifier)
         .reset(
-          token: extractEmailToken(_token.text),
+          email: _email.text.trim(),
+          code: _token.text.trim(),
           newPassword: _password.text,
         );
   }
@@ -124,7 +131,19 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
           ),
           const SizedBox(height: RelaySpacing.md),
           RelayTextField(
-            label: l10n.fieldResetToken,
+            label: l10n.fieldEmail,
+            controller: _email,
+            error: _submitted && _emailError != null
+                ? l10n.validationEmailInvalid
+                : null,
+            keyboardType: TextInputType.emailAddress,
+            autofillHints: const [AutofillHints.email],
+            textInputAction: TextInputAction.next,
+            enabled: !busy,
+          ),
+          const SizedBox(height: RelaySpacing.md),
+          RelayTextField(
+            label: l10n.fieldResetCode,
             controller: _token,
             error: _submitted ? _errorText(_tokenError, l10n) : null,
             textInputAction: TextInputAction.next,
