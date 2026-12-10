@@ -56,6 +56,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
   /// never a stale one from before.
   bool _attempted = false;
   bool _submitting = false;
+  RelayFailure? _localFailure;
 
   @override
   void dispose() {
@@ -87,24 +88,38 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
     if (ref.read(sessionControllerProvider).busy) return;
     // Guard before the first await: session.busy is only set inside
     // login(), after ensureServer(), so rapid taps could otherwise run
-    // concurrent logins.
-    _submitting = true;
+    // concurrent logins and the server chip stays disabled throughout.
+    setState(() {
+      _submitting = true;
+      _localFailure = null;
+    });
     try {
       if (!await ensureServer(context, ref, releaseMode: widget.releaseMode)) {
         return;
       }
       if (!mounted) return;
-      setState(() => _attempted = true);
       final session = ref.read(sessionControllerProvider.notifier);
+      final serverUrl = await session.savedServerUrl();
+      if (!mounted) return;
+      setState(() => _attempted = true);
       await session.login(
-        serverUrl: await session.savedServerUrl(),
+        serverUrl: serverUrl,
         handle: _handle.text,
         password: _password.text,
       );
     } on Object {
-      // A secure-store read failure must not escape as an uncaught error.
+      if (mounted) {
+        setState(() {
+          _attempted = false;
+          _localFailure = const RelayFailure(RelayErrorCode.internal);
+        });
+      }
     } finally {
-      _submitting = false;
+      if (mounted) {
+        setState(() => _submitting = false);
+      } else {
+        _submitting = false;
+      }
     }
   }
 
@@ -142,8 +157,10 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final session = ref.watch(sessionControllerProvider);
-    final busy = session.busy;
-    final failure = _attempted && !busy ? session.failure : null;
+    final busy = _submitting || session.busy;
+    final failure = busy
+        ? null
+        : (_localFailure ?? (_attempted ? session.failure : null));
     return RelayScaffold(
       bottomBar: Column(
         mainAxisSize: MainAxisSize.min,
