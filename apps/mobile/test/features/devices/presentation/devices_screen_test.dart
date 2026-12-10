@@ -391,4 +391,51 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('a revoking row disables its sign-out action until completion', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final devices = _GatedRevokeDevicesRepository(gate);
+    await pumpDevices(tester, devices);
+
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(confirmButton());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(devices.revokeCalls, 1);
+    final rowButton = find.descendant(
+      of: rowOf('Old iPhone'),
+      matching: find.byType(RelayButton),
+    );
+    final button = tester.widget<RelayButton>(rowButton);
+    expect(button.loading, isTrue);
+    expect(button.onPressed, isNull);
+
+    // Tapping the disabled button while in flight cannot open a second dialog.
+    await tester.tap(rowButton, warnIfMissed: false);
+    await tester.pump();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(devices.revokeCalls, 1);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Old iPhone signed out.'), findsOneWidget);
+  });
+}
+
+class _GatedRevokeDevicesRepository extends FakeDevicesRepository {
+  _GatedRevokeDevicesRepository(this.revokeGate);
+
+  final Completer<void> revokeGate;
+
+  @override
+  Future<void> revoke(String deviceId) async {
+    revokeCalls += 1;
+    revokedDeviceId = deviceId;
+    await revokeGate.future;
+    deviceList = deviceList.where((device) => device.id != deviceId).toList();
+  }
 }
