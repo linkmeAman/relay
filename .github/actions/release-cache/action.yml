@@ -1,0 +1,48 @@
+name: Android release cache
+description: Shared cache keys and paths for main warm-up and release restores
+inputs:
+  kind:
+    description: Cache to use
+    required: true
+  abi:
+    description: Android ABI for native target cache
+    required: false
+  save:
+    description: Save instead of restore
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: cache
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+        ABI: ${{ inputs.abi }}
+        OS: ${{ runner.os }}
+        ARCH: ${{ runner.arch }}
+        CARGO_LOCK: ${{ hashFiles('Cargo.lock') }}
+        PUB_LOCK: ${{ hashFiles('apps/mobile/pubspec.lock') }}
+        GRADLE_FILES: ${{ hashFiles('apps/mobile/android/**/*.gradle*', 'apps/mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+      run: |
+        case "$KIND" in
+          cargo) key="release-cargo-$OS-$ARCH-$CARGO_LOCK"; paths="$HOME/.cargo/registry/index"$'\n'"$HOME/.cargo/registry/cache"$'\n'"$HOME/.cargo/git/db" ;;
+          target) key="release-target-$OS-$ARCH-rust-1.100.1-ndk-28.2.13676358-$ABI-$CARGO_LOCK"; paths="$GITHUB_WORKSPACE/target" ;;
+          ndk) key="release-cargo-ndk-4.1.2-$OS-$ARCH"; paths="$HOME/.cargo-ndk" ;;
+          flutter) key="release-flutter-3.50.2-stable-$OS-$ARCH"; paths="$RUNNER_TOOL_CACHE/flutter" ;;
+          pub) key="release-pub-$OS-$ARCH-$PUB_LOCK"; paths="$HOME/.pub-cache" ;;
+          gradle) key="release-gradle-$OS-$ARCH-java-17-$GRADLE_FILES"; paths="$HOME/.gradle/caches"$'\n'"$HOME/.gradle/wrapper" ;;
+          *) exit 1 ;;
+        esac
+        printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+        printf 'paths<<EOF\n%s\nEOF\n' "$paths" >> "$GITHUB_OUTPUT"
+    - if: inputs.save != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.cache.outputs.paths }}
+        key: ${{ steps.cache.outputs.key }}
+    - if: inputs.save == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.cache.outputs.paths }}
+        key: ${{ steps.cache.outputs.key }}
