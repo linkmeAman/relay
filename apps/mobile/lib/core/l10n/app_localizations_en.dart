@@ -686,4 +686,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get a11yInProgress => 'In progress';
+
+  @override
+  String get startupErrorTitle => 'Relay couldn\'t start';
+
+  @override
+  String get startupErrorBody =>
+      'Something went wrong while opening the app. Try again, and if it keeps happening, reinstall the app.';
+
+  @override
+  String get startupErrorRetry => 'Try again';
 }

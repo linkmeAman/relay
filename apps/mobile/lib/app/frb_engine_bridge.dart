@@ -5,6 +5,7 @@ import '../bridge/generated/frb_generated.dart';
 import '../core/errors/bridge_error_mapper.dart';
 import '../services/engine/engine_service.dart';
 import '../services/secure_storage/session_store.dart';
+import 'once_async.dart';
 
 BridgeErrorFields? _unwrapBridgeError(Object error) {
   if (error is bridge.BridgeError) {
@@ -17,8 +18,10 @@ BridgeErrorFields? _unwrapBridgeError(Object error) {
 class FrbEngineBridge implements EngineBridge {
   const FrbEngineBridge();
 
+  static final _init = OnceAsync();
+
   @override
-  Future<void> init() => RustLib.init();
+  Future<void> init() => _init.run(RustLib.init);
 
   @override
   void start({

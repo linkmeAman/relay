@@ -2,11 +2,35 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/app/bootstrap.dart';
+import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/services/engine/engine_service.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../services/engine/engine_service_test.dart';
 import '../support/fakes.dart';
+
+class _FailingInitBridge extends FakeEngineBridge {
+  @override
+  Future<void> init() async =>
+      throw const RelayFailure(RelayErrorCode.internal);
+}
+
+class _FailingReadServerStore extends FakeSessionStore {
+  @override
+  Future<String?> readServerUrl() async =>
+      throw const RelayFailure(RelayErrorCode.storage);
+}
+
+class _FailingStartBridge extends FakeEngineBridge {
+  @override
+  void start({
+    required String serverUrl,
+    required String platform,
+    String? deviceName,
+  }) {
+    throw const RelayFailure(RelayErrorCode.internal);
+  }
+}
 
 void main() {
   tearDown(() => debugDefaultServerUrlOverride = null);
@@ -90,4 +114,34 @@ void main() {
     expect(seenEngine, same(services.engineService));
     expect(seenStore, same(store));
   });
+
+  for (final (name, store, bridge, code) in [
+    ('init', FakeSessionStore(), _FailingInitBridge(), RelayErrorCode.internal),
+    (
+      'storage',
+      _FailingReadServerStore(),
+      FakeEngineBridge(),
+      RelayErrorCode.storage,
+    ),
+    (
+      'engine start',
+      FakeSessionStore()..serverUrl = 'https://example.test',
+      _FailingStartBridge(),
+      RelayErrorCode.internal,
+    ),
+  ]) {
+    test('$name failure propagates', () async {
+      await expectLater(
+        bootstrap(
+          sessionStore: store,
+          bridge: bridge,
+          platform: 'android',
+          deviceName: 'Relay Android',
+        ),
+        throwsA(
+          isA<RelayFailure>().having((error) => error.code, 'code', code),
+        ),
+      );
+    });
+  }
 }

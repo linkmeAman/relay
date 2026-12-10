@@ -921,5 +921,11 @@
   "a11yInProgress": "In progress",
   "@a11yInProgress": {
     "description": "Screen-reader value added to an action button while it is loading."
-  }
+  },
+  "startupErrorTitle": "Relay couldn't start",
+  "@startupErrorTitle": {"description": "Title shown when app startup fails."},
+  "startupErrorBody": "Something went wrong while opening the app. Try again, and if it keeps happening, reinstall the app.",
+  "@startupErrorBody": {"description": "Recovery guidance when app startup fails."},
+  "startupErrorRetry": "Try again",
+  "@startupErrorRetry": {"description": "Action to retry app startup."}
 }
