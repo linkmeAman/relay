@@ -89,3 +89,16 @@ Owner's choice: `A`
 - `docs/governance/09_security_privacy.md` (`SEC-023`, `SEC-032`), `docs/governance/06_client_engine.md` (`CE-048`)
 - `docs/governance/12_release_gates.md` (`REL-001`, `REL-003`, `REL-042`)
 - `docs/governance/13_workflow.md` (`WF-022`, `WF-023`, `WF-024`, `WF-034`, `WF-035`)
+
+## Amendment 1 (Proposed): startup failures other than the server URL
+
+The existing safe-startup behavior remains unchanged for an empty, invalid, or
+refused server URL: the engine stays unstarted and the Welcome / Server-sheet
+flow asks the user for a server.
+
+Any other bootstrap failure, including bridge initialization, secure-storage
+reads, or engine start errors other than a refused URL, propagates out of
+`bootstrap()`. `main()` catches the failure and shows a startup error screen
+instead of crashing or entering the no-server flow. The screen offers a retry
+that reruns bootstrap and opens the normal app on success. Diagnostics record
+only the error code or type, in accordance with `SEC-001`.
