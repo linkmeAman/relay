@@ -29,6 +29,7 @@ ProviderContainer _container(
 }
 
 void main() {
+  _sessionStorageRegressions();
   test('restore on start refreshes and persists the session', () async {
     final auth = FakeAuthRepository()
       ..restoreResult = sampleSession(
@@ -491,4 +492,73 @@ void main() {
       SessionStatus.signedIn,
     );
   });
+}
+
+void _sessionStorageRegressions() {
+  // Regression: a restore write already in flight must not land after a login
+  // that finished later and overwrite the newer session (cubic P1, session
+  // controller storage race).
+  test('a restore write in flight cannot overwrite a later login', () async {
+    final gate = Completer<void>();
+    final auth = FakeAuthRepository()
+      ..restoreResult = sampleSession(refreshToken: 'stale-restore')
+      ..loginResult = sampleSession(refreshToken: 'fresh-login');
+    final store = FakeSessionStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    store.writeSessionGate = gate;
+    unawaited(controller.restore());
+    // Wait until the restore's write is blocked inside the store, so login
+    // starts while that write is in flight.
+    while (store.writeAttempts == 0) {
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    final login = controller.login(
+      serverUrl: 'http://127.0.0.1:8080',
+      handle: 'alice',
+      password: 'password123',
+    );
+    // Give login every chance to write. A correct store queues it behind the
+    // blocked restore write; a direct write would land now.
+    for (var i = 0; i < 20; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    gate.complete();
+    await login;
+    for (var i = 0; i < 20; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    expect(store.session?.refreshToken, 'fresh-login');
+  });
+
+  // Regression: a secure-store read failure during sign-out must not abort
+  // local clearing (cubic P2, session controller logout).
+  test('logout still clears storage when the store read throws', () async {
+    final auth = FakeAuthRepository();
+    final store = _ThrowingReadStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession();
+    final container = _container(auth, store);
+
+    await container.read(sessionControllerProvider.notifier).logout();
+
+    expect(store.session, isNull);
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedOut,
+    );
+  });
+}
+
+/// A store whose session read fails, as a locked keychain can.
+class _ThrowingReadStore extends FakeSessionStore {
+  @override
+  Future<StoredSession?> readSession() async {
+    throw StateError('keychain locked');
+  }
 }

@@ -28,6 +28,26 @@ class SessionController extends Notifier<SessionState> {
   /// overwrites a newer state.
   int _restoreRun = 0;
 
+  /// Serializes storage commits from restore runs. A commit queued by a
+  /// superseded run is skipped when its turn comes, and a commit already
+  /// running finishes before the newer run's commit starts, so a late
+  /// restore can neither overwrite nor clear a newer session.
+  Future<void> _storageQueue = Future<void>.value();
+
+  Future<void> _commitStorage(int run, Future<void> Function() action) =>
+      _enqueueStorage(() async {
+        if (run != _restoreRun) return;
+        await action();
+      });
+
+  /// Runs [action] after every storage commit already queued, so login and
+  /// logout writes never interleave with a restore write still in flight.
+  Future<void> _enqueueStorage(Future<void> Function() action) {
+    final next = _storageQueue.then((_) => action()).catchError((Object _) {});
+    _storageQueue = next;
+    return next;
+  }
+
   @override
   SessionState build() {
     final engine = ref.watch(engineServiceProvider);
@@ -35,9 +55,10 @@ class SessionController extends Notifier<SessionState> {
       final sub = engine.signedOutStream.listen((_) {
         if (!_loggingOut && state.status == SessionStatus.signedIn) {
           _restoreRun += 1;
-          state = const SessionState(
+          state = SessionState(
             status: SessionStatus.signedOut,
-            failure: RelayFailure(RelayErrorCode.unauthorized),
+            failure: const RelayFailure(RelayErrorCode.unauthorized),
+            serverConfigured: state.serverConfigured,
           );
         }
       });
@@ -66,7 +87,7 @@ class SessionController extends Notifier<SessionState> {
     // Restart the engine on the new server before persisting it, so a refused
     // address surfaces here as the sheet's error (`design/13` §3).
     await ref.read(engineServiceProvider)?.ensureStarted(trimmed);
-    await store.writeServerUrl(trimmed);
+    await _enqueueStorage(() => store.writeServerUrl(trimmed));
     state = state.copyWith(serverConfigured: true);
     return ServerSaveResult.saved;
   }
@@ -84,9 +105,10 @@ class SessionController extends Notifier<SessionState> {
     } on TimeoutException {
       if (run != _restoreRun) return;
       _restoreRun += 1;
-      state = const SessionState(
+      state = SessionState(
         status: SessionStatus.restoreFailed,
-        failure: RelayFailure(RelayErrorCode.network),
+        failure: const RelayFailure(RelayErrorCode.network),
+        serverConfigured: state.serverConfigured,
       );
     }
   }
@@ -115,7 +137,7 @@ class SessionController extends Notifier<SessionState> {
     if (serverUrl.isEmpty) {
       // No server is configured: sign out and let Welcome ask for one
       // (`ADR-033` §2).
-      await store.clearSession();
+      await _commitStorage(run, store.clearSession);
       emit(
         const SessionState(
           status: SessionStatus.signedOut,
@@ -128,8 +150,13 @@ class SessionController extends Notifier<SessionState> {
       // A session is only ever sent back to the server that issued it, so a
       // session from another server is cleared locally and never sent there
       // (`ADR-033` §2).
-      await store.clearSession();
-      emit(const SessionState(status: SessionStatus.signedOut));
+      await _commitStorage(run, store.clearSession);
+      emit(
+        const SessionState(
+          status: SessionStatus.signedOut,
+          serverConfigured: true,
+        ),
+      );
       return;
     }
     try {
@@ -139,13 +166,25 @@ class SessionController extends Notifier<SessionState> {
                   .restore(serverUrl: serverUrl, session: stored))
               .issuedBy(serverUrl);
       if (run != _restoreRun) return;
-      await store.writeSession(rotated);
-      emit(SessionState(status: SessionStatus.signedIn, session: rotated));
+      await _commitStorage(run, () => store.writeSession(rotated));
+      emit(
+        SessionState(
+          status: SessionStatus.signedIn,
+          session: rotated,
+          serverConfigured: true,
+        ),
+      );
     } on RelayFailure catch (failure) {
       if (run != _restoreRun) return;
       if (_isRejectedCredentials(failure.code)) {
-        await store.clearSession();
-        emit(SessionState(status: SessionStatus.signedOut, failure: failure));
+        await _commitStorage(run, store.clearSession);
+        emit(
+          SessionState(
+            status: SessionStatus.signedOut,
+            failure: failure,
+            serverConfigured: true,
+          ),
+        );
       } else {
         emit(
           SessionState(status: SessionStatus.restoreFailed, failure: failure),
@@ -153,9 +192,10 @@ class SessionController extends Notifier<SessionState> {
       }
     } on Object {
       emit(
-        const SessionState(
+        SessionState(
           status: SessionStatus.restoreFailed,
-          failure: RelayFailure(RelayErrorCode.internal),
+          failure: const RelayFailure(RelayErrorCode.internal),
+          serverConfigured: state.serverConfigured,
         ),
       );
     }
@@ -190,17 +230,28 @@ class SessionController extends Notifier<SessionState> {
                   ))
               .issuedBy(serverUrl);
       final store = ref.read(sessionStoreProvider);
-      await store.writeServerUrl(serverUrl);
-      await store.writeSession(session);
-      state = SessionState(status: SessionStatus.signedIn, session: session);
+      await _enqueueStorage(() async {
+        await store.writeServerUrl(serverUrl);
+        await store.writeSession(session);
+      });
+      state = SessionState(
+        status: SessionStatus.signedIn,
+        session: session,
+        serverConfigured: true,
+      );
       return true;
     } on RelayFailure catch (failure) {
-      state = SessionState(status: SessionStatus.signedOut, failure: failure);
+      state = SessionState(
+        status: SessionStatus.signedOut,
+        failure: failure,
+        serverConfigured: state.serverConfigured,
+      );
       return false;
     } on Object {
-      state = const SessionState(
+      state = SessionState(
         status: SessionStatus.signedOut,
-        failure: RelayFailure(RelayErrorCode.internal),
+        failure: const RelayFailure(RelayErrorCode.internal),
+        serverConfigured: state.serverConfigured,
       );
       return false;
     }
@@ -212,10 +263,22 @@ class SessionController extends Notifier<SessionState> {
     _loggingOut = true;
     try {
       final store = ref.read(sessionStoreProvider);
-      final session = state.session ?? await store.readSession();
+      // Best-effort lookups: a secure-store read failure must not abort
+      // local clearing, leaving the stored session untouched.
+      StoredSession? session;
+      try {
+        session = state.session ?? await store.readSession();
+      } on Object {
+        session = null;
+      }
       if (session != null) {
-        final serverUrl =
-            await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
+        String? savedUrl;
+        try {
+          savedUrl = await store.readServerUrl();
+        } on Object {
+          savedUrl = null;
+        }
+        final serverUrl = savedUrl ?? SecureSessionStore.defaultServerUrl;
         try {
           await ref
               .read(authRepositoryProvider)
@@ -224,8 +287,11 @@ class SessionController extends Notifier<SessionState> {
           // Local sign-out proceeds even when the server is unreachable.
         }
       }
-      await store.clearSession();
-      state = const SessionState(status: SessionStatus.signedOut);
+      await _enqueueStorage(store.clearSession);
+      state = SessionState(
+        status: SessionStatus.signedOut,
+        serverConfigured: state.serverConfigured,
+      );
     } finally {
       _loggingOut = false;
     }

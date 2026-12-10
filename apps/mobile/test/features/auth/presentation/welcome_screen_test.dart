@@ -27,7 +27,10 @@ class _SignedOutSession extends SessionController {
 
 Future<GoRouter> _pump(
   WidgetTester tester, {
-  SessionState state = const SessionState(status: SessionStatus.signedOut),
+  SessionState state = const SessionState(
+    status: SessionStatus.signedOut,
+    serverConfigured: true,
+  ),
   String? serverUrl = 'http://192.168.1.46:8080',
   bool releaseMode = false,
   bool disableAnimations = false,
@@ -116,6 +119,18 @@ void main() {
 
     expect(router.state.uri.path, AppRoutes.signIn);
     expect(router.canPop(), isTrue);
+  });
+
+  testWidgets('a state with no confirmed server asks for one', (tester) async {
+    // The default state is not configured: the engine must confirm a server
+    // before the chip shows the saved address (UIA-019).
+    await _pump(
+      tester,
+      state: const SessionState(status: SessionStatus.signedOut),
+    );
+
+    expect(find.text('Set server'), findsOneWidget);
+    expect(find.text('Server: 192.168.1.46:8080'), findsNothing);
   });
 
   testWidgets('the server chip opens the Server sheet', (tester) async {

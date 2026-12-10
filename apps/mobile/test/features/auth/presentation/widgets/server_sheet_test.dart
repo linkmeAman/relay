@@ -20,7 +20,10 @@ class _Session extends SessionController {
   final saved = <String>[];
 
   @override
-  SessionState build() => const SessionState(status: SessionStatus.signedOut);
+  SessionState build() => const SessionState(
+    status: SessionStatus.signedOut,
+    serverConfigured: true,
+  );
 
   @override
   Future<ServerSaveResult> saveServerUrl(String serverUrl) async {

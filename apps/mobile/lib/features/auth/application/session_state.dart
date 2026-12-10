@@ -11,7 +11,7 @@ class SessionState {
     this.session,
     this.busy = false,
     this.failure,
-    this.serverConfigured = true,
+    this.serverConfigured = false,
   });
 
   final SessionStatus status;

@@ -29,6 +29,12 @@ class FakeSessionStore implements SessionStore {
   int clearCalls = 0;
   int writeCalls = 0;
 
+  /// When set, the next [writeSession] waits on it before storing, so a test
+  /// can hold one write in flight while another one starts. [writeAttempts]
+  /// counts calls as they start, before any wait.
+  Completer<void>? writeSessionGate;
+  int writeAttempts = 0;
+
   @override
   Future<String?> readServerUrl() async => serverUrl;
 
@@ -40,6 +46,10 @@ class FakeSessionStore implements SessionStore {
 
   @override
   Future<void> writeSession(StoredSession value) async {
+    writeAttempts += 1;
+    final gate = writeSessionGate;
+    writeSessionGate = null;
+    if (gate != null) await gate.future;
     session = value;
     writeCalls += 1;
   }
