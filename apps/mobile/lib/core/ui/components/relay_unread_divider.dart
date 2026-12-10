@@ -15,35 +15,38 @@ class RelayUnreadDivider extends StatelessWidget {
     final scheme = theme.colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: RelaySpacing.md),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Positioned.fill(
-            child: Center(
-              child: Divider(height: 1, thickness: 1, color: scheme.primary),
+      child: SizedBox(
+        width: double.infinity,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned.fill(
+              child: Center(
+                child: Divider(height: 1, thickness: 1, color: scheme.primary),
+              ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: RelaySpacing.xxl),
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: RelaySpacing.md,
-                vertical: RelaySpacing.xs,
-              ),
-              decoration: ShapeDecoration(
-                color: scheme.primaryContainer,
-                shape: const StadiumBorder(),
-              ),
-              child: Text(
-                label,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: scheme.onPrimaryContainer,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: RelaySpacing.xxl),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: RelaySpacing.md,
+                  vertical: RelaySpacing.xs,
+                ),
+                decoration: ShapeDecoration(
+                  color: scheme.primaryContainer,
+                  shape: const StadiumBorder(),
+                ),
+                child: Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onPrimaryContainer,
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -86,8 +86,6 @@ class RelayEmptyView extends StatelessWidget {
                   color: scheme.onSurfaceVariant,
                 ),
                 textAlign: TextAlign.center,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
               ),
             ],
             if (action != null) ...[

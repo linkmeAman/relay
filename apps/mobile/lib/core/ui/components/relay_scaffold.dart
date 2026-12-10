@@ -102,17 +102,32 @@ class RelayScaffold extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             ?topBanner,
-            Expanded(child: content),
-            if (bottomBar != null)
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  _gutter,
-                  RelaySpacing.sm,
-                  _gutter,
-                  RelaySpacing.lg,
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: content),
+                    if (bottomBar != null)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          // Keep the form reachable while a tall footer scrolls.
+                          maxHeight: constraints.maxHeight / 2,
+                        ),
+                        child: SingleChildScrollView(
+                          padding: EdgeInsets.fromLTRB(
+                            _gutter,
+                            RelaySpacing.sm,
+                            _gutter,
+                            RelaySpacing.lg,
+                          ),
+                          child: _column(bottomBar),
+                        ),
+                      ),
+                  ],
                 ),
-                child: _column(bottomBar),
               ),
+            ),
           ],
         ),
       ),
