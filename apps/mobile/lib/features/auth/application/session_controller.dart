@@ -278,23 +278,31 @@ class SessionController extends Notifier<SessionState> {
       StoredSession? session;
       try {
         session = state.session ?? await store.readSession();
-      } on Object {
+      } on Object catch (error) {
         session = null;
+        debugPrint(
+          'SessionController.logout: readSession failed (${error.runtimeType})',
+        );
       }
       if (session != null) {
-        String? savedUrl;
+        String? serverUrl;
         try {
-          savedUrl = await store.readServerUrl();
-        } on Object {
-          savedUrl = null;
+          serverUrl =
+              await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
+        } on Object catch (error) {
+          serverUrl = null;
+          debugPrint(
+            'SessionController.logout: readServerUrl failed (${error.runtimeType})',
+          );
         }
-        final serverUrl = savedUrl ?? SecureSessionStore.defaultServerUrl;
-        try {
-          await ref
-              .read(authRepositoryProvider)
-              .logout(serverUrl: serverUrl, session: session);
-        } on Object {
-          // Local sign-out proceeds even when the server is unreachable.
+        if (serverUrl != null && serverUrl.isNotEmpty) {
+          try {
+            await ref
+                .read(authRepositoryProvider)
+                .logout(serverUrl: serverUrl, session: session);
+          } on Object {
+            // Local sign-out proceeds even when the server is unreachable.
+          }
         }
       }
       try {

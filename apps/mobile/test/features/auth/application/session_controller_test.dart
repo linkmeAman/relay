@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/core/errors/relay_failure.dart';
@@ -618,6 +619,49 @@ void _sessionStorageRegressions() {
     expect(state.failure?.code, RelayErrorCode.internal);
     expect(state.serverConfigured, isTrue);
   });
+
+  // Regression: when reading the saved server URL throws during logout, skip
+  // the remote revoke instead of falling back to the default URL, clear local
+  // session state and tokens, and log only the error type (cubic P1, SEC-001).
+  test('logout skips remote revoke and logs error type when saved URL read throws', () async {
+    final logs = <String>[];
+    final previousDebugPrint = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null) logs.add(message);
+    };
+    addTearDown(() => debugPrint = previousDebugPrint);
+
+    final auth = FakeAuthRepository()
+      ..loginResult = sampleSession(
+        refreshToken: 'secret-refresh-token',
+        serverUrl: 'https://custom.example.com',
+      );
+    final store = _ThrowingUrlReadStore();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    await controller.login(
+      serverUrl: 'https://custom.example.com',
+      handle: 'alice',
+      password: 'password123',
+    );
+    store.throwOnReadUrl = true;
+
+    await controller.logout();
+
+    expect(auth.logoutCalls, 0);
+    expect(store.session, isNull);
+    expect(store.clearCalls, greaterThan(0));
+    final state = container.read(sessionControllerProvider);
+    expect(state.status, SessionStatus.signedOut);
+    expect(state.session, isNull);
+    expect(logs.any((line) => line.contains('StateError')), isTrue);
+    for (final line in logs) {
+      expect(line, isNot(contains('custom.example.com')));
+      expect(line, isNot(contains('secret-url-in-exception')));
+      expect(line, isNot(contains('secret-refresh-token')));
+    }
+  });
 }
 
 /// A store whose session read fails, as a locked keychain can.
@@ -625,6 +669,17 @@ class _ThrowingReadStore extends FakeSessionStore {
   @override
   Future<StoredSession?> readSession() async {
     throw StateError('keychain locked');
+  }
+}
+
+/// A store whose server URL read can be made to fail.
+class _ThrowingUrlReadStore extends FakeSessionStore {
+  bool throwOnReadUrl = false;
+
+  @override
+  Future<String?> readServerUrl() async {
+    if (throwOnReadUrl) throw StateError('secret-url-in-exception');
+    return super.readServerUrl();
   }
 }
 
