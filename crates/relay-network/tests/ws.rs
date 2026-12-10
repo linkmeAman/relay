@@ -14,6 +14,7 @@ use relay_protocol::{
     SyncResetRequired, limits,
 };
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::{
     Message,
@@ -24,6 +25,34 @@ use ws_support::{TestWsServer, UpgradeDecision, UpgradeInfo};
 
 fn uuid(n: u128) -> Uuid {
     Uuid::from_u128(0x019b_0000_0000_7000_8000_0000_0000_0000 + n)
+}
+
+#[tokio::test]
+async fn stalled_upgrade_currently_remains_pending() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut connect = tokio::spawn(async move { WsClient::connect(&url, "test").await });
+    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = [0; 1];
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), socket.read(&mut request))
+            .await
+            .unwrap()
+            .unwrap(),
+        1
+    );
+
+    // Current behavior: replace with a bounded failure assertion after ADR-036 is accepted.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut connect)
+            .await
+            .is_err()
+    );
+    connect.abort();
+    let _ = connect.await;
 }
 
 #[tokio::test]
