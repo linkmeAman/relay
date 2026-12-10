@@ -197,7 +197,11 @@ class SessionController extends Notifier<SessionState> {
         }
       } else {
         emit(
-          SessionState(status: SessionStatus.restoreFailed, failure: failure),
+          SessionState(
+            status: SessionStatus.restoreFailed,
+            failure: failure,
+            serverConfigured: state.serverConfigured,
+          ),
         );
       }
     } on Object {

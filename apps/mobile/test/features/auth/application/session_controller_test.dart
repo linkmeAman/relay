@@ -662,6 +662,31 @@ void _sessionStorageRegressions() {
       expect(line, isNot(contains('secret-refresh-token')));
     }
   });
+
+  // Regression (cubic, agy6 #2): transient restoreFailed must keep
+  // serverConfigured as it was before the failure so logout returns to
+  // Welcome with the configured server intact.
+  test('restoreFailed keeps serverConfigured through transient failure and logout', () async {
+    final auth = FakeAuthRepository()
+      ..failures['restore'] = failure(RelayErrorCode.network);
+    final store = FakeSessionStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    expect(container.read(sessionControllerProvider).serverConfigured, isTrue);
+
+    await controller.restore();
+    final failed = container.read(sessionControllerProvider);
+    expect(failed.status, SessionStatus.restoreFailed);
+    expect(failed.serverConfigured, isTrue);
+
+    await controller.logout();
+    final signedOut = container.read(sessionControllerProvider);
+    expect(signedOut.status, SessionStatus.signedOut);
+    expect(signedOut.serverConfigured, isTrue);
+  });
 }
 
 /// A store whose session read fails, as a locked keychain can.
