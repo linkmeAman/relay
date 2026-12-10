@@ -3,8 +3,10 @@
 //! The caller holds the user row's `FOR UPDATE` lock, so these statements
 //! serialize against a concurrent issue, verify or reset for the same user.
 
+use std::future::Future;
+
 use relay_domain::UserId;
-use sqlx::types::Uuid;
+use sqlx::{PgPool, types::Uuid};
 use time::{Duration, OffsetDateTime};
 
 use crate::{
@@ -13,7 +15,8 @@ use crate::{
         auth::{
             AuthError,
             ports::{
-                EmailCodePurpose, EmailCodeRepository, EmailCodeRow, NewEmailCode, ResendWindow,
+                EmailCodePurpose, EmailCodeRepository, EmailCodeRetention, EmailCodeRow,
+                NewEmailCode, ResendWindow,
             },
         },
         uow::StorageError,
@@ -24,13 +27,46 @@ fn storage_err(_: sqlx::Error) -> AuthError {
     StorageError.into()
 }
 
-/// PostgreSQL implementation of `EmailCodeRepository`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PgEmailCodeRepository;
+/// PostgreSQL implementation of `EmailCodeRepository` and `EmailCodeRetention`.
+#[derive(Clone)]
+pub struct PgEmailCodeRepository {
+    pool: PgPool,
+}
 
 impl PgEmailCodeRepository {
-    pub const fn new() -> Self {
-        Self
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Deletes at most `batch` `email_codes` rows created before `older_than` (ADR-034, BE-048).
+    pub async fn prune_email_codes(
+        &self,
+        older_than: OffsetDateTime,
+        batch: i64,
+    ) -> Result<u64, AuthError> {
+        if batch <= 0 {
+            return Ok(0);
+        }
+        let result = sqlx::query!(
+            "DELETE FROM email_codes
+             WHERE id IN (SELECT id FROM email_codes WHERE created_at < $1 LIMIT $2)",
+            older_than,
+            batch,
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(result.rows_affected())
+    }
+}
+
+impl EmailCodeRetention for PgEmailCodeRepository {
+    fn prune_email_codes(
+        &self,
+        older_than: OffsetDateTime,
+        batch: i64,
+    ) -> impl Future<Output = Result<u64, AuthError>> + Send {
+        self.prune_email_codes(older_than, batch)
     }
 }
 

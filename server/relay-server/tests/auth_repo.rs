@@ -453,7 +453,7 @@ async fn session_revocation_and_is_active_checks() {
 async fn email_code_issue_limits_lock_and_burn() {
     let db = setup_db().await;
     let uow = PgUnitOfWork::new(db.pool.clone());
-    let repo = PgEmailCodeRepository::new();
+    let repo = PgEmailCodeRepository::new(db.pool.clone());
 
     let user_a = seed_user(&db.pool, "alice_01", "alice@example.com").await;
     let user_b = seed_user(&db.pool, "bob_01", "bob@example.com").await;
