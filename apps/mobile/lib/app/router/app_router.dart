@@ -1,118 +1,257 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../../core/ui/motion/relay_transitions.dart';
 import '../../features/auth/application/session_controller.dart';
 import '../../features/auth/application/session_state.dart';
-import '../../features/auth/presentation/screens/check_email_screen.dart';
-import '../../features/chat/presentation/screens/conversation_screen.dart';
-import '../../features/chat/presentation/screens/new_chat_screen.dart';
 import '../../features/auth/presentation/screens/forgot_password_screen.dart';
-import '../../features/auth/presentation/screens/login_screen.dart';
-import '../../features/auth/presentation/screens/register_screen.dart';
 import '../../features/auth/presentation/screens/reset_password_screen.dart';
 import '../../features/auth/presentation/screens/restore_screen.dart';
+import '../../features/auth/presentation/screens/sign_in_screen.dart';
+import '../../features/auth/presentation/screens/sign_up_screen.dart';
+import '../../features/auth/presentation/screens/update_required_screen.dart';
 import '../../features/auth/presentation/screens/verify_email_screen.dart';
-import '../navigation/home_shell.dart';
+import '../../features/auth/presentation/screens/welcome_screen.dart';
+import '../../features/chat/presentation/screens/chats_screen.dart';
+import '../../features/chat/presentation/screens/conversation_screen.dart';
+import '../../features/chat/presentation/screens/new_chat_screen.dart';
+import '../../features/devices/presentation/screens/devices_screen.dart';
+import '../../features/profile/presentation/screens/you_screen.dart';
+import '../../features/settings/presentation/screens/licenses_screen.dart';
+import '../../features/settings/presentation/screens/settings_screen.dart';
+import '../screens/boot_screen.dart';
+import '../update_required_provider.dart';
 import 'routes.dart';
 
-/// Screens a signed-in user may reach (everything else redirects to login).
-const Set<String> _signedOutRoutes = {
-  AppRoutes.login,
-  AppRoutes.register,
-  AppRoutes.checkEmail,
+/// Screens only a signed-out user may see (`design/12` §2).
+const Set<String> _signedOutPaths = {
+  AppRoutes.welcome,
+  AppRoutes.signUp,
+  AppRoutes.signIn,
   AppRoutes.verifyEmail,
   AppRoutes.forgotPassword,
   AppRoutes.resetPassword,
 };
 
+/// The query parameters each signed-out route reads; every other parameter
+/// is dropped (`design/12` §3, `design/13` §5).
+const Map<String, Set<String>> _signedOutParams = {
+  AppRoutes.verifyEmail: {AppRoutes.emailParam},
+  AppRoutes.resetPassword: {AppRoutes.emailParam},
+  AppRoutes.signIn: {AppRoutes.handleParam, AppRoutes.verifiedParam},
+};
+
+/// Screens only a signed-in user may see: Chats, New chat, a conversation and
+/// everything under You.
+bool _isSignedInPath(String path) =>
+    path == AppRoutes.chats ||
+    path.startsWith('${AppRoutes.chats}/') ||
+    path.startsWith('/conversations/') ||
+    path == AppRoutes.you ||
+    path.startsWith('${AppRoutes.you}/');
+
+/// The redirect guard (UIA-033, `design/12` §3) as a pure function of the
+/// session [status], the app-wide [updateRequired] flag and the requested
+/// [uri]: the location to go to instead, or null to stay.
+@visibleForTesting
+String? appRedirect({
+  required SessionStatus status,
+  required bool updateRequired,
+  required Uri uri,
+}) {
+  final path = uri.path;
+  if (updateRequired) {
+    return path == AppRoutes.updateRequired ? null : AppRoutes.updateRequired;
+  }
+  switch (status) {
+    case SessionStatus.unknown:
+      return path == AppRoutes.boot ? null : AppRoutes.boot;
+    case SessionStatus.restoreFailed:
+      return path == AppRoutes.restore ? null : AppRoutes.restore;
+    case SessionStatus.signedIn:
+      return _isSignedInPath(path) ? null : AppRoutes.chats;
+    case SessionStatus.signedOut:
+      if (!_signedOutPaths.contains(path)) return AppRoutes.welcome;
+      // Each route keeps only the parameters it reads.
+      final allowed = _signedOutParams[path] ?? const <String>{};
+      final keep = {
+        for (final entry in uri.queryParameters.entries)
+          if (allowed.contains(entry.key)) entry.key: entry.value,
+      };
+      if (mapEquals(uri.queryParameters, keep)) return null;
+      return Uri(
+        path: path,
+        queryParameters: keep.isEmpty ? null : keep,
+      ).toString();
+  }
+}
+
+Page<void> _fadeThrough(GoRouterState state, Widget child) =>
+    RelayFadeThroughPage<void>(key: state.pageKey, child: child);
+
+Page<void> _sharedAxis(GoRouterState state, Widget child) =>
+    RelaySharedAxisPage<void>(key: state.pageKey, child: child);
+
+/// Drill-downs use the platform transition from the theme: predictive back
+/// on Android and the Cupertino edge swipe on iOS (`design/10` §9).
+Page<void> _drillDown(GoRouterState state, Widget child) =>
+    MaterialPage<void>(key: state.pageKey, child: child);
+
+String? _email(GoRouterState state) =>
+    state.uri.queryParameters[AppRoutes.emailParam];
+
 /// The single go_router instance with the session redirect guard (UIA-030,
-/// UIA-033).
+/// UIA-033). Sign-out and the server URL cross feature lines, so the router
+/// injects them into You and Settings (`design/12` §6, UIA-010).
 final appRouterProvider = Provider<GoRouter>((ref) {
   final refresh = ValueNotifier<int>(0);
   ref.listen(sessionControllerProvider, (previous, next) {
     refresh.value += 1;
   });
+  ref.listen(updateRequiredProvider, (previous, next) {
+    refresh.value += 1;
+  });
   ref.onDispose(refresh.dispose);
 
   final router = GoRouter(
-    initialLocation: AppRoutes.login,
+    initialLocation: AppRoutes.boot,
     refreshListenable: refresh,
-    redirect: (context, state) {
-      final status = ref.read(sessionControllerProvider).status;
-      final location = state.matchedLocation;
-      final signedOutRoute = _signedOutRoutes.contains(location);
-      if (status == SessionStatus.signedIn) {
-        return (signedOutRoute || location == AppRoutes.restore)
-            ? AppRoutes.home
-            : null;
-      }
-      if (status == SessionStatus.restoreFailed) {
-        return location == AppRoutes.restore ? null : AppRoutes.restore;
-      }
-      if (status == SessionStatus.unknown) {
-        return null;
-      }
-      return signedOutRoute ? null : AppRoutes.login;
-    },
+    redirect: (context, state) => appRedirect(
+      status: ref.read(sessionControllerProvider).status,
+      updateRequired: ref.read(updateRequiredProvider),
+      uri: state.uri,
+    ),
     routes: [
       GoRoute(
-        path: AppRoutes.login,
-        name: AppRoutes.loginName,
-        builder: (context, state) => const LoginScreen(),
+        path: AppRoutes.boot,
+        name: AppRoutes.bootName,
+        pageBuilder: (context, state) =>
+            _fadeThrough(state, const BootScreen()),
       ),
       GoRoute(
-        path: AppRoutes.register,
-        name: AppRoutes.registerName,
-        builder: (context, state) => const RegisterScreen(),
+        path: AppRoutes.welcome,
+        name: AppRoutes.welcomeName,
+        pageBuilder: (context, state) =>
+            _fadeThrough(state, const WelcomeScreen()),
       ),
       GoRoute(
-        path: AppRoutes.checkEmail,
-        name: AppRoutes.checkEmailName,
-        builder: (context, state) =>
-            CheckEmailScreen(email: state.uri.queryParameters['email'] ?? ''),
+        path: AppRoutes.signUp,
+        name: AppRoutes.signUpName,
+        pageBuilder: (context, state) =>
+            _sharedAxis(state, const SignUpScreen()),
+      ),
+      GoRoute(
+        path: AppRoutes.signIn,
+        name: AppRoutes.signInName,
+        pageBuilder: (context, state) => _sharedAxis(
+          state,
+          SignInScreen(
+            handle: state.uri.queryParameters[AppRoutes.handleParam],
+            verified: state.uri.queryParameters[AppRoutes.verifiedParam] == '1',
+          ),
+        ),
       ),
       GoRoute(
         path: AppRoutes.verifyEmail,
         name: AppRoutes.verifyEmailName,
-        builder: (context, state) => const VerifyEmailScreen(),
+        pageBuilder: (context, state) =>
+            _sharedAxis(state, VerifyEmailScreen(email: _email(state))),
       ),
       GoRoute(
         path: AppRoutes.forgotPassword,
         name: AppRoutes.forgotPasswordName,
-        builder: (context, state) => const ForgotPasswordScreen(),
+        pageBuilder: (context, state) =>
+            _sharedAxis(state, const ForgotPasswordScreen()),
       ),
       GoRoute(
         path: AppRoutes.resetPassword,
         name: AppRoutes.resetPasswordName,
-        builder: (context, state) => const ResetPasswordScreen(),
+        pageBuilder: (context, state) =>
+            _sharedAxis(state, ResetPasswordScreen(email: _email(state))),
       ),
       GoRoute(
         path: AppRoutes.restore,
         name: AppRoutes.restoreName,
-        builder: (context, state) => const RestoreScreen(),
+        pageBuilder: (context, state) =>
+            _fadeThrough(state, const RestoreScreen()),
       ),
       GoRoute(
-        path: AppRoutes.home,
-        name: AppRoutes.homeName,
+        path: AppRoutes.updateRequired,
+        name: AppRoutes.updateRequiredName,
+        pageBuilder: (context, state) =>
+            _fadeThrough(state, const UpdateRequiredScreen()),
+      ),
+      GoRoute(
+        path: AppRoutes.chats,
+        name: AppRoutes.chatsName,
+        pageBuilder: (context, state) => _fadeThrough(
+          state,
+          ChatsScreen(
+            onSignOut: () =>
+                ref.read(sessionControllerProvider.notifier).logout(),
+          ),
+        ),
         routes: [
           GoRoute(
-            path: AppRoutes.newChat,
+            path: AppRoutes.newChatSegment,
             name: AppRoutes.newChatName,
-            builder: (context, state) => const NewChatScreen(),
-          ),
-          GoRoute(
-            path: AppRoutes.conversation,
-            name: AppRoutes.conversationName,
-            builder: (context, state) => ConversationScreen(
-              conversationId: state.pathParameters['conversationId'] ?? '',
-            ),
+            pageBuilder: (context, state) =>
+                _drillDown(state, const NewChatScreen()),
           ),
         ],
-        builder: (context, state) => HomeShell(
-          onSignOut: () =>
-              ref.read(sessionControllerProvider.notifier).logout(),
+      ),
+      GoRoute(
+        path: AppRoutes.conversation,
+        name: AppRoutes.conversationName,
+        pageBuilder: (context, state) => _drillDown(
+          state,
+          ConversationScreen(
+            conversationId:
+                state.pathParameters[AppRoutes.conversationIdParam] ?? '',
+          ),
         ),
+      ),
+      GoRoute(
+        path: AppRoutes.you,
+        name: AppRoutes.youName,
+        pageBuilder: (context, state) => _drillDown(
+          state,
+          YouScreen(
+            onSignOut: () =>
+                ref.read(sessionControllerProvider.notifier).logout(),
+          ),
+        ),
+        routes: [
+          GoRoute(
+            path: AppRoutes.devicesSegment,
+            name: AppRoutes.devicesName,
+            pageBuilder: (context, state) =>
+                _drillDown(state, const DevicesScreen()),
+          ),
+          GoRoute(
+            path: AppRoutes.settingsSegment,
+            name: AppRoutes.settingsName,
+            pageBuilder: (context, state) => _drillDown(
+              state,
+              SettingsScreen(
+                serverUrl: ref
+                    .read(sessionControllerProvider)
+                    .session
+                    ?.serverUrl,
+              ),
+            ),
+            routes: [
+              GoRoute(
+                path: AppRoutes.licensesSegment,
+                name: AppRoutes.licensesName,
+                pageBuilder: (context, state) =>
+                    _drillDown(state, const LicensesScreen()),
+              ),
+            ],
+          ),
+        ],
       ),
     ],
   );

@@ -2,58 +2,108 @@ import 'package:material_ui/material_ui.dart';
 
 import '../tokens/relay_radius.dart';
 import '../tokens/relay_semantic_colors.dart';
+import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
+import 'relay_button.dart';
 
 enum RelayBannerKind { info, success, warning, error }
 
-/// Inline status banner. An icon always accompanies the colour so status is
-/// never conveyed by colour alone (UID-013).
+/// Inline status banner (`design/11` §3). An icon always accompanies the
+/// container color, so status is never color alone (UID-013). It is a live
+/// region. The optional action sits on the right, or under the text when the
+/// text scale is large.
 class RelayBanner extends StatelessWidget {
-  const RelayBanner({super.key, required this.message, required this.kind});
+  const RelayBanner({
+    super.key,
+    required this.message,
+    required this.kind,
+    this.actionLabel,
+    this.onAction,
+  });
 
   final String message;
   final RelayBannerKind kind;
+  final String? actionLabel;
+  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final semantic = RelaySemanticColors.of(context);
-    final (IconData icon, Color foreground, Color background) = switch (kind) {
+    final (IconData icon, Color background, Color foreground) = switch (kind) {
       RelayBannerKind.info => (
-        Icons.info_outline,
-        scheme.onPrimaryContainer,
-        scheme.primaryContainer,
+        Icons.info_rounded,
+        scheme.secondaryContainer,
+        scheme.onSecondaryContainer,
       ),
       RelayBannerKind.success => (
-        Icons.check_circle_outline,
-        semantic.success,
-        scheme.surfaceContainerHighest,
+        Icons.check_circle_rounded,
+        semantic.successContainer,
+        semantic.onSuccessContainer,
       ),
       RelayBannerKind.warning => (
-        Icons.warning_amber_outlined,
-        semantic.warning,
-        scheme.surfaceContainerHighest,
+        Icons.warning_rounded,
+        scheme.tertiaryContainer,
+        scheme.onTertiaryContainer,
       ),
       RelayBannerKind.error => (
-        Icons.error_outline,
-        scheme.onErrorContainer,
+        Icons.error_rounded,
         scheme.errorContainer,
+        scheme.onErrorContainer,
       ),
     };
+    final text = Text(
+      message,
+      style: theme.textTheme.bodyMedium?.copyWith(color: foreground),
+    );
+    final label = actionLabel;
+    final action = label == null || onAction == null
+        ? null
+        : TextButtonTheme(
+            data: TextButtonThemeData(
+              style: TextButton.styleFrom(foregroundColor: foreground)
+                  .merge(TextButtonTheme.of(context).style),
+            ),
+            child: RelayButton(
+              label: label,
+              variant: RelayButtonVariant.text,
+              onPressed: onAction,
+            ),
+          );
+    final stacked = MediaQuery.textScalerOf(context).scale(1) > 1.5;
     return Semantics(
       liveRegion: true,
+      container: true,
       child: Container(
-        padding: const EdgeInsets.all(RelaySpacing.md),
+        padding: const EdgeInsets.symmetric(
+          horizontal: RelaySpacing.lg,
+          vertical: RelaySpacing.md,
+        ),
         decoration: BoxDecoration(
           color: background,
-          borderRadius: BorderRadius.circular(RelayRadius.medium),
+          borderRadius: BorderRadius.circular(RelayRadius.md),
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: foreground, size: RelaySpacing.xl),
-            const SizedBox(width: RelaySpacing.sm),
-            Expanded(child: Text(message)),
+            Row(
+              crossAxisAlignment: action != null && !stacked
+                  ? CrossAxisAlignment.center
+                  : CrossAxisAlignment.start,
+              children: [
+                Icon(icon, color: foreground, size: RelaySize.icon),
+                const SizedBox(width: RelaySpacing.md),
+                Expanded(child: text),
+                if (action != null && !stacked) ...[
+                  const SizedBox(width: RelaySpacing.sm),
+                  action,
+                ],
+              ],
+            ),
+            if (action != null && stacked)
+              Align(alignment: AlignmentDirectional.centerEnd, child: action),
           ],
         ),
       ),

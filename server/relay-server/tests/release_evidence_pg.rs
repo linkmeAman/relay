@@ -73,16 +73,15 @@ impl EmailSender for RecordingEmailSender {
 }
 
 impl RecordingEmailSender {
-    fn last_token(&self) -> String {
+    fn last_verify_code(&self) -> String {
         self.messages
             .lock()
             .unwrap()
-            .last()
+            .iter()
+            .rev()
+            .find(|m| m.subject.ends_with("is your Relay code"))
             .unwrap()
-            .text_body
-            .split("token=")
-            .nth(1)
-            .unwrap()
+            .subject
             .split_whitespace()
             .next()
             .unwrap()
@@ -205,7 +204,10 @@ async fn token_reuse_and_revocation_rotates_30d_opaque_tokens_and_revokes_family
         )
         .await
         .unwrap();
-    service.verify_email(&sender.last_token()).await.unwrap();
+    service
+        .verify_email("alice@example.com", &sender.last_verify_code())
+        .await
+        .unwrap();
 
     let login = service
         .login(

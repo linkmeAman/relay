@@ -1,0 +1,436 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/core/ui/components/relay_search_field.dart';
+import 'package:relay/core/ui/components/relay_text_field.dart';
+import 'package:relay/core/ui/tokens/relay_radius.dart';
+
+import 'harness.dart';
+
+EditableText _editable(WidgetTester tester) =>
+    tester.widget<EditableText>(find.byType(EditableText));
+
+void main() {
+  group('RelayTextField', () {
+    testWidgets('is filled, outlined at radius md, 56 dp at least', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        harness(
+          RelayTextField(label: 'Email', controller: TextEditingController()),
+        ),
+      );
+      expect(
+        tester.getSize(find.byType(TextField)).height,
+        greaterThanOrEqualTo(56),
+      );
+      final theme = Theme.of(tester.element(find.byType(TextField)));
+      final scheme = theme.colorScheme;
+      final inputs = theme.inputDecorationTheme;
+      expect(inputs.filled, isTrue);
+      expect(inputs.fillColor, scheme.surfaceContainerLowest);
+      final enabled = inputs.enabledBorder! as OutlineInputBorder;
+      expect(enabled.borderSide, BorderSide(color: scheme.outline));
+      expect(enabled.borderRadius, BorderRadius.circular(RelayRadius.md));
+      final focused = inputs.focusedBorder! as OutlineInputBorder;
+      expect(focused.borderSide, BorderSide(color: scheme.primary, width: 2));
+      final error = inputs.errorBorder! as OutlineInputBorder;
+      expect(error.borderSide, BorderSide(color: scheme.error, width: 2));
+    });
+
+    testWidgets('the label floats and the hint shows once focused', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        harness(
+          RelayTextField(
+            label: 'Handle',
+            hint: 'asha',
+            controller: TextEditingController(),
+          ),
+        ),
+      );
+      expect(find.text('Handle'), findsOneWidget);
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      expect(find.text('asha'), findsOneWidget);
+    });
+
+    testWidgets('passes the new parameters to the field', (tester) async {
+      await tester.pumpWidget(
+        harness(
+          RelayTextField(
+            label: 'Bio',
+            controller: TextEditingController(),
+            minLines: 3,
+            maxLines: 5,
+            autofocus: true,
+            textCapitalization: TextCapitalization.sentences,
+          ),
+        ),
+      );
+      await tester.pump();
+      final editable = _editable(tester);
+      expect(editable.minLines, 3);
+      expect(editable.maxLines, 5);
+      expect(editable.textCapitalization, TextCapitalization.sentences);
+      expect(editable.focusNode.hasFocus, isTrue, reason: 'autofocus');
+    });
+
+    testWidgets('multiline grows taller than a single line', (tester) async {
+      await tester.pumpWidget(
+        harness(
+          Column(
+            children: [
+              RelayTextField(
+                key: const Key('single'),
+                label: 'Name',
+                controller: TextEditingController(),
+              ),
+              RelayTextField(
+                key: const Key('multi'),
+                label: 'Bio',
+                minLines: 4,
+                maxLines: null,
+                controller: TextEditingController(),
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(
+        tester.getSize(find.byKey(const Key('multi'))).height,
+        greaterThan(tester.getSize(find.byKey(const Key('single'))).height),
+      );
+    });
+
+    testWidgets('maxLength limits input without a counter by default', (
+      tester,
+    ) async {
+      final controller = TextEditingController();
+      await tester.pumpWidget(
+        harness(
+          RelayTextField(label: 'Code', controller: controller, maxLength: 6),
+        ),
+      );
+      await tester.enterText(find.byType(TextField), '1234567890');
+      await tester.pump();
+      expect(controller.text, '123456');
+      expect(find.text('6/6'), findsNothing);
+    });
+
+    testWidgets('showCounter shows the n/max counter', (tester) async {
+      await tester.pumpWidget(
+        harness(
+          RelayTextField(
+            label: 'Name',
+            controller: TextEditingController(text: 'ab'),
+            maxLength: 20,
+            showCounter: true,
+          ),
+        ),
+      );
+      expect(find.text('2/20'), findsOneWidget);
+    });
+
+    testWidgets('shows the suffix, e.g. a paste button', (tester) async {
+      await tester.pumpWidget(
+        harness(
+          RelayTextField(
+            label: 'Code',
+            controller: TextEditingController(),
+            suffix: IconButton(
+              tooltip: 'Paste',
+              icon: const Icon(Icons.content_paste_rounded),
+              onPressed: noop,
+            ),
+          ),
+        ),
+      );
+      expect(find.byTooltip('Paste'), findsOneWidget);
+    });
+
+    testWidgets('the helper shows until an error replaces it', (tester) async {
+      Widget field(String? error) => RelayTextField(
+        label: 'Handle',
+        helper: '3 to 20 letters',
+        error: error,
+        controller: TextEditingController(),
+      );
+      await tester.pumpWidget(harness(field(null)));
+      expect(find.text('3 to 20 letters'), findsOneWidget);
+      expect(find.byIcon(Icons.error_rounded), findsNothing);
+
+      await tester.pumpWidget(harness(field('That handle is taken')));
+      expect(find.text('3 to 20 letters'), findsNothing);
+      expect(find.text('That handle is taken'), findsOneWidget);
+    });
+
+    testWidgets('an error is an icon plus text, never color alone', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      await tester.pumpWidget(
+        harness(
+          RelayTextField(
+            label: 'Handle',
+            error: 'That handle is taken',
+            controller: TextEditingController(),
+          ),
+        ),
+      );
+      final scheme = schemeOf(tester, find.byType(TextField));
+      final icon = tester.widget<Icon>(find.byIcon(Icons.error_rounded));
+      expect(icon.size, 16);
+      expect(icon.color, scheme.error);
+      expect(tester.getSize(find.byIcon(Icons.error_rounded)).height, 16);
+
+      final text = tester.widget<Text>(find.text('That handle is taken'));
+      expect(text.style?.color, scheme.error);
+      final iconBox = tester.getRect(find.byIcon(Icons.error_rounded));
+      final textBox = tester.getRect(find.text('That handle is taken'));
+      expect(iconBox.right, lessThanOrEqualTo(textBox.left));
+      expect(
+        iconBox.top,
+        greaterThanOrEqualTo(tester.getRect(find.byType(TextField)).bottom),
+        reason: 'the error row sits under the field',
+      );
+
+      final decorator = tester.widget<InputDecorator>(
+        find.byType(InputDecorator),
+      );
+      expect(decorator.decoration.error, isNotNull, reason: 'error border');
+
+      expect(
+        tester.getSemantics(find.text('That handle is taken')),
+        isSemantics(isLiveRegion: true),
+      );
+      semantics.dispose();
+    });
+
+    group('password', () {
+      Widget password({bool enabled = true, Widget? suffix}) => RelayTextField(
+        label: 'Password',
+        obscureText: true,
+        enabled: enabled,
+        suffix: suffix,
+        showPasswordLabel: 'Show password',
+        hidePasswordLabel: 'Hide password',
+        controller: TextEditingController(text: 'secret'),
+      );
+
+      testWidgets('the toggle names its action and reveals the text', (
+        tester,
+      ) async {
+        await tester.pumpWidget(harness(password()));
+        expect(_editable(tester).obscureText, isTrue);
+        expect(find.byTooltip('Show password'), findsOneWidget);
+        expect(find.byIcon(Icons.visibility_rounded), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Show password'));
+        await tester.pump();
+        expect(_editable(tester).obscureText, isFalse);
+        expect(find.byTooltip('Hide password'), findsOneWidget);
+        expect(find.byIcon(Icons.visibility_off_rounded), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Hide password'));
+        await tester.pump();
+        expect(_editable(tester).obscureText, isTrue);
+      });
+
+      testWidgets('the toggle is a 48 dp target (UID-008)', (tester) async {
+        await tester.pumpWidget(harness(password()));
+        final size = tester.getSize(
+          find.ancestor(
+            of: find.byIcon(Icons.visibility_rounded),
+            matching: find.byType(IconButton),
+          ),
+        );
+        expect(size.width, greaterThanOrEqualTo(48));
+        expect(size.height, greaterThanOrEqualTo(48));
+      });
+
+      testWidgets('stays one line and replaces any suffix', (tester) async {
+        await tester.pumpWidget(
+          harness(password(suffix: const Icon(Icons.content_paste_rounded))),
+        );
+        expect(_editable(tester).maxLines, 1);
+        expect(find.byIcon(Icons.content_paste_rounded), findsNothing);
+      });
+
+      testWidgets('a disabled field disables the toggle', (tester) async {
+        await tester.pumpWidget(harness(password(enabled: false)));
+        final toggle = tester.widget<IconButton>(
+          find.ancestor(
+            of: find.byIcon(Icons.visibility_rounded),
+            matching: find.byType(IconButton),
+          ),
+        );
+        expect(toggle.onPressed, isNull);
+      });
+    });
+
+    testWidgets('fits at 200% text scale on a small phone (UID-011)', (
+      tester,
+    ) async {
+      usePhone(tester);
+      await tester.pumpWidget(
+        harness(
+          textScaler: doubleText,
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              children: [
+                RelayTextField(
+                  label: 'Email address',
+                  hint: 'you@example.com',
+                  helper: 'We send a code to this address to confirm it',
+                  controller: TextEditingController(),
+                ),
+                RelayTextField(
+                  label: 'Handle',
+                  error: 'That handle is already taken, try another one',
+                  controller: TextEditingController(text: 'asha'),
+                ),
+                RelayTextField(
+                  label: 'Password',
+                  obscureText: true,
+                  showPasswordLabel: 'Show password',
+                  hidePasswordLabel: 'Hide password',
+                  controller: TextEditingController(text: 'secret'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('RelaySearchField', () {
+    Widget search(
+      TextEditingController controller, {
+      String? prefixText,
+      ValueChanged<String>? onChanged,
+      ValueChanged<String>? onSubmitted,
+      bool autofocus = true,
+    }) {
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: RelaySearchField(
+          controller: controller,
+          hint: 'Search by handle',
+          prefixText: prefixText,
+          onChanged: onChanged,
+          onSubmitted: onSubmitted,
+          autofocus: autofocus,
+        ),
+      );
+    }
+
+    testWidgets('a 48 dp pill with a search icon and high fill', (
+      tester,
+    ) async {
+      await tester.pumpWidget(harness(search(TextEditingController())));
+      expect(tester.getSize(find.byType(TextField)).height, 48);
+      expect(find.byIcon(Icons.search_rounded), findsOneWidget);
+      expect(find.text('Search by handle'), findsOneWidget);
+      final scheme = schemeOf(tester, find.byType(TextField));
+      final decoration = tester
+          .widget<TextField>(find.byType(TextField))
+          .decoration!;
+      expect(decoration.fillColor, scheme.surfaceContainerHigh);
+      final border = decoration.enabledBorder! as OutlineInputBorder;
+      expect(border.borderRadius, BorderRadius.circular(RelayRadius.pill));
+    });
+
+    testWidgets('autofocuses by default', (tester) async {
+      await tester.pumpWidget(harness(search(TextEditingController())));
+      await tester.pump();
+      expect(_editable(tester).focusNode.hasFocus, isTrue);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        harness(search(TextEditingController(), autofocus: false)),
+      );
+      await tester.pump();
+      expect(_editable(tester).focusNode.hasFocus, isFalse);
+    });
+
+    testWidgets('shows the @ prefix', (tester) async {
+      await tester.pumpWidget(
+        harness(search(TextEditingController(), prefixText: '@')),
+      );
+      await tester.pump();
+      expect(find.text('@'), findsOneWidget);
+    });
+
+    testWidgets('the clear button appears only with text', (tester) async {
+      final controller = TextEditingController();
+      final changes = <String>[];
+      await tester.pumpWidget(
+        harness(search(controller, onChanged: changes.add)),
+      );
+      expect(find.byTooltip('Clear'), findsNothing);
+
+      await tester.enterText(find.byType(TextField), 'asha');
+      await tester.pump();
+      expect(changes.last, 'asha');
+      expect(find.byTooltip('Clear'), findsOneWidget);
+      final clear = tester.getSize(
+        find.ancestor(
+          of: find.byIcon(Icons.close_rounded),
+          matching: find.byType(IconButton),
+        ),
+      );
+      expect(clear.width, greaterThanOrEqualTo(48));
+      expect(clear.height, greaterThanOrEqualTo(48));
+
+      await tester.tap(find.byTooltip('Clear'));
+      await tester.pump();
+      expect(controller.text, isEmpty);
+      expect(changes.last, isEmpty);
+      expect(find.byTooltip('Clear'), findsNothing);
+    });
+
+    testWidgets('follows text set from outside', (tester) async {
+      final controller = TextEditingController();
+      await tester.pumpWidget(harness(search(controller)));
+      controller.text = 'ben';
+      await tester.pump();
+      expect(find.byTooltip('Clear'), findsOneWidget);
+    });
+
+    testWidgets('submits with the search action', (tester) async {
+      String? submitted;
+      await tester.pumpWidget(
+        harness(
+          search(
+            TextEditingController(),
+            onSubmitted: (value) => submitted = value,
+          ),
+        ),
+      );
+      expect(_editable(tester).textInputAction, TextInputAction.search);
+      await tester.enterText(find.byType(TextField), 'asha');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      expect(submitted, 'asha');
+    });
+
+    testWidgets('fits at 200% text scale (UID-011)', (tester) async {
+      usePhone(tester);
+      await tester.pumpWidget(
+        harness(
+          textScaler: doubleText,
+          search(TextEditingController(text: 'asha_wonder'), prefixText: '@'),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getSize(find.byType(TextField)).height,
+        greaterThanOrEqualTo(48),
+      );
+    });
+  });
+}

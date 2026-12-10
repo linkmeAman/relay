@@ -1,18 +1,56 @@
-/// One-to-one conversation as the chat list shows it (UIA-018, UID-019).
+/// Who sent the newest item a chat-list row previews (ADR-032 §2).
+enum PreviewKind {
+  /// The conversation has no messages yet.
+  none,
+
+  /// The signed-in account sent it, pending or confirmed.
+  self,
+
+  /// The other participant sent it.
+  peer,
+
+  /// The newest message was deleted by its sender (ADR-022).
+  parked,
+}
+
+/// Delivery state of the newest item a chat-list row previews (ADR-032 §2).
+enum PreviewState { none, pending, failed, sent }
+
+/// One-to-one conversation as the chat list shows it (UIA-018, UID-019,
+/// ADR-032 §2).
 class ConversationSummary {
   const ConversationSummary({
     required this.id,
     required this.peerHandle,
     required this.lastActivityAt,
     this.lastMessagePreview,
+    this.previewKind = PreviewKind.none,
+    this.previewState = PreviewState.none,
     this.unreadCount = 0,
+    this.lastSequence = 0,
+    this.lastReadSequence = 0,
   });
 
   final String id;
   final String peerHandle;
   final DateTime lastActivityAt;
+
+  /// Whitespace-collapsed body of the newest item, at most 80 characters plus
+  /// an ellipsis; null when the conversation is empty or the newest is parked.
   final String? lastMessagePreview;
+  final PreviewKind previewKind;
+  final PreviewState previewState;
+
+  /// Peer messages after [lastReadSequence], capped at 999. Counted on this
+  /// device only until receipts land (ADR-016, ADR-032 §6).
   final int unreadCount;
+
+  /// Newest confirmed sequence in the conversation.
+  final int lastSequence;
+
+  /// Local read cursor; a chat captures it on open to place the "New
+  /// messages" divider (ADR-032 §2).
+  final int lastReadSequence;
 }
 
 /// Delivery state of a message, matching the receipt model (UID-019, UID-020).
@@ -61,4 +99,26 @@ class ChatMessage {
       parked: parked,
     );
   }
+}
+
+/// What looking a username up found (`design/14` §0, §2).
+sealed class UserLookupResult {
+  const UserLookupResult();
+}
+
+/// Another account holds [handle].
+final class UserFound extends UserLookupResult {
+  const UserFound(this.handle);
+
+  final String handle;
+}
+
+/// The handle belongs to the signed-in account.
+final class UserIsSelf extends UserLookupResult {
+  const UserIsSelf();
+}
+
+/// No account holds the handle.
+final class UserNotFound extends UserLookupResult {
+  const UserNotFound();
 }

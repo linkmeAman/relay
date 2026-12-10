@@ -1,8 +1,22 @@
-/// Size limits shared by screens (spacing lives in `relay_spacing.dart`).
+/// Size limits shared by screens (`design/10` §4; spacing lives in
+/// `relay_spacing.dart`).
 abstract final class RelayLayout {
-  /// Widest form or content column on large screens.
-  static const double maxContentWidth = 480;
+  /// Widest auth and You-hub content column.
+  static const double formWidth = 440;
 
-  /// Widest a chat bubble grows before text wraps (UID-027).
-  static const double maxBubbleWidth = 320;
+  /// Widest chat list and conversation column.
+  static const double listWidth = 640;
+
+  /// A bubble takes at most this fraction of the available width…
+  static const double bubbleMaxFraction = 0.78;
+
+  /// …and never more than this on wide screens (UID-027).
+  static const double maxBubbleWidth = 480;
+
+  /// Below this height an empty state uses the compact illustration.
+  static const double compactHeight = 560;
+
+  /// The G2 content width, kept until P3–P5 move screens to [formWidth] or
+  /// [listWidth].
+  static const double maxContentWidth = 480;
 }

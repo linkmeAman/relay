@@ -106,7 +106,7 @@ mod tests {
     async fn delivery_errors_are_redacted() -> Result<(), EmailError> {
         let (url, peer) = smtp_peer("550 secret-token alice@example.com\r\n");
         let sender = SmtpEmailSender::from_url(&url, "sender@example.com")?;
-        let msg = verification_email("alice@example.com", "https://relay.example", "secret-token");
+        let msg = verification_email("alice@example.com", "483920");
         let error = sender.send(msg).await.unwrap_err();
         peer.join().unwrap();
         assert!(matches!(error, EmailError::Delivery));
@@ -148,7 +148,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_recipient_is_rejected_before_connecting() -> Result<(), EmailError> {
         let sender = SmtpEmailSender::from_url("smtp://127.0.0.1:1025", "sender@example.com")?;
-        let msg = verification_email("invalid-address", "https://relay.example", "secret-token");
+        let msg = verification_email("invalid-address", "483920");
         assert!(matches!(
             sender.send(msg).await,
             Err(EmailError::InvalidMessage)

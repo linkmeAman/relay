@@ -67,9 +67,25 @@ impl AccountApi for Fake {
         Ok(())
     }
     async fn verify_email(&self, body: VerifyEmailRequest) -> Result<(), CoreError> {
-        assert_eq!(body.token, "verification-secret");
+        assert_eq!(body.email, "a@example.org");
+        assert_eq!(body.code, "483920");
         self.record("verify");
         Ok(())
+    }
+    async fn resend_verification(&self, body: VerifyEmailResendRequest) -> Result<(), CoreError> {
+        assert_eq!(body.email, "a@example.org");
+        self.record("resend");
+        Ok(())
+    }
+    async fn me(&self, access: String) -> Result<MeResponse, CoreError> {
+        self.record(format!("me:{access}"));
+        Ok(MeResponse {
+            user_id: stored("").user_id,
+            handle: "alice".into(),
+            email: "a@example.org".into(),
+            email_verified_at: Some("2026-12-08T00:00:00Z".into()),
+            created_at: "2026-12-07T00:00:00Z".into(),
+        })
     }
     async fn login(&self, body: LoginRequest) -> Result<LoginResponse, CoreError> {
         assert_eq!(body.handle, "alice");
@@ -129,7 +145,8 @@ impl AccountApi for Fake {
         Ok(())
     }
     async fn reset_password(&self, body: PasswordResetConfirm) -> Result<(), CoreError> {
-        assert_eq!(body.token, "reset-secret");
+        assert_eq!(body.email, "a@example.org");
+        assert_eq!(body.code, "720145");
         assert_eq!(body.new_password, "new-password123");
         self.record("reset");
         Ok(())

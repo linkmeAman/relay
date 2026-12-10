@@ -1,54 +1,42 @@
 import 'package:flutter/foundation.dart';
-import 'package:intl/date_symbol_data_local.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app/app.dart';
+import 'app/bootstrap.dart';
 import 'app/frb_engine_bridge.dart';
-import 'features/settings/data/account_repository.dart';
-import 'features/settings/data/bridge_account_repository.dart';
-import 'features/auth/data/auth_repository.dart';
-import 'features/auth/data/bridge_auth_repository.dart';
-import 'features/chat/data/bridge_chat_repository.dart';
-import 'features/chat/data/chat_repository.dart';
-import 'services/engine/engine_service.dart';
-import 'services/secure_storage/database_key_store.dart';
+import 'core/ui/theme/relay_font_licenses.dart';
+import 'services/mail_app/mail_app_launcher.dart';
 import 'services/secure_storage/secure_key_value_store.dart';
 import 'services/secure_storage/session_store.dart';
 
 /// Bootstrap only (UIA-001, UIA-025): initialize the Rust engine and bind
-/// bridge-backed repositories via `ProviderScope` overrides.
+/// bridge-backed repositories via `ProviderScope` overrides. Startup never
+/// throws, even when the stored server URL is missing or refused
+/// (`ADR-033` §2).
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  RelayFontLicenses.register();
   await initializeDateFormatting();
-  final sessionStore = SecureSessionStore(FlutterSecureKeyValueStore());
   final isIos = defaultTargetPlatform == TargetPlatform.iOS;
-  final engineService = EngineService(
+  final services = await bootstrap(
+    sessionStore: SecureSessionStore(FlutterSecureKeyValueStore()),
     bridge: const FrbEngineBridge(),
-    sessionStore: sessionStore,
     platform: isIos ? 'ios' : 'android',
     deviceName: isIos ? 'Relay iOS' : 'Relay Android',
   );
-  await engineService.ensureStarted();
 
+  final scope = services.app(const RelayApp());
   runApp(
     ProviderScope(
       overrides: [
-        sessionStoreProvider.overrideWithValue(sessionStore),
-        engineServiceProvider.overrideWithValue(engineService),
-        authRepositoryProvider.overrideWithValue(
-          BridgeAuthRepository(engineService: engineService),
-        ),
-        accountRepositoryProvider.overrideWithValue(
-          const BridgeAccountRepository(),
-        ),
-        chatRepositoryProvider.overrideWith(
-          (ref) => BridgeChatRepository(
-            keyStore: ref.watch(databaseKeyStoreProvider),
-          ),
+        ...scope.overrides,
+        mailAppLauncherProvider.overrideWithValue(
+          MethodChannelMailAppLauncher(),
         ),
       ],
-      child: const RelayApp(),
+      child: scope.child,
     ),
   );
 }

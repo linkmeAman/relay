@@ -80,7 +80,7 @@ fn run() -> Result<(), Error> {
         return Ok(());
     }
     let stdin_input = match &command {
-        Command::Register(..) | Command::Login(..) | Command::ResetPassword(..) => {
+        Command::Register(..) | Command::Login(..) | Command::ResetPassword { .. } => {
             eprint!("Password (stdin): ");
             io::stderr().flush().map_err(|_| Error::Password)?;
             Some(read_stdin_line().map_err(|_| Error::Password)?)
@@ -145,7 +145,7 @@ fn friendly_ws_error(error: WsError) -> &'static str {
         WsError::Unauthorized => "unauthorized: Your session is no longer valid; log in again.",
         WsError::SessionRevoked => "session_revoked: Your session was revoked; log in again.",
         WsError::FrameTooLarge => "invalid_frame: Message is empty or too long.",
-        WsError::Closed(4003) => {
+        WsError::UnsupportedVersion => {
             "unsupported_version: Client protocol version is unsupported; update relay."
         }
         WsError::InvalidUrl => "invalid_url: Invalid server URL; check relay server.",
@@ -180,13 +180,18 @@ fn friendly_error(code: relay_protocol::http::HttpErrorCode) -> &'static str {
     use relay_protocol::http::HttpErrorCode::*;
     match code {
         InvalidRequest => "Check the supplied fields and try again.",
+        InvalidCode => {
+            "The code is wrong or expired. For verification, run relay resend --email <email>; for a password reset, request a new code with relay forgot-password <email>."
+        }
         InvalidToken => "The verification or reset link is invalid or expired.",
         InvalidCredentials => "Check your handle and password.",
         Unauthorized | TokenReused => "Your session is no longer valid; log in again.",
         EmailNotVerified => "Verify your email before logging in.",
         NotFound => "The requested user, device or chat was not found.",
         HandleTaken => "Choose another handle.",
-        DeviceLimit => "Revoke an existing device before logging in.",
+        DeviceLimit => {
+            "Remove a device from another signed-in phone, or run relay forgot-password <email>, then relay reset-password --email <email> <code> to sign out every device and free the slots."
+        }
         _ => "The server could not complete the request; try again later.",
     }
 }
@@ -194,6 +199,36 @@ fn friendly_error(code: relay_protocol::http::HttpErrorCode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_and_device_limit_errors_explain_recovery() {
+        use relay_protocol::http::HttpErrorCode;
+        let code = friendly_error(HttpErrorCode::InvalidCode);
+        assert!(code.contains("wrong or expired"));
+        assert!(code.contains("relay resend --email <email>"));
+        assert!(code.contains("relay forgot-password <email>"));
+        assert_eq!(
+            args::parse(["forgot-password", "<email>"].map(str::to_owned)),
+            Ok(Command::ForgotPassword("<email>".into()))
+        );
+        assert_eq!(
+            args::parse(["resend", "--email", "<email>"].map(str::to_owned)),
+            Ok(Command::Resend("<email>".into()))
+        );
+        let limit = friendly_error(HttpErrorCode::DeviceLimit);
+        assert!(limit.contains("another signed-in phone"));
+        assert!(limit.contains("relay reset-password --email <email>"));
+        assert!(limit.contains("relay forgot-password <email>"));
+        assert!(limit.find("forgot-password") < limit.find("reset-password"));
+        assert_eq!(
+            args::parse(["reset-password", "--email", "<email>", "<code>"].map(str::to_owned)),
+            Ok(Command::ResetPassword {
+                email: "<email>".into(),
+                code: "<code>".into(),
+            })
+        );
+        assert!(limit.contains("sign out every device and free the slots"));
+    }
 
     #[test]
     fn maps_ws_error_codes_to_friendly_messages() {

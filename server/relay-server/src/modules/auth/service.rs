@@ -1,13 +1,15 @@
+use std::sync::Arc;
+
 use relay_domain::{Clock, DeviceId, IdGenerator, SessionId, UserId};
 use time::{Duration, OffsetDateTime};
 
 use super::{
-    ACCESS_TOKEN_LIFETIME, AccessClaims, AuthServiceError as Error, AuthenticatedCaller,
+    ACCESS_TOKEN_LIFETIME, AccessClaims, AuthServiceError as Error, AuthenticatedCaller, EmailCode,
     LoginResult, OpaqueToken, PasswordHasherPool, RefreshResult, SessionKicker, TokenKeyring,
-    email::{EmailSender, password_reset_email, verification_email},
+    email::{EmailSender, OutgoingEmail, password_reset_email, verification_email},
     hash_token,
     ports::{
-        EmailTokenPurpose, EmailTokenRepository, NewEmailToken, NewSession, RotateOutcome,
+        EmailCodePurpose, EmailCodeRepository, NewEmailCode, NewSession, RotateOutcome,
         RotatedSession, SessionRepository,
     },
 };
@@ -17,8 +19,8 @@ use crate::modules::{
     },
     uow::UnitOfWork,
     users::{
-        CreateUserOutcome, Email, Handle, NewUser, Password, UserLookup, UserRepository,
-        UserService,
+        CreateUserOutcome, Email, Handle, NewUser, Password, UserLookup, UserProfile,
+        UserRepository, UserService,
     },
 };
 
@@ -31,13 +33,23 @@ type Devices<P> = DeviceService<
     <P as AuthPorts>::Ids,
 >;
 
+/// At least 60 s between two codes for the same user and purpose (ADR-031).
+const RESEND_INTERVAL: Duration = Duration::seconds(60);
+
+/// At most five codes per rolling hour for the same user and purpose (ADR-031).
+const RESEND_HOURLY_LIMIT: u32 = 5;
+
+/// Bound deferred deliveries without queueing requests behind SMTP (BE-031, SEC-001).
+const EMAIL_DELIVERY_LIMIT: usize = 32;
+const EMAIL_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub trait AuthPorts: Send + Sync + 'static {
     type Uow: UnitOfWork;
     type Users: UserRepository<Tx<Self>>;
     type Devices: DeviceRepository<Tx<Self>>;
     type Revoker: DeviceSessionRevoker<Tx<Self>>;
     type Sessions: SessionRepository<Tx<Self>>;
-    type EmailTokens: EmailTokenRepository<Tx<Self>>;
+    type EmailCodes: EmailCodeRepository<Tx<Self>>;
     type Email: EmailSender;
     type Clock: Clock + Send + Sync;
     type Ids: IdGenerator + Send + Sync;
@@ -46,7 +58,7 @@ pub trait AuthPorts: Send + Sync + 'static {
     fn users(&self) -> &UserService<Self::Users, Tx<Self>>;
     fn devices(&self) -> &Devices<Self>;
     fn sessions(&self) -> &Self::Sessions;
-    fn email_tokens(&self) -> &Self::EmailTokens;
+    fn email_codes(&self) -> &Self::EmailCodes;
     fn email(&self) -> &Self::Email;
     fn clock(&self) -> &Self::Clock;
     fn ids(&self) -> &Self::Ids;
@@ -54,7 +66,10 @@ pub trait AuthPorts: Send + Sync + 'static {
 }
 
 pub struct AuthService<P: AuthPorts> {
-    ports: P,
+    ports: Arc<P>,
+    email_tasks: tokio::sync::Mutex<tokio::task::JoinSet<()>>,
+    email_slots: Arc<tokio::sync::Semaphore>,
+    email_stop: tokio_util::sync::CancellationToken,
     hasher: PasswordHasherPool,
     keys: TokenKeyring,
     public_base_url: String,
@@ -99,11 +114,20 @@ impl<P: AuthPorts> AuthService<P> {
         public_base_url: String,
     ) -> Self {
         Self {
-            ports,
+            ports: Arc::new(ports),
+            email_tasks: tokio::sync::Mutex::new(tokio::task::JoinSet::new()),
+            email_slots: Arc::new(tokio::sync::Semaphore::new(EMAIL_DELIVERY_LIMIT)),
+            email_stop: tokio_util::sync::CancellationToken::new(),
             hasher,
             keys,
             public_base_url,
         }
+    }
+
+    /// The configured public base URL, kept for later deep links (ADR-031:
+    /// code emails carry no links, so nothing here reads it yet).
+    pub fn public_base_url(&self) -> &str {
+        &self.public_base_url
     }
 
     fn now(&self) -> OffsetDateTime {
@@ -169,44 +193,241 @@ impl<P: AuthPorts> AuthService<P> {
             CreateUserOutcome::EmailTaken => return Ok(()),
             CreateUserOutcome::Created => {}
         }
-        let (token, token_hash) = OpaqueToken::generate().map_err(|_| Error::Internal)?;
-        self.ports
-            .email_tokens()
-            .issue(
-                &mut tx,
-                NewEmailToken {
-                    id: self.ports.ids().new_id(),
-                    user_id: id,
-                    purpose: EmailTokenPurpose::VerifyEmail,
-                    token_hash,
-                    expires_at: now + Duration::hours(24),
-                    created_at: now,
-                },
-            )
-            .await
-            .map_err(|_| Error::Internal)?;
+        let code = self
+            .issue_code(&mut tx, id, EmailCodePurpose::VerifyEmail, now)
+            .await?;
         self.ports
             .uow()
             .commit(tx)
             .await
             .map_err(|_| Error::Internal)?;
-        if self
-            .ports
-            .email()
-            .send(verification_email(
-                email.as_str(),
-                &self.public_base_url,
-                &token,
-            ))
-            .await
-            .is_err()
-        {
-            tracing::warn!(user_id = %id, "email delivery failed");
+        if let Some(code) = code {
+            self.send(verification_email(email.as_str(), code.as_str()), id)
+                .await;
         }
         Ok(())
     }
 
-    pub async fn verify_email(&self, raw_token: &str) -> Result<(), Error> {
+    /// Issues one code under the user row lock, honoring the resend limits
+    /// (ADR-031 "Atomicity"). `None` suppresses delivery for an ineligible request.
+    async fn issue_code(
+        &self,
+        tx: &mut Tx<P>,
+        user_id: UserId,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+    ) -> Result<Option<EmailCode>, Error> {
+        let code = EmailCode::generate().map_err(|_| Error::Internal)?;
+        let code_hash = self
+            .hasher
+            .hash_code(&code)
+            .await
+            .map_err(|_| Error::Internal)?;
+        let Some(locked) = self
+            .ports
+            .users()
+            .lock_active(tx, user_id)
+            .await
+            .map_err(|_| Error::Internal)?
+        else {
+            return Ok(None);
+        };
+        if purpose == EmailCodePurpose::VerifyEmail && locked.email_verified {
+            return Ok(None);
+        }
+        let window = self
+            .ports
+            .email_codes()
+            .resend_window(tx, user_id, purpose, now)
+            .await
+            .map_err(|_| Error::Internal)?;
+        let too_soon = window
+            .since_last
+            .is_some_and(|elapsed| elapsed < RESEND_INTERVAL);
+        if too_soon || window.last_hour >= RESEND_HOURLY_LIMIT {
+            return Ok(None);
+        }
+        self.ports
+            .email_codes()
+            .issue(
+                tx,
+                NewEmailCode {
+                    id: self.ports.ids().new_id(),
+                    user_id,
+                    purpose,
+                    code_hash,
+                    expires_at: now + purpose.lifetime(),
+                    created_at: now,
+                },
+            )
+            .await
+            .map_err(|_| Error::Internal)?;
+        Ok(Some(code))
+    }
+
+    /// Sends one email; a provider failure is logged with the user id only (SEC-001).
+    async fn send(&self, message: OutgoingEmail, user_id: UserId) {
+        if self.ports.email().send(message).await.is_err() {
+            tracing::warn!(user_id = %user_id, "email delivery failed");
+        }
+    }
+
+    async fn dummy_issue(&self) -> Result<(), Error> {
+        let code = EmailCode::generate().map_err(|_| Error::Internal)?;
+        self.hasher
+            .hash_code(&code)
+            .await
+            .map_err(|_| Error::Internal)?;
+        Ok(())
+    }
+
+    /// Delivery runs after commit and outside the request; never log provider diagnostics.
+    async fn send_background(&self, message: OutgoingEmail, user_id: UserId) {
+        let Ok(permit) = self.email_slots.clone().try_acquire_owned() else {
+            tracing::warn!(user_id = %user_id, "email delivery dropped");
+            return;
+        };
+        let ports = self.ports.clone();
+        let stop = self.email_stop.clone();
+        let mut tasks = self.email_tasks.lock().await;
+        if self.email_slots.is_closed() {
+            return;
+        }
+        while let Some(result) = tasks.try_join_next() {
+            if result.is_err() {
+                tracing::warn!("email task failed");
+            }
+        }
+        tasks.spawn(async move {
+            let _permit = permit;
+            tokio::select! {
+                _ = stop.cancelled() => {},
+                result = ports.email().send(message) => {
+                    if result.is_err() {
+                        tracing::warn!(user_id = %user_id, "email delivery failed");
+                    }
+                }
+            }
+        });
+    }
+
+    /// Observe outstanding email deliveries; also provides deterministic test synchronization.
+    pub async fn flush_email(&self) {
+        let mut tasks = self.email_tasks.lock().await;
+        while let Some(result) = tasks.join_next().await {
+            if result.is_err() {
+                tracing::warn!("email task failed");
+            }
+        }
+    }
+
+    /// Stop admission, drain for five seconds, then cancel and await deliveries (BE-031).
+    pub async fn shutdown_email(&self) {
+        self.email_slots.close();
+        if tokio::time::timeout(EMAIL_SHUTDOWN_GRACE, self.flush_email())
+            .await
+            .is_err()
+        {
+            self.email_stop.cancel();
+            self.flush_email().await;
+        }
+    }
+
+    pub async fn verify_email(&self, raw_email: &str, raw_code: &str) -> Result<(), Error> {
+        let (email, code) = parse_code(raw_email, raw_code)?;
+        let now = self.now();
+        let user = self
+            .ports
+            .users()
+            .find(UserLookup::NormalizedEmail(&email.normalized()))
+            .await
+            .map_err(|_| Error::Internal)?
+            .filter(|u| u.deleted_at.is_none());
+        let Some(user) = user else {
+            return self.invalid_code(&code).await;
+        };
+        let mut tx = self
+            .ports
+            .uow()
+            .begin()
+            .await
+            .map_err(|_| Error::Internal)?;
+        let Some(locked) = self
+            .ports
+            .users()
+            .lock_active(&mut tx, user.id)
+            .await
+            .map_err(|_| Error::Internal)?
+        else {
+            return self.invalid_code(&code).await;
+        };
+        // An already-verified user gets the same failure, so no state leaks.
+        if locked.email_verified {
+            return self.invalid_code(&code).await;
+        }
+        let Some(row) = self
+            .ports
+            .email_codes()
+            .lock_newest(&mut tx, user.id, EmailCodePurpose::VerifyEmail, now)
+            .await
+            .map_err(|_| Error::Internal)?
+        else {
+            return self.invalid_code(&code).await;
+        };
+        if !self
+            .hasher
+            .verify_code(&code, Some(&row.code_hash))
+            .await
+            .map_err(|_| Error::Internal)?
+        {
+            // Failure accounting is committed, never rolled back (ADR-031).
+            self.ports
+                .email_codes()
+                .record_failure(&mut tx, row.id, now)
+                .await
+                .map_err(|_| Error::Internal)?;
+            self.ports
+                .uow()
+                .commit(tx)
+                .await
+                .map_err(|_| Error::Internal)?;
+            return Err(Error::InvalidCode);
+        }
+        self.ports
+            .email_codes()
+            .consume(&mut tx, row.id, now)
+            .await
+            .map_err(|_| Error::Internal)?;
+        if !self
+            .ports
+            .users()
+            .mark_email_verified(&mut tx, user.id, now)
+            .await
+            .map_err(|_| Error::Internal)?
+        {
+            return Err(Error::Internal);
+        }
+        self.ports
+            .uow()
+            .commit(tx)
+            .await
+            .map_err(|_| Error::Internal)
+    }
+
+    pub async fn resend_verification(&self, raw_email: &str) -> Result<(), Error> {
+        let Ok(email) = Email::parse(raw_email) else {
+            return self.dummy_issue().await;
+        };
+        let Some(user) = self
+            .ports
+            .users()
+            .find(UserLookup::NormalizedEmail(&email.normalized()))
+            .await
+            .map_err(|_| Error::Internal)?
+            .filter(|u| u.deleted_at.is_none() && u.email_verified_at.is_none())
+        else {
+            return self.dummy_issue().await;
+        };
         let now = self.now();
         let mut tx = self
             .ports
@@ -214,32 +435,33 @@ impl<P: AuthPorts> AuthService<P> {
             .begin()
             .await
             .map_err(|_| Error::Internal)?;
-        let user_id = self
-            .ports
-            .email_tokens()
-            .consume(
-                &mut tx,
-                &hash_token(raw_token),
-                EmailTokenPurpose::VerifyEmail,
-                now,
-            )
-            .await
-            .map_err(|_| Error::Internal)?
-            .ok_or(Error::InvalidEmailToken)?;
-        if !self
-            .ports
-            .users()
-            .mark_email_verified(&mut tx, user_id, now)
-            .await
-            .map_err(|_| Error::Internal)?
-        {
-            return Err(Error::InvalidEmailToken);
-        }
+        let Some(code) = self
+            .issue_code(&mut tx, user.id, EmailCodePurpose::VerifyEmail, now)
+            .await?
+        else {
+            return Ok(());
+        };
         self.ports
             .uow()
             .commit(tx)
             .await
-            .map_err(|_| Error::Internal)
+            .map_err(|_| Error::Internal)?;
+        self.send_background(
+            verification_email(user.email.as_str(), code.as_str()),
+            user.id,
+        )
+        .await;
+        Ok(())
+    }
+
+    /// A wrong, expired, burned, used or unknown code, a verified account and
+    /// an unknown email all fail with the one `invalid_code` error (ADR-031).
+    async fn invalid_code(&self, code: &EmailCode) -> Result<(), Error> {
+        self.hasher
+            .verify_code(code, None)
+            .await
+            .map_err(|_| Error::Internal)?;
+        Err(Error::InvalidCode)
     }
 
     pub async fn login(
@@ -406,7 +628,7 @@ impl<P: AuthPorts> AuthService<P> {
 
     pub async fn request_password_reset(&self, raw_email: &str) -> Result<(), Error> {
         let Ok(email) = Email::parse(raw_email) else {
-            return Ok(());
+            return self.dummy_issue().await;
         };
         let Some(user) = self
             .ports
@@ -416,99 +638,124 @@ impl<P: AuthPorts> AuthService<P> {
             .map_err(|_| Error::Internal)?
             .filter(|u| u.deleted_at.is_none())
         else {
-            return Ok(());
+            return self.dummy_issue().await;
         };
         let now = self.now();
-        let (token, token_hash) = OpaqueToken::generate().map_err(|_| Error::Internal)?;
         let mut tx = self
             .ports
             .uow()
             .begin()
             .await
             .map_err(|_| Error::Internal)?;
-        self.ports
-            .email_tokens()
-            .issue(
-                &mut tx,
-                NewEmailToken {
-                    id: self.ports.ids().new_id(),
-                    user_id: user.id,
-                    purpose: EmailTokenPurpose::ResetPassword,
-                    token_hash,
-                    expires_at: now + Duration::hours(1),
-                    created_at: now,
-                },
-            )
-            .await
-            .map_err(|_| Error::Internal)?;
+        let Some(code) = self
+            .issue_code(&mut tx, user.id, EmailCodePurpose::ResetPassword, now)
+            .await?
+        else {
+            return Ok(());
+        };
         self.ports
             .uow()
             .commit(tx)
             .await
             .map_err(|_| Error::Internal)?;
-        if self
-            .ports
-            .email()
-            .send(password_reset_email(
-                user.email.as_str(),
-                &self.public_base_url,
-                &token,
-            ))
-            .await
-            .is_err()
-        {
-            tracing::warn!(user_id = %user.id, "email delivery failed");
-        }
+        self.send_background(
+            password_reset_email(user.email.as_str(), code.as_str()),
+            user.id,
+        )
+        .await;
         Ok(())
     }
 
     pub async fn confirm_password_reset(
         &self,
-        raw_token: &str,
+        raw_email: &str,
+        raw_code: &str,
         password: Password,
     ) -> Result<(), Error> {
+        let (email, code) = parse_code(raw_email, raw_code)?;
         let hash = self
             .hasher
             .hash(password)
             .await
             .map_err(|_| Error::Internal)?;
         let now = self.now();
+        let user = self
+            .ports
+            .users()
+            .find(UserLookup::NormalizedEmail(&email.normalized()))
+            .await
+            .map_err(|_| Error::Internal)?
+            .filter(|u| u.deleted_at.is_none());
+        let Some(user) = user else {
+            return self.invalid_code(&code).await;
+        };
         let mut tx = self
             .ports
             .uow()
             .begin()
             .await
             .map_err(|_| Error::Internal)?;
-        let user_id = self
+        let Some(_locked) = self
             .ports
-            .email_tokens()
-            .consume(
-                &mut tx,
-                &hash_token(raw_token),
-                EmailTokenPurpose::ResetPassword,
-                now,
-            )
-            .await
-            .map_err(|_| Error::Internal)?
-            .ok_or(Error::InvalidEmailToken)?;
-        self.ports
             .users()
-            .lock_active(&mut tx, user_id)
+            .lock_active(&mut tx, user.id)
             .await
             .map_err(|_| Error::Internal)?
-            .ok_or(Error::InvalidEmailToken)?;
+        else {
+            return self.invalid_code(&code).await;
+        };
+        // A password reset works for verified and unverified users alike.
+        let Some(row) = self
+            .ports
+            .email_codes()
+            .lock_newest(&mut tx, user.id, EmailCodePurpose::ResetPassword, now)
+            .await
+            .map_err(|_| Error::Internal)?
+        else {
+            return self.invalid_code(&code).await;
+        };
         if !self
-            .ports
-            .users()
-            .update_password_hash(&mut tx, user_id, hash)
+            .hasher
+            .verify_code(&code, Some(&row.code_hash))
             .await
             .map_err(|_| Error::Internal)?
         {
-            return Err(Error::InvalidEmailToken);
+            self.ports
+                .email_codes()
+                .record_failure(&mut tx, row.id, now)
+                .await
+                .map_err(|_| Error::Internal)?;
+            self.ports
+                .uow()
+                .commit(tx)
+                .await
+                .map_err(|_| Error::Internal)?;
+            return Err(Error::InvalidCode);
         }
         self.ports
+            .email_codes()
+            .consume(&mut tx, row.id, now)
+            .await
+            .map_err(|_| Error::Internal)?;
+        if !self
+            .ports
+            .users()
+            .update_password_hash(&mut tx, user.id, hash)
+            .await
+            .map_err(|_| Error::Internal)?
+        {
+            return Err(Error::Internal);
+        }
+        // Lock devices before sessions, matching revoke_device to avoid deadlocks.
+        // Revocation also frees every device slot (ADR-031).
+        self.ports
+            .devices()
+            .revoke_all_devices(&mut tx, user.id, now)
+            .await
+            .map_err(|_| Error::Internal)?;
+        self.ports
             .sessions()
-            .revoke_all_for_user(&mut tx, user_id, now)
+            .revoke_all_for_user(&mut tx, user.id, now)
             .await
             .map_err(|_| Error::Internal)?;
         self.ports
@@ -516,8 +763,18 @@ impl<P: AuthPorts> AuthService<P> {
             .commit(tx)
             .await
             .map_err(|_| Error::Internal)?;
-        self.ports.kicker().kick_user(user_id);
+        self.ports.kicker().kick_user(user.id);
         Ok(())
+    }
+
+    /// The signed-in user's own profile, from `GET /v1/me` (ADR-031).
+    pub async fn me(&self, caller: AuthenticatedCaller) -> Result<UserProfile, Error> {
+        self.ports
+            .users()
+            .profile(caller.user_id)
+            .await
+            .map_err(|_| Error::Internal)?
+            .ok_or(Error::Unauthorized)
     }
 
     pub async fn authenticate_bearer(&self, token: &str) -> Result<AuthenticatedCaller, Error> {
@@ -549,6 +806,12 @@ impl<P: AuthPorts> AuthService<P> {
     }
 }
 
+fn parse_code(raw_email: &str, raw_code: &str) -> Result<(Email, EmailCode), Error> {
+    let email = Email::parse(raw_email).map_err(|_| Error::InvalidRequest)?;
+    let code = EmailCode::parse(raw_code).ok_or(Error::InvalidRequest)?;
+    Ok((email, code))
+}
+
 #[cfg(test)]
 mod tests {
     use super::Error;
@@ -556,6 +819,7 @@ mod tests {
     fn auth_errors_do_not_expose_secrets() {
         assert_eq!(Error::InvalidCredentials.to_string(), "invalid credentials");
         assert_eq!(Error::TokenReused.to_string(), "token reused");
+        assert_eq!(Error::InvalidCode.to_string(), "invalid code");
     }
 }
 
@@ -582,8 +846,9 @@ mod service_tests {
         record: UserRecord,
     }
     #[derive(Clone)]
-    struct Token {
-        token: NewEmailToken,
+    struct Code {
+        code: NewEmailCode,
+        attempts: i32,
         used: bool,
     }
     #[derive(Clone)]
@@ -597,7 +862,7 @@ mod service_tests {
     struct State {
         users: Vec<User>,
         devices: Vec<(UserId, DeviceRow)>,
-        tokens: Vec<Token>,
+        codes: Vec<Code>,
         sessions: Vec<Session>,
         kicked_sessions: Vec<SessionId>,
         kicked_users: Vec<UserId>,
@@ -668,6 +933,22 @@ mod service_tests {
             _: &Handle,
         ) -> Result<Option<(UserId, Handle)>, UsersError> {
             Ok(None)
+        }
+        async fn profile(&self, id: UserId) -> Result<Option<UserProfile>, UsersError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .users
+                .iter()
+                .find(|u| u.record.id == id && u.record.deleted_at.is_none())
+                .map(|u| UserProfile {
+                    id: u.record.id,
+                    handle: u.handle.clone(),
+                    email: u.record.email.clone(),
+                    email_verified_at: u.record.email_verified_at,
+                    created_at: OffsetDateTime::UNIX_EPOCH,
+                }))
         }
         async fn lock_active(
             &self,
@@ -747,14 +1028,31 @@ mod service_tests {
                 .map(|(_, d)| d.clone())
                 .collect())
         }
+        async fn lock_active_ids(
+            &self,
+            tx: &mut TxFake,
+            user: UserId,
+        ) -> Result<Vec<DeviceId>, DevicesError> {
+            Ok(tx
+                .0
+                .devices
+                .iter()
+                .filter(|(u, _)| *u == user)
+                .map(|(_, d)| d.id)
+                .collect())
+        }
+
         async fn revoke_owned(
             &self,
-            _: &mut TxFake,
-            _: UserId,
-            _: DeviceId,
+            tx: &mut TxFake,
+            user: UserId,
+            id: DeviceId,
             _: OffsetDateTime,
         ) -> Result<bool, DevicesError> {
-            Ok(false)
+            let before = tx.0.devices.len();
+            tx.0.devices
+                .retain(|(owner, device)| *owner != user || device.id != id);
+            Ok(tx.0.devices.len() != before)
         }
         async fn touch_last_seen(
             &self,
@@ -778,37 +1076,93 @@ mod service_tests {
             Ok(())
         }
     }
-    impl EmailTokenRepository<TxFake> for Fake {
-        async fn issue(&self, tx: &mut TxFake, token: NewEmailToken) -> Result<(), AuthError> {
-            for t in &mut tx.0.tokens {
-                if t.token.user_id == token.user_id && t.token.purpose == token.purpose {
-                    t.used = true;
+    impl EmailCodeRepository<TxFake> for Fake {
+        async fn issue(&self, tx: &mut TxFake, code: NewEmailCode) -> Result<(), AuthError> {
+            for row in &mut tx.0.codes {
+                if row.code.user_id == code.user_id && row.code.purpose == code.purpose {
+                    row.used = true;
                 }
             }
-            tx.0.tokens.push(Token { token, used: false });
+            tx.0.codes.push(Code {
+                code,
+                attempts: 0,
+                used: false,
+            });
+            Ok(())
+        }
+        async fn resend_window(
+            &self,
+            tx: &mut TxFake,
+            user: UserId,
+            purpose: EmailCodePurpose,
+            now: OffsetDateTime,
+        ) -> Result<super::super::ports::ResendWindow, AuthError> {
+            let mut newest = None;
+            let mut recent = 0;
+            for row in &tx.0.codes {
+                if row.code.user_id != user || row.code.purpose != purpose {
+                    continue;
+                }
+                newest = Some(newest.map_or(row.code.created_at, |at: OffsetDateTime| {
+                    at.max(row.code.created_at)
+                }));
+                if row.code.created_at > now - Duration::hours(1) {
+                    recent += 1;
+                }
+            }
+            Ok(super::super::ports::ResendWindow {
+                since_last: newest.map(|at| (now - at).max(Duration::ZERO)),
+                last_hour: recent,
+            })
+        }
+        async fn lock_newest(
+            &self,
+            tx: &mut TxFake,
+            user: UserId,
+            purpose: EmailCodePurpose,
+            now: OffsetDateTime,
+        ) -> Result<Option<super::super::ports::EmailCodeRow>, AuthError> {
+            let newest =
+                tx.0.codes
+                    .iter()
+                    .filter(|row| {
+                        row.code.user_id == user
+                            && row.code.purpose == purpose
+                            && !row.used
+                            && row.code.expires_at > now
+                    })
+                    .max_by_key(|row| row.code.created_at);
+            Ok(newest.map(|row| super::super::ports::EmailCodeRow {
+                id: row.code.id,
+                code_hash: row.code.code_hash.clone(),
+                attempts: row.attempts,
+                expires_at: row.code.expires_at,
+            }))
+        }
+        async fn record_failure(
+            &self,
+            tx: &mut TxFake,
+            id: Uuid,
+            _: OffsetDateTime,
+        ) -> Result<(), AuthError> {
+            if let Some(row) = tx.0.codes.iter_mut().find(|row| row.code.id == id) {
+                row.attempts += 1;
+                if row.attempts >= 5 {
+                    row.used = true;
+                }
+            }
             Ok(())
         }
         async fn consume(
             &self,
             tx: &mut TxFake,
-            hash: &[u8; 32],
-            purpose: EmailTokenPurpose,
-            now: OffsetDateTime,
-        ) -> Result<Option<UserId>, AuthError> {
-            Ok(tx
-                .0
-                .tokens
-                .iter_mut()
-                .find(|t| {
-                    &t.token.token_hash == hash
-                        && t.token.purpose == purpose
-                        && !t.used
-                        && t.token.expires_at > now
-                })
-                .map(|t| {
-                    t.used = true;
-                    t.token.user_id
-                }))
+            id: Uuid,
+            _: OffsetDateTime,
+        ) -> Result<(), AuthError> {
+            if let Some(row) = tx.0.codes.iter_mut().find(|row| row.code.id == id) {
+                row.used = true;
+            }
+            Ok(())
         }
     }
     impl SessionRepository<TxFake> for Fake {
@@ -956,7 +1310,7 @@ mod service_tests {
         type Devices = Fake;
         type Revoker = Fake;
         type Sessions = Fake;
-        type EmailTokens = Fake;
+        type EmailCodes = Fake;
         type Email = RecordingEmailSender;
         type Clock = FakeClock;
         type Ids = FakeIds;
@@ -973,7 +1327,7 @@ mod service_tests {
         fn sessions(&self) -> &Fake {
             &self.fake
         }
-        fn email_tokens(&self) -> &Fake {
+        fn email_codes(&self) -> &Fake {
             &self.fake
         }
         fn email(&self) -> &RecordingEmailSender {
@@ -1022,6 +1376,43 @@ mod service_tests {
     fn password(value: &str) -> Password {
         Password::parse(value).unwrap()
     }
+    fn handle(value: &str) -> Handle {
+        Handle::parse(value).unwrap()
+    }
+    async fn last_verify_code(service: &AuthService<Ports>) -> String {
+        service.flush_email().await;
+        service
+            .ports
+            .email
+            .messages()
+            .await
+            .iter()
+            .rev()
+            .find(|m| m.subject.ends_with("is your Relay code"))
+            .unwrap()
+            .subject
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+    async fn last_reset_code(service: &AuthService<Ports>) -> String {
+        service.flush_email().await;
+        service
+            .ports
+            .email
+            .messages()
+            .await
+            .iter()
+            .rev()
+            .find(|m| m.subject == "Reset your Relay password")
+            .unwrap()
+            .text_body
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    }
 
     #[test]
     fn access_token_claims_and_expiry() {
@@ -1052,26 +1443,6 @@ mod service_tests {
                 .is_err()
         );
     }
-    fn handle(value: &str) -> Handle {
-        Handle::parse(value).unwrap()
-    }
-    async fn last_token(service: &AuthService<Ports>) -> String {
-        service
-            .ports
-            .email
-            .messages()
-            .await
-            .last()
-            .unwrap()
-            .text_body
-            .split("token=")
-            .nth(1)
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .to_owned()
-    }
 
     #[tokio::test]
     async fn registration_verification_login_refresh_logout_and_reset() {
@@ -1084,7 +1455,7 @@ mod service_tests {
         )
         .await
         .unwrap();
-        let verify = last_token(&s).await;
+        let verify = last_verify_code(&s).await;
         assert_eq!(
             s.register(
                 handle("alice"),
@@ -1122,8 +1493,22 @@ mod service_tests {
                 .await,
             Err(Error::EmailNotVerified)
         ));
-        s.verify_email(&verify).await.unwrap();
-        assert_eq!(s.verify_email(&verify).await, Err(Error::InvalidEmailToken));
+        s.verify_email("a@example.com", &verify).await.unwrap();
+        assert_eq!(
+            s.verify_email("a@example.com", &verify).await,
+            Err(Error::InvalidCode)
+        );
+        let user_id = s.ports.fake.0.lock().unwrap().users[0].record.id;
+        let me = s
+            .me(AuthenticatedCaller {
+                user_id,
+                device_id: DeviceId(Uuid::from_u128(999)),
+                session_id: SessionId(Uuid::from_u128(999)),
+            })
+            .await
+            .unwrap();
+        assert_eq!(me.handle, handle("alice"));
+        assert_eq!(me.email, Email::parse("a@example.com").unwrap());
         let login = s
             .login(handle("alice"), pass.clone(), Platform::Ios, None)
             .await
@@ -1164,17 +1549,19 @@ mod service_tests {
             .await
             .unwrap();
         s.request_password_reset("a@example.com").await.unwrap();
-        let reset = last_token(&s).await;
+        let reset = last_reset_code(&s).await;
         assert_eq!(
-            s.confirm_password_reset(&verify, pass.clone()).await,
-            Err(Error::InvalidEmailToken)
+            s.confirm_password_reset("a@example.com", &verify, pass.clone())
+                .await,
+            Err(Error::InvalidCode)
         );
-        s.confirm_password_reset(&reset, password("new valid password"))
+        s.confirm_password_reset("a@example.com", &reset, password("new valid password"))
             .await
             .unwrap();
         assert_eq!(
-            s.confirm_password_reset(&reset, pass.clone()).await,
-            Err(Error::InvalidEmailToken)
+            s.confirm_password_reset("a@example.com", &reset, pass.clone())
+                .await,
+            Err(Error::InvalidCode)
         );
         assert!(
             s.ports
@@ -1185,6 +1572,8 @@ mod service_tests {
                 .kicked_users
                 .contains(&login.user_id)
         );
+        // A reset frees every device slot, so the next login is not limited.
+        assert!(s.ports.fake.0.lock().unwrap().devices.is_empty());
         assert!(matches!(
             s.login(handle("alice"), pass, Platform::Ios, None).await,
             Err(Error::InvalidCredentials)
@@ -1200,6 +1589,270 @@ mod service_tests {
             .is_ok()
         );
     }
+
+    #[tokio::test]
+    async fn wrong_codes_burn_after_five_attempts() {
+        let s = harness();
+        let pass = password("valid password");
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            pass.clone(),
+        )
+        .await
+        .unwrap();
+        s.verify_email("a@example.com", &last_verify_code(&s).await)
+            .await
+            .unwrap();
+        s.request_password_reset("a@example.com").await.unwrap();
+        let code = last_reset_code(&s).await;
+        for _ in 0..5 {
+            assert_eq!(
+                s.confirm_password_reset("a@example.com", "000000", pass.clone())
+                    .await,
+                Err(Error::InvalidCode)
+            );
+        }
+        assert_eq!(
+            s.confirm_password_reset("a@example.com", &code, pass.clone())
+                .await,
+            Err(Error::InvalidCode)
+        );
+        let code = s.ports.fake.0.lock().unwrap().codes.clone();
+        let reset = code
+            .iter()
+            .find(|row| row.code.purpose == EmailCodePurpose::ResetPassword)
+            .unwrap();
+        assert!(reset.used);
+        assert!(reset.attempts >= 5);
+    }
+
+    #[tokio::test]
+    async fn resend_rechecks_verified_state_under_user_lock() {
+        let s = Arc::new(harness());
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        s.ports.fake.0.lock().unwrap().pause_begin = Some((reached.clone(), resume.clone()));
+        let task = tokio::spawn({
+            let s = s.clone();
+            async move { s.resend_verification("a@example.com").await }
+        });
+        reached.notified().await;
+        s.ports.fake.0.lock().unwrap().users[0]
+            .record
+            .email_verified_at = Some(s.now());
+        resume.notify_one();
+        assert_eq!(task.await.unwrap(), Ok(()));
+        s.flush_email().await;
+        assert_eq!(s.ports.fake.0.lock().unwrap().codes.len(), 1);
+        assert_eq!(s.ports.email.messages().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn resend_and_reset_requests_hash_once_for_every_eligibility_path() {
+        use std::sync::atomic::AtomicUsize;
+        let mut s = harness();
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        s.hasher.on_start = Some(Arc::new({
+            let calls = calls.clone();
+            move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+        for reset in [false, true] {
+            for address in [
+                "unknown@example.com",
+                "a@example.com",
+                "a@example.com",
+                "bad",
+            ] {
+                s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+                let before = calls.load(Ordering::SeqCst);
+                if reset {
+                    s.request_password_reset(address).await.unwrap();
+                } else {
+                    s.resend_verification(address).await.unwrap();
+                }
+                assert_eq!(calls.load(Ordering::SeqCst) - before, 1);
+            }
+        }
+        s.ports.fake.0.lock().unwrap().users[0]
+            .record
+            .email_verified_at = Some(s.now());
+        let before = calls.load(Ordering::SeqCst);
+        s.resend_verification("a@example.com").await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst) - before, 1);
+        // A resend suppressed by the cooldown must also hash once.
+        let before = calls.load(Ordering::SeqCst);
+        s.request_password_reset("a@example.com").await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst) - before, 1);
+        s.flush_email().await;
+    }
+
+    #[tokio::test]
+    async fn resend_and_reset_responses_do_not_wait_for_delivery() {
+        let s = harness();
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+        // Hold the recording mailbox so delivery cannot finish until responses return.
+        let mailbox = s.ports.email.messages.lock().await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            s.resend_verification("a@example.com").await.unwrap();
+            s.request_password_reset("a@example.com").await.unwrap();
+        })
+        .await
+        .expect("SMTP must not block either response");
+        assert_eq!(mailbox.len(), 1);
+        drop(mailbox);
+        s.flush_email().await;
+        assert_eq!(s.ports.email.messages().await.len(), 3);
+        s.shutdown_email().await;
+        assert!(s.email_tasks.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn over_cap_email_is_dropped_without_blocking_or_invalidating_code() {
+        let s = harness();
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        let user_id = s.ports.fake.0.lock().unwrap().users[0].record.id;
+        let mailbox = s.ports.email.messages.lock().await;
+        for _ in 0..32 {
+            s.send_background(password_reset_email("a@example.com", "123456"), user_id)
+                .await;
+        }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            s.request_password_reset("a@example.com"),
+        )
+        .await
+        .expect("a saturated sender must not block the response")
+        .unwrap();
+        assert_eq!(s.email_tasks.lock().await.len(), 32);
+        {
+            let state = s.ports.fake.0.lock().unwrap();
+            let reset = state.codes.last().unwrap();
+            assert_eq!(reset.code.purpose, EmailCodePurpose::ResetPassword);
+            assert!(!reset.used);
+            assert!(reset.code.expires_at > s.now());
+        }
+        drop(mailbox);
+        s.flush_email().await;
+        assert_eq!(s.ports.email.messages().await.len(), 33);
+        s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+        s.request_password_reset("a@example.com").await.unwrap();
+        s.flush_email().await;
+        assert_eq!(s.ports.email.messages().await.len(), 34);
+    }
+
+    #[tokio::test]
+    async fn pending_email_completes_during_shutdown_grace() {
+        use std::{
+            future::{Future, poll_fn},
+            task::Poll,
+        };
+        let s = harness();
+        let mailbox = s.ports.email.messages.lock().await;
+        s.send_background(
+            password_reset_email("a@example.com", "123456"),
+            UserId(Uuid::from_u128(1)),
+        )
+        .await;
+        let mut shutdown = Box::pin(s.shutdown_email());
+        poll_fn(|cx| {
+            assert!(shutdown.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        // The provider becomes available after shutdown begins, within its grace period.
+        drop(mailbox);
+        shutdown.await;
+        assert_eq!(s.ports.email.messages().await.len(), 1);
+        assert!(s.email_tasks.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_email_after_bounded_grace() {
+        let s = harness();
+        let mailbox = s.ports.email.messages.lock().await;
+        let user_id = UserId(Uuid::from_u128(1));
+        s.send_background(password_reset_email("a@example.com", "123456"), user_id)
+            .await;
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        s.shutdown_email().await;
+        // Tokio rounds deadlines to its millisecond timer ticks.
+        assert_eq!(started.elapsed().as_secs(), EMAIL_SHUTDOWN_GRACE.as_secs());
+        assert!(s.email_tasks.lock().await.is_empty());
+        drop(mailbox);
+        s.send_background(password_reset_email("a@example.com", "123456"), user_id)
+            .await;
+        s.flush_email().await;
+        assert!(s.ports.email.messages().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn resend_cooldown_and_hourly_cap_suppress_mail() {
+        let s = harness();
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        s.verify_email("a@example.com", &last_verify_code(&s).await)
+            .await
+            .unwrap();
+        async fn reset_emails(s: &AuthService<Ports>) -> usize {
+            s.flush_email().await;
+            s.ports
+                .email
+                .messages()
+                .await
+                .iter()
+                .filter(|m| m.subject == "Reset your Relay password")
+                .count()
+        }
+        s.request_password_reset("a@example.com").await.unwrap();
+        assert_eq!(reset_emails(&s).await, 1);
+        // Inside the 60 s cooldown: still 202, no new email.
+        s.request_password_reset("a@example.com").await.unwrap();
+        assert_eq!(reset_emails(&s).await, 1);
+        for _ in 0..10 {
+            s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+            s.request_password_reset("a@example.com").await.unwrap();
+        }
+        // Five per rolling hour, counted from created_at.
+        assert_eq!(reset_emails(&s).await, 5);
+    }
+
     #[tokio::test]
     async fn reset_between_password_verification_and_lock_rejects_login() {
         let s = Arc::new(harness());
@@ -1211,9 +1864,11 @@ mod service_tests {
         )
         .await
         .unwrap();
-        s.verify_email(&last_token(&s).await).await.unwrap();
+        s.verify_email("a@example.com", &last_verify_code(&s).await)
+            .await
+            .unwrap();
         s.request_password_reset("a@example.com").await.unwrap();
-        let reset = last_token(&s).await;
+        let reset = last_reset_code(&s).await;
         let reached = Arc::new(tokio::sync::Notify::new());
         let resume = Arc::new(tokio::sync::Notify::new());
         s.ports.fake.0.lock().unwrap().pause_begin = Some((reached.clone(), resume.clone()));
@@ -1224,7 +1879,7 @@ mod service_tests {
                 .await
         });
         reached.notified().await;
-        s.confirm_password_reset(&reset, password("new valid password"))
+        s.confirm_password_reset("a@example.com", &reset, password("new valid password"))
             .await
             .unwrap();
         resume.notify_one();
@@ -1234,6 +1889,7 @@ mod service_tests {
         ));
         assert!(s.ports.fake.0.lock().unwrap().sessions.is_empty());
     }
+
     #[tokio::test]
     async fn expiry_boundaries_and_device_limit() {
         let s = harness();
@@ -1245,26 +1901,27 @@ mod service_tests {
         )
         .await
         .unwrap();
-        let expired_verify = last_token(&s).await;
-        s.ports.clock.0.fetch_add(24 * 60 * 60, Ordering::SeqCst);
+        let expired_verify = last_verify_code(&s).await;
+        s.ports.clock.0.fetch_add(30 * 60, Ordering::SeqCst);
         assert_eq!(
-            s.verify_email(&expired_verify).await,
-            Err(Error::InvalidEmailToken)
+            s.verify_email("a@example.com", &expired_verify).await,
+            Err(Error::InvalidCode)
         );
         s.request_password_reset("a@example.com").await.unwrap();
-        let expired_reset = last_token(&s).await;
-        s.ports.clock.0.fetch_add(60 * 60, Ordering::SeqCst);
+        let expired_reset = last_reset_code(&s).await;
+        s.ports.clock.0.fetch_add(15 * 60, Ordering::SeqCst);
         assert_eq!(
-            s.confirm_password_reset(&expired_reset, pass.clone()).await,
-            Err(Error::InvalidEmailToken)
+            s.confirm_password_reset("a@example.com", &expired_reset, pass.clone())
+                .await,
+            Err(Error::InvalidCode)
         );
         assert_eq!(
-            s.verify_email("unknown").await,
-            Err(Error::InvalidEmailToken)
+            s.verify_email("unknown@example.com", "123456").await,
+            Err(Error::InvalidCode)
         );
         assert_eq!(
-            s.verify_email(&expired_reset).await,
-            Err(Error::InvalidEmailToken)
+            s.verify_email("a@example.com", "12345").await,
+            Err(Error::InvalidRequest)
         );
         s.ports.fake.0.lock().unwrap().users[0]
             .record

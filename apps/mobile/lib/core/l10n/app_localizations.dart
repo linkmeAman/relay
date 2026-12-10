@@ -100,44 +100,14 @@ abstract class AppLocalizations {
   /// Title of the sign-in screen.
   ///
   /// In en, this message translates to:
-  /// **'Sign in'**
+  /// **'Welcome back'**
   String get signInTitle;
-
-  /// Title of the account creation screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Create account'**
-  String get createAccountTitle;
-
-  /// Title of the email verification screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Verify email'**
-  String get verifyEmailTitle;
-
-  /// Title of the forgot password screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Forgot password'**
-  String get forgotPasswordTitle;
-
-  /// Title of the reset password screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Reset password'**
-  String get resetPasswordTitle;
 
   /// Label of the server address field under Advanced.
   ///
   /// In en, this message translates to:
   /// **'Server address'**
   String get fieldServerAddress;
-
-  /// Label of the handle field.
-  ///
-  /// In en, this message translates to:
-  /// **'Handle'**
-  String get fieldHandle;
 
   /// Label of the email field.
   ///
@@ -151,41 +121,11 @@ abstract class AppLocalizations {
   /// **'Password'**
   String get fieldPassword;
 
-  /// Label of the password confirmation field.
-  ///
-  /// In en, this message translates to:
-  /// **'Confirm password'**
-  String get fieldConfirmPassword;
-
-  /// Label of the email verification token field.
-  ///
-  /// In en, this message translates to:
-  /// **'Verification token'**
-  String get fieldVerificationToken;
-
-  /// Label of the password reset token field.
-  ///
-  /// In en, this message translates to:
-  /// **'Reset token'**
-  String get fieldResetToken;
-
   /// Label of the new password field on the reset screen.
   ///
   /// In en, this message translates to:
   /// **'New password'**
   String get fieldNewPassword;
-
-  /// Label of the new password confirmation field.
-  ///
-  /// In en, this message translates to:
-  /// **'Confirm new password'**
-  String get fieldConfirmNewPassword;
-
-  /// Label of the message composer field.
-  ///
-  /// In en, this message translates to:
-  /// **'Message'**
-  String get fieldMessage;
 
   /// Button that signs in with handle and password.
   ///
@@ -205,29 +145,11 @@ abstract class AppLocalizations {
   /// **'Verify'**
   String get actionVerify;
 
-  /// Button that requests a password reset email.
-  ///
-  /// In en, this message translates to:
-  /// **'Send reset email'**
-  String get actionSendResetEmail;
-
-  /// Button that opens the reset token screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter reset token'**
-  String get actionEnterResetToken;
-
   /// Button that sets the new password.
   ///
   /// In en, this message translates to:
   /// **'Set new password'**
   String get actionSetNewPassword;
-
-  /// Button that returns to the sign-in screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Back to sign in'**
-  String get actionBackToSignIn;
 
   /// Link from account creation back to sign in.
   ///
@@ -247,71 +169,11 @@ abstract class AppLocalizations {
   /// **'Sign out'**
   String get actionSignOut;
 
-  /// Button that revokes another device.
-  ///
-  /// In en, this message translates to:
-  /// **'Revoke'**
-  String get actionRevoke;
-
   /// Button that dismisses a confirmation dialog.
   ///
   /// In en, this message translates to:
   /// **'Cancel'**
   String get actionCancel;
-
-  /// Tooltip of the user lookup button.
-  ///
-  /// In en, this message translates to:
-  /// **'Look up'**
-  String get actionLookUp;
-
-  /// Button that fills the token field from the clipboard.
-  ///
-  /// In en, this message translates to:
-  /// **'Paste from clipboard'**
-  String get actionPasteFromClipboard;
-
-  /// Expander title that reveals the developer server address setting.
-  ///
-  /// In en, this message translates to:
-  /// **'Server'**
-  String get actionOpenAdvanced;
-
-  /// Inline error when the sign-in form is submitted empty.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter the server address, your handle and your password.'**
-  String get validationLoginEmpty;
-
-  /// Inline error when the account form is submitted empty.
-  ///
-  /// In en, this message translates to:
-  /// **'Fill in handle, email and password.'**
-  String get validationRegisterEmpty;
-
-  /// Inline error when the password confirmation differs.
-  ///
-  /// In en, this message translates to:
-  /// **'The two passwords do not match.'**
-  String get validationPasswordMismatch;
-
-  /// Inline error when the reset email form is submitted empty.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter your email address.'**
-  String get validationEmailEmpty;
-
-  /// Inline error when the verification token is missing.
-  ///
-  /// In en, this message translates to:
-  /// **'Paste the token from the email.'**
-  String get validationVerifyTokenEmpty;
-
-  /// Inline error when the reset form is submitted empty.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter the token and a new password.'**
-  String get validationResetEmpty;
 
   /// Inline error when the handle does not match the server rule.
   ///
@@ -322,7 +184,7 @@ abstract class AppLocalizations {
   /// Inline error when the email is not syntactically valid.
   ///
   /// In en, this message translates to:
-  /// **'Enter an email address like name@example.com.'**
+  /// **'That doesn\'t look like an email address.'**
   String get validationEmailInvalid;
 
   /// Inline error when the password is shorter than the server allows.
@@ -331,65 +193,11 @@ abstract class AppLocalizations {
   /// **'Use at least 10 characters.'**
   String get validationPasswordLength;
 
-  /// Explanation on the forgot password screen.
-  ///
-  /// In en, this message translates to:
-  /// **'We will email a reset token to the address on your account.'**
-  String get forgotPasswordHint;
-
-  /// Confirmation shown once a reset email has been requested.
-  ///
-  /// In en, this message translates to:
-  /// **'If that email has an account, a reset email is on its way.'**
-  String get forgotPasswordSent;
-
-  /// Explanation on the reset password screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Paste the code or the whole link from the reset email, then choose a new password.'**
-  String get resetPasswordHint;
-
-  /// Confirmation shown once the password has been changed.
-  ///
-  /// In en, this message translates to:
-  /// **'Password changed. Sign in with the new password.'**
-  String get resetPasswordDone;
-
-  /// Explanation on the email verification screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Paste the code or the whole link from the verification email.'**
-  String get verifyEmailHint;
-
-  /// Confirmation shown once the email is verified.
-  ///
-  /// In en, this message translates to:
-  /// **'Email verified. You can sign in now.'**
-  String get verifyEmailDone;
-
-  /// Title of the screen shown after creating an account.
-  ///
-  /// In en, this message translates to:
-  /// **'Check your email'**
-  String get registerNextStep;
-
-  /// Explains where the verification token was sent.
-  ///
-  /// In en, this message translates to:
-  /// **'We sent a verification token to {email}.'**
-  String registerNextStepBody(String email);
-
-  /// Loading state of the settings screen.
+  /// Loading label of the You header and of Technical details in Settings (design/15 §1, §3).
   ///
   /// In en, this message translates to:
   /// **'Loading your account'**
   String get homeLoading;
-
-  /// Heading of the account card.
-  ///
-  /// In en, this message translates to:
-  /// **'Signed in'**
-  String get homeSignedIn;
 
   /// Label of the user id row.
   ///
@@ -409,83 +217,41 @@ abstract class AppLocalizations {
   /// **'Session'**
   String get homeLabelSession;
 
-  /// Expander title that reveals ids and session details.
+  /// Expandable Settings row that reveals the user, device and session ids (design/15 §3).
   ///
   /// In en, this message translates to:
   /// **'Technical details'**
   String get homeTechnicalDetails;
 
-  /// Heading of the active devices section.
+  /// Title of the Devices screen and of its row on You (design/15 §1, §2).
   ///
   /// In en, this message translates to:
   /// **'Devices'**
   String get devicesTitle;
 
-  /// Badge on the device the app is running on.
+  /// Title of the confirmation before signing another device out (design/15 §2, UID-025).
   ///
   /// In en, this message translates to:
-  /// **'This device'**
-  String get devicesThisDevice;
+  /// **'Sign out {name}?'**
+  String revokeDeviceTitle(String name);
 
-  /// Empty state when the device list has no rows.
+  /// Body of the confirmation before signing another device out (design/15 §2, UID-025).
   ///
   /// In en, this message translates to:
-  /// **'No active devices.'**
-  String get devicesEmpty;
+  /// **'That device will be signed out right away and will need the password to sign back in.'**
+  String get revokeDeviceBody;
 
-  /// How many devices are signed in to the account.
+  /// Title of the sign-out confirmation on You (design/15 §1).
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{1 device} other{{count} devices}}'**
-  String devicesCount(int count);
-
-  /// Title of the confirmation dialog before revoking a device.
-  ///
-  /// In en, this message translates to:
-  /// **'Revoke device?'**
-  String get revokeDeviceTitle;
-
-  /// Confirmation body before revoking another device.
-  ///
-  /// In en, this message translates to:
-  /// **'{name} will sign out and need to sign in again.'**
-  String revokeDeviceBody(String name);
-
-  /// Title of the confirmation dialog before signing out.
-  ///
-  /// In en, this message translates to:
-  /// **'Sign out?'**
+  /// **'Sign out of this device?'**
   String get signOutTitle;
 
-  /// Confirmation body before signing out of this device.
+  /// Body of the sign-out confirmation on You (design/15 §1).
   ///
   /// In en, this message translates to:
-  /// **'You will need to sign in again on this device.'**
+  /// **'You\'ll need your username and password to sign back in. Your chats stay on the server.'**
   String get signOutBody;
-
-  /// Heading of the user lookup panel.
-  ///
-  /// In en, this message translates to:
-  /// **'Look up a user'**
-  String get lookupTitle;
-
-  /// Loading state of the user lookup panel.
-  ///
-  /// In en, this message translates to:
-  /// **'Looking up'**
-  String get lookupBusy;
-
-  /// Empty state when no user has the looked-up handle.
-  ///
-  /// In en, this message translates to:
-  /// **'No user matches that handle.'**
-  String get lookupNotFound;
-
-  /// Label before the id of the looked-up user.
-  ///
-  /// In en, this message translates to:
-  /// **'User id'**
-  String get lookupUserId;
 
   /// Banner shown once the connection has been offline for two seconds.
   ///
@@ -496,20 +262,26 @@ abstract class AppLocalizations {
   /// The server rejected the handle and password.
   ///
   /// In en, this message translates to:
-  /// **'Wrong handle or password.'**
+  /// **'Wrong username or password.'**
   String get errorInvalidCredentials;
 
   /// The account exists but its email is not verified.
   ///
   /// In en, this message translates to:
-  /// **'Verify your email before signing in.'**
+  /// **'Verify your email to finish signing up.'**
   String get errorEmailNotVerified;
 
-  /// Another account already uses this handle.
+  /// handle_taken on sign-up, naming the username (design/13 §4.1).
   ///
   /// In en, this message translates to:
-  /// **'That handle is already taken.'**
-  String get errorHandleTaken;
+  /// **'@{handle} is taken. Try another.'**
+  String errorHandleTaken(String handle);
+
+  /// Banner shown when the six-digit email code is wrong, expired or used up (ADR-031).
+  ///
+  /// In en, this message translates to:
+  /// **'That code didn\'t work. Check it, or send a new one.'**
+  String get errorInvalidCode;
 
   /// A verification or reset token was rejected.
   ///
@@ -520,7 +292,7 @@ abstract class AppLocalizations {
   /// Signing in would exceed the per-account device limit.
   ///
   /// In en, this message translates to:
-  /// **'This account already has the maximum of 5 devices.'**
+  /// **'You\'re signed in on 5 devices, the most Relay allows. Remove one from another phone (You → Devices), or reset your password to sign out everywhere.'**
   String get errorDeviceLimit;
 
   /// A lookup or conversation target does not exist.
@@ -553,6 +325,12 @@ abstract class AppLocalizations {
   /// **'Check the values you entered.'**
   String get errorInvalidInput;
 
+  /// Shown when the on-device chat database can't be opened or upgraded (ADR-032 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Your local data couldn\'t be opened. Try again, or sign out and back in.'**
+  String get errorStorage;
+
   /// Fallback for an internal or unknown error.
   ///
   /// In en, this message translates to:
@@ -562,7 +340,7 @@ abstract class AppLocalizations {
   /// Blocking notice when the client protocol version is unsupported.
   ///
   /// In en, this message translates to:
-  /// **'Update required. This version is no longer supported.'**
+  /// **'Update required'**
   String get errorUpdateRequired;
 
   /// Tooltip of the password reveal toggle while the password is hidden.
@@ -577,10 +355,10 @@ abstract class AppLocalizations {
   /// **'Hide password'**
   String get a11yHidePassword;
 
-  /// Screen-reader label of an avatar.
+  /// Screen-reader label of an avatar: the username with its @ (design/11 §5).
   ///
   /// In en, this message translates to:
-  /// **'Avatar of {handle}'**
+  /// **'@{handle}'**
   String a11yAvatarOf(String handle);
 
   /// Screen-reader status of a message the server has not accepted yet.
@@ -613,76 +391,16 @@ abstract class AppLocalizations {
   /// **'Not sent'**
   String get messageStatusFailed;
 
-  /// Hint on a failed message that can be sent again.
-  ///
-  /// In en, this message translates to:
-  /// **'Tap to retry'**
-  String get messageTapToRetry;
-
-  /// Placeholder for a message the sender deleted.
-  ///
-  /// In en, this message translates to:
-  /// **'This message was removed'**
-  String get messageRemoved;
-
-  /// Shown while the chat engine is not connected to the app yet.
-  ///
-  /// In en, this message translates to:
-  /// **'Chat is coming soon'**
-  String get chatComingSoon;
-
-  /// Explains the chat empty state.
-  ///
-  /// In en, this message translates to:
-  /// **'Messages arrive here once the engine is connected.'**
-  String get chatComingSoonBody;
-
-  /// Title of the chats tab.
-  ///
-  /// In en, this message translates to:
-  /// **'Chats'**
-  String get chatsTitle;
-
   /// Title of the settings tab.
   ///
   /// In en, this message translates to:
   /// **'Settings'**
   String get settingsTitle;
 
-  /// Tooltip of the button that reloads the device list.
-  ///
-  /// In en, this message translates to:
-  /// **'Refresh devices'**
-  String get actionRefresh;
-
-  /// Title of the screen shown after creating an account.
-  ///
-  /// In en, this message translates to:
-  /// **'Check your email'**
-  String get checkEmailTitle;
-
-  /// Next step after creating an account.
-  ///
-  /// In en, this message translates to:
-  /// **'We sent a verification token to {email}. Paste it on the next screen to finish.'**
-  String checkEmailBody(String email);
-
-  /// Button that moves to the next step of a flow.
-  ///
-  /// In en, this message translates to:
-  /// **'Continue'**
-  String get actionContinue;
-
-  /// Empty state of the chats list.
-  ///
-  /// In en, this message translates to:
-  /// **'No chats yet'**
-  String get chatsEmpty;
-
   /// Explains how to get the first chat.
   ///
   /// In en, this message translates to:
-  /// **'Start a conversation with someone\'s handle.'**
+  /// **'Start a chat with a friend\'s username. Your messages reach them even when they\'re offline.'**
   String get chatsEmptyBody;
 
   /// Title of the new chat screen.
@@ -691,22 +409,10 @@ abstract class AppLocalizations {
   /// **'New chat'**
   String get newChatTitle;
 
-  /// Explanation on the new chat screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter the handle of the person you want to talk to.'**
-  String get newChatHint;
-
-  /// Shown when the handle entered is the signed-in user.
-  ///
-  /// In en, this message translates to:
-  /// **'That is your own handle.'**
-  String get newChatSelf;
-
   /// Button that opens a direct conversation.
   ///
   /// In en, this message translates to:
-  /// **'Start chat'**
+  /// **'Start a chat'**
   String get actionStartChat;
 
   /// Tooltip of the button that opens the new chat screen.
@@ -745,35 +451,790 @@ abstract class AppLocalizations {
   /// **'This is required.'**
   String get validationRequired;
 
-  /// Helper under the server address field.
+  /// The lowercase wordmark next to the brand mark (ADR-030). Not translated.
   ///
   /// In en, this message translates to:
-  /// **'Only change this if you run your own Relay server.'**
-  String get fieldServerAddressHint;
+  /// **'relay'**
+  String get brandWordmark;
 
-  /// Screen-reader label of the unread badge on a conversation.
+  /// Tooltip of the button that clears a search field.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{1 unread message} other{{count} unread messages}}'**
-  String unreadMessages(int count);
+  /// **'Clear'**
+  String get a11yClear;
 
-  /// Short line under the app name on the sign-in screens.
+  /// Screen-reader value of the 6-digit code field; the digits themselves are never read.
   ///
   /// In en, this message translates to:
-  /// **'Private one-to-one messaging.'**
-  String get appTagline;
+  /// **'{entered} of {length} digits entered'**
+  String a11yCodeProgress(int entered, int length);
 
-  /// Platform label for an iOS device in the list.
+  /// Screen-reader label of a multi-step progress bar.
   ///
   /// In en, this message translates to:
-  /// **'iPhone'**
-  String get devicesPlatformIos;
+  /// **'Step {step} of {count}'**
+  String a11yStepProgress(int step, int count);
 
-  /// Platform label for an Android device in the list.
+  /// Chat-row preview of your own last message.
   ///
   /// In en, this message translates to:
-  /// **'Android'**
-  String get devicesPlatformAndroid;
+  /// **'You: {preview}'**
+  String uiPreviewSelf(String preview);
+
+  /// Chat-row preview and bubble text of a parked (removed) message.
+  ///
+  /// In en, this message translates to:
+  /// **'Message removed'**
+  String get uiMessageRemoved;
+
+  /// Chat-row preview when your last message failed to send.
+  ///
+  /// In en, this message translates to:
+  /// **'Not sent'**
+  String get uiNotSent;
+
+  /// Day chip in a chat for messages sent today (design/11 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'Today'**
+  String get uiToday;
+
+  /// Chat-row time and day chip for yesterday (design/11 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'Yesterday'**
+  String get uiYesterday;
+
+  /// Loading state of the chat list (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Loading your chats'**
+  String get chatsLoading;
+
+  /// Empty chat list title when the own username is not known yet (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'No chats yet'**
+  String get chatsEmptyTitle;
+
+  /// Empty chat list title with the own username (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Welcome, @{handle}!'**
+  String chatsEmptyTitleNamed(String handle);
+
+  /// Chat row preview of a chat without messages (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'No messages yet'**
+  String get chatRowNoMessages;
+
+  /// Screen-reader label of one chat row (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'{handle}, {unread, plural, =0{} =1{1 unread message, } other{{unread} unread messages, }}{time}, {preview}'**
+  String chatRowSemantics(
+    String handle,
+    int unread,
+    String time,
+    String preview,
+  );
+
+  /// Row of the chat row long-press sheet (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Copy username'**
+  String get actionCopyUsername;
+
+  /// Snackbar after copying a username (design/14 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Username copied.'**
+  String get usernameCopied;
+
+  /// Connection banner while the engine catches up (design/12 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Updating…'**
+  String get connectionUpdating;
+
+  /// Connection banner while offline (design/12 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for network…'**
+  String get connectionOffline;
+
+  /// Hint of the New chat search field, after the @ prefix (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'friend_username'**
+  String get newChatSearchHint;
+
+  /// Helper under the empty New chat field (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Relay finds people by their exact username. Ask your friend for theirs.'**
+  String get newChatHelp;
+
+  /// New chat while a lookup is in flight (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Looking for @{handle}…'**
+  String newChatSearching(String handle);
+
+  /// Preview line of the New chat result row (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to start chatting'**
+  String get newChatTapToStart;
+
+  /// New chat when the username is your own (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'That\'s you!'**
+  String get newChatSelfTitle;
+
+  /// New chat body when the username is your own (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Try a friend\'s username instead.'**
+  String get newChatSelfBody;
+
+  /// New chat when no account holds the username (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'No one\'s using @{handle}'**
+  String newChatNotFoundTitle(String handle);
+
+  /// New chat body when no account holds the username (design/14 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Check the spelling, or ask your friend to sign up first.'**
+  String get newChatNotFoundBody;
+
+  /// Chat header when this device doesn't hold the chat (design/14 §3.1).
+  ///
+  /// In en, this message translates to:
+  /// **'Chat'**
+  String get conversationFallbackTitle;
+
+  /// Loading state of a chat (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Loading messages'**
+  String get conversationLoading;
+
+  /// Empty chat title (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Say hi to @{handle}'**
+  String conversationEmptyTitle(String handle);
+
+  /// Empty chat body (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Messages are delivered even if they\'re offline right now.'**
+  String get conversationEmptyBody;
+
+  /// Divider above the first unread message when a chat opens (design/11 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'New messages'**
+  String get conversationNewMessages;
+
+  /// Tooltip of the button that scrolls a chat to its newest message (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Jump to latest'**
+  String get actionJumpToLatest;
+
+  /// Screen-reader label of the jump-to-latest badge (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 new message} other{{count} new messages}}'**
+  String jumpToLatestBadge(int count);
+
+  /// Title of the message long-press sheet (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Message'**
+  String get messageOptionsTitle;
+
+  /// Message sheet row that copies the text (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Copy text'**
+  String get actionCopyText;
+
+  /// Snackbar after copying a message (design/14 §3.2).
+  ///
+  /// In en, this message translates to:
+  /// **'Copied.'**
+  String get textCopied;
+
+  /// Retries restoring the session (design/13 §9).
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get actionTryAgain;
+
+  /// Message sheet row and confirm button that delete a failed send (design/14 §3.2, UID-020).
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get actionDeleteMessage;
+
+  /// Title of the confirmation before deleting a failed send (UID-020).
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this message?'**
+  String get deleteFailedTitle;
+
+  /// Body of the confirmation before deleting a failed send (UID-020).
+  ///
+  /// In en, this message translates to:
+  /// **'It was never sent, so only you can see it.'**
+  String get deleteFailedBody;
+
+  /// Status line of a failed bubble (design/11 §5, UID-020).
+  ///
+  /// In en, this message translates to:
+  /// **'Not sent · Tap for options'**
+  String get messageFailedOptions;
+
+  /// Sender read by screen readers before your own bubbles (design/10 §12).
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get messageSenderYou;
+
+  /// Composer helper above 7,000 UTF-8 bytes (design/14 §3.3).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 byte left} other{{count} bytes left}}'**
+  String composerBytesLeft(int count);
+
+  /// Composer error above 8,192 UTF-8 bytes (design/14 §3.3).
+  ///
+  /// In en, this message translates to:
+  /// **'That message is too long.'**
+  String get composerTooLong;
+
+  /// Shown on the boot screen when restoring the session takes longer than 1.5 s (design/13 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Getting things ready…'**
+  String get bootLoading;
+
+  /// Loading state of the devices screen (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Loading your devices'**
+  String get devicesLoading;
+
+  /// Title of the You hub and tooltip of the avatar that opens it (design/12 §1, design/15 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get youTitle;
+
+  /// Subtitle of the Devices row on You (design/15 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Where you\'re signed in'**
+  String get youDevicesSubtitle;
+
+  /// Subtitle of the Settings row on You (design/15 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Server, about, licenses'**
+  String get youSettingsSubtitle;
+
+  /// Title of the licenses screen and its row in Settings (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Open-source licenses'**
+  String get licensesTitle;
+
+  /// Welcome screen title (design/13 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Pass it on.'**
+  String get welcomeTitle;
+
+  /// Welcome screen body (design/13 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Private one-to-one chats that always get there.'**
+  String get welcomeBody;
+
+  /// Body of the blocking update-required screen (design/12 §5, design/13 §10).
+  ///
+  /// In en, this message translates to:
+  /// **'This version of Relay can\'t talk to the server any more. Install the latest version to keep chatting.'**
+  String get updateRequiredBody;
+
+  /// Server chip on Welcome and Sign in; opens the Server sheet (design/13 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Server: {host}'**
+  String welcomeServerChip(String host);
+
+  /// Server chip when no usable server is saved (design/13 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Set server'**
+  String get welcomeServerMissing;
+
+  /// Welcome banner after a remote sign-out (UID-021, design/13 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'This device was signed out. Sign in again to keep chatting.'**
+  String get bannerDeviceSignedOut;
+
+  /// Title of the Server sheet (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Server'**
+  String get serverSheetTitle;
+
+  /// Body of the Server sheet (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Relay connects to the server you choose. Ask the person who runs your Relay server for its address.'**
+  String get serverSheetBody;
+
+  /// Hint in the server address field (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'https://relay.example.com'**
+  String get serverSheetHint;
+
+  /// The server address is not an http/https origin (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an address like https://relay.example.com'**
+  String get validationServerFormat;
+
+  /// Release builds accept https server addresses only (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Use an https:// address.'**
+  String get validationServerHttps;
+
+  /// Saves the server address (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get actionSave;
+
+  /// Server change refused while credentials are stored (ADR-033).
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out before changing servers.'**
+  String get serverSessionStored;
+
+  /// Snackbar after the server address is saved (design/13 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Server saved.'**
+  String get serverSaved;
+
+  /// Banner action that opens the Server sheet after a network failure (design/13 §4.3, §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Server'**
+  String get actionServer;
+
+  /// Label of the username field; the API calls it a handle (design/10 §7).
+  ///
+  /// In en, this message translates to:
+  /// **'Username'**
+  String get fieldUsername;
+
+  /// Moves to the next sign-up step (design/13 §4).
+  ///
+  /// In en, this message translates to:
+  /// **'Next'**
+  String get actionNext;
+
+  /// Sign-up step 1 title (design/13 §4.1).
+  ///
+  /// In en, this message translates to:
+  /// **'Pick your username'**
+  String get signUpHandleTitle;
+
+  /// Sign-up step 1 body (design/13 §4.1).
+  ///
+  /// In en, this message translates to:
+  /// **'Friends find you by it. It can\'t be changed later.'**
+  String get signUpHandleBody;
+
+  /// Helper under the sign-up username field (design/13 §4.1).
+  ///
+  /// In en, this message translates to:
+  /// **'3–32 characters: letters, numbers and _'**
+  String get signUpHandleHelper;
+
+  /// handle_taken when the screen doesn't know which username was taken (design/13 §4.1).
+  ///
+  /// In en, this message translates to:
+  /// **'That username is taken. Try another.'**
+  String get errorUsernameTaken;
+
+  /// Sign-up step 2 title (design/13 §4.2).
+  ///
+  /// In en, this message translates to:
+  /// **'What\'s your email?'**
+  String get signUpEmailTitle;
+
+  /// Sign-up step 2 body (design/13 §4.2).
+  ///
+  /// In en, this message translates to:
+  /// **'We\'ll send a 6-digit code to confirm it\'s you. Nobody else sees your email.'**
+  String get signUpEmailBody;
+
+  /// Sign-up step 3 title (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'Create a password'**
+  String get signUpPasswordTitle;
+
+  /// Sign-up step 3 body (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'Use at least 10 characters. A short sentence works great.'**
+  String get signUpPasswordBody;
+
+  /// Live password length rule under password fields (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'At least 10 characters'**
+  String get passwordRuleLength;
+
+  /// The password is longer than the server allows (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'That\'s too long. Use 128 characters or fewer.'**
+  String get validationPasswordTooLong;
+
+  /// invalid_request on sign-up (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'Something in your details isn\'t right. Check them and try again.'**
+  String get errorCheckDetails;
+
+  /// internal or unknown errors on the auth screens (design/13 §4.3).
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong on our side. Try again.'**
+  String get errorGeneric;
+
+  /// Title of the sign-up code step (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Check your inbox'**
+  String get codeTitle;
+
+  /// Body of the sign-up code step; the email is masked (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the 6-digit code we sent to {maskedEmail}.'**
+  String codeBody(String maskedEmail);
+
+  /// Screen-reader label of the code field (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'6-digit code'**
+  String get codeFieldLabel;
+
+  /// Pastes a code from the clipboard (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Paste'**
+  String get actionPaste;
+
+  /// Snackbar when the clipboard holds no 6-digit code (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'No code found on the clipboard.'**
+  String get codePasteNone;
+
+  /// Opens the email app from the code screens (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Open email app'**
+  String get actionOpenEmail;
+
+  /// Countdown before a new code may be sent; time is m:ss (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Resend code in {time}'**
+  String codeResendIn(String time);
+
+  /// Sends a new code once the countdown ends (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Resend code'**
+  String get actionResendCode;
+
+  /// Snackbar after a resend; never reveals whether the account exists (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'If that email needs a code, a new one is on its way.'**
+  String get codeResent;
+
+  /// Under a wrong-code error: sends a new code (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Send a new code'**
+  String get actionSendNewCode;
+
+  /// Restarts sign-up from the code step (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Wrong email? Start over'**
+  String get actionStartOver;
+
+  /// Title of the start-over dialog (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Start over?'**
+  String get startOverTitle;
+
+  /// Body of the start-over dialog (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'@{handle} stays reserved for the email you entered, so you\'ll pick a new username.'**
+  String startOverBody(String handle);
+
+  /// Confirms the start-over dialog (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Start over'**
+  String get startOverConfirm;
+
+  /// Title of the dialog when leaving the code step (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Verify later?'**
+  String get verifyLaterTitle;
+
+  /// Body of the verify-later dialog (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Your account is created. You can enter a code later from Sign in.'**
+  String get verifyLaterBody;
+
+  /// Confirms leaving the code step (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Verify later'**
+  String get verifyLaterConfirm;
+
+  /// Stays on the code step (design/13 §4.4).
+  ///
+  /// In en, this message translates to:
+  /// **'Stay'**
+  String get verifyLaterCancel;
+
+  /// Shown while signing in after the code is verified (design/13 §4.5).
+  ///
+  /// In en, this message translates to:
+  /// **'You\'re verified.'**
+  String get verifiedTitle;
+
+  /// Body of the sign-in screen (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with your username.'**
+  String get signInBody;
+
+  /// Opens Forgot password from Sign in (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Forgot password?'**
+  String get actionForgotPassword;
+
+  /// Moves from Sign in to sign-up (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'New here? Create account'**
+  String get signInCreateAccount;
+
+  /// Opens Verify email from Sign in (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Have a code? Verify email'**
+  String get signInHaveCode;
+
+  /// Success banner on Sign in after verifying (design/13 §4.5, §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Email verified. Sign in to continue.'**
+  String get bannerVerifiedSignIn;
+
+  /// Banner action after email_not_verified (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter code'**
+  String get actionEnterCode;
+
+  /// Banner action after device_limit (design/13 §5).
+  ///
+  /// In en, this message translates to:
+  /// **'Reset password'**
+  String get actionResetPassword;
+
+  /// Title of the Verify email screen (design/13 §6).
+  ///
+  /// In en, this message translates to:
+  /// **'Verify your email'**
+  String get verifyLaterScreenTitle;
+
+  /// Body of the Verify email screen (design/13 §6).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the email you signed up with and the 6-digit code we sent.'**
+  String get verifyLaterScreenBody;
+
+  /// Sends a verification code from Verify email (design/13 §6).
+  ///
+  /// In en, this message translates to:
+  /// **'Send me a code'**
+  String get actionSendMeCode;
+
+  /// Title of Forgot password (design/13 §7).
+  ///
+  /// In en, this message translates to:
+  /// **'Reset your password'**
+  String get forgotTitle;
+
+  /// Body of Forgot password (design/13 §7).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your account\'s email. We\'ll send a 6-digit code.'**
+  String get forgotBody;
+
+  /// Sends the reset code (design/13 §7).
+  ///
+  /// In en, this message translates to:
+  /// **'Send code'**
+  String get actionSendCode;
+
+  /// Title of Reset password (design/13 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your code'**
+  String get resetTitle;
+
+  /// Body of Reset password; the email is masked (design/13 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'If an account uses {maskedEmail}, we\'ve sent it a 6-digit code.'**
+  String resetBody(String maskedEmail);
+
+  /// Reset password success title (design/13 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'Password updated'**
+  String get resetDoneTitle;
+
+  /// Reset password success body (design/13 §8).
+  ///
+  /// In en, this message translates to:
+  /// **'You\'ve been signed out everywhere. Sign in with your new password.'**
+  String get resetDoneBody;
+
+  /// Title of the Restore screen (design/13 §9).
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t reach your account'**
+  String get restoreTitle;
+
+  /// Title of the sign-out dialog on Restore (design/13 §9).
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out of this device?'**
+  String get restoreSignOutTitle;
+
+  /// Body of the sign-out dialog on Restore (design/13 §9).
+  ///
+  /// In en, this message translates to:
+  /// **'You\'ll need your username and password to sign back in.'**
+  String get restoreSignOutBody;
+
+  /// Subtitle of the read-only server row in Settings (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out to change the server.'**
+  String get settingsServerLocked;
+
+  /// Server row in Settings when no address is stored.
+  ///
+  /// In en, this message translates to:
+  /// **'No server set'**
+  String get settingsServerUnknown;
+
+  /// Intro under the Devices title: how many devices are signed in, and the 5-device limit (design/15 §2, UID-016).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{You\'re signed in on 1 device.} other{You\'re signed in on {count} devices.}} Relay allows up to 5.'**
+  String devicesBody(int count);
+
+  /// Section title above the device the app is running on (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'This device'**
+  String get devicesThisSection;
+
+  /// Subtitle of this device's row on Devices (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Active now'**
+  String get devicesActiveNow;
+
+  /// Section title above the account's other signed-in devices (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Other devices'**
+  String get devicesOtherSection;
+
+  /// Subtitle of another device's row; relative is a chat-row style time such as 14:02, Yesterday or Mar 3 (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'Last active {relative}'**
+  String devicesLastSeen(String relative);
+
+  /// Shown in Other devices when this is the only signed-in device (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'No other devices. Sign in on another phone and it\'ll show up here.'**
+  String get devicesOnlyThis;
+
+  /// Snackbar after another device was signed out (design/15 §2).
+  ///
+  /// In en, this message translates to:
+  /// **'{name} signed out.'**
+  String devicesRevoked(String name);
+
+  /// Section title above the read-only server row in Settings (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Server'**
+  String get settingsServerSection;
+
+  /// Section title above version, licenses and technical details in Settings (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'About'**
+  String get settingsAboutSection;
+
+  /// The app version row in Settings; version is the release tag or 'dev' (design/15 §3).
+  ///
+  /// In en, this message translates to:
+  /// **'Version {version}'**
+  String settingsVersion(String version);
 }
 
 class _AppLocalizationsDelegate

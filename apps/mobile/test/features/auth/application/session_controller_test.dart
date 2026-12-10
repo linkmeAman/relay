@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/core/errors/relay_failure.dart';
@@ -29,10 +31,13 @@ ProviderContainer _container(
 void main() {
   test('restore on start refreshes and persists the session', () async {
     final auth = FakeAuthRepository()
-      ..restoreResult = sampleSession(refreshToken: 'rotated-token');
+      ..restoreResult = sampleSession(
+        refreshToken: 'rotated-token',
+        serverUrl: 'http://10.0.2.2:8080',
+      );
     final store = FakeSessionStore()
       ..serverUrl = 'http://10.0.2.2:8080'
-      ..session = sampleSession();
+      ..session = sampleSession(serverUrl: 'http://10.0.2.2:8080');
     final container = _container(auth, store);
 
     await container.read(sessionControllerProvider.notifier).restore();
@@ -40,8 +45,133 @@ void main() {
     final state = container.read(sessionControllerProvider);
     expect(state.status, SessionStatus.signedIn);
     expect(state.session?.refreshToken, 'rotated-token');
+    expect(state.session?.serverUrl, 'http://10.0.2.2:8080');
     expect(store.session?.refreshToken, 'rotated-token');
     expect(auth.restoreCalls, 1);
+  });
+
+  test('restore never sends a session issued by another server', () async {
+    final auth = FakeAuthRepository();
+    final store = FakeSessionStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession(serverUrl: 'http://10.0.2.2:8080');
+    final container = _container(auth, store);
+
+    await container.read(sessionControllerProvider.notifier).restore();
+
+    // Credentials issued by the other server are cleared locally and never
+    // sent to this one (`ADR-033` §2).
+    expect(auth.restoreCalls, 0);
+    expect(store.session, isNull);
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedOut,
+    );
+  });
+
+  test('restore without a configured server asks for one', () async {
+    final auth = FakeAuthRepository();
+    final store = FakeSessionStore()
+      ..session = sampleSession(serverUrl: 'http://127.0.0.1:8080');
+    final container = _container(auth, store);
+    // A release build has no default server, and `flutter test` is always a
+    // debug build, so the release default is injected (`ADR-033` §2).
+    debugDefaultServerUrlOverride = '';
+    addTearDown(() => debugDefaultServerUrlOverride = null);
+
+    await container.read(sessionControllerProvider.notifier).restore();
+
+    final state = container.read(sessionControllerProvider);
+    expect(state.status, SessionStatus.signedOut);
+    expect(state.serverConfigured, isFalse);
+    expect(auth.restoreCalls, 0);
+    expect(store.session, isNull);
+  });
+
+  test('saveServerUrl is refused while a session is stored', () async {
+    final auth = FakeAuthRepository();
+    final store = FakeSessionStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession();
+    final container = _container(auth, store);
+
+    await container
+        .read(sessionControllerProvider.notifier)
+        .saveServerUrl('http://10.0.2.2:8080');
+
+    expect(store.serverUrl, 'http://127.0.0.1:8080');
+  });
+
+  test('saveServerUrl restarts the engine on the new server', () async {
+    final bridge = FakeEngineBridge();
+    final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+    );
+    addTearDown(engine.dispose);
+    await engine.ensureStarted();
+    final container = _container(FakeAuthRepository(), store, engine: engine);
+
+    await container
+        .read(sessionControllerProvider.notifier)
+        .saveServerUrl('http://10.0.2.2:8080');
+
+    expect(bridge.calls, [
+      'init',
+      'start:http://127.0.0.1:8080',
+      'sessionStream',
+      'shutdown',
+      'start:http://10.0.2.2:8080',
+      'sessionStream',
+    ]);
+    expect(store.serverUrl, 'http://10.0.2.2:8080');
+    expect(engine.currentServerUrl, 'http://10.0.2.2:8080');
+  });
+
+  test('a session issued by another server is cleared, never sent', () async {
+    final auth = FakeAuthRepository();
+    final store = FakeSessionStore()
+      ..serverUrl = 'http://server-b:8080'
+      ..session = sampleSession(serverUrl: 'http://server-a:8080');
+    final container = _container(auth, store);
+
+    await container.read(sessionControllerProvider.notifier).restore();
+
+    final state = container.read(sessionControllerProvider);
+    expect(state.status, SessionStatus.signedOut);
+    expect(store.session, isNull);
+    expect(auth.restoreCalls, 0);
+  });
+
+  test('restore without a server asks for one instead of failing', () async {
+    final auth = FakeAuthRepository();
+    final store = FakeSessionStore()
+      ..serverUrl = ''
+      ..session = sampleSession(serverUrl: 'http://server-a:8080');
+    final container = _container(auth, store);
+
+    await container.read(sessionControllerProvider.notifier).restore();
+
+    final state = container.read(sessionControllerProvider);
+    expect(state.status, SessionStatus.signedOut);
+    expect(state.serverConfigured, isFalse);
+    expect(auth.restoreCalls, 0);
+  });
+
+  test('saving a server is refused while a session is stored', () async {
+    final auth = FakeAuthRepository();
+    final store = FakeSessionStore()
+      ..serverUrl = 'http://server-a:8080'
+      ..session = sampleSession(serverUrl: 'http://server-a:8080');
+    final container = _container(auth, store);
+
+    await container
+        .read(sessionControllerProvider.notifier)
+        .saveServerUrl('http://server-b:8080');
+
+    expect(store.serverUrl, 'http://server-a:8080');
   });
 
   test('restore without a stored session signs out', () async {
@@ -171,7 +301,9 @@ void main() {
         RelayErrorCode.invalidToken,
       ]) {
         final auth = FakeAuthRepository()..failures['restore'] = failure(code);
-        final store = FakeSessionStore()..session = sampleSession();
+        final store = FakeSessionStore()
+          ..serverUrl = 'http://127.0.0.1:8080'
+          ..session = sampleSession();
         final container = _container(auth, store);
 
         await container.read(sessionControllerProvider.notifier).restore();
@@ -188,7 +320,9 @@ void main() {
     final auth = FakeAuthRepository()
       ..failures['restore'] = failure(RelayErrorCode.network);
     final stored = sampleSession();
-    final store = FakeSessionStore()..session = stored;
+    final store = FakeSessionStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = stored;
     final container = _container(auth, store);
 
     await container.read(sessionControllerProvider.notifier).restore();
@@ -238,5 +372,123 @@ void main() {
     expect(state.status, SessionStatus.signedOut);
     expect(state.failure?.code, RelayErrorCode.unauthorized);
     expect(store.session, isNull);
+  });
+
+  // testWidgets runs the body in fake time, so the 10 s timeout is pumped
+  // rather than waited for.
+  testWidgets('a restore that hangs fails with network after 10 s', (
+    tester,
+  ) async {
+    final auth = FakeAuthRepository()..restoreGate = Completer<void>();
+    final store = FakeSessionStore()..session = sampleSession();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    unawaited(controller.restore());
+    await tester.pump(const Duration(seconds: 9));
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.unknown,
+    );
+
+    await tester.pump(const Duration(seconds: 1));
+    final state = container.read(sessionControllerProvider);
+    expect(state.status, SessionStatus.restoreFailed);
+    expect(state.failure?.code, RelayErrorCode.network);
+    expect(store.session, isNotNull);
+    expect(store.clearCalls, 0);
+  });
+
+  testWidgets('a restore result after the timeout keeps restore failed but '
+      'does not persist a stale rotated session', (tester) async {
+    final auth = FakeAuthRepository()
+      ..restoreGate = Completer<void>()
+      ..restoreResult = sampleSession(refreshToken: 'rotated-token');
+    final store = FakeSessionStore()..session = sampleSession();
+    final container = _container(auth, store);
+
+    unawaited(container.read(sessionControllerProvider.notifier).restore());
+    await tester.pump(SessionController.restoreTimeout);
+    auth.restoreGate!.complete();
+    await tester.pump();
+
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.restoreFailed,
+    );
+    // V2-FIX #8: a stale restore must not write secure storage.
+    expect(store.session?.refreshToken, isNot('rotated-token'));
+    expect(store.writeCalls, 0);
+  });
+
+  for (final signInAgain in [false, true]) {
+    testWidgets(
+      'late restore cannot overwrite ${signInAgain ? "a new account" : "sign-out"}',
+      (tester) async {
+        final gate = Completer<void>();
+        final auth = FakeAuthRepository()
+          ..restoreGate = gate
+          ..restoreResult = sampleSession(refreshToken: 'stale');
+        final store = FakeSessionStore()..session = sampleSession();
+        final container = _container(auth, store);
+        final controller = container.read(sessionControllerProvider.notifier);
+        unawaited(controller.restore());
+        await tester.pump(SessionController.restoreTimeout);
+        await controller.logout();
+        expect(auth.logoutCalls, 1);
+        if (signInAgain) {
+          auth.loginResult = sampleSession(refreshToken: 'new-account');
+          await controller.login(
+            serverUrl: 'http://127.0.0.1:8080',
+            handle: 'bob',
+            password: 'password123',
+          );
+        }
+        final writes = store.writeCalls;
+        gate.complete();
+        await tester.pump();
+        expect(store.writeCalls, writes);
+        expect(
+          store.session?.refreshToken,
+          signInAgain ? 'new-account' : isNull,
+        );
+        expect(
+          container.read(sessionControllerProvider).status,
+          signInAgain ? SessionStatus.signedIn : SessionStatus.signedOut,
+        );
+      },
+    );
+  }
+
+  test('logout from restoreFailed revokes the stored session', () async {
+    final auth = FakeAuthRepository()
+      ..failures['restore'] = failure(RelayErrorCode.network);
+    final store = FakeSessionStore()..session = sampleSession();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+    await controller.restore();
+    expect(container.read(sessionControllerProvider).session, isNull);
+    await controller.logout();
+    expect(auth.logoutCalls, 1);
+    expect(store.session, isNull);
+  });
+
+  testWidgets('retry after a timeout restores the session', (tester) async {
+    final auth = FakeAuthRepository()..restoreGate = Completer<void>();
+    final store = FakeSessionStore()..session = sampleSession();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    unawaited(controller.restore());
+    await tester.pump(SessionController.restoreTimeout);
+    auth.restoreGate!.complete();
+    auth.restoreGate = null;
+    await tester.pump();
+
+    await controller.restore();
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedIn,
+    );
   });
 }

@@ -33,17 +33,28 @@ typedef ChatRetryDelay = Future<void> Function(Duration delay);
 
 Future<void> _wait(Duration delay) => Future<void>.delayed(delay);
 
-/// Wire code of a chat call made while the engine holds no configuration,
-/// which is what an engine restart leaves behind (CE-020).
-const String _notConfigured = 'chat_not_configured';
-
 /// One invalidation on the repository's own bus: an engine change event or a
 /// local reload published by [BridgeChatRepository.loadOlder].
 typedef _Invalidation = ({String kind, String? conversationId});
 
-/// Parses an RFC3339 server timestamp into the device's local zone (UID-015).
+/// Parses an RFC3339 timestamp into the device's local zone (UID-015): server
+/// times, and pending sends, which the engine stamps as RFC3339 UTC with
+/// milliseconds (ADR-032 §4).
 DateTime _localTimestamp(String value) {
   return DateTime.tryParse(value)?.toLocal() ?? DateTime.now();
+}
+
+/// Maps the engine's sync state to the app's phase (design/14); a state this
+/// build does not know keeps the last known phase.
+ConnectionPhase? _phase(String state) {
+  return switch (state) {
+    'live' => ConnectionPhase.live,
+    'connecting' => ConnectionPhase.connecting,
+    'catching_up' || 'reset_required' => ConnectionPhase.updating,
+    'offline' || 'signed_out' => ConnectionPhase.offline,
+    'update_required' => ConnectionPhase.updateRequired,
+    _ => null,
+  };
 }
 
 /// Bridge-backed [ChatRepository] delegating to the Rust engine through
@@ -94,6 +105,8 @@ class BridgeChatRepository implements ChatRepository {
   /// Messages loaded per conversation: the base page plus older pages
   /// (UIA-029).
   final Map<String, int> _windows = {};
+  final Set<String> _exhausted = {};
+  int _historyGeneration = 0;
 
   /// Key bytes and directory of the first successful read, reused by every
   /// later configure (CE-020).
@@ -133,9 +146,8 @@ class BridgeChatRepository implements ChatRepository {
   Future<ConversationSummary> openDirect(String handle) async {
     await _ensureConfigured();
     final conversationId = await _call(() => _api.openDirect(handle));
-    for (final summary in await _conversations()) {
-      if (summary.id == conversationId) return summary;
-    }
+    final stored = await conversation(conversationId);
+    if (stored != null) return stored;
     return ConversationSummary(
       id: conversationId,
       peerHandle: handle,
@@ -144,16 +156,42 @@ class BridgeChatRepository implements ChatRepository {
   }
 
   @override
+  Future<ConversationSummary?> conversation(String conversationId) async {
+    await _ensureConfigured();
+    final dto = await _call(() => _api.conversation(conversationId));
+    return dto == null ? null : _mapConversation(dto);
+  }
+
+  @override
+  Future<void> markRead(String conversationId, int upToSequence) async {
+    await _ensureConfigured();
+    await _call(
+      () => _api.markRead(
+        conversationId: conversationId,
+        upToSequence: BigInt.from(upToSequence < 0 ? 0 : upToSequence),
+      ),
+    );
+  }
+
+  @override
   Future<void> loadOlder(String conversationId) async {
+    if (_exhausted.contains(conversationId)) return;
+    final generation = _historyGeneration;
     await _ensureConfigured();
     final window = _windows[conversationId] ?? _pageSize;
     final shown = await _fetchMessages(conversationId, limit: window);
-    if (shown.isEmpty) return;
+    if (shown.length < window) {
+      if (generation == _historyGeneration) _exhausted.add(conversationId);
+      return;
+    }
     final older = await _fetchMessages(
       conversationId,
       before: shown.last.sequence,
       limit: _pageSize,
     );
+    if (older.length < _pageSize && generation == _historyGeneration) {
+      _exhausted.add(conversationId);
+    }
     if (older.isEmpty) return;
     _windows[conversationId] = window + older.length;
     _publish(_localMessages, conversationId);
@@ -177,8 +215,19 @@ class BridgeChatRepository implements ChatRepository {
   }
 
   @override
-  Stream<bool> watchConnected() {
-    late final StreamController<bool> controller;
+  Future<void> discard(String conversationId, String clientMessageId) async {
+    await _ensureConfigured();
+    await _call(
+      () => _api.discard(
+        conversationId: conversationId,
+        clientMessageId: clientMessageId,
+      ),
+    );
+  }
+
+  @override
+  Stream<ConnectionPhase> watchConnection() {
+    late final StreamController<ConnectionPhase> controller;
     var attempt = 0;
     var generation = 0;
     var cancelled = false;
@@ -211,14 +260,15 @@ class BridgeChatRepository implements ChatRepository {
       if (cancelled) return;
       if (restart) {
         _configured = false;
-        controller.add(false);
+        controller.add(ConnectionPhase.offline);
         if (!await reconnect(current)) return;
         if (cancelled || current != generation) return;
       }
       subscription = _api.states().listen(
         (state) {
           attempt = 0;
-          if (!cancelled) controller.add(state.state == 'live');
+          final phase = _phase(state.state);
+          if (!cancelled && phase != null) controller.add(phase);
         },
         // A dead stream is a restart as well: the runtime cleared the chat
         // configuration and ended the subscription (CE-020).
@@ -241,7 +291,7 @@ class BridgeChatRepository implements ChatRepository {
       await follow(restart: false);
     }
 
-    controller = StreamController<bool>(
+    controller = StreamController<ConnectionPhase>(
       onListen: () => unawaited(start()),
       onCancel: () {
         generation += 1;
@@ -256,16 +306,47 @@ class BridgeChatRepository implements ChatRepository {
 
   @override
   Future<bool> isSelf(String handle) async {
+    return await lookup(handle) is UserIsSelf;
+  }
+
+  @override
+  Future<UserLookupResult> lookup(String handle) async {
     await _ensureConfigured();
     final selfId = await _call(_api.currentUserId);
     final String userId;
     try {
       userId = await _call(() => _api.lookupUserId(handle));
     } on RelayFailure catch (failure) {
-      if (failure.code == RelayErrorCode.notFound) return false;
+      if (failure.code == RelayErrorCode.notFound) return const UserNotFound();
       rethrow;
     }
-    return userId == selfId;
+    return userId == selfId ? const UserIsSelf() : UserFound(handle);
+  }
+
+  @override
+  Stream<String?> watchMyHandle() async* {
+    await _ensureConfigured();
+    // Subscribed before the refresh, so the `me` change it causes is never
+    // missed; the buffer holds it until the cached value has been yielded.
+    final reads = StreamController<void>();
+    final subscription = _invalidations
+        .where(_affectsMyHandle)
+        .listen((_) => reads.add(null));
+    try {
+      yield await _call(_api.cachedMyHandle);
+      unawaited(_refreshMyHandle());
+      yield* reads.stream.asyncMap((_) => _call(_api.cachedMyHandle));
+    } finally {
+      await subscription.cancel();
+      await reads.close();
+    }
+  }
+
+  /// Refreshes `/v1/me` once; the engine announces a changed handle with a
+  /// `me` change, and a failure keeps the cached value (ADR-031, UID-017).
+  Future<void> _refreshMyHandle() {
+    return _call(_api.refreshMyHandle)
+        .then<void>((_) {}, onError: (Object _) {});
   }
 
   /// Ensures the engine holds the chat configuration before a public
@@ -314,7 +395,12 @@ class BridgeChatRepository implements ChatRepository {
       try {
         return await action();
       } on Object catch (error) {
-        if (_unwrapBridgeError(error)?.code != _notConfigured) rethrow;
+        final fields = _unwrapBridgeError(error);
+        if (fields == null ||
+            RelayErrorCode.fromWire(fields.code) !=
+                RelayErrorCode.chatNotConfigured) {
+          rethrow;
+        }
         _configured = false;
         await _ensureConfigured();
         return action();
@@ -417,6 +503,12 @@ class BridgeChatRepository implements ChatRepository {
         (event) {
           attempt = 0;
           if (!alive()) return;
+          _historyGeneration += 1;
+          if (event.kind == _resyncAll) {
+            _exhausted.clear();
+          } else if (event.kind == 'messages') {
+            _exhausted.remove(event.conversationId);
+          }
           controller.add((
             kind: event.kind,
             conversationId: event.conversationId,
@@ -429,6 +521,8 @@ class BridgeChatRepository implements ChatRepository {
         cancelOnError: true,
       );
       if (restart) {
+        _historyGeneration += 1;
+        _exhausted.clear();
         controller.add((kind: _resyncAll, conversationId: null));
       }
     }
@@ -448,15 +542,23 @@ class BridgeChatRepository implements ChatRepository {
   }
 
   void _publish(String kind, String conversationId) {
+    _historyGeneration += 1;
     final bus = _bus;
     if (bus == null || bus.isClosed) return;
     bus.add((kind: kind, conversationId: conversationId));
   }
 
+  /// Pending changes count too: the list previews pending and failed sends
+  /// (ADR-032 §3).
   static bool _affectsConversations(_Invalidation invalidation) {
     return invalidation.kind == 'conversations' ||
         invalidation.kind == 'messages' ||
+        invalidation.kind == 'pending' ||
         invalidation.kind == _resyncAll;
+  }
+
+  static bool _affectsMyHandle(_Invalidation invalidation) {
+    return invalidation.kind == 'me' || invalidation.kind == _resyncAll;
   }
 
   static bool _affectsMessages(
@@ -464,6 +566,10 @@ class BridgeChatRepository implements ChatRepository {
     String conversationId,
   ) {
     if (invalidation.kind == _resyncAll) return true;
+    // A pending change without a conversation means any of them (ADR-032 §3).
+    if (invalidation.kind == 'pending' && invalidation.conversationId == null) {
+      return true;
+    }
     if (invalidation.kind != 'messages' &&
         invalidation.kind != 'pending' &&
         invalidation.kind != _localMessages) {
@@ -483,7 +589,33 @@ class BridgeChatRepository implements ChatRepository {
       id: dto.id,
       peerHandle: dto.peerHandle,
       lastActivityAt: _localTimestamp(dto.lastActivity),
+      lastMessagePreview: dto.lastMessagePreview,
+      previewKind: _previewKind(dto.lastMessageKind),
+      previewState: _previewState(dto.lastMessageState),
+      unreadCount: dto.unreadCount,
+      lastSequence: dto.lastSequence.toInt(),
+      lastReadSequence: dto.lastReadSequence.toInt(),
     );
+  }
+
+  /// A kind this build doesn't know shows as an empty preview.
+  static PreviewKind _previewKind(String kind) {
+    return switch (kind) {
+      'self' => PreviewKind.self,
+      'peer' => PreviewKind.peer,
+      'parked' => PreviewKind.parked,
+      _ => PreviewKind.none,
+    };
+  }
+
+  /// A state this build doesn't know shows no delivery indicator.
+  static PreviewState _previewState(String state) {
+    return switch (state) {
+      'pending' => PreviewState.pending,
+      'failed' => PreviewState.failed,
+      'sent' => PreviewState.sent,
+      _ => PreviewState.none,
+    };
   }
 
   /// Pending rows on top of the confirmed page, both newest first, with rows

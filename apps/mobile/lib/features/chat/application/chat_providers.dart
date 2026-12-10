@@ -1,81 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/errors/relay_failure.dart';
-import '../data/chat_models.dart';
 import '../data/chat_repository.dart';
+import 'chat_items.dart';
 
-/// A conversation as the Chats tab shows it (UIA-018, UID-019).
-class ConversationItem {
-  const ConversationItem({
-    required this.id,
-    required this.peerHandle,
-    required this.lastActivityAt,
-    this.lastMessagePreview,
-    this.unreadCount = 0,
-  });
+export 'chat_items.dart';
 
-  factory ConversationItem.fromData(ConversationSummary summary) {
-    return ConversationItem(
-      id: summary.id,
-      peerHandle: summary.peerHandle,
-      lastActivityAt: summary.lastActivityAt,
-      lastMessagePreview: summary.lastMessagePreview,
-      unreadCount: summary.unreadCount,
-    );
-  }
-
-  final String id;
-  final String peerHandle;
-  final DateTime lastActivityAt;
-  final String? lastMessagePreview;
-  final int unreadCount;
-}
-
-/// Delivery state as the timeline shows it (UID-019, UID-020).
-enum MessageState { pending, sent, delivered, read, failed }
-
-/// One message as the timeline shows it.
-class MessageItem {
-  const MessageItem({
-    required this.id,
-    required this.clientMessageId,
-    required this.senderIsMe,
-    required this.sentAt,
-    required this.state,
-    this.text,
-    this.parked = false,
-  });
-
-  factory MessageItem.fromData(ChatMessage message) {
-    return MessageItem(
-      id: message.id,
-      clientMessageId: message.clientMessageId,
-      senderIsMe: message.senderIsMe,
-      sentAt: message.sentAt,
-      state: switch (message.status) {
-        ChatMessageStatus.pending => MessageState.pending,
-        ChatMessageStatus.sent => MessageState.sent,
-        ChatMessageStatus.delivered => MessageState.delivered,
-        ChatMessageStatus.read => MessageState.read,
-        ChatMessageStatus.failed => MessageState.failed,
-      },
-      text: message.text,
-      parked: message.parked,
-    );
-  }
-
-  final String id;
-  final String clientMessageId;
-  final bool senderIsMe;
-  final DateTime sentAt;
-  final MessageState state;
-  final String? text;
-  final bool parked;
-}
-
-/// Conversations for the Chats tab, newest activity first.
+/// Conversations for the chat list, newest activity first.
 final conversationsProvider =
     StreamProvider.autoDispose<List<ConversationItem>>((ref) {
       final repository = ref.watch(chatRepositoryProvider);
@@ -93,59 +27,87 @@ final messagesProvider = StreamProvider.autoDispose
           .map((items) => items.map(MessageItem.fromData).toList());
     });
 
-/// Connection state for the banner (UID-018).
+/// The signed-in account's own handle from the engine cache; null until it
+/// is known (`design/14` §0, ADR-031, UIA-028).
+final myHandleProvider = StreamProvider.autoDispose<String?>((ref) {
+  return ref.watch(chatRepositoryProvider).watchMyHandle();
+});
+
+/// The connection phases the banner shows; `updateRequired` drives the router
+/// instead and never reaches the banner (`design/14` §0).
+enum ChatConnection { live, connecting, updating, offline }
+
+/// Connection state for the banner (UID-018): the phase, and how long it has
+/// not been live, which only ever reads zero or [bannerThreshold].
 class ConnectionStatus {
   const ConnectionStatus({
-    this.connected = true,
-    this.offlineFor = Duration.zero,
+    this.phase = ChatConnection.live,
+    this.notLiveFor = Duration.zero,
   });
 
-  final bool connected;
-  final Duration offlineFor;
+  /// The banner waits this long before it shows (UID-018).
+  static const Duration bannerThreshold = Duration(seconds: 2);
+
+  final ChatConnection phase;
+  final Duration notLiveFor;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ConnectionStatus &&
+      other.phase == phase &&
+      other.notLiveFor == notLiveFor;
+
+  @override
+  int get hashCode => Object.hash(phase, notLiveFor);
 }
 
-/// Tracks how long the engine has been offline so the banner can wait two
-/// seconds before appearing (UID-018).
+/// The engine's phase for the banner, which waits two seconds before it
+/// reports "not live", so fast reconnects never flash it (UID-018).
 final connectionStatusProvider =
     NotifierProvider.autoDispose<ConnectionStatusController, ConnectionStatus>(
       ConnectionStatusController.new,
     );
 
 class ConnectionStatusController extends Notifier<ConnectionStatus> {
-  Timer? _ticker;
-  StreamSubscription<bool>? _subscription;
+  Timer? _threshold;
 
   @override
   ConnectionStatus build() {
     final repository = ref.watch(chatRepositoryProvider);
+    ref.onDispose(() => _threshold?.cancel());
     try {
-      _subscription = repository.watchConnected().listen(
-        _onConnected,
+      final subscription = repository.watchConnection().listen(
+        _onPhase,
         onError: (Object _) {},
       );
+      ref.onDispose(subscription.cancel);
     } on UnimplementedError {
       // The engine is not wired yet, so there is nothing to report.
-      return const ConnectionStatus();
     }
-    ref.onDispose(() {
-      _subscription?.cancel();
-      _ticker?.cancel();
-    });
     return const ConnectionStatus();
   }
 
-  void _onConnected(bool connected) {
-    if (connected) {
-      _ticker?.cancel();
-      _ticker = null;
+  void _onPhase(ConnectionPhase phase) {
+    final connection = switch (phase) {
+      ConnectionPhase.live => ChatConnection.live,
+      ConnectionPhase.connecting => ChatConnection.connecting,
+      ConnectionPhase.updating => ChatConnection.updating,
+      ConnectionPhase.offline => ChatConnection.offline,
+      // The router blocks on the update screen; the banner ignores it.
+      ConnectionPhase.updateRequired => null,
+    };
+    if (connection == null) return;
+    if (connection == ChatConnection.live) {
+      _threshold?.cancel();
+      _threshold = null;
       state = const ConnectionStatus();
       return;
     }
-    if (_ticker != null) return;
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+    state = ConnectionStatus(phase: connection, notLiveFor: state.notLiveFor);
+    _threshold ??= Timer(ConnectionStatus.bannerThreshold, () {
       state = ConnectionStatus(
-        connected: false,
-        offlineFor: state.offlineFor + const Duration(seconds: 1),
+        phase: state.phase,
+        notLiveFor: ConnectionStatus.bannerThreshold,
       );
     });
   }
@@ -167,13 +129,40 @@ class ChatActions {
       _repository.loadOlder(conversationId);
 }
 
-/// Composer state for one conversation (UID-035: screen-scoped, autoDispose).
-class ComposerState {
-  const ComposerState({this.draft = '', this.sending = false, this.failure});
+/// What a send, retry or delete did (`design/14` §3.3): the screen clears
+/// the field only after [SendSucceeded].
+sealed class SendResult {
+  const SendResult();
+}
 
-  final String draft;
+final class SendSucceeded extends SendResult {
+  const SendSucceeded();
+}
+
+final class SendFailed extends SendResult {
+  const SendFailed(this.failure);
+
+  final RelayFailure failure;
+}
+
+/// Nothing was sent: blank, too long, or another send is in flight.
+final class SendSkipped extends SendResult {
+  const SendSkipped();
+}
+
+/// Composer state for one conversation (UID-035: screen-scoped,
+/// autoDispose). The draft itself lives in the screen's text controller.
+class ComposerState {
+  const ComposerState({this.sending = false});
+
   final bool sending;
-  final RelayFailure? failure;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ComposerState && other.sending == sending;
+
+  @override
+  int get hashCode => sending.hashCode;
 }
 
 final composerProvider = NotifierProvider.autoDispose
@@ -182,89 +171,63 @@ final composerProvider = NotifierProvider.autoDispose
 class ComposerController extends Notifier<ComposerState> {
   ComposerController(this._conversationId);
 
+  /// The engine's body limit in UTF-8 bytes (`design/14` §3.3).
+  static const int maxBytes = 8192;
+
+  /// Above this the composer shows how many bytes are left.
+  static const int warnBytes = 7000;
+
+  /// UTF-8 length of [text], as the limit counts it.
+  static int byteLength(String text) => utf8.encode(text).length;
+
   final String _conversationId;
 
   @override
   ComposerState build() => const ComposerState();
 
-  void setDraft(String draft) {
-    state = ComposerState(draft: draft, sending: state.sending);
-  }
-
-  Future<void> send() async {
-    final text = state.draft.trim();
-    if (text.isEmpty || state.sending) return;
-    state = ComposerState(draft: state.draft, sending: true);
+  /// Sends [text] trimmed, resolving only once the engine has stored it or
+  /// refused it.
+  Future<SendResult> send(String text) async {
+    final body = text.trim();
+    if (body.isEmpty || state.sending || byteLength(body) > maxBytes) {
+      return const SendSkipped();
+    }
+    state = const ComposerState(sending: true);
     try {
-      await ref.read(chatRepositoryProvider).send(_conversationId, text);
-      state = const ComposerState();
-    } on RelayFailure catch (failure) {
-      state = ComposerState(draft: state.draft, failure: failure);
-    } on Object {
-      state = ComposerState(
-        draft: state.draft,
-        failure: const RelayFailure(RelayErrorCode.internal),
+      return await _run(
+        () => ref.read(chatRepositoryProvider).send(_conversationId, body),
       );
+    } finally {
+      if (ref.mounted) state = const ComposerState();
     }
   }
 
-  Future<void> retry(String clientMessageId) async {
-    try {
-      await ref
+  /// Queues a failed send again (UID-020).
+  Future<SendResult> retry(String clientMessageId) {
+    return _run(
+      () => ref
           .read(chatRepositoryProvider)
-          .retry(_conversationId, clientMessageId);
-    } on RelayFailure catch (failure) {
-      state = ComposerState(draft: state.draft, failure: failure);
-    }
-  }
-}
-
-/// State of the new chat form.
-class NewChatState {
-  const NewChatState({
-    this.busy = false,
-    this.notFound = false,
-    this.isSelf = false,
-    this.failure,
-  });
-
-  final bool busy;
-  final bool notFound;
-  final bool isSelf;
-  final RelayFailure? failure;
-}
-
-final newChatProvider =
-    NotifierProvider.autoDispose<NewChatController, NewChatState>(
-      NewChatController.new,
+          .retry(_conversationId, clientMessageId),
     );
+  }
 
-class NewChatController extends Notifier<NewChatState> {
-  @override
-  NewChatState build() => const NewChatState();
+  /// Deletes a failed send from this device (UID-020).
+  Future<SendResult> discard(String clientMessageId) {
+    return _run(
+      () => ref
+          .read(chatRepositoryProvider)
+          .discard(_conversationId, clientMessageId),
+    );
+  }
 
-  Future<ConversationItem?> open(String handle) async {
-    state = const NewChatState(busy: true);
-    final repository = ref.read(chatRepositoryProvider);
+  static Future<SendResult> _run(Future<void> Function() action) async {
     try {
-      if (await repository.isSelf(handle)) {
-        state = const NewChatState(isSelf: true);
-        return null;
-      }
-      final conversation = await repository.openDirect(handle);
-      state = const NewChatState();
-      return ConversationItem.fromData(conversation);
+      await action();
+      return const SendSucceeded();
     } on RelayFailure catch (failure) {
-      state = NewChatState(
-        notFound: failure.code == RelayErrorCode.notFound,
-        failure: failure,
-      );
-      return null;
+      return SendFailed(failure);
     } on Object {
-      state = const NewChatState(
-        failure: RelayFailure(RelayErrorCode.internal),
-      );
-      return null;
+      return const SendFailed(RelayFailure(RelayErrorCode.internal));
     }
   }
 }

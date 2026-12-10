@@ -1,8 +1,8 @@
 name: relay
-description: "Relay — one-to-one messaging app shell (Increment 2a accounts)."
+description: "Relay: private one-to-one messaging."
 publish_to: 'none'
 
-version: 1.0.0+1
+version: 0.1.0+1
 
 environment:
   sdk: ^3.14.2
@@ -32,3 +32,25 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   generate: true
+
+  # Bundled brand fonts and their SIL OFL 1.1 licences (ADR-030); see
+  # assets/fonts/SOURCES.md for provenance and checksums.
+  assets:
+    - assets/fonts/OFL-Inter.txt
+    - assets/fonts/OFL-Sora.txt
+
+  fonts:
+    - family: Sora
+      fonts:
+        - asset: assets/fonts/Sora-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Sora-Bold.ttf
+          weight: 700
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Inter-SemiBold.ttf
+          weight: 600

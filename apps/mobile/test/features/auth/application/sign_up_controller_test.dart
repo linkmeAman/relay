@@ -1,0 +1,134 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/features/auth/application/session_controller.dart';
+import 'package:relay/features/auth/application/session_state.dart';
+import 'package:relay/features/auth/application/sign_up_controller.dart';
+import 'package:relay/features/auth/data/auth_repository.dart';
+import 'package:relay/services/secure_storage/session_store.dart';
+
+import '../../../support/fakes.dart';
+
+const String _password = 'correct horse battery';
+
+void main() {
+  late FakeAuthRepository auth;
+  late FakeSessionStore store;
+  late ProviderContainer container;
+
+  setUp(() {
+    auth = FakeAuthRepository();
+    store = FakeSessionStore()..serverUrl = 'http://10.0.2.2:8080';
+    container = ProviderContainer(
+      overrides: [
+        authRepositoryProvider.overrideWithValue(auth),
+        sessionStoreProvider.overrideWithValue(store),
+      ],
+    );
+    container.listen(signUpControllerProvider, (previous, next) {});
+  });
+
+  tearDown(() => container.dispose());
+
+  SignUpController controller() =>
+      container.read(signUpControllerProvider.notifier);
+  SignUpState state() => container.read(signUpControllerProvider);
+
+  void fillForm() {
+    controller()
+      ..submitHandle('alice')
+      ..submitEmail('alice@example.com');
+  }
+
+  test('steps move forward and back', () {
+    expect(state().step, 1);
+    controller().submitHandle('alice');
+    expect(state().step, 2);
+    expect(state().forward, isTrue);
+    controller().submitEmail('alice@example.com');
+    expect(state().step, 3);
+    controller().back();
+    expect(state().step, 2);
+    expect(state().forward, isFalse);
+    controller()
+      ..back()
+      ..back();
+    expect(state().step, 1);
+    expect(state().handle, 'alice');
+  });
+
+  // Ported from register_controller_test: "register handle_taken surfaces
+  // the failure"; it now also returns to step 1 (design/13 §4.3).
+  test('register handle_taken surfaces the failure on step 1', () async {
+    auth.failures['register'] = failure(RelayErrorCode.handleTaken);
+    fillForm();
+
+    final ok = await controller().register(_password);
+
+    expect(ok, isFalse);
+    expect(state().failure?.code, RelayErrorCode.handleTaken);
+    expect(state().step, 1);
+    expect(state().phase, SignUpPhase.form);
+    expect(state().busy, isFalse);
+  });
+
+  // Ported from register_controller_test: "register success and uses the
+  // stored server url"; success is now the code phase.
+  test('register success uses the stored server url', () async {
+    fillForm();
+
+    final ok = await controller().register(_password);
+
+    expect(ok, isTrue);
+    expect(state().phase, SignUpPhase.code);
+    expect(auth.registerCalls, 1);
+    expect(auth.lastServerUrl, 'http://10.0.2.2:8080');
+  });
+
+  test('other failures stay on step 3', () async {
+    auth.failures['register'] = failure(RelayErrorCode.network);
+    fillForm();
+
+    expect(await controller().register(_password), isFalse);
+    expect(state().step, 3);
+    expect(state().failure?.code, RelayErrorCode.network);
+  });
+
+  test('the password never appears in provider state', () async {
+    fillForm();
+    await controller().register(_password);
+    controller().markVerified();
+
+    final current = state();
+    expect(current.toString(), isNot(contains(_password)));
+    expect(current.toString(), isNot(contains('alice@example.com')));
+    for (final field in [current.handle, current.email]) {
+      expect(field, isNot(contains(_password)));
+    }
+  });
+
+  test('verified then signIn logs in with the handle', () async {
+    fillForm();
+    await controller().register(_password);
+    controller().markVerified();
+    expect(state().phase, SignUpPhase.verified);
+
+    expect(await controller().signIn(_password), isTrue);
+    expect(auth.loginCalls, 1);
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedIn,
+    );
+  });
+
+  test('start over resets every field', () async {
+    fillForm();
+    await controller().register(_password);
+    controller().startOver();
+
+    expect(state().step, 1);
+    expect(state().phase, SignUpPhase.form);
+    expect(state().handle, isEmpty);
+    expect(state().email, isEmpty);
+  });
+}

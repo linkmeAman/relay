@@ -11,6 +11,7 @@ class SessionState {
     this.session,
     this.busy = false,
     this.failure,
+    this.serverConfigured = true,
   });
 
   final SessionStatus status;
@@ -18,18 +19,24 @@ class SessionState {
   final bool busy;
   final RelayFailure? failure;
 
+  /// False when the engine has no usable server, so Welcome must ask for one
+  /// before sign-up or sign-in (`ADR-033` §2).
+  final bool serverConfigured;
+
   SessionState copyWith({
     SessionStatus? status,
     StoredSession? session,
     bool? busy,
     RelayFailure? failure,
     bool clearFailure = false,
+    bool? serverConfigured,
   }) {
     return SessionState(
       status: status ?? this.status,
       session: session ?? this.session,
       busy: busy ?? this.busy,
       failure: clearFailure ? null : (failure ?? this.failure),
+      serverConfigured: serverConfigured ?? this.serverConfigured,
     );
   }
 }

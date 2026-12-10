@@ -4,12 +4,11 @@ use relay_domain::{DeviceId, SessionId, UserId};
 use relay_server::{
     config::DatabaseConfig,
     infrastructure::postgres::{
-        self, PgUnitOfWork,
-        auth::{PgEmailTokenRepository, PgSessionRepository},
+        self, PgUnitOfWork, auth::PgSessionRepository, email_codes::PgEmailCodeRepository,
     },
     modules::{
         auth::ports::{
-            EmailTokenPurpose, EmailTokenRepository, NewEmailToken, NewSession, RotateOutcome,
+            EmailCodePurpose, EmailCodeRepository, NewEmailCode, NewSession, RotateOutcome,
             RotatedSession, SessionRepository,
         },
         uow::UnitOfWork,
@@ -451,91 +450,73 @@ async fn session_revocation_and_is_active_checks() {
 }
 
 #[tokio::test]
-async fn email_token_issue_consume_expiry_purpose_and_reissue() {
+async fn email_code_issue_limits_lock_and_burn() {
     let db = setup_db().await;
     let uow = PgUnitOfWork::new(db.pool.clone());
-    let repo = PgEmailTokenRepository::new();
+    let repo = PgEmailCodeRepository::new();
 
     let user_a = seed_user(&db.pool, "alice_01", "alice@example.com").await;
     let user_b = seed_user(&db.pool, "bob_01", "bob@example.com").await;
 
-    let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
-    let verify_hash_1 = hash_byte(21);
-    let verify_hash_2 = hash_byte(22);
-    let reset_hash_a = hash_byte(23);
-    let verify_hash_b = hash_byte(24);
-    let expired_hash = hash_byte(25);
+    let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let code = |hash: &str| NewEmailCode {
+        id: Uuid::now_v7(),
+        user_id: user_a,
+        purpose: EmailCodePurpose::VerifyEmail,
+        code_hash: hash.to_owned(),
+        expires_at: now + Duration::minutes(30),
+        created_at: now,
+    };
 
-    // Issue verify_email for user_a, reset_password for user_a, verify_email for user_b.
+    // No code yet: no window, nothing to lock.
     let mut tx = uow.begin().await.unwrap();
-    repo.issue(
-        &mut tx,
-        NewEmailToken {
-            id: Uuid::now_v7(),
-            user_id: user_a,
-            purpose: EmailTokenPurpose::VerifyEmail,
-            token_hash: verify_hash_1,
-            expires_at: t0 + Duration::hours(24),
-            created_at: t0,
-        },
-    )
-    .await
-    .unwrap();
-    repo.issue(
-        &mut tx,
-        NewEmailToken {
-            id: Uuid::now_v7(),
-            user_id: user_a,
-            purpose: EmailTokenPurpose::ResetPassword,
-            token_hash: reset_hash_a,
-            expires_at: t0 + Duration::hours(1),
-            created_at: t0,
-        },
-    )
-    .await
-    .unwrap();
-    repo.issue(
-        &mut tx,
-        NewEmailToken {
-            id: Uuid::now_v7(),
-            user_id: user_b,
-            purpose: EmailTokenPurpose::VerifyEmail,
-            token_hash: verify_hash_b,
-            expires_at: t0 + Duration::hours(24),
-            created_at: t0,
-        },
-    )
-    .await
-    .unwrap();
-    uow.commit(tx).await.unwrap();
-
-    // Wrong purpose -> None, and token remains usable for its real purpose.
-    let t1 = t0 + Duration::minutes(1);
-    let mut tx = uow.begin().await.unwrap();
-    let wrong_purpose = repo
-        .consume(
-            &mut tx,
-            &verify_hash_1,
-            EmailTokenPurpose::ResetPassword,
-            t1,
-        )
+    let window = repo
+        .resend_window(&mut tx, user_a, EmailCodePurpose::VerifyEmail, now)
         .await
         .unwrap();
+    assert_eq!(window.since_last, None);
+    assert_eq!(window.last_hour, 0);
+    assert!(
+        repo.lock_newest(&mut tx, user_a, EmailCodePurpose::VerifyEmail, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
     uow.commit(tx).await.unwrap();
-    assert_eq!(wrong_purpose, None);
 
-    // Re-issuing VerifyEmail for user_a invalidates verify_hash_1, leaves reset_hash_a and verify_hash_b valid.
-    let t2 = t0 + Duration::minutes(2);
+    // Issue one code, then the window reports it and the lock sees it.
+    let mut tx = uow.begin().await.unwrap();
+    repo.issue(&mut tx, code("$argon2id$first")).await.unwrap();
+    uow.commit(tx).await.unwrap();
+
+    let mut tx = uow.begin().await.unwrap();
+    let window = repo
+        .resend_window(&mut tx, user_a, EmailCodePurpose::VerifyEmail, now)
+        .await
+        .unwrap();
+    assert_eq!(window.since_last, Some(Duration::ZERO));
+    assert_eq!(window.last_hour, 1);
+    let row = repo
+        .lock_newest(&mut tx, user_a, EmailCodePurpose::VerifyEmail, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.code_hash, "$argon2id$first");
+    assert_eq!(row.attempts, 0);
+    uow.commit(tx).await.unwrap();
+
+    // A new code burns the older one, so only the newest is valid.
+    let later = now + Duration::minutes(1);
     let mut tx = uow.begin().await.unwrap();
     repo.issue(
         &mut tx,
-        NewEmailToken {
+        NewEmailCode {
             id: Uuid::now_v7(),
             user_id: user_a,
-            purpose: EmailTokenPurpose::VerifyEmail,
-            token_hash: verify_hash_2,
-            expires_at: t2 + Duration::hours(24),
-            created_at: t2,
+            purpose: EmailCodePurpose::VerifyEmail,
+            code_hash: "$argon2id$second".to_owned(),
+            expires_at: later + Duration::minutes(30),
+            created_at: later,
         },
     )
     .await
@@ -543,80 +524,113 @@ async fn email_token_issue_consume_expiry_purpose_and_reissue() {
     uow.commit(tx).await.unwrap();
 
     let mut tx = uow.begin().await.unwrap();
-    assert_eq!(
-        repo.consume(&mut tx, &verify_hash_1, EmailTokenPurpose::VerifyEmail, t2)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        repo.consume(&mut tx, &verify_hash_2, EmailTokenPurpose::VerifyEmail, t2)
-            .await
-            .unwrap(),
-        Some(user_a)
-    );
-    // Second consume of verify_hash_2 -> None.
-    assert_eq!(
-        repo.consume(&mut tx, &verify_hash_2, EmailTokenPurpose::VerifyEmail, t2)
-            .await
-            .unwrap(),
-        None
-    );
-    // Same user's ResetPassword token and other user's VerifyEmail token remain valid.
-    assert_eq!(
-        repo.consume(&mut tx, &reset_hash_a, EmailTokenPurpose::ResetPassword, t2)
-            .await
-            .unwrap(),
-        Some(user_a)
-    );
-    assert_eq!(
-        repo.consume(&mut tx, &verify_hash_b, EmailTokenPurpose::VerifyEmail, t2)
-            .await
-            .unwrap(),
-        Some(user_b)
-    );
+    let newest = repo
+        .lock_newest(&mut tx, user_a, EmailCodePurpose::VerifyEmail, later)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(newest.code_hash, "$argon2id$second");
     uow.commit(tx).await.unwrap();
 
-    // Expired token -> None (both at exact boundary and past boundary).
-    let exp_at = t2 + Duration::hours(1);
+    // Another user's codes and the other purpose are independent.
     let mut tx = uow.begin().await.unwrap();
     repo.issue(
         &mut tx,
-        NewEmailToken {
+        NewEmailCode {
             id: Uuid::now_v7(),
-            user_id: user_a,
-            purpose: EmailTokenPurpose::ResetPassword,
-            token_hash: expired_hash,
-            expires_at: exp_at,
-            created_at: t2,
+            user_id: user_b,
+            purpose: EmailCodePurpose::VerifyEmail,
+            code_hash: "$argon2id$bob".to_owned(),
+            expires_at: later + Duration::minutes(30),
+            created_at: later,
         },
     )
     .await
     .unwrap();
     uow.commit(tx).await.unwrap();
-
     let mut tx = uow.begin().await.unwrap();
-    assert_eq!(
-        repo.consume(
-            &mut tx,
-            &expired_hash,
-            EmailTokenPurpose::ResetPassword,
-            exp_at
-        )
-        .await
-        .unwrap(),
-        None
+    assert!(
+        repo.lock_newest(&mut tx, user_a, EmailCodePurpose::ResetPassword, later)
+            .await
+            .unwrap()
+            .is_none()
     );
     assert_eq!(
-        repo.consume(
+        repo.lock_newest(&mut tx, user_b, EmailCodePurpose::VerifyEmail, later)
+            .await
+            .unwrap()
+            .unwrap()
+            .code_hash,
+        "$argon2id$bob"
+    );
+    uow.commit(tx).await.unwrap();
+
+    // Five wrong attempts burn the newest code.
+    let mut tx = uow.begin().await.unwrap();
+    for _ in 0..5 {
+        repo.record_failure(&mut tx, newest.id, later)
+            .await
+            .unwrap();
+    }
+    uow.commit(tx).await.unwrap();
+    let mut tx = uow.begin().await.unwrap();
+    assert!(
+        repo.lock_newest(&mut tx, user_a, EmailCodePurpose::VerifyEmail, later)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    uow.commit(tx).await.unwrap();
+
+    // Expired codes are never locked, even at the exact boundary.
+    let mut tx = uow.begin().await.unwrap();
+    repo.issue(
+        &mut tx,
+        NewEmailCode {
+            id: Uuid::now_v7(),
+            user_id: user_a,
+            purpose: EmailCodePurpose::ResetPassword,
+            code_hash: "$argon2id$reset".to_owned(),
+            expires_at: later + Duration::minutes(15),
+            created_at: later,
+        },
+    )
+    .await
+    .unwrap();
+    uow.commit(tx).await.unwrap();
+    let mut tx = uow.begin().await.unwrap();
+    let boundary = later + Duration::minutes(15);
+    assert!(
+        repo.lock_newest(&mut tx, user_a, EmailCodePurpose::ResetPassword, boundary)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let row = repo
+        .lock_newest(
             &mut tx,
-            &expired_hash,
-            EmailTokenPurpose::ResetPassword,
-            exp_at + Duration::seconds(1)
+            user_a,
+            EmailCodePurpose::ResetPassword,
+            boundary - Duration::seconds(1),
         )
         .await
-        .unwrap(),
-        None
+        .unwrap()
+        .unwrap();
+    repo.consume(&mut tx, row.id, later).await.unwrap();
+    uow.commit(tx).await.unwrap();
+
+    // A consumed code can never be locked twice.
+    let mut tx = uow.begin().await.unwrap();
+    assert!(
+        repo.lock_newest(
+            &mut tx,
+            user_a,
+            EmailCodePurpose::ResetPassword,
+            boundary - Duration::seconds(1),
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
     uow.commit(tx).await.unwrap();
 

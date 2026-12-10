@@ -65,6 +65,8 @@ impl Cli {
             "secret-server-message",
             "new-test-password",
             "reset-token",
+            "483920",
+            "720145",
         ] {
             assert!(!text.contains(secret), "CLI leaked a test secret");
         }
@@ -136,9 +138,17 @@ fn account_commands_persist_rotate_and_clear_without_printing_secrets() {
         exchange(
             "POST",
             "/v1/auth/verify-email",
-            json!({"token":"test-verification"}),
+            json!({"email":"alice@example.test","code":"483920"}),
             None,
             204,
+            Value::Null,
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email/resend",
+            json!({"email":"alice@example.test"}),
+            None,
+            202,
             Value::Null,
         ),
         exchange(
@@ -148,6 +158,14 @@ fn account_commands_persist_rotate_and_clear_without_printing_secrets() {
             None,
             200,
             login("2099-12-08T00:00:00Z"),
+        ),
+        exchange(
+            "GET",
+            "/v1/me",
+            Value::Null,
+            Some("test-access"),
+            200,
+            json!({"user_id":USER,"handle":"alice","email":"alice@example.test","email_verified_at":"2026-12-08T09:59:00Z","created_at":"2026-12-08T09:58:00Z"}),
         ),
         exchange(
             "GET",
@@ -196,8 +214,11 @@ fn account_commands_persist_rotate_and_clear_without_printing_secrets() {
         &["register", "alice", "alice@example.test"],
         Some(&format!("{PASSWORD}\r\n")),
     );
-    cli.ok(&["verify", "test-verification"], None);
+    cli.ok(&["verify", "--email", "alice@example.test", "483920"], None);
+    cli.ok(&["resend", "--email", "alice@example.test"], None);
     cli.ok(&["login", "alice"], Some(&format!("{PASSWORD}\n")));
+    let me = cli.ok(&["me"], None);
+    assert!(me.contains("alice") && me.contains(USER));
     assert_eq!(cli.state()["session"], login("2099-12-08T00:00:00Z"));
     let whoami = cli.ok(&["whoami"], None);
     for id in [USER, DEVICE, SESSION] {
@@ -347,7 +368,7 @@ fn forgot_and_reset_password_use_the_shared_wire_contract() {
         exchange(
             "POST",
             "/v1/auth/password-reset/confirm",
-            json!({"token":"reset-token","new_password":"new-test-password"}),
+            json!({"email":"alice@example.test","code":"720145","new_password":"new-test-password"}),
             None,
             204,
             Value::Null,
@@ -358,7 +379,7 @@ fn forgot_and_reset_password_use_the_shared_wire_contract() {
     let output = cli.ok(&["forgot-password", "alice@example.test"], None);
     assert!(output.contains("If that email has an account, a reset email is on its way."));
     let output = cli.ok(
-        &["reset-password", "reset-token"],
+        &["reset-password", "--email", "alice@example.test", "720145"],
         Some("new-test-password\n"),
     );
     assert!(output.contains("Password changed. Log in again."));

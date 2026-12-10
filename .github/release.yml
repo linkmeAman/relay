@@ -1,0 +1,4 @@
+# GitHub categories match PR labels, not Conventional Commit title prefixes.
+# Keep default generated notes without requiring a new PR labelling convention.
+# https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes
+changelog: {}

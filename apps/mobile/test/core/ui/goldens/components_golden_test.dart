@@ -1,54 +1,222 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:relay/core/ui/brand/relay_illustration.dart';
+import 'package:relay/core/ui/brand/relay_mark.dart';
+import 'package:relay/core/ui/brand/relay_wordmark.dart';
+import 'package:relay/core/ui/components/relay_app_bar.dart';
 import 'package:relay/core/ui/components/relay_avatar.dart';
+import 'package:relay/core/ui/components/relay_avatar_button.dart';
+import 'package:relay/core/ui/components/relay_badge.dart';
 import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/core/ui/components/relay_chat_row.dart';
+import 'package:relay/core/ui/components/relay_code_field.dart';
 import 'package:relay/core/ui/components/relay_connection_banner.dart';
-import 'package:relay/core/ui/components/relay_date_separator.dart';
+import 'package:relay/core/ui/components/relay_date_chip.dart';
+import 'package:relay/core/ui/components/relay_dialog.dart';
 import 'package:relay/core/ui/components/relay_empty_view.dart';
-import 'package:relay/core/ui/components/relay_header.dart';
 import 'package:relay/core/ui/components/relay_error_view.dart';
-import 'package:relay/core/ui/components/relay_list_tile.dart';
+import 'package:relay/core/ui/components/relay_fab.dart';
+import 'package:relay/core/ui/components/relay_icon_button.dart';
 import 'package:relay/core/ui/components/relay_loading_view.dart';
 import 'package:relay/core/ui/components/relay_message_bubble.dart';
+import 'package:relay/core/ui/components/relay_search_field.dart';
+import 'package:relay/core/ui/components/relay_section.dart';
+import 'package:relay/core/ui/components/relay_settings_row.dart';
+import 'package:relay/core/ui/components/relay_sheet.dart';
+import 'package:relay/core/ui/components/relay_snackbar.dart';
+import 'package:relay/core/ui/components/relay_status_icon.dart';
+import 'package:relay/core/ui/components/relay_step_header.dart';
+import 'package:relay/core/ui/components/relay_step_progress.dart';
 import 'package:relay/core/ui/components/relay_text_field.dart';
-import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/core/ui/components/relay_unread_divider.dart';
+import 'package:relay/core/ui/tokens/relay_semantic_colors.dart';
+import 'package:relay/core/ui/tokens/relay_size.dart';
 
-/// The design-system components, as they appear on a screen (UIA-040).
-final Map<String, Widget Function()> components = {
-  'button_primary': () => RelayButton(label: 'Continue', onPressed: () {}),
-  'button_variants': () => Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      RelayButton(label: 'Primary', onPressed: () {}),
-      const SizedBox(height: 8),
+import 'golden_harness.dart';
+
+const _gap = SizedBox(height: 8, width: 8);
+
+Widget _column(List<Widget> children) => Column(
+  mainAxisSize: MainAxisSize.min,
+  crossAxisAlignment: CrossAxisAlignment.stretch,
+  children: [
+    for (final (index, child) in children.indexed) ...[
+      if (index > 0) _gap,
+      child,
+    ],
+  ],
+);
+
+RelayMessageBubble _bubble(
+  String text, {
+  required bool outgoing,
+  RelayMessageStatus status = RelayMessageStatus.read,
+  RelayBubblePosition position = RelayBubblePosition.single,
+  bool parked = false,
+}) => RelayMessageBubble(
+  text: parked ? null : text,
+  time: '09:41',
+  outgoing: outgoing,
+  status: status,
+  statusLabel: status.name,
+  retryLabel: 'Not sent · Tap for options',
+  removedLabel: 'Message removed',
+  senderLabel: outgoing ? 'You' : '@asha',
+  parked: parked,
+  position: position,
+  onRetry: status == RelayMessageStatus.failed ? _noop : null,
+);
+
+Future<void> _tapOpen(WidgetTester tester) async {
+  await tester.tap(find.text('Open'));
+  await tester.pump();
+}
+
+Widget _opener(void Function(BuildContext context) open) => Builder(
+  builder: (context) => Align(
+    alignment: Alignment.centerLeft,
+    child: RelayButton(label: 'Open', onPressed: () => open(context)),
+  ),
+);
+
+/// Every `design/11` component, as it appears on a screen (UIA-040, UID-040).
+final Map<String, GoldenCase> components = {
+  // §1 Actions
+  'button_primary': GoldenCase(
+    () => RelayButton(label: 'Continue', onPressed: _noop),
+  ),
+  'button_variants': GoldenCase(
+    () => _column([
+      RelayButton(label: 'Primary', onPressed: _noop),
       RelayButton(
-        label: 'Secondary',
-        variant: RelayButtonVariant.secondary,
-        onPressed: () {},
+        label: 'Tonal',
+        variant: RelayButtonVariant.tonal,
+        onPressed: _noop,
       ),
-      const SizedBox(height: 8),
+      RelayButton(
+        label: 'Outlined',
+        variant: RelayButtonVariant.outlined,
+        onPressed: _noop,
+      ),
       RelayButton(
         label: 'Text',
         variant: RelayButtonVariant.text,
-        onPressed: () {},
+        onPressed: _noop,
       ),
-    ],
+      RelayButton(
+        label: 'Sign out',
+        variant: RelayButtonVariant.destructive,
+        onPressed: _noop,
+      ),
+    ]),
   ),
-  'button_loading': () =>
-      RelayButton(label: 'Sending', loading: true, onPressed: () {}),
-  'button_icon': () =>
-      RelayButton(label: 'New chat', icon: Icons.add, onPressed: () {}),
-  'text_field': () => SizedBox(
-    width: 280,
-    child: RelayTextField(
-      label: 'Handle',
-      controller: TextEditingController(text: 'alice'),
+  'button_large': GoldenCase(
+    () => RelayButton(
+      label: 'Create account',
+      size: RelayButtonSize.large,
+      expand: true,
+      onPressed: _noop,
     ),
   ),
-  'text_field_password': () => SizedBox(
-    width: 280,
-    child: RelayTextField(
+  'button_loading': GoldenCase(
+    () => RelayButton(label: 'Sending', loading: true, onPressed: _noop),
+  ),
+  'button_icon': GoldenCase(
+    () => RelayButton(
+      label: 'New chat',
+      icon: Icons.edit_rounded,
+      onPressed: _noop,
+    ),
+  ),
+  'button_disabled': GoldenCase(
+    () => _column(const [
+      RelayButton(label: 'Continue'),
+      RelayButton(label: 'Outlined', variant: RelayButtonVariant.outlined),
+    ]),
+  ),
+  'fab_extended': GoldenCase(
+    () => const Align(
+      alignment: Alignment.centerRight,
+      child: RelayFab(
+        label: 'New chat',
+        icon: Icons.edit_rounded,
+        onPressed: _noop,
+      ),
+    ),
+  ),
+  'fab_collapsed': GoldenCase(
+    () => const Align(
+      alignment: Alignment.centerRight,
+      child: RelayFab(
+        label: 'New chat',
+        icon: Icons.edit_rounded,
+        onPressed: _noop,
+        extended: false,
+      ),
+    ),
+    hasText: false,
+  ),
+  'icon_button': GoldenCase(
+    () => const Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        RelayIconButton(
+          icon: Icons.more_vert_rounded,
+          tooltip: 'More',
+          onPressed: _noop,
+        ),
+        RelayIconButton(
+          icon: Icons.send_rounded,
+          tooltip: 'Send',
+          onPressed: _noop,
+          style: RelayIconButtonStyle.filled,
+        ),
+        RelayIconButton(
+          icon: Icons.content_paste_rounded,
+          tooltip: 'Paste',
+          onPressed: _noop,
+          style: RelayIconButtonStyle.tonal,
+        ),
+      ],
+    ),
+    hasText: false,
+  ),
+  'avatar_button': GoldenCase(
+    () => const Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        RelayAvatarButton(handle: 'asha', tooltip: 'You', onPressed: _noop),
+        RelayAvatarButton(handle: null, tooltip: 'You', onPressed: _noop),
+      ],
+    ),
+  ),
+
+  // §2 Inputs
+  'text_field': GoldenCase(
+    () => RelayTextField(
+      label: 'Username',
+      prefixText: '@',
+      controller: TextEditingController(text: 'asha'),
+    ),
+  ),
+  'text_field_focused': GoldenCase(
+    () => RelayTextField(
+      label: 'Email',
+      hint: 'you@example.com',
+      autofocus: true,
+      controller: TextEditingController(),
+    ),
+  ),
+  'text_field_error': GoldenCase(
+    () => RelayTextField(
+      label: 'Username',
+      error: 'Use 3–32 letters, numbers or underscores.',
+      controller: TextEditingController(text: 'AL'),
+    ),
+  ),
+  'text_field_password': GoldenCase(
+    () => RelayTextField(
       label: 'Password',
       obscureText: true,
       showPasswordLabel: 'Show password',
@@ -56,200 +224,492 @@ final Map<String, Widget Function()> components = {
       controller: TextEditingController(text: 'correct horse'),
     ),
   ),
-  'text_field_error': () => SizedBox(
-    width: 280,
-    child: RelayTextField(
-      label: 'Handle',
-      error: 'Use 3-32 letters, numbers or underscores',
-      controller: TextEditingController(text: 'AL'),
+  'text_field_multiline': GoldenCase(
+    () => RelayTextField(
+      label: 'Message',
+      minLines: 3,
+      maxLines: 5,
+      controller: TextEditingController(
+        text: 'Running late.\nSave me a seat by the window?',
+      ),
     ),
   ),
-  'banners': () => Column(
-    mainAxisSize: MainAxisSize.min,
-    children: const [
+  'code_empty': GoldenCase(
+    () => RelayCodeField(
+      controller: TextEditingController(),
+      onCompleted: (_) {},
+      autofocus: false,
+      semanticsLabel: '6-digit code',
+    ),
+    hasText: false,
+  ),
+  'code_partial': GoldenCase(
+    () => RelayCodeField(
+      controller: TextEditingController(text: '482'),
+      onCompleted: (_) {},
+      semanticsLabel: '6-digit code',
+    ),
+  ),
+  'code_full': GoldenCase(
+    () => RelayCodeField(
+      controller: TextEditingController(text: '482913'),
+      onCompleted: (_) {},
+      autofocus: false,
+      semanticsLabel: '6-digit code',
+    ),
+  ),
+  'code_error': GoldenCase(
+    () => RelayCodeField(
+      controller: TextEditingController(text: '482913'),
+      onCompleted: (_) {},
+      autofocus: false,
+      error: "That code didn't match. Check the email and try again.",
+      semanticsLabel: '6-digit code',
+    ),
+  ),
+  'search_empty': GoldenCase(
+    () => RelaySearchField(
+      controller: TextEditingController(),
+      hint: 'Username',
+      prefixText: '@',
+      autofocus: false,
+    ),
+  ),
+  'search_filled': GoldenCase(
+    () => RelaySearchField(
+      controller: TextEditingController(text: 'asha'),
+      hint: 'Username',
+      prefixText: '@',
+      autofocus: false,
+    ),
+  ),
+
+  // §3 Feedback and status
+  'banners': GoldenCase(
+    () => _column(const [
       RelayBanner(message: 'Syncing messages', kind: RelayBannerKind.info),
-      SizedBox(height: 8),
       RelayBanner(message: 'Email verified', kind: RelayBannerKind.success),
-      SizedBox(height: 8),
       RelayBanner(
         message: 'Device limit reached',
         kind: RelayBannerKind.warning,
       ),
-      SizedBox(height: 8),
       RelayBanner(
-        message: 'Wrong handle or password.',
+        message: "That password didn't match.",
         kind: RelayBannerKind.error,
       ),
-    ],
+    ]),
   ),
-  'header': () => const RelayHeader(
-    appName: 'Relay',
-    title: 'Sign in',
-    subtitle: 'Private one-to-one messaging.',
+  'banner_action': GoldenCase(
+    () => const RelayBanner(
+      message: "Can't reach the server.",
+      kind: RelayBannerKind.error,
+      actionLabel: 'Retry',
+      onAction: _noop,
+    ),
   ),
-  'loading_view': () => const RelayLoadingView(label: 'Loading your chats'),
-  'empty_view': () => RelayEmptyView(
-    icon: Icons.forum_outlined,
-    title: 'No chats yet',
-    message: 'Start a conversation with a handle.',
-    action: RelayButton(label: 'Start a chat', onPressed: () {}),
+  'connection_connecting': GoldenCase(
+    () => const RelayConnectionBanner(
+      phase: RelayConnectionPhase.connecting,
+      notLiveFor: Duration(seconds: 5),
+      connectingLabel: 'Connecting…',
+      updatingLabel: 'Updating…',
+      offlineLabel: 'Offline',
+    ),
   ),
-  'error_view': () => RelayErrorView(
-    message: 'Cannot reach the server. Check the address and your connection.',
-    onRetry: () {},
-    retryLabel: 'Retry',
+  'connection_offline': GoldenCase(
+    () => const RelayConnectionBanner(
+      phase: RelayConnectionPhase.offline,
+      notLiveFor: Duration(seconds: 5),
+      connectingLabel: 'Connecting…',
+      updatingLabel: 'Updating…',
+      offlineLabel: 'Offline',
+    ),
   ),
-  'error_view_permanent': () =>
-      const RelayErrorView(message: 'Wrong handle or password.'),
-  'avatar': () => const Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      RelayAvatar(handle: 'alice'),
-      SizedBox(width: 8),
-      RelayAvatar(handle: 'bob'),
-      SizedBox(width: 8),
-      RelayAvatar(handle: '@carol_w'),
-    ],
+  'status_icons': GoldenCase(
+    () => Builder(
+      builder: (context) {
+        final colors = RelaySemanticColors.of(context);
+        Widget row(Color background, Color meta) => Container(
+          color: background,
+          padding: const EdgeInsets.all(8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final status in RelayMessageStatus.values) ...[
+                RelayStatusIcon(
+                  status: status,
+                  semanticsLabel: status.name,
+                  color: meta,
+                ),
+                _gap,
+              ],
+            ],
+          ),
+        );
+        return _column([
+          row(colors.bubbleOutgoing, colors.bubbleOutgoingMeta),
+          row(colors.bubbleIncoming, colors.bubbleIncomingMeta),
+        ]);
+      },
+    ),
+    hasText: false,
   ),
-  'list_tile': () => RelayListTile(
-    handle: 'alice',
-    title: 'alice',
-    subtitle: 'See you tomorrow',
-    time: '09:41',
-    onTap: () {},
+  'badge': GoldenCase(
+    () => const Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        RelayBadge(count: 1, semanticsLabel: '1 unread'),
+        _gap,
+        RelayBadge(count: 12, semanticsLabel: '12 unread'),
+        _gap,
+        RelayBadge(count: 120, semanticsLabel: '120 unread'),
+      ],
+    ),
   ),
-  'connection_banner': () => const RelayConnectionBanner(
-    connected: false,
-    offlineFor: Duration(seconds: 5),
-    message: 'Connecting…',
+  'loading_view': GoldenCase(
+    () => const RelayLoadingView(label: 'Loading your chats'),
   ),
-  'bubbles': () => Column(
-    mainAxisSize: MainAxisSize.min,
-    children: const [
-      RelayMessageBubble(
-        text: 'Are we still on for lunch?',
-        time: '09:41',
-        outgoing: false,
-        status: RelayMessageStatus.read,
-        statusLabel: 'Read',
-        retryLabel: 'Tap to retry',
-        removedLabel: 'This message was removed',
-        senderLabel: 'alice',
+  'loading_compact': GoldenCase(
+    () => const RelayLoadingView(label: 'Sending…', compact: true),
+  ),
+  'empty_view': GoldenCase(
+    () => const RelayEmptyView(
+      illustration: RelayIllustrationKind.emptyChats,
+      title: 'No chats yet',
+      message: "Your first one's a tap away.",
+    ),
+  ),
+  'empty_view_action': GoldenCase(
+    () => RelayEmptyView(
+      illustration: RelayIllustrationKind.emptyChats,
+      title: 'No chats yet',
+      message: "Your first one's a tap away.",
+      action: RelayButton(label: 'Start a chat', onPressed: _noop),
+    ),
+  ),
+  'error_view': GoldenCase(
+    () => const RelayErrorView(
+      title: "Can't connect",
+      message: 'Check your connection and try again.',
+      onRetry: _noop,
+      retryLabel: 'Try again',
+    ),
+  ),
+  'error_view_permanent': GoldenCase(
+    () => const RelayErrorView(message: 'This link has expired.'),
+  ),
+  'snackbar': GoldenCase(
+    () => _opener(
+      (context) => RelaySnackbar.show(
+        context,
+        message: 'Device removed',
+        actionLabel: 'Undo',
+        onAction: _noop,
       ),
-      SizedBox(height: 8),
-      RelayMessageBubble(
-        text: 'Yes, see you at 12',
-        time: '09:42',
+    ),
+    open: _tapOpen,
+  ),
+
+  // §4 Structure
+  'app_bar': GoldenCase(() => const RelayAppBar(title: Text('Chats'))),
+  'app_bar_subtitle': GoldenCase(
+    () => RelayAppBar(
+      leading: BackButton(onPressed: _noop),
+      title: const Text('Asha Rao'),
+      subtitle: '@asha',
+      actions: const [
+        RelayIconButton(
+          icon: Icons.more_vert_rounded,
+          tooltip: 'More',
+          onPressed: _noop,
+        ),
+      ],
+    ),
+  ),
+  'step_header': GoldenCase(
+    () => const RelayStepHeader(
+      title: 'Pick your username',
+      body: 'This is how friends find you. You can’t change it later.',
+    ),
+  ),
+  'step_header_progress': GoldenCase(
+    () => const RelayStepHeader(
+      title: "What's your email?",
+      body: "We'll send a 6-digit code to check it's you.",
+      step: 2,
+      stepCount: 3,
+      stepLabel: 'Step 2 of 3',
+    ),
+  ),
+  'step_progress': GoldenCase(
+    () => const RelayStepProgress(
+      step: 1,
+      count: 3,
+      semanticsLabel: 'Step 1 of 3',
+    ),
+    hasText: false,
+  ),
+  'section': GoldenCase(
+    () => const RelaySection(
+      title: 'Account',
+      children: [
+        RelaySettingsRow(
+          title: 'Devices',
+          icon: Icons.devices_rounded,
+          chevron: true,
+          onTap: _noop,
+        ),
+        RelaySettingsRow(
+          title: 'Server',
+          subtitle: 'relay.example.com',
+          icon: Icons.dns_rounded,
+          onTap: _noop,
+        ),
+      ],
+    ),
+  ),
+  'settings_row': GoldenCase(
+    () => _column(const [
+      RelaySettingsRow(
+        title: 'Notifications',
+        subtitle: 'On',
+        icon: Icons.notifications_rounded,
+        chevron: true,
+        onTap: _noop,
+      ),
+      RelaySettingsRow(
+        title: 'Sign out',
+        icon: Icons.logout_rounded,
+        destructive: true,
+        onTap: _noop,
+      ),
+    ]),
+  ),
+  'sheet': GoldenCase(
+    () => _opener(
+      (context) => RelaySheet.show<void>(
+        context,
+        title: 'Server',
+        child: const Text('Relay connects to relay.example.com.'),
+      ),
+    ),
+    open: _tapOpen,
+  ),
+  'dialog': GoldenCase(
+    () => _opener(
+      (context) => RelayDialog.confirm(
+        context,
+        title: 'Sign out?',
+        body: "You'll need your password to sign back in.",
+        confirmLabel: 'Sign out',
+        cancelLabel: 'Cancel',
+        destructive: true,
+      ),
+    ),
+    open: _tapOpen,
+  ),
+  // §5 Chat building blocks
+  'avatar': GoldenCase(
+    () => _column([
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final size in RelayAvatarSize.all) ...[
+            RelayAvatar(handle: 'asha', size: size),
+            _gap,
+          ],
+        ],
+      ),
+      // Handles that land on each of the six palette entries.
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final handle in _paletteHandles) ...[
+            RelayAvatar(handle: handle, size: RelayAvatarSize.md),
+            _gap,
+          ],
+        ],
+      ),
+    ]),
+    hasText: false,
+  ),
+  'chat_row': GoldenCase(
+    () => const RelayChatRow(
+      handle: 'asha',
+      title: '@asha',
+      preview: 'See you at 12',
+      previewKind: RelayPreviewKind.peer,
+      time: '09:41',
+      semanticsLabel: '@asha, Yesterday, See you at 12',
+      onTap: _noop,
+    ),
+  ),
+  'chat_row_unread': GoldenCase(
+    () => const RelayChatRow(
+      handle: 'asha',
+      title: '@asha',
+      preview: 'Are we still on for lunch?',
+      previewKind: RelayPreviewKind.peer,
+      time: '09:41',
+      unreadCount: 2,
+      semanticsLabel: '@asha, 2 unread, 09:41, Are we still on for lunch?',
+      onTap: _noop,
+    ),
+  ),
+  'chat_row_self_pending': GoldenCase(
+    () => const RelayChatRow(
+      handle: 'bob',
+      title: '@bob',
+      preview: 'On my way',
+      previewKind: RelayPreviewKind.self,
+      previewStatus: RelayMessageStatus.pending,
+      time: '09:42',
+      semanticsLabel: '@bob, 09:42, You: On my way',
+      onTap: _noop,
+    ),
+  ),
+  'chat_row_failed': GoldenCase(
+    () => const RelayChatRow(
+      handle: 'bob',
+      title: '@bob',
+      preview: 'On my way',
+      previewKind: RelayPreviewKind.failed,
+      previewStatus: RelayMessageStatus.failed,
+      time: '09:42',
+      semanticsLabel: '@bob, 09:42, Not sent',
+      onTap: _noop,
+    ),
+  ),
+  'chat_row_parked': GoldenCase(
+    () => const RelayChatRow(
+      handle: 'carol_w',
+      title: '@carol_w',
+      previewKind: RelayPreviewKind.parked,
+      time: 'Mon',
+      semanticsLabel: '@carol_w, Mon, Message removed',
+      onTap: _noop,
+    ),
+  ),
+  'bubbles': GoldenCase(
+    () => _column([
+      _bubble('Are we still on for lunch?', outgoing: false),
+      _bubble('Yes, see you at 12', outgoing: true),
+      _bubble(
+        'Booking a table',
         outgoing: true,
-        status: RelayMessageStatus.delivered,
-        statusLabel: 'Delivered',
-        retryLabel: 'Tap to retry',
-        removedLabel: 'This message was removed',
-        senderLabel: 'You',
+        status: RelayMessageStatus.pending,
       ),
-      SizedBox(height: 8),
-      RelayMessageBubble(
-        text: 'On my way',
-        time: '09:43',
-        outgoing: true,
-        status: RelayMessageStatus.failed,
-        statusLabel: 'Not sent',
-        retryLabel: 'Tap to retry',
-        removedLabel: 'This message was removed',
-        senderLabel: 'You',
-        onRetry: _noop,
-      ),
-      SizedBox(height: 8),
-      RelayMessageBubble(
-        time: '09:44',
-        outgoing: false,
-        status: RelayMessageStatus.read,
-        statusLabel: 'Read',
-        retryLabel: 'Tap to retry',
-        removedLabel: 'This message was removed',
-        parked: true,
-      ),
-    ],
+      _bubble('On my way', outgoing: true, status: RelayMessageStatus.failed),
+      _bubble('', outgoing: false, parked: true),
+    ]),
   ),
-  'date_separator': () => const RelayDateSeparator(label: 'Today'),
+  'bubble_group': GoldenCase(
+    () => _column([
+      for (final position in [
+        RelayBubblePosition.first,
+        RelayBubblePosition.middle,
+        RelayBubblePosition.last,
+      ])
+        _bubble(
+          'Incoming ${position.name}',
+          outgoing: false,
+          position: position,
+        ),
+      for (final position in [
+        RelayBubblePosition.first,
+        RelayBubblePosition.middle,
+        RelayBubblePosition.last,
+      ])
+        _bubble(
+          'Outgoing ${position.name}',
+          outgoing: true,
+          position: position,
+          status: RelayMessageStatus.delivered,
+        ),
+    ]),
+  ),
+  'date_chip': GoldenCase(() => const RelayDateChip(label: 'Yesterday')),
+  'unread_divider': GoldenCase(
+    () => const RelayUnreadDivider(label: 'New messages'),
+  ),
+
+  // §6 Brand
+  'brand_mark': GoldenCase(
+    () => const Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        RelayMark(size: 24),
+        _gap,
+        RelayMark(size: 48),
+        _gap,
+        RelayMark(size: 96),
+      ],
+    ),
+    hasText: false,
+  ),
+  'wordmark': GoldenCase(
+    () => const Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        RelayWordmark(height: 32),
+        _gap,
+        RelayWordmark(height: 24, withMark: false),
+      ],
+    ),
+  ),
+  'illustrations': GoldenCase(
+    () => Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final kind in RelayIllustrationKind.values)
+          RelayIllustration(kind: kind, size: RelaySize.illustrationCompact),
+      ],
+    ),
+    hasText: false,
+  ),
 };
+
+/// One handle per avatar palette entry, in palette order (FNV-1a mod 6).
+const List<String> _paletteHandles = [
+  'priya',
+  'ravi',
+  'asha',
+  'eve',
+  'mia',
+  'alice',
+];
 
 void _noop() {}
 
-Future<void> expectComponentGolden(
-  WidgetTester tester,
-  String name, {
-  bool dark = false,
-  bool largeText = false,
-  TextScaler textScaler = TextScaler.noScaling,
-}) async {
-  final variant = largeText
-      ? 'text200'
-      : dark
-      ? 'dark'
-      : 'light';
-  await tester.pumpWidget(
-    MaterialApp(
-      // Pinned so the golden never depends on the machine's appearance.
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
-      themeMode: dark ? ThemeMode.dark : ThemeMode.light,
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(textScaler: textScaler),
-        child: child!,
-      ),
-      home: Scaffold(
-        body: SingleChildScrollView(
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: components[name]!(),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-  await tester.pump();
-  await expectLater(
-    find.byType(MaterialApp),
-    matchesGoldenFile('components/${variant}_$name.png'),
-  );
-}
-
 void main() {
-  group('components in light', () {
-    for (final name in components.keys) {
-      testWidgets(name, (tester) => expectComponentGolden(tester, name));
-    }
+  setUpAll(loadGoldenFonts);
+
+  test('the bundled fonts load once, from assets/fonts', () async {
+    await loadGoldenFonts();
+    expect(goldenFontLoads, 1);
+    expect(goldenFontFamilies.keys, containsAll(<String>['Sora', 'Inter']));
   });
 
-  group('components in dark', () {
-    for (final name in components.keys) {
-      testWidgets(
-        name,
-        (tester) => expectComponentGolden(tester, name, dark: true),
-      );
-    }
+  test('every palette entry has a sample handle', () {
+    expect(
+      [
+        for (final handle in _paletteHandles)
+          RelayAvatar.paletteIndexOf(handle),
+      ],
+      [0, 1, 2, 3, 4, 5],
+    );
   });
 
-  group('components at 200% text scale', () {
-    for (final name in [
-      'button_primary',
-      'banners',
-      'list_tile',
-      'bubbles',
-      'header',
-    ]) {
-      testWidgets(
-        name,
-        (tester) => expectComponentGolden(
-          tester,
+  for (final variant in GoldenVariant.values) {
+    group('components in ${variant.name}', () {
+      for (final MapEntry(key: name, value: scene) in components.entries) {
+        if (variant == GoldenVariant.text200 && !scene.hasText) continue;
+        testWidgets(
           name,
-          largeText: true,
-          textScaler: const TextScaler.linear(2),
-        ),
-      );
-    }
-  });
+          (tester) => expectComponentGolden(tester, name, scene, variant),
+        );
+      }
+    });
+  }
 }

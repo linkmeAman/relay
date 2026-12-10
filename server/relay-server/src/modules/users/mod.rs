@@ -7,5 +7,7 @@ mod service;
 
 pub use error::UsersError;
 pub use model::{Email, Handle, Password};
-pub use ports::{CreateUserOutcome, LockedUser, NewUser, UserLookup, UserRecord, UserRepository};
+pub use ports::{
+    CreateUserOutcome, LockedUser, NewUser, UserLookup, UserProfile, UserRecord, UserRepository,
+};
 pub use service::UserService;

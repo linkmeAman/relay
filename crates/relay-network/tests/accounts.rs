@@ -37,8 +37,19 @@ async fn all_account_calls_use_shared_wire_contract_and_bearer_auth() {
         password: "test-password".into(),
     };
     let verify = VerifyEmailRequest {
-        token: "test-verification".into(),
+        email: "alice@example.test".into(),
+        code: "483920".into(),
     };
+    let resend = VerifyEmailResendRequest {
+        email: "alice@example.test".into(),
+    };
+    let me = json!({
+        "user_id": "019b0000-0000-7000-8000-000000000010",
+        "handle": "alice",
+        "email": "alice@example.test",
+        "email_verified_at": "2026-12-08T09:59:00Z",
+        "created_at": "2026-12-08T09:58:00Z",
+    });
     let login = LoginRequest {
         handle: "alice".into(),
         password: "test-password".into(),
@@ -54,7 +65,8 @@ async fn all_account_calls_use_shared_wire_contract_and_bearer_auth() {
         email: "alice@example.test".into(),
     };
     let confirm = PasswordResetConfirm {
-        token: "test-reset".into(),
+        email: "alice@example.test".into(),
+        code: "720145".into(),
         new_password: "test-new-password".into(),
     };
     let lookup = json!({"user_id": "019b0000-0000-7000-8000-000000000010", "handle": "alice"});
@@ -69,7 +81,23 @@ async fn all_account_calls_use_shared_wire_contract_and_bearer_auth() {
             204,
             "",
         ),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email/resend",
+            json!(resend),
+            None,
+            202,
+            "",
+        ),
         exchange("POST", "/v1/auth/login", json!(login), None, 200, LOGIN),
+        exchange(
+            "GET",
+            "/v1/me",
+            Value::Null,
+            Some("test-access"),
+            200,
+            &me.to_string(),
+        ),
         exchange(
             "POST",
             "/v1/auth/refresh",
@@ -130,9 +158,14 @@ async fn all_account_calls_use_shared_wire_contract_and_bearer_auth() {
     let api = ApiClient::new(url).unwrap();
     api.register(&register).await.unwrap();
     api.verify_email(&verify).await.unwrap();
+    api.resend_verification(&resend).await.unwrap();
     assert_eq!(
         api.login(&login).await.unwrap(),
         serde_json::from_str::<LoginResponse>(LOGIN).unwrap()
+    );
+    assert_eq!(
+        api.me("test-access").await.unwrap(),
+        serde_json::from_value::<MeResponse>(me).unwrap()
     );
     assert_eq!(
         api.refresh(&refresh).await.unwrap(),

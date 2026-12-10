@@ -4,7 +4,7 @@ mod recovery;
 pub use recovery::*;
 
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
-use rusqlite::{Connection, Row, params, types::Type};
+use rusqlite::{Connection, OptionalExtension, Row, params, types::Type};
 use std::{fmt::Write, path::Path, str::FromStr};
 use thiserror::Error;
 
@@ -50,6 +50,15 @@ fn open_error(error: rusqlite::Error) -> StorageError {
     }
 }
 
+/// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
+const MIGRATIONS: [&str; 2] = [
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_read_state.sql"),
+];
+
+/// The newest `user_version` this build can open (CE-024).
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
 pub struct Store {
     conn: Connection,
 }
@@ -62,6 +71,49 @@ pub struct ConversationRow {
     pub last_sequence: SequenceNumber,
     pub last_activity: String,
 }
+/// Who wrote the newest item of a conversation (ADR-032 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewKind {
+    None,
+    Own,
+    Peer,
+    Parked,
+}
+/// Delivery state of the newest item of a conversation (ADR-032 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewState {
+    None,
+    Pending,
+    Failed,
+    Sent,
+}
+/// A conversation as the chat list shows it: preview, read cursor and unread count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationOverview {
+    pub conversation: ConversationRow,
+    pub last_read_sequence: SequenceNumber,
+    pub preview: Option<String>,
+    pub kind: PreviewKind,
+    pub state: PreviewState,
+    pub unread_count: u32,
+}
+/// Unread counts stop here (ADR-032 §2).
+pub const UNREAD_CAP: u32 = 999;
+/// Previews keep this many Unicode scalars before the ellipsis (ADR-032 §2).
+pub const PREVIEW_SCALARS: usize = 80;
+
+/// Collapse whitespace runs to one space and cut to [`PREVIEW_SCALARS`] plus `…`.
+pub fn preview_text(body: &[u8]) -> String {
+    let collapsed = String::from_utf8_lossy(body)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    match collapsed.char_indices().nth(PREVIEW_SCALARS) {
+        Some((cut, _)) => format!("{}…", &collapsed[..cut]),
+        None => collapsed,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfirmedMessage {
     pub id: MessageId,
@@ -99,6 +151,17 @@ where
     })
 }
 
+fn invalid_text(column: usize) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        column,
+        Type::Text,
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid stored value",
+        )),
+    )
+}
+
 fn decode_sequence(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
     let value: i64 = row.get(column)?;
     u64::try_from(value).map_err(|error| {
@@ -134,17 +197,20 @@ impl Store {
         })
         .map_err(open_error)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > 1 {
+        if version > SCHEMA_VERSION {
             return Err(StorageError::NewerSchema);
         }
         conn.pragma_update(None, "foreign_keys", true)?;
-        if version < 1 {
+        if version < SCHEMA_VERSION {
+            // CE-023: every pending step runs in one transaction, then the version moves.
             let tx = conn.transaction().map_err(|_| StorageError::Migration)?;
-            // CE-021: embedded migration is constant SQL with no interpolation.
-            tx.execute_batch(include_str!("../migrations/0001_init.sql"))
-                .map_err(|_| StorageError::Migration)?;
-            tx.pragma_update(None, "user_version", 1)
-                .map_err(|_| StorageError::Migration)?;
+            let applied = usize::try_from(version).map_err(|_| StorageError::Corrupt)?;
+            for (step, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
+                // CE-021: embedded migrations are constant SQL with no interpolation.
+                tx.execute_batch(sql).map_err(|_| StorageError::Migration)?;
+                tx.pragma_update(None, "user_version", step as i64 + 1)
+                    .map_err(|_| StorageError::Migration)?;
+            }
             tx.commit().map_err(|_| StorageError::Migration)?;
         }
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -165,6 +231,93 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+    /// Chat-list rows, newest activity first; `own` is the signed-in user (ADR-032 §2).
+    pub fn overviews(&self, own: UserId) -> Result<Vec<ConversationOverview>, StorageError> {
+        self.overview_query(own, None)
+    }
+    /// One chat-list row by id, from local storage only (ADR-032 §3).
+    pub fn overview(
+        &self,
+        own: UserId,
+        id: ConversationId,
+    ) -> Result<Option<ConversationOverview>, StorageError> {
+        Ok(self.overview_query(own, Some(id))?.pop())
+    }
+    fn overview_query(
+        &self,
+        own: UserId,
+        id: Option<ConversationId>,
+    ) -> Result<Vec<ConversationOverview>, StorageError> {
+        // The newest pending send wins over the newest confirmed message; pending
+        // rows are ordered by their internal insertion key (ADR-032 §4).
+        let mut s = self.conn.prepare(
+            "SELECT c.id, c.peer_user_id, c.peer_handle, c.last_sequence, c.last_activity, c.last_read_sequence, \
+             p.body, p.status, m.id, m.body, m.sender_id, m.parked, \
+             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)) \
+             FROM conversations c \
+             LEFT JOIN pending_sends p ON p.rowid = (SELECT rowid FROM pending_sends WHERE conversation_id = c.id ORDER BY rowid DESC LIMIT 1) \
+             LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages WHERE conversation_id = c.id ORDER BY sequence_number DESC LIMIT 1) \
+             WHERE ?2 IS NULL OR c.id = ?2 \
+             ORDER BY c.last_activity DESC, c.id",
+        )?;
+        let own_text = own.to_string();
+        let rows = s.query_map(
+            params![own_text, id.map(|id| id.to_string()), UNREAD_CAP],
+            |r| {
+                let conversation = ConversationRow {
+                    id: decode_id(r, 0)?,
+                    peer_user_id: decode_id(r, 1)?,
+                    peer_handle: r.get(2)?,
+                    last_sequence: SequenceNumber(decode_sequence(r, 3)?),
+                    last_activity: r.get(4)?,
+                };
+                let pending: Option<Vec<u8>> = r.get(6)?;
+                let confirmed: Option<String> = r.get(8)?;
+                let (preview, kind, state) = if let Some(body) = pending {
+                    let state = match r.get::<_, String>(7)?.as_str() {
+                        "pending" => PreviewState::Pending,
+                        "failed" => PreviewState::Failed,
+                        _ => return Err(invalid_text(7)),
+                    };
+                    (Some(preview_text(&body)), PreviewKind::Own, state)
+                } else if confirmed.is_some() {
+                    let sender: UserId = decode_id(r, 10)?;
+                    if r.get(11)? {
+                        (None, PreviewKind::Parked, PreviewState::Sent)
+                    } else {
+                        let body: Vec<u8> = r.get(9)?;
+                        let kind = if sender == own {
+                            PreviewKind::Own
+                        } else {
+                            PreviewKind::Peer
+                        };
+                        (Some(preview_text(&body)), kind, PreviewState::Sent)
+                    }
+                } else {
+                    (None, PreviewKind::None, PreviewState::None)
+                };
+                Ok(ConversationOverview {
+                    conversation,
+                    last_read_sequence: SequenceNumber(decode_sequence(r, 5)?),
+                    preview,
+                    kind,
+                    state,
+                    unread_count: r.get(12)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+    /// Move the read cursor forward to `min(up_to, last_sequence)`; it never moves
+    /// backwards. True only when the cursor changed (ADR-032 §3).
+    pub fn mark_read(
+        &self,
+        id: ConversationId,
+        up_to: SequenceNumber,
+    ) -> Result<bool, StorageError> {
+        let up_to = i64::try_from(up_to.0).unwrap_or(i64::MAX);
+        Ok(self.conn.execute("UPDATE conversations SET last_read_sequence = min(?2, last_sequence) WHERE id = ?1 AND last_read_sequence < min(?2, last_sequence)", params![id.to_string(), up_to])? > 0)
     }
     pub fn upsert_confirmed(
         &mut self,
@@ -208,8 +361,10 @@ impl Store {
         self.conn.execute("INSERT INTO pending_sends (client_message_id, conversation_id, body, created_at, attempts, last_error, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![p.client_message_id.to_string(), p.conversation_id.to_string(), p.body, p.created_at, p.attempts, p.last_error, match p.status { PendingStatus::Pending => "pending", PendingStatus::Failed => "failed" }])?;
         Ok(())
     }
+    /// Pending sends in insertion order on the internal rowid key; the
+    /// `created_at` text never decides the order (ADR-032 §4).
     pub fn list_in_creation_order(&self) -> Result<Vec<PendingSend>, StorageError> {
-        let mut s = self.conn.prepare("SELECT client_message_id, conversation_id, body, created_at, attempts, last_error, status FROM pending_sends ORDER BY created_at, client_message_id")?;
+        let mut s = self.conn.prepare("SELECT client_message_id, conversation_id, body, created_at, attempts, last_error, status FROM pending_sends ORDER BY rowid")?;
         let rows = s.query_map([], |r| {
             Ok(PendingSend {
                 client_message_id: decode_id(r, 0)?,
@@ -246,9 +401,25 @@ impl Store {
         self.conn.execute("UPDATE pending_sends SET status = 'failed', last_error = ?2 WHERE client_message_id = ?1", params![id.to_string(), error])?;
         Ok(())
     }
-    pub fn requeue(&self, id: ClientMessageId) -> Result<(), StorageError> {
-        self.conn.execute("UPDATE pending_sends SET status = 'pending', attempts = 0, last_error = NULL WHERE client_message_id = ?1 AND status = 'failed'", [id.to_string()])?;
-        Ok(())
+    /// Puts a failed send back in the queue; returns its conversation, or
+    /// `None` when no failed send has this id (ADR-032 §3 scoped changes).
+    pub fn requeue(&self, id: ClientMessageId) -> Result<Option<ConversationId>, StorageError> {
+        Ok(self
+            .conn
+            .query_row("UPDATE pending_sends SET status = 'pending', attempts = 0, last_error = NULL WHERE client_message_id = ?1 AND status = 'failed' RETURNING conversation_id", [id.to_string()], |r| decode_id(r, 0))
+            .optional()?)
+    }
+    /// Deletes a send only while it is failed in `conversation_id`; queued
+    /// sends and confirmed messages are never touched (ADR-032 §3, UID-020).
+    pub fn discard_failed(
+        &self,
+        conversation_id: ConversationId,
+        id: ClientMessageId,
+    ) -> Result<bool, StorageError> {
+        Ok(self.conn.execute(
+            "DELETE FROM pending_sends WHERE client_message_id = ?1 AND conversation_id = ?2 AND status = 'failed'",
+            params![id.to_string(), conversation_id.to_string()],
+        )? > 0)
     }
     pub fn bump_attempt(&self, id: ClientMessageId) -> Result<(), StorageError> {
         self.conn.execute(
@@ -256,6 +427,28 @@ impl Store {
             [id.to_string()],
         )?;
         Ok(())
+    }
+    /// Read one `settings` value (CE-022).
+    pub fn setting(&self, key: &str) -> Result<Option<String>, StorageError> {
+        let mut s = self
+            .conn
+            .prepare("SELECT value FROM settings WHERE key = ?1")?;
+        let mut rows = s.query([key])?;
+        Ok(match rows.next()? {
+            Some(row) => Some(row.get(0)?),
+            None => None,
+        })
+    }
+    /// Store one `settings` value; true only when the stored value changed.
+    pub fn put_setting(&self, key: &str, value: &str) -> Result<bool, StorageError> {
+        Ok(self.conn.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value IS NOT excluded.value", params![key, value])? > 0)
+    }
+    /// Remove one `settings` value; true only when a value was removed.
+    pub fn delete_setting(&self, key: &str) -> Result<bool, StorageError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM settings WHERE key = ?1", [key])?
+            > 0)
     }
     pub fn cursor(&self) -> Result<EventSeq, StorageError> {
         Ok(self.conn.query_row(
@@ -289,6 +482,12 @@ impl Store {
     ) -> Result<(), StorageError> {
         let cursor = encode_sequence(head.0)?;
         let tx = self.conn.transaction()?;
+        // Read cursors are local state the server can't resend (ADR-032 §1).
+        let read_cursors: Vec<(String, i64)> = {
+            let mut s = tx.prepare("SELECT id, last_read_sequence FROM conversations")?;
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
         tx.execute("DELETE FROM messages", [])?;
         tx.execute("DELETE FROM conversations", [])?;
         for conversation in &snapshot.conversations {
@@ -299,6 +498,18 @@ impl Store {
                 return Err(StorageError::Database);
             }
             update_activity(&tx, message)?;
+        }
+        // A conversation new to this device starts fully read, so a reset never
+        // invents an unread flood; a known one keeps its cursor, clamped.
+        tx.execute(
+            "UPDATE conversations SET last_read_sequence = last_sequence",
+            [],
+        )?;
+        for (id, read) in &read_cursors {
+            tx.execute(
+                "UPDATE conversations SET last_read_sequence = min(?2, last_sequence) WHERE id = ?1",
+                params![id, read],
+            )?;
         }
         tx.execute(
             "UPDATE sync_state SET event_cursor = ?1 WHERE id = 1",

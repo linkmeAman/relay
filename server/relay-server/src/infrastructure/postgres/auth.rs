@@ -1,4 +1,4 @@
-//! PostgreSQL repositories for auth sessions and email tokens (ARC-021, ARC-022, BE-035, BE-036).
+//! PostgreSQL repositories for auth sessions (ARC-021, ARC-022, BE-035, BE-036).
 
 use relay_domain::{DeviceId, SessionId, UserId};
 use sqlx::PgPool;
@@ -9,10 +9,7 @@ use crate::{
     modules::{
         auth::{
             AuthError,
-            ports::{
-                EmailTokenPurpose, EmailTokenRepository, NewEmailToken, NewSession, RotateOutcome,
-                RotatedSession, SessionRepository,
-            },
+            ports::{NewSession, RotateOutcome, RotatedSession, SessionRepository},
         },
         devices::{DeviceSessionRevoker, DevicesError},
         uow::StorageError,
@@ -60,6 +57,24 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         next: RotatedSession,
         now: OffsetDateTime,
     ) -> Result<RotateOutcome, AuthError> {
+        // Global lock order: device -> session (matches revoke_device and revoke_all_devices).
+        // Locking the owning device FOR UPDATE before touching sessions avoids deadlocks
+        // with concurrent device revocation or password reset and covers touch_last_seen.
+        let device_id = sqlx::query_scalar!(
+            r#"SELECT d.id
+               FROM sessions s
+               JOIN devices d ON d.id = s.device_id
+               WHERE s.refresh_token_hash = $1
+               FOR UPDATE OF d"#,
+            &old_hash[..],
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+        if device_id.is_none() {
+            return Ok(RotateOutcome::Invalid);
+        }
+
         let rotated = sqlx::query!(
             r#"UPDATE sessions s
                SET rotated_at = $2
@@ -201,75 +216,6 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         .await
         .map_err(storage_err)?;
         Ok(active)
-    }
-}
-
-/// PostgreSQL implementation of `EmailTokenRepository`.
-#[derive(Clone, Copy, Default)]
-pub struct PgEmailTokenRepository;
-
-impl PgEmailTokenRepository {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl EmailTokenRepository<PgTx> for PgEmailTokenRepository {
-    async fn issue(&self, tx: &mut PgTx, token: NewEmailToken) -> Result<(), AuthError> {
-        sqlx::query!(
-            "UPDATE email_tokens
-             SET used_at = $3
-             WHERE user_id = $1
-               AND purpose = $2
-               AND used_at IS NULL",
-            token.user_id.0,
-            token.purpose.as_str(),
-            token.created_at,
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(storage_err)?;
-
-        sqlx::query!(
-            "INSERT INTO email_tokens (id, user_id, purpose, token_hash, expires_at, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6)",
-            token.id,
-            token.user_id.0,
-            token.purpose.as_str(),
-            &token.token_hash[..],
-            token.expires_at,
-            token.created_at,
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(storage_err)?;
-        Ok(())
-    }
-
-    async fn consume(
-        &self,
-        tx: &mut PgTx,
-        token_hash: &[u8; 32],
-        purpose: EmailTokenPurpose,
-        now: OffsetDateTime,
-    ) -> Result<Option<UserId>, AuthError> {
-        let user_id = sqlx::query_scalar!(
-            "UPDATE email_tokens
-             SET used_at = $3
-             WHERE token_hash = $1
-               AND purpose = $2
-               AND used_at IS NULL
-               AND expires_at > $3
-             RETURNING user_id",
-            &token_hash[..],
-            purpose.as_str(),
-            now,
-        )
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(storage_err)?;
-
-        Ok(user_id.map(UserId))
     }
 }
 

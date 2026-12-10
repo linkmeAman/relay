@@ -17,8 +17,11 @@ pub use account::{
     ports::AccountApi,
     session::{SessionEvent, SessionIdentity, StoredSession},
 };
-pub use chat::{ChatService, network::NetworkChatApi, ports::ChatApi, store::StoreHandle};
-pub use chat_runtime::{ConfirmedMessage, ConversationRow, PendingSend, PendingStatus};
+pub use chat::{ChatService, Me, network::NetworkChatApi, ports::ChatApi, store::StoreHandle};
+pub use chat_runtime::{
+    ConfirmedMessage, ConversationOverview, ConversationRow, PendingSend, PendingStatus,
+    PreviewKind, PreviewState,
+};
 pub use error::CoreError;
 pub use relay_domain::{DeviceId, SequenceNumber, SessionId, UserId};
 pub use relay_protocol::http;

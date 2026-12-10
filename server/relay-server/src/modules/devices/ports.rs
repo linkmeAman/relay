@@ -52,6 +52,13 @@ pub trait DeviceRepository<Tx: Send>: Send + Sync {
         user_id: UserId,
     ) -> impl Future<Output = Result<Vec<DeviceRow>, DevicesError>> + Send;
 
+    /// Locks active device rows in stable order inside the caller's transaction.
+    fn lock_active_ids(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+    ) -> impl Future<Output = Result<Vec<DeviceId>, DevicesError>> + Send;
+
     /// Revokes an active device owned by `user_id`; returns `false` if not found, foreign, or already revoked.
     fn revoke_owned(
         &self,

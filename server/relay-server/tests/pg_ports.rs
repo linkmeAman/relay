@@ -42,17 +42,31 @@ impl EmailSender for RecordingEmailSender {
 }
 
 impl RecordingEmailSender {
-    fn last_token(&self) -> String {
+    fn last_verify_code(&self) -> String {
         self.messages
             .lock()
             .unwrap()
-            .last()
+            .iter()
+            .rev()
+            .find(|m| m.subject.ends_with("is your Relay code"))
+            .unwrap()
+            .subject
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn last_reset_code(&self) -> String {
+        self.messages
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m.subject == "Reset your Relay password")
             .unwrap()
             .text_body
-            .split("token=")
-            .nth(1)
-            .unwrap()
-            .split_whitespace()
+            .lines()
             .next()
             .unwrap()
             .to_owned()
@@ -139,7 +153,10 @@ async fn refresh_token_storage_and_expiry() {
         )
         .await
         .unwrap();
-    service.verify_email(&sender.last_token()).await.unwrap();
+    service
+        .verify_email("alice@example.com", &sender.last_verify_code())
+        .await
+        .unwrap();
     let login = service
         .login(
             handle("alice"),
@@ -240,7 +257,9 @@ async fn device_list_and_revoke() {
     )
     .await
     .unwrap();
-    auth.verify_email(&sender.last_token()).await.unwrap();
+    auth.verify_email("alice@example.com", &sender.last_verify_code())
+        .await
+        .unwrap();
     let caller = auth
         .login(
             handle("alice"),
@@ -351,7 +370,10 @@ async fn pg_auth_ports_register_verify_login_refresh_reuse_logout_and_reset() {
         )
         .await
         .unwrap();
-    service.verify_email(&sender.last_token()).await.unwrap();
+    service
+        .verify_email("alice@example.com", &sender.last_verify_code())
+        .await
+        .unwrap();
 
     let first = service
         .login(handle("alice"), pass.clone(), Platform::Android, None)
@@ -395,8 +417,13 @@ async fn pg_auth_ports_register_verify_login_refresh_reuse_logout_and_reset() {
         .request_password_reset("alice@example.com")
         .await
         .unwrap();
+    service.flush_email().await;
     service
-        .confirm_password_reset(&sender.last_token(), password("new valid password"))
+        .confirm_password_reset(
+            "alice@example.com",
+            &sender.last_reset_code(),
+            password("new valid password"),
+        )
         .await
         .unwrap();
     assert!(
@@ -425,7 +452,10 @@ async fn pg_device_session_revoker_revokes_all_sessions_of_the_device() {
         )
         .await
         .unwrap();
-    service.verify_email(&sender.last_token()).await.unwrap();
+    service
+        .verify_email("bob@example.com", &sender.last_verify_code())
+        .await
+        .unwrap();
     let login = service
         .login(handle("bob"), pass, Platform::Ios, None)
         .await

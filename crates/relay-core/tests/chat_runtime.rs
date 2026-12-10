@@ -28,6 +28,7 @@ fn runtime_requires_configuration_and_sign_in_and_clears_on_shutdown() {
             .await
             .unwrap();
         assert!(matches!(runner.chat().await, Err(CoreError::NotSignedIn)));
+        assert_eq!(runner.account_me_cached().await.unwrap(), None);
         done.send(()).unwrap();
     });
     completion

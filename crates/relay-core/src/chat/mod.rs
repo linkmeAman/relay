@@ -5,6 +5,7 @@ mod snapshot;
 pub mod store;
 pub(crate) mod supervisor;
 pub mod sync_driver;
+pub mod timestamp;
 
 use crate::{AccountApi, AccountService, CoreError};
 use ports::ChatApi;
@@ -15,13 +16,64 @@ use relay_protocol::{
     http::{ConversationSummary, HISTORY_MAX_LIMIT, HistoryQuery},
     limits::MAX_BODY_BYTES,
 };
-use relay_storage::{ConfirmedMessage, ConversationRow, PendingSend, PendingStatus};
+use relay_storage::{
+    ConfirmedMessage, ConversationOverview, ConversationRow, PendingSend, PendingStatus,
+};
 use std::{
+    fmt,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use store::StoreHandle;
-use tokio::sync::Notify;
+use sync_driver::ChatChange;
+use tokio::sync::{Notify, broadcast};
+
+/// Settings key of the cached `/me` value (ADR-031 "Engine and bridge").
+pub(crate) const ME_KEY: &str = "me";
+
+/// The signed-in user's own identity, as last read from `GET /v1/me` (ADR-031).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Me {
+    pub user_id: UserId,
+    pub handle: String,
+    pub email: String,
+}
+
+impl fmt::Debug for Me {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Me { email: [REDACTED] }")
+    }
+}
+
+impl Me {
+    fn encode(&self) -> String {
+        serde_json::json!({
+            "user_id": self.user_id.to_string(),
+            "handle": self.handle,
+            "email": self.email,
+        })
+        .to_string()
+    }
+
+    fn decode(value: &str) -> Result<Self, CoreError> {
+        let value: serde_json::Value =
+            serde_json::from_str(value).map_err(|_| CoreError::StorageCorrupt)?;
+        let field = |name: &str| {
+            value
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or(CoreError::StorageCorrupt)
+        };
+        Ok(Self {
+            user_id: field("user_id")?
+                .parse()
+                .map_err(|_| CoreError::StorageCorrupt)?,
+            handle: field("handle")?,
+            email: field("email")?,
+        })
+    }
+}
 
 /// Chat operations use the same authenticated session as account operations.
 pub struct ChatService<A: ChatApi, B: AccountApi> {
@@ -30,6 +82,7 @@ pub struct ChatService<A: ChatApi, B: AccountApi> {
     self_user_id: UserId,
     pub(crate) store: StoreHandle,
     outbound: Arc<Notify>,
+    changes: broadcast::Sender<ChatChange>,
 }
 
 impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
@@ -45,13 +98,86 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             self_user_id,
             store,
             outbound: Arc::new(Notify::new()),
+            changes: broadcast::channel(64).0,
         }
+    }
+    /// Publish local invalidations on `changes` (the runtime's chat stream).
+    pub fn with_changes(mut self, changes: broadcast::Sender<ChatChange>) -> Self {
+        self.changes = changes;
+        self
+    }
+    /// Invalidations this service publishes for local writes.
+    pub fn subscribe_changes(&self) -> broadcast::Receiver<ChatChange> {
+        self.changes.subscribe()
+    }
+    /// Persist `me` for this store's user; emits `MeChanged` only on a real change.
+    /// Another account's value is never written into this user's store.
+    pub async fn store_me(&self, me: &Me) -> Result<(), CoreError> {
+        if me.user_id != self.self_user_id {
+            return Ok(());
+        }
+        let value = me.encode();
+        if self
+            .store
+            .run(move |s| s.put_setting(ME_KEY, &value))
+            .await?
+        {
+            let _ = self.changes.send(ChatChange::MeChanged);
+        }
+        Ok(())
+    }
+    /// The cached `/me` value only for the current session's user, without a network call.
+    pub async fn cached_me(&self) -> Result<Option<Me>, CoreError> {
+        let me = self
+            .store
+            .run(|s| s.setting(ME_KEY))
+            .await?
+            .as_deref()
+            .map(Me::decode)
+            .transpose()?;
+        let current = match self.account.whoami().await {
+            Ok(identity) => identity,
+            Err(CoreError::NotSignedIn) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(me.filter(|me| me.user_id == current.user_id))
+    }
+    /// Forget the cached `/me` value on sign-out; emits `MeChanged` if one was removed.
+    pub async fn clear_me(&self) -> Result<(), CoreError> {
+        if self.store.run(|s| s.delete_setting(ME_KEY)).await? {
+            let _ = self.changes.send(ChatChange::MeChanged);
+        }
+        Ok(())
     }
     pub fn outbound_signal(&self) -> Arc<Notify> {
         self.outbound.clone()
     }
     pub async fn conversations(&self) -> Result<Vec<ConversationRow>, CoreError> {
         self.store.run(|s| s.conversations()).await
+    }
+    /// Chat-list rows with previews and unread counts (ADR-032 §2).
+    pub async fn overviews(&self) -> Result<Vec<ConversationOverview>, CoreError> {
+        let own = self.self_user_id;
+        self.store.run(move |s| s.overviews(own)).await
+    }
+    /// One chat-list row from local storage, if the conversation is known (ADR-032 §3).
+    pub async fn overview(
+        &self,
+        id: ConversationId,
+    ) -> Result<Option<ConversationOverview>, CoreError> {
+        let own = self.self_user_id;
+        self.store.run(move |s| s.overview(own, id)).await
+    }
+    /// Local-only read cursor; emits `ConversationsChanged` only when it moved (ADR-032 §3).
+    pub async fn mark_read(
+        &self,
+        id: ConversationId,
+        up_to: SequenceNumber,
+    ) -> Result<(), CoreError> {
+        if self.store.run(move |s| s.mark_read(id, up_to)).await? {
+            let _ = self.changes.send(ChatChange::ConversationsChanged);
+        }
+        Ok(())
     }
     async fn save_conversation(&self, summary: ConversationSummary) -> Result<(), CoreError> {
         let row = ConversationRow {
@@ -160,12 +286,10 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             return Err(CoreError::InvalidInput);
         }
         let id = ClientMessageId(UuidV7Generator.new_id());
-        let created_at = format!(
-            "{:039}",
+        let created_at = timestamp::rfc3339_millis(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map_err(|_| CoreError::Internal)?
-                .as_nanos()
+                .map_err(|_| CoreError::Internal)?,
         );
         let pending = PendingSend {
             client_message_id: id,
@@ -177,12 +301,40 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             status: PendingStatus::Pending,
         };
         self.store.run(move |s| s.enqueue(&pending)).await?;
+        // The open timeline and the chat-list preview show it at once, even
+        // offline (ADR-032 §3).
+        let _ = self
+            .changes
+            .send(ChatChange::PendingChanged(Some(conversation_id)));
         self.outbound.notify_one();
         Ok(id)
     }
     pub async fn retry(&self, id: ClientMessageId) -> Result<(), CoreError> {
-        self.store.run(move |s| s.requeue(id)).await?;
+        if let Some(conversation) = self.store.run(move |s| s.requeue(id)).await? {
+            let _ = self
+                .changes
+                .send(ChatChange::PendingChanged(Some(conversation)));
+        }
         self.outbound.notify_one();
+        Ok(())
+    }
+    /// Deletes a failed send; a queued or confirmed message is refused with
+    /// `InvalidInput` and left unchanged. Local only (ADR-032 §3, UID-020).
+    pub async fn discard(
+        &self,
+        conversation_id: ConversationId,
+        id: ClientMessageId,
+    ) -> Result<(), CoreError> {
+        if !self
+            .store
+            .run(move |s| s.discard_failed(conversation_id, id))
+            .await?
+        {
+            return Err(CoreError::InvalidInput);
+        }
+        let _ = self
+            .changes
+            .send(ChatChange::PendingChanged(Some(conversation_id)));
         Ok(())
     }
     pub async fn pending(&self) -> Result<Vec<PendingSend>, CoreError> {

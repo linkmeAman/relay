@@ -400,6 +400,201 @@ async fn identity_migration_schema_constraints_and_idempotency() {
     pool.close().await;
 }
 
+async fn start_postgres() -> (
+    testcontainers_modules::testcontainers::ContainerAsync<Postgres>,
+    sqlx::PgPool,
+) {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let host = container.get_host().await.unwrap();
+    let port = container.get_host_port_ipv4(5432).await.unwrap();
+    let db_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let db_config = DatabaseConfig::from_env(|key| match key {
+        "RELAY_DATABASE_URL" => Some(db_url.clone()),
+        _ => None,
+    })
+    .unwrap();
+    let pool = postgres::connect_pool(&db_config).await.unwrap();
+    (container, pool)
+}
+
+fn migrator_through(version: i64) -> sqlx::migrate::Migrator {
+    sqlx::migrate::Migrator {
+        migrations: postgres::MIGRATOR
+            .migrations
+            .iter()
+            .filter(|migration| migration.version <= version)
+            .cloned()
+            .collect(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    }
+}
+
+#[tokio::test]
+async fn email_codes_migration_applies_fresh_and_from_a_chat_database() {
+    // Fresh database: 0003 creates email_codes with the ADR-031 shape.
+    let (_fresh, pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+
+    let columns: Vec<(String, String, String, Option<String>)> = sqlx::query(
+        "SELECT column_name, data_type, is_nullable, column_default
+           FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'email_codes'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| {
+        (
+            row.get("column_name"),
+            row.get("data_type"),
+            row.get("is_nullable"),
+            row.get("column_default"),
+        )
+    })
+    .collect();
+    let expected: &[(&str, &str, &str)] = &[
+        ("id", "uuid", "NO"),
+        ("user_id", "uuid", "NO"),
+        ("purpose", "text", "NO"),
+        ("code_hash", "text", "NO"),
+        ("attempts", "integer", "NO"),
+        ("expires_at", "timestamp with time zone", "NO"),
+        ("used_at", "timestamp with time zone", "YES"),
+        ("created_at", "timestamp with time zone", "NO"),
+    ];
+    assert_eq!(columns.len(), expected.len(), "{columns:?}");
+    for (name, data_type, nullable) in expected {
+        let column = columns
+            .iter()
+            .find(|(column, ..)| column == name)
+            .expect("every expected email_codes column exists");
+        assert_eq!(
+            (column.1.as_str(), column.2.as_str()),
+            (*data_type, *nullable)
+        );
+    }
+    let attempts = columns
+        .iter()
+        .find(|(name, ..)| name == "attempts")
+        .unwrap();
+    assert!(
+        attempts.3.as_deref().is_some_and(|d| d.contains("0")),
+        "attempts must default to 0: {attempts:?}"
+    );
+
+    let user_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO users (id, handle, email, password_hash) VALUES ($1, 'alice_01', 'alice@example.com', '$argon2id$v=19$m=19456,t=2,p=1$salt$hash')")
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // The purpose check accepts the two ADR-031 purposes and rejects others.
+    for purpose in ["verify_email", "reset_password"] {
+        sqlx::query(
+            "INSERT INTO email_codes (id, user_id, purpose, code_hash, expires_at)
+             VALUES ($1, $2, $3, '$argon2id$hash', now() + interval '30 minutes')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(user_id)
+        .bind(purpose)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let bad_purpose = sqlx::query(
+        "INSERT INTO email_codes (id, user_id, purpose, code_hash, expires_at)
+         VALUES ($1, $2, 'magic_link', '$argon2id$hash', now() + interval '30 minutes')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(user_id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        bad_purpose.as_database_error().unwrap().code().as_deref(),
+        Some("23514"),
+        "expected check_violation for email_codes.purpose: {bad_purpose:?}"
+    );
+
+    // A code needs its user (ADR-031 stores the foreign key).
+    let unknown_user = sqlx::query(
+        "INSERT INTO email_codes (id, user_id, purpose, code_hash, expires_at)
+         VALUES ($1, $2, 'verify_email', '$argon2id$hash', now() + interval '30 minutes')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        unknown_user.as_database_error().unwrap().code().as_deref(),
+        Some("23503"),
+        "expected foreign_key_violation for email_codes.user_id: {unknown_user:?}"
+    );
+
+    // The (user_id, purpose, created_at DESC) index exists for the newest lookup.
+    let indexes: Vec<String> = sqlx::query(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'email_codes'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.get::<String, _>("indexdef"))
+    .collect();
+    assert!(
+        indexes
+            .iter()
+            .any(|def| def.contains("(user_id, purpose, created_at DESC)")),
+        "missing email_codes newest-code index: {indexes:?}"
+    );
+
+    let empty: i64 = sqlx::query_scalar("SELECT count(*) FROM email_codes")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        empty, 2,
+        "the fresh database holds only the codes it inserted"
+    );
+    pool.close().await;
+
+    // N-1: a database at 0002 receives 0003 forward-only, keeping every row.
+    let (_chat, pool) = start_postgres().await;
+    migrator_through(2).run(&pool).await.unwrap();
+    let existing = Uuid::now_v7();
+    sqlx::query("INSERT INTO users (id, handle, email, password_hash) VALUES ($1, 'bob_01', 'bob@example.com', '$argon2id$v=19$m=19456,t=2,p=1$salt$hash')")
+        .bind(existing)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before, after, "an upgrade must keep every user row");
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version = 3 AND success = true",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(applied, 1, "0003 must be recorded once");
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn migrate_subcommand_applies_schema_and_rejects_unknown_subcommand() {
     let container = Postgres::default()

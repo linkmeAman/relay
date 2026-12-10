@@ -421,7 +421,7 @@ async fn outbound_waits_for_catchup_and_confirms() {
             .await
             .unwrap()
             .unwrap(),
-        relay_core::chat::sync_driver::ChatChange::PendingChanged
+        relay_core::chat::sync_driver::ChatChange::PendingChanged(Some(conversation))
     );
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), handle.changes.recv())
@@ -445,7 +445,7 @@ async fn outbound_waits_for_catchup_and_confirms() {
             .await
             .unwrap()
             .unwrap(),
-        relay_core::chat::sync_driver::ChatChange::PendingChanged
+        relay_core::chat::sync_driver::ChatChange::PendingChanged(Some(conversation))
     );
     assert_eq!(
         chat.pending().await.unwrap()[0].status,
@@ -623,6 +623,71 @@ async fn close_codes_refresh_once_or_sign_out() {
         );
         cancel.cancel();
     }
+}
+
+#[tokio::test]
+async fn close_4003_stops_and_signals_update_required() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let mut sessions = account.session_stream();
+    assert!(matches!(
+        *sessions.borrow_and_update(),
+        relay_core::SessionEvent::Rotated(_)
+    ));
+    let (first_tx, first) = mpsc::channel(4);
+    let (_second_tx, second) = mpsc::channel(4);
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut handle = SyncDriver::spawn(
+        ReconnectingTransport {
+            connections: Mutex::new([first, second].into()),
+            hello,
+        },
+        FakeChat,
+        account.clone(),
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+    first_tx
+        .send(Err(WsError::UnsupportedVersion))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while *handle.state.borrow_and_update() != SyncState::UpdateRequired {
+            handle.state.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), handle.state.changed())
+            .await
+            .unwrap()
+            .is_err(),
+        "4003 must stop the driver"
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), hellos.recv())
+            .await
+            .unwrap(),
+        None,
+        "4003 must not reconnect"
+    );
+    assert!(
+        matches!(
+            *sessions.borrow_and_update(),
+            relay_core::SessionEvent::Rotated(_)
+        ),
+        "4003 asks for an update, not a sign-out"
+    );
+    cancel.cancel();
 }
 
 #[tokio::test]

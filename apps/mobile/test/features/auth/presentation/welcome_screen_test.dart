@@ -1,0 +1,227 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/app/router/routes.dart';
+import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/l10n/app_localizations.dart';
+import 'package:relay/core/ui/brand/relay_mark.dart';
+import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/features/auth/application/session_controller.dart';
+import 'package:relay/features/auth/application/session_state.dart';
+import 'package:relay/features/auth/data/auth_repository.dart';
+import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
+import 'package:relay/services/secure_storage/session_store.dart';
+
+import '../../../support/fakes.dart';
+import '../../../support/pump.dart';
+
+class _SignedOutSession extends SessionController {
+  _SignedOutSession(this.initial);
+
+  final SessionState initial;
+
+  @override
+  SessionState build() => initial;
+}
+
+Future<GoRouter> _pump(
+  WidgetTester tester, {
+  SessionState state = const SessionState(status: SessionStatus.signedOut),
+  String? serverUrl = 'http://192.168.1.46:8080',
+  bool releaseMode = false,
+  bool disableAnimations = false,
+  ThemeMode themeMode = ThemeMode.light,
+}) async {
+  final router = GoRouter(
+    initialLocation: AppRoutes.welcome,
+    routes: [
+      GoRoute(
+        path: AppRoutes.welcome,
+        name: AppRoutes.welcomeName,
+        builder: (context, state) => WelcomeScreen(releaseMode: releaseMode),
+      ),
+      GoRoute(
+        path: AppRoutes.signUp,
+        name: AppRoutes.signUpName,
+        builder: (context, state) => const Text('sign-up route'),
+      ),
+      GoRoute(
+        path: AppRoutes.signIn,
+        name: AppRoutes.signInName,
+        builder: (context, state) => const Text('sign-in route'),
+      ),
+    ],
+  );
+  addTearDown(router.dispose);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        sessionControllerProvider.overrideWith(() => _SignedOutSession(state)),
+        authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+        sessionStoreProvider.overrideWithValue(
+          FakeSessionStore()..serverUrl = serverUrl,
+        ),
+      ],
+      child: MaterialApp.router(
+        theme: AppTheme.light(),
+        darkTheme: AppTheme.dark(),
+        themeMode: themeMode,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(disableAnimations: disableAnimations),
+          child: child!,
+        ),
+        routerConfig: router,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return router;
+}
+
+void main() {
+  testWidgets('welcome shows its title and both ways in', (tester) async {
+    await _pump(tester);
+
+    expect(find.text('Pass it on.'), findsOneWidget);
+    expect(
+      find.text('Private one-to-one chats that always get there.'),
+      findsOneWidget,
+    );
+    expect(find.text('Create account'), findsOneWidget);
+    expect(find.text('I already have an account'), findsOneWidget);
+    expect(find.text('Server: 192.168.1.46:8080'), findsOneWidget);
+  });
+
+  testWidgets('create account opens sign-up over welcome', (tester) async {
+    final router = await _pump(tester);
+
+    await tester.tap(find.text('Create account'));
+    await tester.pumpAndSettle();
+
+    expect(router.state.uri.path, AppRoutes.signUp);
+    expect(router.canPop(), isTrue);
+  });
+
+  testWidgets('I already have an account opens sign-in over welcome', (
+    tester,
+  ) async {
+    final router = await _pump(tester);
+
+    await tester.tap(find.text('I already have an account'));
+    await tester.pumpAndSettle();
+
+    expect(router.state.uri.path, AppRoutes.signIn);
+    expect(router.canPop(), isTrue);
+  });
+
+  testWidgets('the server chip opens the Server sheet', (tester) async {
+    await _pump(tester);
+
+    await tester.tap(find.text('Server: 192.168.1.46:8080'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(TextField, 'Server address'), findsOneWidget);
+  });
+
+  testWidgets('a missing server forces the sheet before navigating', (
+    tester,
+  ) async {
+    final router = await _pump(tester, releaseMode: true);
+    expect(find.text('Set server'), findsOneWidget);
+
+    await tester.tap(find.text('Create account'));
+    await tester.pumpAndSettle();
+    expect(router.state.uri.path, AppRoutes.welcome);
+    expect(find.widgetWithText(TextField, 'Server address'), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server address'),
+      'https://relay.example.com',
+    );
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(router.state.uri.path, AppRoutes.signUp);
+  });
+
+  testWidgets('closing the sheet without saving stays on welcome', (
+    tester,
+  ) async {
+    final router = await _pump(tester, serverUrl: '');
+
+    await tester.tap(find.text('I already have an account'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    expect(router.state.uri.path, AppRoutes.welcome);
+  });
+
+  // Ported from the old welcome test "a remote sign-out shows the session
+  // failure": the copy is now the UID-021 banner (design/13 §2).
+  testWidgets('a remote sign-out shows the signed-out banner', (tester) async {
+    await _pump(
+      tester,
+      state: const SessionState(
+        status: SessionStatus.signedOut,
+        failure: RelayFailure(RelayErrorCode.unauthorized),
+      ),
+    );
+
+    expect(
+      find.text('This device was signed out. Sign in again to keep chatting.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('no banner without a remote sign-out', (tester) async {
+    await _pump(
+      tester,
+      state: const SessionState(
+        status: SessionStatus.signedOut,
+        failure: RelayFailure(RelayErrorCode.invalidCredentials),
+      ),
+    );
+
+    expect(find.textContaining('This device was signed out'), findsNothing);
+  });
+
+  testWidgets('the mark draws in, and is static under reduced motion', (
+    tester,
+  ) async {
+    await _pump(tester, disableAnimations: true);
+    await tester.pump();
+    expect(tester.hasRunningAnimations, isFalse);
+    expect(
+      tester.widget<RelayMark>(find.byType(RelayMark).first).animate,
+      isTrue,
+    );
+  });
+
+  testWidgets('welcome works in dark mode', (tester) async {
+    await _pump(tester, themeMode: ThemeMode.dark);
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Pass it on.'), findsOneWidget);
+  });
+
+  testWidgets('welcome fits at 200% text', (tester) async {
+    await tester.pumpWidget(
+      relayTestApp(
+        const WelcomeScreen(),
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+          sessionStoreProvider.overrideWithValue(FakeSessionStore()),
+        ],
+        textScaler: doubleTextScaler,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+  });
+}

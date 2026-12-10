@@ -15,11 +15,13 @@ pub mod paths {
 
     pub const REGISTER: &str = "/v1/auth/register";
     pub const VERIFY_EMAIL: &str = "/v1/auth/verify-email";
+    pub const VERIFY_EMAIL_RESEND: &str = "/v1/auth/verify-email/resend";
     pub const LOGIN: &str = "/v1/auth/login";
     pub const REFRESH: &str = "/v1/auth/refresh";
     pub const LOGOUT: &str = "/v1/auth/logout";
     pub const PASSWORD_RESET_REQUEST: &str = "/v1/auth/password-reset/request";
     pub const PASSWORD_RESET_CONFIRM: &str = "/v1/auth/password-reset/confirm";
+    pub const ME: &str = "/v1/me";
     pub const DEVICES: &str = "/v1/devices";
     pub const DEVICE_PREFIX: &str = "/v1/devices/";
     pub const USER_BY_HANDLE: &str = "/v1/users/by-handle/";
@@ -53,16 +55,32 @@ impl fmt::Debug for RegisterRequest {
     }
 }
 
-/// Request body for `POST /v1/auth/verify-email`.
+/// Request body for `POST /v1/auth/verify-email` (ADR-031: `{email, code}`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyEmailRequest {
-    pub token: String,
+    pub email: String,
+    pub code: String,
 }
 
 impl fmt::Debug for VerifyEmailRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VerifyEmailRequest")
-            .field("token", &REDACTED)
+            .field("email", &REDACTED)
+            .field("code", &REDACTED)
+            .finish()
+    }
+}
+
+/// Request body for `POST /v1/auth/verify-email/resend` (ADR-031).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyEmailResendRequest {
+    pub email: String,
+}
+
+impl fmt::Debug for VerifyEmailResendRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifyEmailResendRequest")
+            .field("email", &REDACTED)
             .finish()
     }
 }
@@ -166,15 +184,40 @@ impl fmt::Debug for PasswordResetRequest {
 /// Request body for `POST /v1/auth/password-reset/confirm`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasswordResetConfirm {
-    pub token: String,
+    pub email: String,
+    pub code: String,
     pub new_password: String,
 }
 
 impl fmt::Debug for PasswordResetConfirm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PasswordResetConfirm")
-            .field("token", &REDACTED)
+            .field("email", &REDACTED)
+            .field("code", &REDACTED)
             .field("new_password", &REDACTED)
+            .finish()
+    }
+}
+
+/// Response body for `GET /v1/me` (ADR-031), read with the bearer's own identity.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeResponse {
+    pub user_id: UserId,
+    pub handle: String,
+    pub email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_verified_at: Option<String>,
+    pub created_at: String,
+}
+
+impl fmt::Debug for MeResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MeResponse")
+            .field("user_id", &self.user_id)
+            .field("handle", &self.handle)
+            .field("email", &REDACTED)
+            .field("email_verified_at", &self.email_verified_at)
+            .field("created_at", &self.created_at)
             .finish()
     }
 }
@@ -328,6 +371,7 @@ pub struct ConversationMessagesResponse {
 pub enum HttpErrorCode {
     InvalidRequest,
     InvalidToken,
+    InvalidCode,
     InvalidCredentials,
     Unauthorized,
     TokenReused,
@@ -344,6 +388,7 @@ impl HttpErrorCode {
         match self {
             Self::InvalidRequest => "invalid_request",
             Self::InvalidToken => "invalid_token",
+            Self::InvalidCode => "invalid_code",
             Self::InvalidCredentials => "invalid_credentials",
             Self::Unauthorized => "unauthorized",
             Self::TokenReused => "token_reused",
@@ -360,6 +405,7 @@ impl HttpErrorCode {
         match code {
             "invalid_request" => Some(Self::InvalidRequest),
             "invalid_token" => Some(Self::InvalidToken),
+            "invalid_code" => Some(Self::InvalidCode),
             "invalid_credentials" => Some(Self::InvalidCredentials),
             "unauthorized" => Some(Self::Unauthorized),
             "token_reused" => Some(Self::TokenReused),
@@ -415,6 +461,12 @@ mod tests {
         round_trip::<VerifyEmailRequest>(include_str!(
             "../../../docs/protocol/fixtures/http/verify_email_request.json"
         ));
+        round_trip::<VerifyEmailResendRequest>(include_str!(
+            "../../../docs/protocol/fixtures/http/verify_email_resend_request.json"
+        ));
+        round_trip::<MeResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/me_response.json"
+        ));
         round_trip::<LoginRequest>(include_str!(
             "../../../docs/protocol/fixtures/http/login_request.json"
         ));
@@ -451,6 +503,12 @@ mod tests {
         ));
         let _: VerifyEmailRequest = parse_with_extra_field(include_str!(
             "../../../docs/protocol/fixtures/http/verify_email_request.json"
+        ));
+        let _: VerifyEmailResendRequest = parse_with_extra_field(include_str!(
+            "../../../docs/protocol/fixtures/http/verify_email_resend_request.json"
+        ));
+        let _: MeResponse = parse_with_extra_field(include_str!(
+            "../../../docs/protocol/fixtures/http/me_response.json"
         ));
         let mut login_val: Value = serde_json::from_str(include_str!(
             "../../../docs/protocol/fixtures/http/login_request.json"
@@ -508,6 +566,7 @@ mod tests {
         let cases = [
             (HttpErrorCode::InvalidRequest, "invalid_request"),
             (HttpErrorCode::InvalidToken, "invalid_token"),
+            (HttpErrorCode::InvalidCode, "invalid_code"),
             (HttpErrorCode::InvalidCredentials, "invalid_credentials"),
             (HttpErrorCode::Unauthorized, "unauthorized"),
             (HttpErrorCode::TokenReused, "token_reused"),
@@ -545,8 +604,23 @@ mod tests {
         ))
         .unwrap();
         let verify_dbg = format!("{verify:?}");
-        assert!(!verify_dbg.contains("opaque-verify-email-token-example"));
+        assert!(!verify_dbg.contains("483920"));
+        assert!(!verify_dbg.contains("alice@example.com"));
         assert!(verify_dbg.contains("[REDACTED]"));
+
+        let resend: VerifyEmailResendRequest = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/http/verify_email_resend_request.json"
+        ))
+        .unwrap();
+        assert!(!format!("{resend:?}").contains("alice@example.com"));
+
+        let me: MeResponse = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/http/me_response.json"
+        ))
+        .unwrap();
+        let me_dbg = format!("{me:?}");
+        assert!(!me_dbg.contains("alice@example.com"));
+        assert!(me_dbg.contains("alice_1"));
 
         let login_req: LoginRequest = serde_json::from_str(include_str!(
             "../../../docs/protocol/fixtures/http/login_request.json"
@@ -595,7 +669,8 @@ mod tests {
         ))
         .unwrap();
         let reset_confirm_dbg = format!("{reset_confirm:?}");
-        assert!(!reset_confirm_dbg.contains("opaque-reset-password-token-example"));
+        assert!(!reset_confirm_dbg.contains("720145"));
+        assert!(!reset_confirm_dbg.contains("bob@example.com"));
         assert!(!reset_confirm_dbg.contains("new-correct-horse-battery-staple"));
         assert!(reset_confirm_dbg.contains("[REDACTED]"));
     }
@@ -604,6 +679,8 @@ mod tests {
     fn path_constants_match_contract() {
         assert_eq!(paths::REGISTER, "/v1/auth/register");
         assert_eq!(paths::VERIFY_EMAIL, "/v1/auth/verify-email");
+        assert_eq!(paths::VERIFY_EMAIL_RESEND, "/v1/auth/verify-email/resend");
+        assert_eq!(paths::ME, "/v1/me");
         assert_eq!(paths::LOGIN, "/v1/auth/login");
         assert_eq!(paths::REFRESH, "/v1/auth/refresh");
         assert_eq!(paths::LOGOUT, "/v1/auth/logout");

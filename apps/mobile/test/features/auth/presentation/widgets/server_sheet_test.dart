@@ -1,0 +1,226 @@
+import 'package:flutter_riverpod/misc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/features/auth/application/session_controller.dart';
+import 'package:relay/features/auth/application/session_state.dart';
+import 'package:relay/features/auth/data/auth_repository.dart';
+import 'package:relay/features/auth/presentation/widgets/server_chip.dart';
+import 'package:relay/features/auth/presentation/widgets/server_sheet.dart';
+import 'package:relay/services/secure_storage/session_store.dart';
+
+import '../../../../support/fakes.dart';
+import '../../../../support/pump.dart';
+
+/// A session controller whose save can be made to fail.
+class _Session extends SessionController {
+  _Session(this.failure);
+
+  final RelayFailure? failure;
+  final saved = <String>[];
+
+  @override
+  SessionState build() => const SessionState(status: SessionStatus.signedOut);
+
+  @override
+  Future<ServerSaveResult> saveServerUrl(String serverUrl) async {
+    final failure = this.failure;
+    if (failure != null) throw failure;
+    saved.add(serverUrl);
+    return super.saveServerUrl(serverUrl);
+  }
+}
+
+class _Host extends StatelessWidget {
+  const _Host({required this.releaseMode});
+
+  final bool releaseMode;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Column(
+      children: [
+        ServerChip(releaseMode: releaseMode),
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showServerSheet(context, releaseMode: releaseMode),
+            child: const Text('open'),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+void main() {
+  late FakeSessionStore store;
+  late _Session session;
+
+  Future<void> pump(
+    WidgetTester tester, {
+    bool releaseMode = false,
+    RelayFailure? failure,
+    String? saved = 'http://192.168.1.46:8080',
+  }) async {
+    store = FakeSessionStore()..serverUrl = saved;
+    session = _Session(failure);
+    final overrides = <Override>[
+      authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+      sessionStoreProvider.overrideWithValue(store),
+      sessionControllerProvider.overrideWith(() => session),
+    ];
+    await tester.pumpWidget(
+      relayTestApp(_Host(releaseMode: releaseMode), overrides: overrides),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> open(WidgetTester tester) async {
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+  }
+
+  Finder field() => find.widgetWithText(TextField, 'Server address');
+
+  Future<void> save(WidgetTester tester, String value) async {
+    await tester.enterText(field(), value);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('the sheet shows its copy prefilled with the saved address', (
+    tester,
+  ) async {
+    await pump(tester);
+    await open(tester);
+
+    expect(find.text('Server'), findsOneWidget);
+    expect(
+      find.text(
+        'Relay connects to the server you choose. Ask the person who runs '
+        'your Relay server for its address.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<TextField>(field()).controller?.text,
+      'http://192.168.1.46:8080',
+    );
+    expect(tester.widget<TextField>(field()).keyboardType, TextInputType.url);
+  });
+
+  testWidgets('format errors are shown and nothing is saved', (tester) async {
+    await pump(tester);
+    await open(tester);
+
+    for (final bad in ['relay.example.com', 'https://x.example.com/path']) {
+      await save(tester, bad);
+      expect(
+        find.text('Enter an address like https://relay.example.com'),
+        findsOneWidget,
+        reason: bad,
+      );
+    }
+    expect(session.saved, isEmpty);
+  });
+
+  testWidgets('release mode refuses http', (tester) async {
+    await pump(tester, releaseMode: true);
+    await open(tester);
+
+    await save(tester, 'http://192.168.1.46:8080');
+
+    expect(find.text('Use an https:// address.'), findsOneWidget);
+    expect(session.saved, isEmpty);
+  });
+
+  testWidgets('debug mode accepts http', (tester) async {
+    await pump(tester);
+    await open(tester);
+
+    await save(tester, ' http://10.0.0.5:8080/ ');
+
+    expect(session.saved, ['http://10.0.0.5:8080']);
+  });
+
+  testWidgets('save success closes the sheet, snackbars and updates the chip', (
+    tester,
+  ) async {
+    await pump(tester);
+    expect(find.text('Server: 192.168.1.46:8080'), findsOneWidget);
+    await open(tester);
+
+    await save(tester, 'https://relay.example.com');
+
+    expect(session.saved, ['https://relay.example.com']);
+    expect(store.serverUrl, 'https://relay.example.com');
+    expect(field(), findsNothing);
+    expect(find.text('Server saved.'), findsOneWidget);
+    expect(find.text('Server: relay.example.com'), findsOneWidget);
+  });
+
+  testWidgets('stored session shows a refusal and never reports saved', (
+    tester,
+  ) async {
+    await pump(tester);
+    store.session = sampleSession();
+    await open(tester);
+    await save(tester, 'https://relay.example.com');
+    expect(find.text('Sign out before changing servers.'), findsOneWidget);
+    expect(find.text('Server saved.'), findsNothing);
+    expect(field(), findsOneWidget);
+    expect(store.serverUrl, 'http://192.168.1.46:8080');
+  });
+
+  testWidgets('save failure shows the mapped text in the field', (
+    tester,
+  ) async {
+    await pump(tester, failure: const RelayFailure(RelayErrorCode.network));
+    await open(tester);
+
+    await save(tester, 'https://relay.example.com');
+
+    expect(
+      find.text(
+        "Can't reach the server at https://relay.example.com. "
+        "Check the address and that you're on the same Wi-Fi.",
+      ),
+      findsOneWidget,
+    );
+    expect(field(), findsOneWidget);
+    expect(find.text('Server saved.'), findsNothing);
+  });
+
+  testWidgets('the chip warns when no usable server is saved', (tester) async {
+    await pump(tester, releaseMode: true);
+
+    expect(find.text('Set server'), findsOneWidget);
+    expect(find.byIcon(Icons.warning_rounded), findsOneWidget);
+
+    await tester.tap(find.text('Set server'));
+    await tester.pumpAndSettle();
+    expect(field(), findsOneWidget);
+  });
+
+  testWidgets('the sheet fits at 200% text', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    store = FakeSessionStore();
+    await tester.pumpWidget(
+      relayTestApp(
+        const _Host(releaseMode: false),
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+          sessionStoreProvider.overrideWithValue(store),
+        ],
+        textScaler: doubleTextScaler,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await open(tester);
+
+    expect(tester.takeException(), isNull);
+    expect(field(), findsOneWidget);
+  });
+}

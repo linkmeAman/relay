@@ -1,8 +1,8 @@
 //! HTTP error catalogue: fixed codes, HTTP statuses and fixed messages (CONTEXT §8).
 //! Messages never echo user input (SEC-001, SEC-003).
 //!
-//! `ApiError` carries exactly the 10 codes of CONTEXT §8. `Internal` carries no payload
-//! and its message is \"internal error\". Module-error → ApiError mappings are wave-2 work.
+//! `ApiError` carries exactly the error codes of CONTEXT §8 plus `invalid_code`
+//! (ADR-031). `Internal` carries no payload and its message is \"internal error\".
 
 use axum::{
     Json,
@@ -17,6 +17,7 @@ use serde_json::json;
 pub enum ApiError {
     InvalidRequest,
     InvalidToken,
+    InvalidCode,
     InvalidCredentials,
     Unauthorized,
     TokenReused,
@@ -32,7 +33,7 @@ impl From<crate::modules::auth::AuthServiceError> for ApiError {
         use crate::modules::auth::AuthServiceError as E;
         match error {
             E::InvalidRequest => Self::InvalidRequest,
-            E::InvalidEmailToken => Self::InvalidToken,
+            E::InvalidCode => Self::InvalidCode,
             E::InvalidCredentials => Self::InvalidCredentials,
             E::Unauthorized => Self::Unauthorized,
             E::TokenReused => Self::TokenReused,
@@ -50,6 +51,7 @@ impl ApiError {
         match self {
             Self::InvalidRequest => "invalid_request",
             Self::InvalidToken => "invalid_token",
+            Self::InvalidCode => "invalid_code",
             Self::InvalidCredentials => "invalid_credentials",
             Self::Unauthorized => "unauthorized",
             Self::TokenReused => "token_reused",
@@ -63,7 +65,9 @@ impl ApiError {
 
     pub const fn status(&self) -> StatusCode {
         match self {
-            Self::InvalidRequest | Self::InvalidToken => StatusCode::BAD_REQUEST,
+            Self::InvalidRequest | Self::InvalidToken | Self::InvalidCode => {
+                StatusCode::BAD_REQUEST
+            }
             Self::InvalidCredentials | Self::Unauthorized | Self::TokenReused => {
                 StatusCode::UNAUTHORIZED
             }
@@ -79,6 +83,7 @@ impl ApiError {
         match self {
             Self::InvalidRequest => "invalid request",
             Self::InvalidToken => "invalid token",
+            Self::InvalidCode => "invalid code",
             Self::InvalidCredentials => "invalid credentials",
             Self::Unauthorized => "unauthorized",
             Self::TokenReused => "token reused",
@@ -120,8 +125,8 @@ mod tests {
     fn http_auth_errors_map_to_catalog() {
         use crate::modules::auth::AuthServiceError;
         assert_eq!(
-            ApiError::from(AuthServiceError::InvalidEmailToken),
-            ApiError::InvalidToken
+            ApiError::from(AuthServiceError::InvalidCode),
+            ApiError::InvalidCode
         );
         assert_eq!(
             ApiError::from(AuthServiceError::Unauthorized),
@@ -141,6 +146,12 @@ mod tests {
             "invalid_token",
             StatusCode::BAD_REQUEST,
             "invalid token",
+        ),
+        (
+            ApiError::InvalidCode,
+            "invalid_code",
+            StatusCode::BAD_REQUEST,
+            "invalid code",
         ),
         (
             ApiError::InvalidCredentials,

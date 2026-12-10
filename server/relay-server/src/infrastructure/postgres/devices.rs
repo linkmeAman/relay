@@ -92,6 +92,26 @@ impl DeviceRepository<PgTx> for PgDeviceRepository {
             .collect()
     }
 
+    async fn lock_active_ids(
+        &self,
+        tx: &mut PgTx,
+        user_id: UserId,
+    ) -> Result<Vec<DeviceId>, DevicesError> {
+        let ids = sqlx::query_scalar!(
+            r#"
+            SELECT id FROM devices
+            WHERE user_id = $1 AND revoked_at IS NULL
+            ORDER BY id ASC
+            FOR UPDATE
+            "#,
+            user_id.0,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|_| DevicesError::Storage(StorageError))?;
+        Ok(ids.into_iter().map(DeviceId).collect())
+    }
+
     async fn revoke_owned(
         &self,
         tx: &mut PgTx,

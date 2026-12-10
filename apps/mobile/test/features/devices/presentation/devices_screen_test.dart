@@ -1,0 +1,394 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/misc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/core/ui/components/relay_error_view.dart';
+import 'package:relay/core/ui/components/relay_settings_row.dart';
+import 'package:relay/features/devices/data/device_models.dart';
+import 'package:relay/features/devices/data/devices_repository.dart';
+import 'package:relay/features/devices/presentation/screens/devices_screen.dart';
+
+import '../../../support/fakes.dart';
+import '../../../support/pump.dart';
+
+void main() {
+  setUpAll(() => initializeDateFormatting('en'));
+
+  List<Override> overrides(FakeDevicesRepository devices) => [
+    devicesRepositoryProvider.overrideWithValue(devices),
+  ];
+
+  Future<void> pumpDevices(
+    WidgetTester tester,
+    FakeDevicesRepository devices, {
+    TextScaler textScaler = TextScaler.noScaling,
+  }) async {
+    await tester.pumpWidget(
+      relayTestApp(
+        const DevicesScreen(),
+        overrides: overrides(devices),
+        textScaler: textScaler,
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Finder rowOf(String label) => find.ancestor(
+    of: find.text(label),
+    matching: find.byType(RelaySettingsRow),
+  );
+
+  Finder confirmButton() => find.descendant(
+    of: find.byType(AlertDialog),
+    matching: find.widgetWithText(RelayButton, 'Sign out'),
+  );
+
+  testWidgets('devices loading shows the loading state', (tester) async {
+    final devices = FakeDevicesRepository()..gate = Completer<void>();
+    await tester.pumpWidget(
+      relayTestApp(const DevicesScreen(), overrides: overrides(devices)),
+    );
+    await tester.pump();
+
+    expect(find.text('Loading your devices'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    devices.gate!.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('devices error shows mapped text and retry', (tester) async {
+    final devices = FakeDevicesRepository()
+      ..failures['list'] = failure(RelayErrorCode.network);
+    await tester.pumpWidget(
+      relayTestApp(const DevicesScreen(), overrides: overrides(devices)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        'Cannot reach the server. Check the address and your connection.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(RelayButton, 'Retry'), findsOneWidget);
+  });
+
+  testWidgets('devices error is an error view whose retry reloads', (
+    tester,
+  ) async {
+    final devices = FakeDevicesRepository()
+      ..failures['list'] = failure(RelayErrorCode.network);
+    await pumpDevices(tester, devices);
+
+    expect(find.byType(RelayErrorView), findsOneWidget);
+
+    devices.failures.remove('list');
+    await tester.tap(find.widgetWithText(RelayButton, 'Retry'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(RelayErrorView), findsNothing);
+    expect(find.text('Old iPhone'), findsOneWidget);
+  });
+
+  testWidgets('a non-retryable devices error offers no retry', (tester) async {
+    final devices = FakeDevicesRepository()
+      ..failures['list'] = failure(RelayErrorCode.unauthorized);
+    await pumpDevices(tester, devices);
+
+    expect(find.byType(RelayErrorView), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+  });
+
+  testWidgets('devices show this device badge and revoke others only', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      relayTestApp(
+        const DevicesScreen(),
+        overrides: overrides(FakeDevicesRepository()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Devices'), findsOneWidget);
+    expect(find.text('This device'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Sign out'), findsNothing);
+    expect(find.text('Sign out'), findsOneWidget);
+  });
+
+  testWidgets('this device shows active now and cannot be signed out here', (
+    tester,
+  ) async {
+    await pumpDevices(tester, FakeDevicesRepository());
+
+    final current = rowOf('This phone');
+    expect(
+      find.descendant(of: current, matching: find.text('Active now')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: current, matching: find.byType(RelayButton)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: current,
+        matching: find.byIcon(Icons.phone_android_rounded),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: rowOf('Old iPhone'),
+        matching: find.widgetWithText(RelayButton, 'Sign out'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('other devices show when they were last active', (tester) async {
+    await pumpDevices(tester, FakeDevicesRepository());
+
+    expect(find.text('Other devices'), findsOneWidget);
+    expect(find.text('Last active Mar 3, 2020'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: rowOf('Old iPhone'),
+        matching: find.byIcon(Icons.phone_iphone_rounded),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('last active falls back to when the device signed in', (
+    tester,
+  ) async {
+    final devices = FakeDevicesRepository()
+      ..deviceList = [
+        const RelayDevice(
+          id: 'device-1',
+          platform: 'android',
+          name: 'This phone',
+          current: true,
+        ),
+        RelayDevice(
+          id: 'device-3',
+          platform: 'android',
+          name: 'Tablet',
+          createdAt: DateTime.utc(2020, 1, 2, 12),
+        ),
+      ];
+    await pumpDevices(tester, devices);
+
+    expect(find.text('Last active Jan 2, 2020'), findsOneWidget);
+  });
+
+  testWidgets('the intro counts devices with a plural', (tester) async {
+    await pumpDevices(tester, FakeDevicesRepository());
+
+    expect(
+      find.text("You're signed in on 2 devices. Relay allows up to 5."),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('one device uses the singular and the only-device message', (
+    tester,
+  ) async {
+    final devices = FakeDevicesRepository()
+      ..deviceList = const [
+        RelayDevice(
+          id: 'device-1',
+          platform: 'android',
+          name: 'This phone',
+          current: true,
+        ),
+      ];
+    await pumpDevices(tester, devices);
+
+    expect(
+      find.text("You're signed in on 1 device. Relay allows up to 5."),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        "No other devices. Sign in on another phone and it'll show up here.",
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Sign out'), findsNothing);
+  });
+
+  testWidgets('revoking another device removes it from the list', (
+    tester,
+  ) async {
+    final devices = FakeDevicesRepository();
+    await tester.pumpWidget(
+      relayTestApp(const DevicesScreen(), overrides: overrides(devices)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign out Old iPhone?'), findsOneWidget);
+
+    await tester.tap(confirmButton());
+    await tester.pumpAndSettle();
+
+    expect(devices.revokedDeviceId, 'device-2');
+    expect(find.text('Old iPhone'), findsNothing);
+  });
+
+  testWidgets('the revoke confirmation explains what happens', (tester) async {
+    final devices = FakeDevicesRepository();
+    await pumpDevices(tester, devices);
+
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        'That device will be signed out right away and will need the '
+        'password to sign back in.',
+      ),
+      findsOneWidget,
+    );
+    expect(devices.revokeCalls, 0);
+  });
+
+  testWidgets('a signed-out row animates out, then the snackbar confirms', (
+    tester,
+  ) async {
+    final devices = FakeDevicesRepository();
+    await pumpDevices(tester, devices);
+
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(confirmButton());
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('Old iPhone'), findsOneWidget);
+
+    await tester.pumpAndSettle();
+    expect(find.text('Old iPhone'), findsNothing);
+    expect(find.text('Old iPhone signed out.'), findsOneWidget);
+    expect(
+      find.text(
+        "No other devices. Sign in on another phone and it'll show up here.",
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a failed revoke keeps the row and shows the mapped error', (
+    tester,
+  ) async {
+    final devices = FakeDevicesRepository()
+      ..failures['revoke'] = failure(RelayErrorCode.network);
+    await pumpDevices(tester, devices);
+
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(confirmButton());
+    await tester.pumpAndSettle();
+
+    expect(devices.revokeCalls, 1);
+    expect(find.text('Old iPhone'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.text(
+          'Cannot reach the server. Check the address and your connection.',
+        ),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('cancelling the revoke dialog keeps the device', (tester) async {
+    final devices = FakeDevicesRepository();
+    await tester.pumpWidget(
+      relayTestApp(const DevicesScreen(), overrides: overrides(devices)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(RelayButton, 'Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(devices.revokeCalls, 0);
+    expect(find.text('Old iPhone'), findsOneWidget);
+  });
+
+  testWidgets('devices fit at 200% text', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      relayTestApp(
+        const DevicesScreen(),
+        overrides: overrides(FakeDevicesRepository()),
+        textScaler: doubleTextScaler,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('sign out stays reachable at 200% text', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+
+    await pumpDevices(
+      tester,
+      FakeDevicesRepository(),
+      textScaler: doubleTextScaler,
+    );
+    await tester.ensureVisible(find.widgetWithText(RelayButton, 'Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(RelayButton, 'Sign out'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sign out Old iPhone?'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the devices error fits at 200% text', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+
+    final devices = FakeDevicesRepository()
+      ..failures['list'] = failure(RelayErrorCode.network);
+    await pumpDevices(tester, devices, textScaler: doubleTextScaler);
+
+    expect(find.byType(RelayErrorView), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('an empty device list shows the empty state', (tester) async {
+    final devices = FakeDevicesRepository()..deviceList = const [];
+    await tester.pumpWidget(
+      relayTestApp(const DevicesScreen(), overrides: overrides(devices)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        "No other devices. Sign in on another phone and it'll show up here.",
+      ),
+      findsOneWidget,
+    );
+  });
+}

@@ -1,3 +1,4 @@
+mod codes;
 pub mod email;
 mod error;
 mod model;
@@ -6,6 +7,7 @@ pub mod ports;
 mod secrets;
 mod tokens;
 
+pub use codes::EmailCode;
 pub use error::{AuthError, AuthServiceError};
 pub use model::{AuthenticatedCaller, LoginResult, RefreshResult, SessionKicker};
 pub use password::PasswordHasherPool;

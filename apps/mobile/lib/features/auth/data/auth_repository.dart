@@ -13,7 +13,18 @@ abstract class AuthRepository {
     required String password,
   });
 
-  Future<void> verifyEmail({required String serverUrl, required String token});
+  /// Verifies the email with the six-digit code from the email (ADR-031).
+  Future<void> verifyEmail({
+    required String serverUrl,
+    required String email,
+    required String code,
+  });
+
+  /// Asks for a new code; the server never reveals whether the account exists.
+  Future<void> resendVerification({
+    required String serverUrl,
+    required String email,
+  });
 
   Future<StoredSession> login({
     required String serverUrl,
@@ -36,7 +47,8 @@ abstract class AuthRepository {
 
   Future<void> resetPassword({
     required String serverUrl,
-    required String token,
+    required String email,
+    required String code,
     required String newPassword,
   });
 

@@ -1,0 +1,44 @@
+# Regenerates the core/ui golden baselines on the CI image (UIA-040, UID-040, ADR-030).
+# Linux owns the goldens: Mobile CI compares them on ubuntu-24.04 with Flutter 3.50.2,
+# and this manual workflow renders them on the same image. Run it when the local
+# container goldens (apps/mobile/tool/linux-goldens.sh) do not match CI, download the
+# artifact, and commit its PNGs under apps/mobile/test/core/ui/goldens/.
+name: Update goldens
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  goldens:
+    name: Render goldens (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+          channel: stable
+
+      - name: Print Flutter version
+        run: flutter --version
+
+      - name: Get Flutter packages (locked)
+        working-directory: apps/mobile
+        run: flutter pub get --enforce-lockfile
+
+      - name: Render goldens
+        working-directory: apps/mobile
+        run: flutter test --update-goldens test/core/ui/goldens
+
+      - name: Upload golden PNGs
+        uses: actions/upload-artifact@v4
+        with:
+          name: goldens
+          path: apps/mobile/test/core/ui/goldens/**/*.png
+          if-no-files-found: error

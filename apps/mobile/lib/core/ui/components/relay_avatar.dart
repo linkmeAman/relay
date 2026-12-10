@@ -1,17 +1,26 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
-import '../tokens/relay_spacing.dart';
+import '../../l10n/app_localizations.dart';
+import '../tokens/relay_semantic_colors.dart';
+import '../tokens/relay_size.dart';
+import '../tokens/relay_typography.dart';
 
-/// Avatar built from a handle: initials plus a stable colour per handle
-/// (UID-005). It never shows a profile image yet.
+/// Avatar built from a handle (`design/11` §5): 1–2 initials in Sora 600 on a
+/// circle from the `avatarPalette`, picked by a stable FNV-1a hash of the
+/// lowercase handle. It never shows a profile image yet. Screen readers hear
+/// "@handle".
 class RelayAvatar extends StatelessWidget {
   const RelayAvatar({
     super.key,
     required this.handle,
-    this.size = RelaySpacing.touchTarget,
+    this.size = RelayAvatarSize.lg,
   });
 
   final String handle;
+
+  /// One of the [RelayAvatarSize] tokens.
   final double size;
 
   /// `alice` and `@alice_wonder` become `AL` and `AW`.
@@ -29,20 +38,31 @@ class RelayAvatar extends StatelessWidget {
     return '${parts.first[0]}${parts[1][0]}'.toUpperCase();
   }
 
+  /// The handle without a leading `@`, lowercased: what the hash reads.
+  static String normalize(String handle) =>
+      handle.replaceFirst(RegExp('^@'), '').toLowerCase();
+
+  /// 32-bit FNV-1a over the UTF-8 bytes of [input].
+  static int fnv1a32(String input) {
+    var hash = 0x811c9dc5;
+    for (final byte in utf8.encode(input)) {
+      hash ^= byte;
+      hash = (hash * 0x01000193) & 0xffffffff;
+    }
+    return hash;
+  }
+
+  /// The palette entry of [handle]: FNV-1a(normalized handle) mod [length].
+  static int paletteIndexOf(String handle, {int length = 6}) =>
+      fnv1a32(normalize(handle)) % length;
+
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final palette = [
-      (scheme.primaryContainer, scheme.onPrimaryContainer),
-      (scheme.secondaryContainer, scheme.onSecondaryContainer),
-      (scheme.tertiaryContainer, scheme.onTertiaryContainer),
-      (scheme.surfaceContainerHighest, scheme.onSurface),
-    ];
-    final hash = handle.codeUnits.fold<int>(0, (sum, unit) => sum + unit);
-    final (background, foreground) = palette[hash % palette.length];
-    final initials = initialsOf(handle);
+    final palette = RelaySemanticColors.of(context).avatarPalette;
+    final (background, foreground) =
+        palette[paletteIndexOf(handle, length: palette.length)];
     return Semantics(
-      label: handle,
+      label: _labelOf(context),
       excludeSemantics: true,
       child: Container(
         width: size,
@@ -50,11 +70,30 @@ class RelayAvatar extends StatelessWidget {
         alignment: Alignment.center,
         decoration: BoxDecoration(color: background, shape: BoxShape.circle),
         child: Text(
-          initials,
-          style: Theme.of(context).textTheme.labelLarge
-              ?.copyWith(color: foreground),
+          initialsOf(handle),
+          textScaler: TextScaler.noScaling,
+          style: TextStyle(
+            fontFamily: RelayTypography.display,
+            fontWeight: FontWeight.w600,
+            fontSize: size * 0.4,
+            height: 1,
+            color: foreground,
+          ),
         ),
       ),
     );
   }
+
+  /// "@handle" from the ARB; a bare tree without app localizations (a
+  /// component preview) still reads the handle with its `@`.
+  String _labelOf(BuildContext context) {
+    final bare = normalizeForLabel(handle);
+    final l10n = Localizations.of<AppLocalizations>(context, AppLocalizations);
+    return l10n?.a11yAvatarOf(bare) ?? '@$bare';
+  }
+
+  /// The handle as the label shows it, without a leading `@` (the ARB string
+  /// adds it).
+  static String normalizeForLabel(String handle) =>
+      handle.replaceFirst(RegExp('^@'), '');
 }

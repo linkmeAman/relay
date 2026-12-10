@@ -14,7 +14,11 @@ async fn all_public_account_flows_use_the_port() {
         .await
         .unwrap();
     service
-        .verify_email("verification-secret".into())
+        .verify_email("a@example.org".into(), "483920".into())
+        .await
+        .unwrap();
+    service
+        .resend_verification("a@example.org".into())
         .await
         .unwrap();
     service
@@ -22,7 +26,11 @@ async fn all_public_account_flows_use_the_port() {
         .await
         .unwrap();
     service
-        .reset_password("reset-secret".into(), "new-password123".into())
+        .reset_password(
+            "a@example.org".into(),
+            "720145".into(),
+            "new-password123".into(),
+        )
         .await
         .unwrap();
     let session = service
@@ -36,6 +44,9 @@ async fn all_public_account_flows_use_the_port() {
         .unwrap();
     assert_eq!(session, stored("refresh-secret"));
     assert_eq!(service.whoami().await.unwrap().user_id, session.user_id);
+    let me = service.me().await.unwrap();
+    assert_eq!(me.handle, "alice");
+    assert_eq!(me.email, "a@example.org");
     assert!(service.list_devices().await.unwrap().devices.is_empty());
     assert_eq!(service.lookup("bob".into()).await.unwrap().handle, "bob");
     service
@@ -49,9 +60,11 @@ async fn all_public_account_flows_use_the_port() {
         [
             "register",
             "verify",
+            "resend",
             "forgot",
             "reset",
             "login",
+            "me:access-secret",
             "devices:access-secret",
             "lookup:access-secret:bob",
             "revoke:access-secret:other",

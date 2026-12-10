@@ -1,186 +1,274 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
+import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
-import '../../../../core/ui/components/relay_banner.dart';
-import '../../../../core/ui/components/relay_header.dart';
+import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_button.dart';
+import '../../../../core/ui/components/relay_code_field.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
+import '../../../../core/ui/components/relay_snackbar.dart';
+import '../../../../core/ui/components/relay_step_header.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
+import '../../../../core/ui/feedback/relay_haptics.dart';
+import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
-import '../../../../core/validation/relay_validators.dart';
-import '../../application/email_token.dart';
-import '../../application/reset_password_controller.dart';
+import '../../application/auth_field_rules.dart';
+import '../../application/code_entry_controller.dart';
+import '../../application/mask_email.dart';
+import '../widgets/auth_failure_banner.dart';
+import '../widgets/code_focus.dart';
+import '../widgets/password_rule.dart';
+import '../widgets/resend_countdown.dart';
+import '../widgets/sign_up_code_step.dart' show codeLength;
 
+/// Reset password (`design/13` §8): the emailed code (no auto-submit; the
+/// sixth digit moves to the password), the new password with its length
+/// rule, and the resend cooldown. Success replaces the form with "Password
+/// updated" on the same route. Without `?email=` it asks for the email.
 class ResetPasswordScreen extends ConsumerStatefulWidget {
-  const ResetPasswordScreen({super.key});
+  const ResetPasswordScreen({
+    super.key,
+    this.email,
+    this.releaseMode = kReleaseMode,
+  });
+
+  /// The address the code went to, from `/reset-password?email=`.
+  final String? email;
+
+  /// Whether `http` servers are refused; tests inject it.
+  final bool releaseMode;
 
   @override
   ConsumerState<ResetPasswordScreen> createState() =>
       _ResetPasswordScreenState();
 }
 
-class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
-  final _token = TextEditingController();
-  final _password = TextEditingController();
-  final _confirm = TextEditingController();
-  final _passwordFocus = FocusNode();
-  final _confirmFocus = FocusNode();
+class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen>
+    with ResendCountdown {
+  static const _purpose = CodePurpose.resetPassword;
 
-  bool _submitted = false;
-  RelayFieldError? _tokenError;
-  RelayFieldError? _passwordError;
-  RelayFieldError? _confirmError;
+  late final bool _askEmail = (widget.email ?? '').trim().isEmpty;
+  late final _email = TextEditingController(text: widget.email?.trim() ?? '');
+  final _code = TextEditingController();
+  final _password = TextEditingController();
+  final _codeFocus = FocusNode(debugLabel: 'reset code');
+  final _passwordFocus = FocusNode();
+  bool _showEmailError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _code.addListener(_rebuild);
+    _password.addListener(_rebuild);
+    if (!_askEmail) startResendCountdown();
+  }
 
   @override
   void dispose() {
-    _token.dispose();
+    _code.removeListener(_rebuild);
+    _password
+      ..removeListener(_rebuild)
+      ..clear();
+    _code.dispose();
     _password.dispose();
-    _confirm.dispose();
+    _email.dispose();
+    _codeFocus.dispose();
     _passwordFocus.dispose();
-    _confirmFocus.dispose();
     super.dispose();
   }
 
-  void _validate() {
-    setState(() {
-      _tokenError = extractEmailToken(_token.text).isEmpty
-          ? RelayFieldError.required
-          : null;
-      _passwordError = RelayValidators.password(_password.text);
-      _confirmError = RelayValidators.confirmation(
-        _confirm.text,
-        _password.text,
-      );
-    });
+  void _rebuild() => setState(() {});
+
+  CodeEntryController get _controller =>
+      ref.read(codeEntryControllerProvider(_purpose).notifier);
+
+  bool get _passwordOk =>
+      AuthFieldRules.passwordLength(_password.text) == PasswordLength.ok;
+
+  String? _validEmail() {
+    final email = _email.text.trim();
+    if (AuthFieldRules.isEmail(email)) return email;
+    setState(() => _showEmailError = true);
+    return null;
+  }
+
+  Future<void> _resend() async {
+    final email = _validEmail();
+    if (email == null) return;
+    final l10n = AppLocalizations.of(context);
+    final ok = await _controller.resend(email);
+    if (!mounted || !ok) return;
+    startResendCountdown();
+    RelaySnackbar.show(context, message: l10n.codeResent);
   }
 
   Future<void> _submit() async {
-    setState(() => _submitted = true);
-    _validate();
-    if (_tokenError != null ||
-        _passwordError != null ||
-        _confirmError != null) {
+    final email = _validEmail();
+    if (email == null || _code.text.length < codeLength || !_passwordOk) {
       return;
     }
-    await ref
-        .read(resetPasswordControllerProvider.notifier)
-        .reset(
-          token: extractEmailToken(_token.text),
-          newPassword: _password.text,
-        );
+    final ok = await _controller.verify(
+      email,
+      _code.text,
+      newPassword: _password.text,
+    );
+    if (!mounted) return;
+    if (ok) {
+      _password.clear();
+      RelayHaptics.success();
+      return;
+    }
+    if (ref.read(codeEntryControllerProvider(_purpose)).failure?.code ==
+        RelayErrorCode.invalidCode) {
+      RelayHaptics.error();
+      _code.clear();
+      CodeFocus.refocus(_codeFocus);
+    }
   }
 
-  String? _errorText(RelayFieldError? error, AppLocalizations l10n) {
-    if (error == null) return null;
-    return switch (error) {
-      RelayFieldError.required => l10n.validationRequired,
-      RelayFieldError.handleFormat => l10n.validationHandleInvalid,
-      RelayFieldError.emailFormat => l10n.validationEmailInvalid,
-      RelayFieldError.passwordLength => l10n.validationPasswordLength,
-      RelayFieldError.mismatch => l10n.validationPasswordMismatch,
-    };
+  Widget _done(AppLocalizations l10n) {
+    return RelayScaffold(
+      bottomBar: RelayButton(
+        label: l10n.actionSignIn,
+        size: RelayButtonSize.large,
+        expand: true,
+        onPressed: () => context.goNamed(AppRoutes.signInName),
+      ),
+      child: Semantics(
+        liveRegion: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Center(
+              child: RelayIllustration(
+                kind: RelayIllustrationKind.success,
+                size: RelaySize.illustrationCompact,
+              ),
+            ),
+            RelayStepHeader(
+              title: l10n.resetDoneTitle,
+              body: l10n.resetDoneBody,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final submit = ref.watch(resetPasswordControllerProvider);
-    final busy = submit.busy;
-    final failure = submit.failure;
-    if (submit.success) {
-      return RelayScaffold(
-        title: l10n.resetPasswordTitle,
+    final entry = ref.watch(codeEntryControllerProvider(_purpose));
+    if (entry.done) return _done(l10n);
+    final failure = entry.failure;
+    final code = failure?.code;
+    final wrongCode = code == RelayErrorCode.invalidCode;
+    final badPassword =
+        code == RelayErrorCode.invalidRequest ||
+        code == RelayErrorCode.invalidInput;
+    final passwordError = badPassword
+        ? relayFailureText(
+            l10n,
+            failure!,
+            context: RelayErrorContext.resetPassword,
+          )
+        : AuthFieldRules.passwordLength(_password.text) ==
+              PasswordLength.tooLong
+        ? l10n.validationPasswordTooLong
+        : null;
+    return RelayScaffold(
+      bottomBar: RelayButton(
+        label: l10n.actionSetNewPassword,
+        size: RelayButtonSize.large,
+        expand: true,
+        loading: entry.busy,
+        onPressed: _code.text.length == codeLength && _passwordOk
+            ? _submit
+            : null,
+      ),
+      child: AutofillGroup(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            RelayBanner(
-              message: l10n.resetPasswordDone,
-              kind: RelayBannerKind.success,
+            RelayStepHeader(
+              title: l10n.resetTitle,
+              body: _askEmail ? null : l10n.resetBody(maskEmail(_email.text)),
+            ),
+            const SizedBox(height: RelaySpacing.xl),
+            if (failure != null && !wrongCode && !badPassword) ...[
+              AuthFailureBanner(
+                failure: failure,
+                errorContext: RelayErrorContext.resetPassword,
+                releaseMode: widget.releaseMode,
+              ),
+              const SizedBox(height: RelaySpacing.lg),
+            ],
+            if (_askEmail) ...[
+              RelayTextField(
+                label: l10n.fieldEmail,
+                controller: _email,
+                error:
+                    _showEmailError &&
+                        !AuthFieldRules.isEmail(_email.text.trim())
+                    ? l10n.validationEmailInvalid
+                    : null,
+                autofocus: true,
+                enabled: !entry.busy,
+                keyboardType: TextInputType.emailAddress,
+                autofillHints: const [AutofillHints.email],
+                textInputAction: TextInputAction.next,
+                onChanged: (_) {
+                  if (_showEmailError) setState(() {});
+                },
+                onSubmitted: (_) => CodeFocus.refocus(_codeFocus),
+              ),
+              const SizedBox(height: RelaySpacing.lg),
+            ],
+            CodeFocus(
+              node: _codeFocus,
+              child: RelayCodeField(
+                controller: _code,
+                // No auto-submit: the sixth digit moves on to the password.
+                onCompleted: (_) => _passwordFocus.requestFocus(),
+                autofocus: !_askEmail,
+                enabled: !entry.busy,
+                error: wrongCode ? l10n.errorInvalidCode : null,
+                semanticsLabel: l10n.codeFieldLabel,
+              ),
+            ),
+            ResendCodeButton(
+              secondsLeft: resendSecondsLeft,
+              label: wrongCode ? l10n.actionSendNewCode : l10n.actionResendCode,
+              loading: entry.resending,
+              onPressed: _resend,
             ),
             const SizedBox(height: RelaySpacing.lg),
-            RelayButton(
-              label: l10n.actionBackToSignIn,
-              onPressed: () => context.goNamed(AppRoutes.loginName),
+            RelayTextField(
+              label: l10n.fieldNewPassword,
+              controller: _password,
+              focusNode: _passwordFocus,
+              obscureText: true,
+              showPasswordLabel: l10n.a11yShowPassword,
+              hidePasswordLabel: l10n.a11yHidePassword,
+              error: passwordError,
+              enabled: !entry.busy,
+              autofillHints: const [AutofillHints.newPassword],
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+            ),
+            const SizedBox(height: RelaySpacing.sm),
+            PasswordRule(
+              met:
+                  AuthFieldRules.passwordLength(_password.text) !=
+                  PasswordLength.tooShort,
             ),
           ],
         ),
-      );
-    }
-    return RelayScaffold(
-      title: l10n.resetPasswordTitle,
-      showAppBar: false,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          RelayHeader(appName: l10n.appTitle, title: l10n.resetPasswordTitle),
-          const SizedBox(height: RelaySpacing.xl),
-          RelayBanner(
-            message: l10n.resetPasswordHint,
-            kind: RelayBannerKind.info,
-          ),
-          const SizedBox(height: RelaySpacing.md),
-          RelayTextField(
-            label: l10n.fieldResetToken,
-            controller: _token,
-            error: _submitted ? _errorText(_tokenError, l10n) : null,
-            textInputAction: TextInputAction.next,
-            enabled: !busy,
-            onSubmitted: (_) => _passwordFocus.requestFocus(),
-          ),
-          const SizedBox(height: RelaySpacing.md),
-          RelayTextField(
-            label: l10n.fieldNewPassword,
-            controller: _password,
-            focusNode: _passwordFocus,
-            obscureText: true,
-            showPasswordLabel: l10n.a11yShowPassword,
-            hidePasswordLabel: l10n.a11yHidePassword,
-            helper: l10n.validationPasswordLength,
-            error: _submitted ? _errorText(_passwordError, l10n) : null,
-            autofillHints: const [AutofillHints.newPassword],
-            textInputAction: TextInputAction.next,
-            enabled: !busy,
-            onChanged: _submitted ? (_) => _validate() : null,
-            onSubmitted: (_) => _confirmFocus.requestFocus(),
-          ),
-          const SizedBox(height: RelaySpacing.md),
-          RelayTextField(
-            label: l10n.fieldConfirmNewPassword,
-            controller: _confirm,
-            focusNode: _confirmFocus,
-            obscureText: true,
-            showPasswordLabel: l10n.a11yShowPassword,
-            hidePasswordLabel: l10n.a11yHidePassword,
-            error: _submitted ? _errorText(_confirmError, l10n) : null,
-            textInputAction: TextInputAction.done,
-            enabled: !busy,
-            onChanged: _submitted ? (_) => _validate() : null,
-            onSubmitted: (_) => _submit(),
-          ),
-          if (failure != null) ...[
-            const SizedBox(height: RelaySpacing.md),
-            RelayBanner(
-              message: relayFailureText(l10n, failure),
-              kind: RelayBannerKind.error,
-            ),
-          ],
-          const SizedBox(height: RelaySpacing.lg),
-          RelayButton(
-            label: l10n.actionSetNewPassword,
-            loading: busy,
-            onPressed: _submit,
-          ),
-          const SizedBox(height: RelaySpacing.sm),
-          RelayButton(
-            label: l10n.actionBackToSignIn,
-            variant: RelayButtonVariant.text,
-            onPressed: busy ? null : () => context.goNamed(AppRoutes.loginName),
-          ),
-        ],
       ),
     );
   }

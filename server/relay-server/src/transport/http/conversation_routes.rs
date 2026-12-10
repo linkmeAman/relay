@@ -325,7 +325,7 @@ mod tests {
         type Devices = AuthFake;
         type Revoker = AuthFake;
         type Sessions = Arc<Sessions>;
-        type EmailTokens = AuthFake;
+        type EmailCodes = AuthFake;
         type Email = RecordingEmailSender;
         type Clock = SystemClock;
         type Ids = UuidV7Generator;
@@ -344,7 +344,7 @@ mod tests {
         fn sessions(&self) -> &Arc<Sessions> {
             &self.sessions
         }
-        fn email_tokens(&self) -> &AuthFake {
+        fn email_codes(&self) -> &AuthFake {
             &self.fake
         }
         fn email(&self) -> &RecordingEmailSender {

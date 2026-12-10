@@ -62,6 +62,14 @@ pub struct Device {
     pub current: bool,
 }
 
+/// The signed-in user's own identity from `GET /v1/me` (ADR-031).
+#[derive(Debug, Clone)]
+pub struct Me {
+    pub user_id: String,
+    pub handle: String,
+    pub email: String,
+}
+
 /// Verified handle lookup; email is deliberately absent.
 #[derive(Debug, Clone)]
 pub struct User {
@@ -96,9 +104,43 @@ pub async fn account_register(
 ) -> Result<(), BridgeError> {
     guard_async(async { Ok(service()?.register(handle, email, password).await?) }).await
 }
-/// Verify using the pasted email token.
-pub async fn account_verify_email(token: String) -> Result<(), BridgeError> {
-    guard_async(async { Ok(service()?.verify_email(token).await?) }).await
+/// Verify the email with the six-digit code from the email (ADR-031).
+pub async fn account_verify_email(email: String, code: String) -> Result<(), BridgeError> {
+    guard_async(async { Ok(service()?.verify_email(email, code).await?) }).await
+}
+/// Ask for a new verification code; the server never says whether the account exists.
+pub async fn account_resend_verification(email: String) -> Result<(), BridgeError> {
+    guard_async(async { Ok(service()?.resend_verification(email).await?) }).await
+}
+impl From<relay_core::Me> for Me {
+    fn from(me: relay_core::Me) -> Self {
+        Self {
+            user_id: me.user_id.to_string(),
+            handle: me.handle,
+            email: me.email,
+        }
+    }
+}
+
+/// Read the signed-in user's own handle and email and refresh the local cache;
+/// a changed value emits a `me` chat change (ADR-031).
+pub async fn account_me() -> Result<Me, BridgeError> {
+    guard_async(async {
+        let _session = super::ACCOUNT_SWITCH.read().await;
+        Ok(EngineRuntime::global()?.account_me().await?.into())
+    })
+    .await
+}
+/// The cached `/me` value from the encrypted store, with no network call (ADR-031).
+pub async fn account_me_cached() -> Result<Option<Me>, BridgeError> {
+    guard_async(async {
+        let _session = super::ACCOUNT_SWITCH.read().await;
+        Ok(EngineRuntime::global()?
+            .account_me_cached()
+            .await?
+            .map(Into::into))
+    })
+    .await
 }
 /// Authenticate using platform/device configuration supplied at engine start.
 pub async fn account_login(handle: String, password: String) -> Result<StoredSession, BridgeError> {
@@ -185,12 +227,13 @@ pub async fn account_logout() -> Result<(), BridgeError> {
 pub async fn account_forgot_password(email: String) -> Result<(), BridgeError> {
     guard_async(async { Ok(service()?.forgot_password(email).await?) }).await
 }
-/// Confirm a password reset.
+/// Confirm a password reset with the six-digit code from the email.
 pub async fn account_reset_password(
-    token: String,
+    email: String,
+    code: String,
     new_password: String,
 ) -> Result<(), BridgeError> {
-    guard_async(async { Ok(service()?.reset_password(token, new_password).await?) }).await
+    guard_async(async { Ok(service()?.reset_password(email, code, new_password).await?) }).await
 }
 
 /// The secure-storage service listens once; hot restart replaces the old listener.

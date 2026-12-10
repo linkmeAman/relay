@@ -9,7 +9,11 @@ pub(crate) enum Command {
     Help,
     Server(String),
     Register(String, String),
-    Verify(String),
+    Verify {
+        email: String,
+        code: String,
+    },
+    Resend(String),
     Login(String),
     Whoami,
     Devices,
@@ -18,7 +22,11 @@ pub(crate) enum Command {
     Logout,
     Refresh,
     ForgotPassword(String),
-    ResetPassword(String),
+    ResetPassword {
+        email: String,
+        code: String,
+    },
+    Me,
     Open(String),
     Chats(Option<String>),
     History(
@@ -32,6 +40,9 @@ pub(crate) enum Command {
 const INVALID: &str = "invalid command; run relay help";
 const REGISTER_USAGE: &str = "usage: relay register <handle> <email>  (password on stdin)";
 const LOGIN_USAGE: &str = "usage: relay login <handle>  (password on stdin)";
+const VERIFY_USAGE: &str = "usage: relay verify --email <email> <code>";
+const RESEND_USAGE: &str = "usage: relay resend --email <email>";
+const RESET_USAGE: &str = "usage: relay reset-password --email <email> <code>  (password on stdin)";
 pub(crate) const EMPTY_BODY_USAGE: &str = "message body cannot be empty";
 
 pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, &'static str> {
@@ -43,7 +54,13 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, &
         ["server", url] => Command::Server((*url).into()),
         ["register", handle, email] => Command::Register((*handle).into(), (*email).into()),
         ["register", ..] => return Err(REGISTER_USAGE),
-        ["verify", token] => Command::Verify((*token).into()),
+        ["verify", "--email", email, code] => Command::Verify {
+            email: (*email).into(),
+            code: (*code).into(),
+        },
+        ["verify", ..] => return Err(VERIFY_USAGE),
+        ["resend", "--email", email] => Command::Resend((*email).into()),
+        ["resend", ..] => return Err(RESEND_USAGE),
         ["login", handle] => Command::Login((*handle).into()),
         ["login", ..] => return Err(LOGIN_USAGE),
         ["whoami"] => Command::Whoami,
@@ -53,7 +70,12 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, &
         ["logout"] => Command::Logout,
         ["refresh"] => Command::Refresh,
         ["forgot-password", email] => Command::ForgotPassword((*email).into()),
-        ["reset-password", token] => Command::ResetPassword((*token).into()),
+        ["reset-password", "--email", email, code] => Command::ResetPassword {
+            email: (*email).into(),
+            code: (*code).into(),
+        },
+        ["reset-password", ..] => return Err(RESET_USAGE),
+        ["me"] => Command::Me,
         ["open", handle] => Command::Open((*handle).into()),
         ["open", ..] => return Err(invalid),
         ["chats"] => Command::Chats(None),
@@ -113,9 +135,17 @@ mod tests {
             Command::Register("alice".into(), "alice@example.test".into())
         );
         assert_eq!(
-            command(&["verify", "test-token"]).unwrap(),
-            Command::Verify("test-token".into())
+            command(&["verify", "--email", "alice@example.test", "483920"]).unwrap(),
+            Command::Verify {
+                email: "alice@example.test".into(),
+                code: "483920".into(),
+            }
         );
+        assert_eq!(
+            command(&["resend", "--email", "alice@example.test"]).unwrap(),
+            Command::Resend("alice@example.test".into())
+        );
+        assert_eq!(command(&["me"]).unwrap(), Command::Me);
         assert_eq!(
             command(&["login", "alice"]).unwrap(),
             Command::Login("alice".into())
@@ -138,8 +168,11 @@ mod tests {
             Command::ForgotPassword("alice@example.test".into())
         );
         assert_eq!(
-            command(&["reset-password", "test-token"]).unwrap(),
-            Command::ResetPassword("test-token".into())
+            command(&["reset-password", "--email", "alice@example.test", "720145"]).unwrap(),
+            Command::ResetPassword {
+                email: "alice@example.test".into(),
+                code: "720145".into(),
+            }
         );
         assert_eq!(
             command(&["open", "alice"]).unwrap(),
@@ -195,7 +228,11 @@ mod tests {
             (vec!["login"], LOGIN_USAGE),
             (vec!["revoke-device", "invalid"], INVALID),
             (vec!["server"], INVALID),
-            (vec!["verify"], INVALID),
+            (vec!["verify"], VERIFY_USAGE),
+            (vec!["verify", "--email", "a@b.test"], VERIFY_USAGE),
+            (vec!["resend"], RESEND_USAGE),
+            (vec!["reset-password"], RESET_USAGE),
+            (vec!["me", "extra"], INVALID),
             (vec!["devices", "extra"], INVALID),
             (vec!["secret-command"], INVALID),
             (vec!["open"], INVALID),

@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::ports::{
-    EmailTokenPurpose, EmailTokenRepository, NewEmailToken, NewSession, RotateOutcome,
-    RotatedSession, SessionRepository,
+    EmailCodePurpose, EmailCodeRepository, EmailCodeRow, NewEmailCode, NewSession, ResendWindow,
+    RotateOutcome, RotatedSession, SessionRepository,
 };
 use super::{AuthError, AuthPorts, AuthService, PasswordHasherPool, SessionKicker, TokenKeyring};
 use crate::modules::devices::{
@@ -39,8 +39,9 @@ struct User {
     record: UserRecord,
 }
 #[derive(Clone)]
-struct Token {
-    token: NewEmailToken,
+struct Code {
+    code: NewEmailCode,
+    attempts: i32,
     used: bool,
 }
 #[derive(Clone)]
@@ -54,7 +55,7 @@ struct Session {
 struct State {
     users: Vec<User>,
     devices: Vec<(UserId, DeviceRow)>,
-    tokens: Vec<Token>,
+    codes: Vec<Code>,
     sessions: Vec<Session>,
     kicked_sessions: Vec<SessionId>,
     kicked_users: Vec<UserId>,
@@ -220,6 +221,20 @@ impl DeviceRepository<TxFake> for Fake {
             .map(|(_, d)| d.clone())
             .collect())
     }
+    async fn lock_active_ids(
+        &self,
+        tx: &mut TxFake,
+        user: UserId,
+    ) -> Result<Vec<DeviceId>, DevicesError> {
+        Ok(tx
+            .0
+            .devices
+            .iter()
+            .filter(|(u, _)| *u == user)
+            .map(|(_, d)| d.id)
+            .collect())
+    }
+
     async fn revoke_owned(
         &self,
         tx: &mut TxFake,
@@ -259,37 +274,88 @@ impl DeviceSessionRevoker<TxFake> for Fake {
         Ok(())
     }
 }
-impl EmailTokenRepository<TxFake> for Fake {
-    async fn issue(&self, tx: &mut TxFake, token: NewEmailToken) -> Result<(), AuthError> {
-        for t in &mut tx.0.tokens {
-            if t.token.user_id == token.user_id && t.token.purpose == token.purpose {
-                t.used = true;
+impl EmailCodeRepository<TxFake> for Fake {
+    async fn issue(&self, tx: &mut TxFake, code: NewEmailCode) -> Result<(), AuthError> {
+        for row in &mut tx.0.codes {
+            if row.code.user_id == code.user_id && row.code.purpose == code.purpose {
+                row.used = true;
             }
         }
-        tx.0.tokens.push(Token { token, used: false });
+        tx.0.codes.push(Code {
+            code,
+            attempts: 0,
+            used: false,
+        });
         Ok(())
     }
-    async fn consume(
+    async fn resend_window(
         &self,
         tx: &mut TxFake,
-        hash: &[u8; 32],
-        purpose: EmailTokenPurpose,
+        user: UserId,
+        purpose: EmailCodePurpose,
         now: OffsetDateTime,
-    ) -> Result<Option<UserId>, AuthError> {
-        Ok(tx
-            .0
-            .tokens
-            .iter_mut()
-            .find(|t| {
-                &t.token.token_hash == hash
-                    && t.token.purpose == purpose
-                    && !t.used
-                    && t.token.expires_at > now
-            })
-            .map(|t| {
-                t.used = true;
-                t.token.user_id
-            }))
+    ) -> Result<ResendWindow, AuthError> {
+        let mut newest = None;
+        let mut recent = 0;
+        for row in &tx.0.codes {
+            if row.code.user_id != user || row.code.purpose != purpose {
+                continue;
+            }
+            newest = Some(newest.map_or(row.code.created_at, |at: OffsetDateTime| {
+                at.max(row.code.created_at)
+            }));
+            if row.code.created_at > now - time::Duration::hours(1) {
+                recent += 1;
+            }
+        }
+        Ok(ResendWindow {
+            since_last: newest.map(|at| (now - at).max(time::Duration::ZERO)),
+            last_hour: recent,
+        })
+    }
+    async fn lock_newest(
+        &self,
+        tx: &mut TxFake,
+        user: UserId,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+    ) -> Result<Option<EmailCodeRow>, AuthError> {
+        let newest =
+            tx.0.codes
+                .iter()
+                .filter(|row| {
+                    row.code.user_id == user
+                        && row.code.purpose == purpose
+                        && !row.used
+                        && row.code.expires_at > now
+                })
+                .max_by_key(|row| row.code.created_at);
+        Ok(newest.map(|row| EmailCodeRow {
+            id: row.code.id,
+            code_hash: row.code.code_hash.clone(),
+            attempts: row.attempts,
+            expires_at: row.code.expires_at,
+        }))
+    }
+    async fn record_failure(
+        &self,
+        tx: &mut TxFake,
+        id: Uuid,
+        _: OffsetDateTime,
+    ) -> Result<(), AuthError> {
+        if let Some(row) = tx.0.codes.iter_mut().find(|row| row.code.id == id) {
+            row.attempts += 1;
+            if row.attempts >= 5 {
+                row.used = true;
+            }
+        }
+        Ok(())
+    }
+    async fn consume(&self, tx: &mut TxFake, id: Uuid, _: OffsetDateTime) -> Result<(), AuthError> {
+        if let Some(row) = tx.0.codes.iter_mut().find(|row| row.code.id == id) {
+            row.used = true;
+        }
+        Ok(())
     }
 }
 impl SessionRepository<TxFake> for Fake {
@@ -442,7 +508,7 @@ impl AuthPorts for Ports {
     type Devices = Fake;
     type Revoker = Fake;
     type Sessions = Fake;
-    type EmailTokens = Fake;
+    type EmailCodes = Fake;
     type Email = TestEmail;
     type Clock = FakeClock;
     type Ids = FakeIds;
@@ -459,7 +525,7 @@ impl AuthPorts for Ports {
     fn sessions(&self) -> &Fake {
         &self.fake
     }
-    fn email_tokens(&self) -> &Fake {
+    fn email_codes(&self) -> &Fake {
         &self.fake
     }
     fn email(&self) -> &TestEmail {
@@ -514,6 +580,9 @@ impl Fake {
     }
     pub fn kicked_devices(&self) -> Vec<DeviceId> {
         self.0.lock().unwrap().kicked_devices.clone()
+    }
+    pub fn kicked_users(&self) -> Vec<UserId> {
+        self.0.lock().unwrap().kicked_users.clone()
     }
 }
 

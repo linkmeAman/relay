@@ -2,6 +2,7 @@
 use crate::{
     AccountApi, AccountService, ChatService, CoreError, EngineRuntime, NetworkAccountApi,
     NetworkChatApi, SessionEvent, SessionIdentity, StoreHandle,
+    chat::{Me, sync_driver::ChatChange},
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -36,7 +37,10 @@ impl DriverControl {
 }
 
 // Re-export storage values for bridge mapping without a second storage dependency (ARC-009).
-pub use relay_storage::{ConfirmedMessage, ConversationRow, PendingSend, PendingStatus};
+pub use relay_storage::{
+    ConfirmedMessage, ConversationOverview, ConversationRow, PendingSend, PendingStatus,
+    PreviewKind, PreviewState,
+};
 
 #[derive(PartialEq, Eq)]
 struct ChatConfig {
@@ -46,23 +50,34 @@ struct ChatConfig {
 
 pub(crate) struct ChatRuntime<B: AccountApi> {
     config: Option<ChatConfig>,
+    identity: Option<SessionIdentity>,
+    pending_me_clear: Vec<relay_domain::UserId>,
     service: Option<(SessionIdentity, Arc<ChatService<NetworkChatApi, B>>)>,
     recovery: Arc<tokio::sync::Mutex<()>>,
     driver: Option<Arc<DriverControl>>,
+    changes: tokio::sync::broadcast::Sender<ChatChange>,
 }
 
 impl<B: AccountApi> Default for ChatRuntime<B> {
     fn default() -> Self {
-        Self {
-            config: None,
-            service: None,
-            recovery: Arc::new(tokio::sync::Mutex::new(())),
-            driver: None,
-        }
+        Self::with_changes(tokio::sync::broadcast::channel(64).0)
     }
 }
 
 impl<B: AccountApi> ChatRuntime<B> {
+    /// Services publish their local invalidations on `changes`.
+    pub(crate) fn with_changes(changes: tokio::sync::broadcast::Sender<ChatChange>) -> Self {
+        Self {
+            config: None,
+            identity: None,
+            pending_me_clear: Vec::new(),
+            service: None,
+            recovery: Arc::new(tokio::sync::Mutex::new(())),
+            driver: None,
+            changes,
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
         self.stop_driver();
         self.service = None;
@@ -75,11 +90,41 @@ impl<B: AccountApi> ChatRuntime<B> {
         }
     }
 
+    /// Clear `/me` even when restore has not opened the chat service (ADR-031).
+    async fn session_event(&mut self, event: &SessionEvent) {
+        if matches!(event, SessionEvent::SignedOut)
+            && let Some(identity) = self
+                .identity
+                .or_else(|| self.service.as_ref().map(|(id, _)| *id))
+        {
+            self.pending_me_clear.push(identity.user_id);
+            if let Some((_, service)) = &self.service {
+                if service.clear_me().await.is_ok() {
+                    self.pending_me_clear.retain(|id| *id != identity.user_id);
+                }
+            } else if let Some(config) = &self.config {
+                let path = config
+                    .data_dir
+                    .join(format!("relay-{}.db", identity.user_id));
+                if let Ok(store) = StoreHandle::open(path, config.key).await
+                    && store
+                        .run(|s| s.delete_setting(crate::chat::ME_KEY))
+                        .await
+                        .is_ok()
+                {
+                    self.pending_me_clear.retain(|id| *id != identity.user_id);
+                }
+            }
+        }
+        self.session_changed(event);
+    }
+
     fn session_changed(&mut self, event: &SessionEvent) {
         let identity = match event {
             SessionEvent::Rotated(session) => Some(session.identity()),
             SessionEvent::SignedOut => None,
         };
+        self.identity = identity;
         if self
             .service
             .as_ref()
@@ -119,6 +164,7 @@ impl<B: AccountApi> ChatRuntime<B> {
                 return Err(error);
             }
         };
+        self.identity = Some(identity);
         if let Some((current, service)) = &self.service
             && *current == identity
         {
@@ -149,7 +195,14 @@ impl<B: AccountApi> ChatRuntime<B> {
         if account.whoami().await? != identity {
             return Err(CoreError::NotSignedIn);
         }
-        let service = Arc::new(ChatService::new(api, account, identity.user_id, store));
+        let service = Arc::new(
+            ChatService::new(api, account, identity.user_id, store)
+                .with_changes(self.changes.clone()),
+        );
+        if self.pending_me_clear.contains(&identity.user_id) {
+            service.clear_me().await?;
+            self.pending_me_clear.retain(|id| *id != identity.user_id);
+        }
         self.service = Some((identity, service.clone()));
         Ok(service)
     }
@@ -172,6 +225,31 @@ impl EngineRuntime {
         let service = chat.get(account.clone(), api).await?;
         self.start_chat_driver(&mut chat, account).await?;
         Ok(service)
+    }
+
+    /// Fetch `/me` and, when chat storage is configured, cache it (ADR-031).
+    pub async fn account_me(&self) -> Result<Me, CoreError> {
+        let me = self.account()?.me().await?;
+        let me = Me {
+            user_id: me.user_id,
+            handle: me.handle,
+            email: me.email,
+        };
+        match self.chat().await {
+            Ok(chat) => chat.store_me(&me).await?,
+            Err(CoreError::ChatNotConfigured) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(me)
+    }
+
+    /// The cached `/me` value of the signed-in user, with no network call (ADR-031).
+    pub async fn account_me_cached(&self) -> Result<Option<Me>, CoreError> {
+        match self.chat().await {
+            Ok(chat) => chat.cached_me().await,
+            Err(CoreError::NotSignedIn) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn chat_changes(
@@ -255,10 +333,14 @@ impl EngineRuntime {
                     result = events.changed() => {
                         if result.is_err() { break; }
                         let mut chat = chat.lock().await;
-                        let event = events.borrow_and_update();
-                        chat.session_changed(&event);
-                        if matches!(*event, SessionEvent::SignedOut) {
-                            state.send_replace(crate::chat::sync_driver::SyncState::SignedOut);
+                        let event = events.borrow_and_update().clone();
+                        chat.session_event(&event).await;
+                        if matches!(event, SessionEvent::SignedOut) {
+                            state.send_if_modified(|current| {
+                                if *current == crate::chat::sync_driver::SyncState::UpdateRequired { return false; }
+                                *current = crate::chat::sync_driver::SyncState::SignedOut;
+                                true
+                            });
                         }
                     }
                 }
@@ -344,6 +426,149 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn me_cache_survives_restart_changes_only_on_change_and_clears_on_sign_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let session = account.restore(stored("refresh")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        let mut changes = chat.changes.subscribe();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+        let service = chat.get(account.clone(), api()).await.unwrap();
+        assert_eq!(service.cached_me().await.unwrap(), None);
+        let me = Me {
+            user_id: session.user_id,
+            handle: "alice".into(),
+            email: "alice@example.test".into(),
+        };
+        service.store_me(&me).await.unwrap();
+        assert_eq!(changes.try_recv().unwrap(), ChatChange::MeChanged);
+        service.store_me(&me).await.unwrap();
+        assert!(changes.try_recv().is_err());
+        let other = Me {
+            user_id: "00000000-0000-0000-0000-000000000099".parse().unwrap(),
+            ..me.clone()
+        };
+        service.store_me(&other).await.unwrap();
+        assert!(changes.try_recv().is_err());
+        assert_eq!(service.cached_me().await.unwrap(), Some(me.clone()));
+        assert!(!format!("{me:?}").contains("alice@example.test"));
+        // A restart reopens the same encrypted store and keeps the value.
+        drop(service);
+        chat.clear();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let service = chat.get(account.clone(), api()).await.unwrap();
+        assert_eq!(service.cached_me().await.unwrap(), Some(me.clone()));
+        let renamed = Me {
+            handle: "alice2".into(),
+            ..me.clone()
+        };
+        service.store_me(&renamed).await.unwrap();
+        assert_eq!(changes.try_recv().unwrap(), ChatChange::MeChanged);
+        drop(service);
+        account.clear().await;
+        chat.session_event(&SessionEvent::SignedOut).await;
+        assert_eq!(changes.try_recv().unwrap(), ChatChange::MeChanged);
+        assert!(chat.service.is_none());
+        account.restore(stored("refresh")).await.unwrap();
+        let service = chat.get(account, api()).await.unwrap();
+        assert_eq!(service.cached_me().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn restore_then_sign_out_without_opening_chat_clears_me() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let session = account.restore(stored("refresh")).await.unwrap();
+        let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+        let mut previous = ChatRuntime::default();
+        previous
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let service = previous.get(account.clone(), api()).await.unwrap();
+        service
+            .store_me(&Me {
+                user_id: session.user_id,
+                handle: "alice".into(),
+                email: "alice@example.test".into(),
+            })
+            .await
+            .unwrap();
+        drop(service);
+        drop(previous);
+        let mut restarted = ChatRuntime::default();
+        restarted
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        restarted
+            .session_event(&SessionEvent::Rotated(session))
+            .await;
+        assert!(restarted.service.is_none());
+        account.clear().await;
+        restarted.session_event(&SessionEvent::SignedOut).await;
+        account.restore(stored("refresh")).await.unwrap();
+        assert_eq!(
+            restarted
+                .get(account, api())
+                .await
+                .unwrap()
+                .cached_me()
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn coalesced_sign_out_never_returns_me_for_another_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let session = account.restore(stored("refresh")).await.unwrap();
+        let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+        let mut previous = ChatRuntime::default();
+        previous
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let old_service = previous.get(account.clone(), api()).await.unwrap();
+        let me = Me {
+            user_id: session.user_id,
+            handle: "alice".into(),
+            email: "alice@example.test".into(),
+        };
+        old_service.store_me(&me).await.unwrap();
+        drop(previous);
+        let mut restarted = ChatRuntime::default();
+        restarted
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        // Restore and clear coalesce: this runtime receives SignedOut only.
+        account.restore(stored("refresh")).await.unwrap();
+        account.clear().await;
+        restarted.session_event(&SessionEvent::SignedOut).await;
+        assert_eq!(old_service.cached_me().await.unwrap(), None);
+        let mut other = stored("other");
+        other.user_id = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+        account.restore(other).await.unwrap();
+        assert_eq!(old_service.cached_me().await.unwrap(), None);
+        let service = restarted.get(account, api()).await.unwrap();
+        // A persisted value also validates its owner instead of trusting the file name.
+        let value = old_service
+            .store
+            .run(|s| s.setting(crate::chat::ME_KEY))
+            .await
+            .unwrap()
+            .unwrap();
+        service
+            .store
+            .run(move |s| s.put_setting(crate::chat::ME_KEY, &value))
+            .await
+            .unwrap();
+        assert_eq!(service.cached_me().await.unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn configuration_session_account_paths_and_logout() {
         let dir = tempfile::tempdir().unwrap();
         let account = Arc::new(AccountService::new(Fake::default()));
@@ -410,6 +635,14 @@ mod tests {
         let service = chat.get(account.clone(), api()).await.unwrap();
         assert!(weak.upgrade().is_none());
         assert_eq!(service.pending().await.unwrap().len(), 1);
+        // Pending sends carry RFC3339 UTC with milliseconds (ADR-032 §4).
+        let created_at = service.pending().await.unwrap()[0].created_at.clone();
+        assert_eq!(created_at.len(), "2026-12-09T10:00:00.000Z".len());
+        assert_eq!(
+            (&created_at[4..5], &created_at[10..11], &created_at[19..20]),
+            ("-", "T", ".")
+        );
+        assert!(created_at.ends_with('Z'));
         // Reconfiguring identically after hot restart retains the live store.
         chat.configure(dir.path().to_path_buf(), vec![7; 32])
             .unwrap();

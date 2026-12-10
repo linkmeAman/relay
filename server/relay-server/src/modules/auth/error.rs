@@ -20,8 +20,8 @@ pub enum AuthError {
 pub enum AuthServiceError {
     #[error("invalid request")]
     InvalidRequest,
-    #[error("invalid email token")]
-    InvalidEmailToken,
+    #[error("invalid code")]
+    InvalidCode,
     #[error("invalid credentials")]
     InvalidCredentials,
     #[error("unauthorized")]
