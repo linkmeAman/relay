@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  rust-ci:
-    name: Format, Clippy, and Test
+  fmt-clippy:
+    name: Format and Clippy
     runs-on: ubuntu-latest
     env:
       SQLX_OFFLINE: "true"
@@ -29,21 +29,129 @@ jobs:
           toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
           components: rustfmt, clippy
 
-      - name: Cache Rust build artifacts
-        if: hashFiles('Cargo.toml') != ''
-        uses: Swatinem/rust-cache@v2
-
       - name: Check formatting
         if: hashFiles('Cargo.toml') != ''
         run: cargo fmt --all --check
+
+      - name: Cache Rust build artifacts
+        if: hashFiles('Cargo.toml') != ''
+        uses: Swatinem/rust-cache@v2
 
       - name: Run Clippy
         if: hashFiles('Cargo.toml') != ''
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Run workspace tests
+  client-tests:
+    name: Workspace Tests (Client & Core)
+    runs-on: ubuntu-latest
+    env:
+      SQLX_OFFLINE: "true"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
         if: hashFiles('Cargo.toml') != ''
-        run: cargo test --workspace --locked
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Cache Rust build artifacts
+        if: hashFiles('Cargo.toml') != ''
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run client and core workspace tests
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test --workspace --exclude relay-server --locked
+
+  server-unit-tests:
+    name: Server Unit Tests
+    runs-on: ubuntu-latest
+    env:
+      SQLX_OFFLINE: "true"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        if: hashFiles('Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Cache Rust build artifacts
+        if: hashFiles('Cargo.toml') != ''
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run server unit and doc tests
+        if: hashFiles('Cargo.toml') != ''
+        run: |
+          cargo test -p relay-server --lib --bins --locked
+          cargo test -p relay-server --doc --locked
+
+  server-integration-tests:
+    name: Server Integration Tests (${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      SQLX_OFFLINE: "true"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        if: hashFiles('Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Cache Rust build artifacts
+        if: hashFiles('Cargo.toml') != ''
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run server integration test shard ${{ matrix.shard }}/2
+        if: hashFiles('Cargo.toml') != ''
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          args=()
+          idx=0
+          while IFS= read -r t; do
+            if (( idx % 2 == SHARD - 1 )); then
+              args+=(--test "$t")
+            fi
+            idx=$((idx + 1))
+          done < <(find server/relay-server/tests -maxdepth 1 -name '*.rs' -exec basename {} .rs \; | sort)
+          if [ "${#args[@]}" -eq 0 ]; then
+            echo "No integration test targets assigned to shard $SHARD" >&2
+            exit 1
+          fi
+          cargo test -p relay-server --locked "${args[@]}"
+
+  rust-ci:
+    name: Format, Clippy, and Test
+    needs: [fmt-clippy, client-tests, server-unit-tests, server-integration-tests]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Format, Clippy, and Tests succeeded
+        env:
+          FMT_CLIPPY: ${{ needs.fmt-clippy.result }}
+          CLIENT_TESTS: ${{ needs.client-tests.result }}
+          SERVER_UNIT_TESTS: ${{ needs.server-unit-tests.result }}
+          SERVER_INTEGRATION_TESTS: ${{ needs.server-integration-tests.result }}
+        run: |
+          set -euo pipefail
+          for status in "$FMT_CLIPPY" "$CLIENT_TESTS" "$SERVER_UNIT_TESTS" "$SERVER_INTEGRATION_TESTS"; do
+            if [ "$status" != "success" ]; then
+              echo "::error::Rust CI check failed (fmt-clippy=$FMT_CLIPPY, client-tests=$CLIENT_TESTS, server-unit-tests=$SERVER_UNIT_TESTS, server-integration-tests=$SERVER_INTEGRATION_TESTS)"
+              exit 1
+            fi
+          done
 
   postgres-migrations:
     name: PostgreSQL Migrations and SQLx Offline Check
@@ -74,8 +182,19 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Cache sqlx-cli binary
+        id: sqlx-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.sqlx-cli
+          key: sqlx-cli-0.9.1-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install sqlx-cli
-        run: cargo install sqlx-cli --version 0.9.1 --no-default-features --features postgres,rustls --locked
+        if: steps.sqlx-cache.outputs.cache-hit != 'true'
+        run: cargo install sqlx-cli --version 0.9.1 --no-default-features --features postgres,rustls --locked --root "$HOME/.sqlx-cli"
+
+      - name: Add sqlx-cli to PATH
+        run: echo "$HOME/.sqlx-cli/bin" >> "$GITHUB_PATH"
 
       - name: Apply migrations to fresh database
         env:
