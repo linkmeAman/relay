@@ -6,11 +6,11 @@
 
 ## Context
 
-The Android release takes about 18 minutes in one job. ADR-033 specifies one `cargo ndk` invocation for all three ABIs and a tag-triggered release; ADR-037 changes its release notes to the changelog, and ADR-038 changes distribution. Parallel ABI builds and an untagged rehearsal require amending ADR-033. Existing mobile CI builds debug Rust, and the fast post-merge path does not run mobile CI on every main push, so neither guarantees a main-scoped release-profile cache.
+The Android release takes about 18 minutes in one job. ADR-033 specifies one `cargo ndk` invocation for all three ABIs and a tag-triggered release; ADR-037 changes its release notes to the changelog, and ADR-038 changes distribution. Parallel ABI builds and an untagged rehearsal require partially superseding ADR-033. Existing mobile CI builds debug Rust, and the fast post-merge path does not run mobile CI on every main push, so neither guarantees a main-scoped release-profile cache.
 
 ## Decision
 
-Propose amending ADR-033 as follows; all other requirements, including ADR-037 and ADR-038, remain in force.
+Upon acceptance, this ADR supersedes [ADR-033](ADR-033-android-tls-roots-and-release-pipeline.md) only for the release-workflow steps in Decision §3 that specify a single three-target `cargo ndk` command and single-job flow, and the tag-only trigger, which gains a `workflow_dispatch` dry run. Everything else in ADR-033, ADR-037 and ADR-038 stands. On acceptance, the owner adds “partially superseded by ADR-039” to ADR-033's status line.
 
 - Validate the tag's main ancestry, pubspec version and non-empty changelog section first. Run an Android Rust matrix for `arm64-v8a`, `armeabi-v7a` and `x86_64` and Flutter analysis and tests concurrently after validation. Each matrix job builds its ABI with `cargo ndk` in the locked release profile and uploads its library as a short-lived artifact.
 - Once all native builds pass, assemble their libraries under clean `jniLibs/<abi>/` directories, sign one universal APK, verify its signer, prepare the existing APK name and `SHA256SUMS.txt`, remove signing files even on failure, and upload the distribution artifact. Signing secrets are available only to this build job. Publish only after both the APK and Flutter checks pass, using the validated changelog notes and the existing pre-release flags. Grant contents write only to the publishing job.
@@ -33,4 +33,4 @@ Measured cold or warm release timings, cache eviction, signing requirements, or 
 
 ## Related rules
 
-- [Decision governance](../governance/01_decision_governance.md) (`DEC-001`); [workflow](../governance/13_workflow.md) (`WF-011`, `WF-023`, `WF-035`); [security](../governance/09_security_privacy.md) (`SEC-032`); [ADR-033](ADR-033-android-tls-roots-and-release-pipeline.md), [ADR-037](ADR-037-changelog-release-notes.md), [ADR-038](ADR-038-public-repository-and-release-distribution.md).
+- [Decision governance](../governance/01_decision_governance.md) (`DEC-001`, `DEC-010`, `DEC-012`); [workflow](../governance/13_workflow.md) (`WF-011`, `WF-023`, `WF-035`); [security](../governance/09_security_privacy.md) (`SEC-032`); [ADR-033](ADR-033-android-tls-roots-and-release-pipeline.md), [ADR-037](ADR-037-changelog-release-notes.md), [ADR-038](ADR-038-public-repository-and-release-distribution.md).
