@@ -55,7 +55,12 @@ If `full=true` and any of the three post-merge workflows (`rust`, `mobile`, `gov
 
 **Important GitHub Actions limitation:** Pull requests created with `GITHUB_TOKEN` do not trigger `pull_request` workflows (GitHub prevents recursive token-triggered CI runs, and Relay stores no personal access tokens per `WF-034`). Do not merge a revert PR without CI validation: a revert removes only the failing commit from the current `main` tip, and later commits on `main` may depend on it. Before merging a revert PR, the repository owner must (`WF-002`, `WF-011`):
 - Review the revert PR diff and check for dependent changes on `main`.
-- Run CI on the revert PR (re-run checks, or push an empty commit `git commit --allow-empty -m "chore(ci): trigger PR checks (WF-011)"` to the `fix/revert-<short-sha>` branch to trigger `pull_request`).
+- Run CI on the revert PR. Re-run the checks, or push an empty commit to the revert branch, which triggers `pull_request`:
+  ```sh
+  git fetch origin && git switch fix/revert-<short-sha>
+  git commit --allow-empty -m "chore(ci): trigger PR checks (WF-011)"
+  git push origin fix/revert-<short-sha>
+  ```
 - Merge the revert PR only after all required CI checks are green.
 
 ## Release and scheduled workflows
