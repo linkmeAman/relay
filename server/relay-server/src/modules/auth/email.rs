@@ -58,7 +58,7 @@ pub fn password_reset_email(to: &str, code: &str) -> OutgoingEmail {
 #[cfg(any(test, feature = "testing"))]
 #[derive(Default)]
 pub struct RecordingEmailSender {
-    messages: tokio::sync::Mutex<Vec<OutgoingEmail>>,
+    pub(crate) messages: tokio::sync::Mutex<Vec<OutgoingEmail>>,
 }
 
 #[cfg(any(test, feature = "testing"))]

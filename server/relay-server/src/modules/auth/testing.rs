@@ -221,6 +221,20 @@ impl DeviceRepository<TxFake> for Fake {
             .map(|(_, d)| d.clone())
             .collect())
     }
+    async fn lock_active_ids(
+        &self,
+        tx: &mut TxFake,
+        user: UserId,
+    ) -> Result<Vec<DeviceId>, DevicesError> {
+        Ok(tx
+            .0
+            .devices
+            .iter()
+            .filter(|(u, _)| *u == user)
+            .map(|(_, d)| d.id)
+            .collect())
+    }
+
     async fn revoke_owned(
         &self,
         tx: &mut TxFake,

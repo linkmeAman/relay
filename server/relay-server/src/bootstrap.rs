@@ -125,9 +125,8 @@ pub async fn run() -> anyhow::Result<()> {
         keys,
         auth_config.public_base_url,
     );
-    let state = AppState {
-        auth: Arc::new(auth),
-    };
+    let auth = Arc::new(auth);
+    let state = AppState { auth: auth.clone() };
     let uow = postgres::PgUnitOfWork::new(pool.clone());
     let conversations = Arc::new(crate::modules::conversations::ConversationHttpService::new(
         crate::modules::conversations::ConversationsService::new(
@@ -188,6 +187,7 @@ pub async fn run() -> anyhow::Result<()> {
     };
     token.cancel();
     ws_state.shutdown().await;
+    auth.shutdown_email().await;
     let mut publisher_task = publisher_task;
     if tokio::time::timeout(std::time::Duration::from_secs(5), &mut publisher_task)
         .await

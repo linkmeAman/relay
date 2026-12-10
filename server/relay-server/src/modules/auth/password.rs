@@ -14,7 +14,7 @@ const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$cmVsYXktcjQtZH
 pub struct PasswordHasherPool {
     semaphore: Arc<Semaphore>,
     #[cfg(test)]
-    on_start: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(super) on_start: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl PasswordHasherPool {

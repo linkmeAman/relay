@@ -393,6 +393,7 @@ async fn parallel_attempts_burn_one_code_and_resends_insert_one_code() {
     .await
     .unwrap();
     assert_eq!(codes, 2, "five parallel resends insert exactly one code");
+    auth.flush_email().await;
     assert_eq!(sender.verify_codes().len(), 2);
 
     // Two parallel correct verifies: exactly one succeeds.
@@ -466,6 +467,7 @@ async fn reset_password_frees_device_slots_and_revokes_every_session() {
     auth.request_password_reset("alice@example.com")
         .await
         .unwrap();
+    auth.flush_email().await;
     auth.confirm_password_reset(
         "alice@example.com",
         &sender.last_reset_code(),
@@ -514,6 +516,7 @@ async fn mixed_resend_verify_and_reset_finish_without_deadlock() {
     auth.request_password_reset("alice@example.com")
         .await
         .unwrap();
+    auth.flush_email().await;
     let reset = sender.last_reset_code();
 
     let mut tasks = JoinSet::new();
@@ -546,4 +549,159 @@ async fn mixed_resend_verify_and_reset_finish_without_deadlock() {
             Ok(()) | Err(AuthServiceError::InvalidCode)
         ));
     }
+}
+
+#[tokio::test]
+async fn password_reset_succeeds_with_one_pool_connection() {
+    let (_container, pool) = setup_db().await;
+    // Reproduce RELAY_DB_MAX_CONNECTIONS=1; companion tests use the default pool.
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let sender = RecordingEmailSender::default();
+    let auth = service(single, &sender, &RecordingKicker::default());
+    auth.register(
+        handle("alice"),
+        email("alice@example.com"),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.verify_email("alice@example.com", &sender.last_verify_code())
+        .await
+        .unwrap();
+    auth.login(
+        handle("alice"),
+        password("valid password"),
+        Platform::Android,
+        None,
+    )
+    .await
+    .unwrap();
+    auth.request_password_reset("alice@example.com")
+        .await
+        .unwrap();
+    auth.flush_email().await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        auth.confirm_password_reset(
+            "alice@example.com",
+            &sender.last_reset_code(),
+            password("new valid password"),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        auth.login(
+            handle("alice"),
+            password("new valid password"),
+            Platform::Android,
+            None
+        )
+        .await
+        .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn concurrent_reset_and_http_device_revoke_follow_device_then_session_lock_order() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let auth = service(pool.clone(), &sender, &RecordingKicker::default());
+    auth.register(
+        handle("alice"),
+        email("alice@example.com"),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.verify_email("alice@example.com", &sender.last_verify_code())
+        .await
+        .unwrap();
+    // Pause reset after it locks a session, allowing DELETE to reach its own row lock.
+    sqlx::raw_sql(
+        "CREATE FUNCTION pause_session_update() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_xact_lock(731); RETURN NEW; END $$;
+        CREATE TRIGGER pause_session_update BEFORE UPDATE ON sessions
+        FOR EACH ROW EXECUTE FUNCTION pause_session_update();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (address, drain, server) = start(auth.clone()).await;
+    for _ in 0..10 {
+        let session = auth
+            .login(
+                handle("alice"),
+                password("valid password"),
+                Platform::Android,
+                None,
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE email_codes SET created_at = created_at - interval '1 hour'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        auth.request_password_reset("alice@example.com")
+            .await
+            .unwrap();
+        auth.flush_email().await;
+        let reset_body = serde_json::json!({"email": "alice@example.com", "code": sender.last_reset_code(), "new_password": "valid password"}).to_string();
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(731)")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let reset = tokio::spawn(async move {
+            request(
+                address,
+                "POST",
+                "/v1/auth/password-reset/confirm",
+                None,
+                Some(&reset_body),
+            )
+            .await
+            .0
+        });
+        wait_for_lock(&pool, "advisory").await;
+        let revoke = tokio::spawn(async move {
+            request(
+                address,
+                "DELETE",
+                &format!("/v1/devices/{}", session.device_id),
+                Some(&session.access_token),
+                None,
+            )
+            .await
+            .0
+        });
+        wait_for_lock(&pool, "transactionid").await;
+        blocker.commit().await.unwrap();
+        let (reset, revoke) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(reset, revoke)
+        })
+        .await
+        .expect("reset and device revoke must not deadlock");
+        assert_eq!(reset.unwrap(), 204);
+        assert!(matches!(revoke.unwrap(), 204 | 401 | 404));
+    }
+    drain.cancel();
+    server.await.unwrap().unwrap();
+}
+
+async fn wait_for_lock(pool: &PgPool, event: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = $1 AND datname = current_database())")
+                .bind(event).fetch_one(pool).await.unwrap();
+            if waiting { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("request must reach the lock barrier");
 }

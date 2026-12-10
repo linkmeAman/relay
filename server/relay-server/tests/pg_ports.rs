@@ -417,6 +417,7 @@ async fn pg_auth_ports_register_verify_login_refresh_reuse_logout_and_reset() {
         .request_password_reset("alice@example.com")
         .await
         .unwrap();
+    service.flush_email().await;
     service
         .confirm_password_reset(
             "alice@example.com",
