@@ -7,8 +7,8 @@ requires the tag to match `apps/mobile/pubspec.yaml` without its build number.
 See [ADR-033](adr/ADR-033-android-tls-roots-and-release-pipeline.md), WF-035,
 SEC-023, SEC-032 and CE-048.
 
-Before the first release, the owner completes the signing setup in the external
-[owner RUNBOOK, sections 2–4](../../relay-captain/freemilk/v2/RUNBOOK.md#2-one-time-create-the-signing-key-and-github-secrets-before-the-first-release):
+Before the first release, the owner completes the one-time signing setup and
+release-asset steps in [release-signing.md](release-signing.md):
 create and back up the signing key, configure the repository secrets
 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`,
 `ANDROID_KEY_ALIAS`, and set `vars.ANDROID_SIGNING_CERT_SHA256` to the certificate's
