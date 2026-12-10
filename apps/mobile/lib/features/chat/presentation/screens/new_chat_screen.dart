@@ -35,8 +35,17 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
     super.dispose();
   }
 
-  /// Handles are lower-case, so the field lower-cases as you type.
+  /// Handles are lower-case, so the field lower-cases as you type. Edits are
+  /// ignored while a chat is opening so the field stays aligned with it.
   void _onChanged(String value) {
+    final current = ref.read(newChatProvider);
+    if (current case NewChatFound(:final handle, opening: true)) {
+      _handle.value = TextEditingValue(
+        text: handle,
+        selection: TextSelection.collapsed(offset: handle.length),
+      );
+      return;
+    }
     final lowered = RelayValidators.lowercasedHandle(value);
     if (lowered != value) {
       _handle.value = TextEditingValue(
@@ -63,18 +72,22 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
     final l10n = AppLocalizations.of(context);
     final state = ref.watch(newChatProvider);
     final theme = Theme.of(context);
+    final opening = state is NewChatFound && state.opening;
     return RelayScaffold(
       title: l10n.newChatTitle,
       width: RelayContentWidth.list,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          RelaySearchField(
-            controller: _handle,
-            hint: l10n.newChatSearchHint,
-            prefixText: '@',
-            onChanged: _onChanged,
-            onSubmitted: (_) => _open(),
+          AbsorbPointer(
+            absorbing: opening,
+            child: RelaySearchField(
+              controller: _handle,
+              hint: l10n.newChatSearchHint,
+              prefixText: '@',
+              onChanged: _onChanged,
+              onSubmitted: (_) => _open(),
+            ),
           ),
           if (state is NewChatInvalid)
             Padding(

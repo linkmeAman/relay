@@ -273,6 +273,55 @@ void main() {
         }
       },
     );
+
+    test(
+      'open during debounce runs the lookup immediately and opens',
+      () async {
+        final repository = FakeChatRepository();
+        final providers = container(repository);
+        final newChat = listenNewChat(providers);
+
+        newChat.query('alice');
+        expect(repository.lookups, isEmpty);
+
+        expect(await newChat.open(), 'c-1');
+        expect(repository.lookups, ['alice']);
+      },
+    );
+
+    test('open during an in-flight lookup awaits it and opens once', () async {
+      final gate = Completer<void>();
+      final repository = FakeChatRepository()..lookupGates['alice'] = gate;
+      final providers = container(repository);
+      final newChat = listenNewChat(providers);
+
+      newChat.query('alice');
+      await afterDebounce();
+      expect(repository.lookups, ['alice']);
+
+      final pending = newChat.open();
+      gate.complete();
+      expect(await pending, 'c-1');
+      expect(repository.lookups, ['alice']);
+    });
+
+    test(
+      'editing while openDirect is pending does not discard the open',
+      () async {
+        final gate = Completer<void>();
+        final repository = _GatedOpenChatRepository(gate);
+        final providers = container(repository);
+        final newChat = listenNewChat(providers);
+
+        newChat.query('alice');
+        await afterDebounce();
+        final pending = newChat.open();
+        newChat.query('bob');
+
+        gate.complete();
+        expect(await pending, 'c-1');
+      },
+    );
   });
 
   group('connection status', () {
@@ -359,4 +408,16 @@ void main() {
     expect(item.unreadCount, 3);
     expect(item.lastReadSequence, 9);
   });
+}
+
+class _GatedOpenChatRepository extends FakeChatRepository {
+  _GatedOpenChatRepository(this.openGate);
+
+  final Completer<void> openGate;
+
+  @override
+  Future<ConversationSummary> openDirect(String handle) async {
+    await openGate.future;
+    return super.openDirect(handle);
+  }
 }
