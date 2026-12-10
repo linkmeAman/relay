@@ -39,6 +39,10 @@ const RESEND_INTERVAL: Duration = Duration::seconds(60);
 /// At most five codes per rolling hour for the same user and purpose (ADR-031).
 const RESEND_HOURLY_LIMIT: u32 = 5;
 
+/// Bound deferred deliveries without queueing requests behind SMTP (BE-031, SEC-001).
+const EMAIL_DELIVERY_LIMIT: usize = 32;
+const EMAIL_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub trait AuthPorts: Send + Sync + 'static {
     type Uow: UnitOfWork;
     type Users: UserRepository<Tx<Self>>;
@@ -64,6 +68,7 @@ pub trait AuthPorts: Send + Sync + 'static {
 pub struct AuthService<P: AuthPorts> {
     ports: Arc<P>,
     email_tasks: tokio::sync::Mutex<tokio::task::JoinSet<()>>,
+    email_slots: Arc<tokio::sync::Semaphore>,
     email_stop: tokio_util::sync::CancellationToken,
     hasher: PasswordHasherPool,
     keys: TokenKeyring,
@@ -111,6 +116,7 @@ impl<P: AuthPorts> AuthService<P> {
         Self {
             ports: Arc::new(ports),
             email_tasks: tokio::sync::Mutex::new(tokio::task::JoinSet::new()),
+            email_slots: Arc::new(tokio::sync::Semaphore::new(EMAIL_DELIVERY_LIMIT)),
             email_stop: tokio_util::sync::CancellationToken::new(),
             hasher,
             keys,
@@ -277,15 +283,23 @@ impl<P: AuthPorts> AuthService<P> {
 
     /// Delivery runs after commit and outside the request; never log provider diagnostics.
     async fn send_background(&self, message: OutgoingEmail, user_id: UserId) {
+        let Ok(permit) = self.email_slots.clone().try_acquire_owned() else {
+            tracing::warn!(user_id = %user_id, "email delivery dropped");
+            return;
+        };
         let ports = self.ports.clone();
         let stop = self.email_stop.clone();
         let mut tasks = self.email_tasks.lock().await;
+        if self.email_slots.is_closed() {
+            return;
+        }
         while let Some(result) = tasks.try_join_next() {
             if result.is_err() {
                 tracing::warn!("email task failed");
             }
         }
         tasks.spawn(async move {
+            let _permit = permit;
             tokio::select! {
                 _ = stop.cancelled() => {},
                 result = ports.email().send(message) => {
@@ -307,10 +321,16 @@ impl<P: AuthPorts> AuthService<P> {
         }
     }
 
-    /// Cancel and await tracked deliveries during server shutdown (BE-031).
+    /// Stop admission, drain for five seconds, then cancel and await deliveries (BE-031).
     pub async fn shutdown_email(&self) {
-        self.email_stop.cancel();
-        self.flush_email().await;
+        self.email_slots.close();
+        if tokio::time::timeout(EMAIL_SHUTDOWN_GRACE, self.flush_email())
+            .await
+            .is_err()
+        {
+            self.email_stop.cancel();
+            self.flush_email().await;
+        }
     }
 
     pub async fn verify_email(&self, raw_email: &str, raw_code: &str) -> Result<(), Error> {
@@ -1709,6 +1729,92 @@ mod service_tests {
         assert_eq!(s.ports.email.messages().await.len(), 3);
         s.shutdown_email().await;
         assert!(s.email_tasks.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn over_cap_email_is_dropped_without_blocking_or_invalidating_code() {
+        let s = harness();
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        let user_id = s.ports.fake.0.lock().unwrap().users[0].record.id;
+        let mailbox = s.ports.email.messages.lock().await;
+        for _ in 0..32 {
+            s.send_background(password_reset_email("a@example.com", "123456"), user_id)
+                .await;
+        }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            s.request_password_reset("a@example.com"),
+        )
+        .await
+        .expect("a saturated sender must not block the response")
+        .unwrap();
+        assert_eq!(s.email_tasks.lock().await.len(), 32);
+        {
+            let state = s.ports.fake.0.lock().unwrap();
+            let reset = state.codes.last().unwrap();
+            assert_eq!(reset.code.purpose, EmailCodePurpose::ResetPassword);
+            assert!(!reset.used);
+            assert!(reset.code.expires_at > s.now());
+        }
+        drop(mailbox);
+        s.flush_email().await;
+        assert_eq!(s.ports.email.messages().await.len(), 33);
+        s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+        s.request_password_reset("a@example.com").await.unwrap();
+        s.flush_email().await;
+        assert_eq!(s.ports.email.messages().await.len(), 34);
+    }
+
+    #[tokio::test]
+    async fn pending_email_completes_during_shutdown_grace() {
+        use std::{
+            future::{Future, poll_fn},
+            task::Poll,
+        };
+        let s = harness();
+        let mailbox = s.ports.email.messages.lock().await;
+        s.send_background(
+            password_reset_email("a@example.com", "123456"),
+            UserId(Uuid::from_u128(1)),
+        )
+        .await;
+        let mut shutdown = Box::pin(s.shutdown_email());
+        poll_fn(|cx| {
+            assert!(shutdown.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        // The provider becomes available after shutdown begins, within its grace period.
+        drop(mailbox);
+        shutdown.await;
+        assert_eq!(s.ports.email.messages().await.len(), 1);
+        assert!(s.email_tasks.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_email_after_bounded_grace() {
+        let s = harness();
+        let mailbox = s.ports.email.messages.lock().await;
+        let user_id = UserId(Uuid::from_u128(1));
+        s.send_background(password_reset_email("a@example.com", "123456"), user_id)
+            .await;
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        s.shutdown_email().await;
+        // Tokio rounds deadlines to its millisecond timer ticks.
+        assert_eq!(started.elapsed().as_secs(), EMAIL_SHUTDOWN_GRACE.as_secs());
+        assert!(s.email_tasks.lock().await.is_empty());
+        drop(mailbox);
+        s.send_background(password_reset_email("a@example.com", "123456"), user_id)
+            .await;
+        s.flush_email().await;
+        assert!(s.ports.email.messages().await.is_empty());
     }
 
     #[tokio::test]
