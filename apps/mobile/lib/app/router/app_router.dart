@@ -43,14 +43,27 @@ const Map<String, Set<String>> _signedOutParams = {
   AppRoutes.signIn: {AppRoutes.handleParam, AppRoutes.verifiedParam},
 };
 
-/// Screens only a signed-in user may see: Chats, New chat, a conversation and
-/// everything under You.
+/// Exact signed-in routes other than parameterized conversation paths.
+const Set<String> _signedInExactPaths = {
+  AppRoutes.chats,
+  AppRoutes.newChat,
+  AppRoutes.you,
+  AppRoutes.devices,
+  AppRoutes.settings,
+  AppRoutes.licenses,
+};
+
+bool _isConversationPath(String path) {
+  const prefix = '/conversations/';
+  if (!path.startsWith(prefix)) return false;
+  final id = path.substring(prefix.length);
+  return id.isNotEmpty && !id.contains('/');
+}
+
+/// Screens only a signed-in user may see: declared signed-in routes and a
+/// single conversation-ID segment.
 bool _isSignedInPath(String path) =>
-    path == AppRoutes.chats ||
-    path.startsWith('${AppRoutes.chats}/') ||
-    path.startsWith('/conversations/') ||
-    path == AppRoutes.you ||
-    path.startsWith('${AppRoutes.you}/');
+    _signedInExactPaths.contains(path) || _isConversationPath(path);
 
 /// The redirect guard (UIA-033, `design/12` §3) as a pure function of the
 /// session [status], the app-wide [updateRequired] flag and the requested

@@ -35,7 +35,7 @@ class RelayStepHeader extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (step != null && count != null)
+        if (step != null && count != null) ...[
           RelayStepProgress(
             step: step,
             count: count,
@@ -43,7 +43,8 @@ class RelayStepHeader extends StatelessWidget {
                 stepLabel ??
                 AppLocalizations.of(context).a11yStepProgress(step, count),
           ),
-        const SizedBox(height: RelaySpacing.xl),
+          const SizedBox(height: RelaySpacing.xl),
+        ],
         Semantics(
           header: true,
           child: Text(title, style: theme.textTheme.headlineLarge),

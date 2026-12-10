@@ -33,9 +33,17 @@ Future<bool> ensureServer(
 /// and port, or a warning and "Set server" when no usable server is saved.
 /// Tapping it opens the Server sheet.
 class ServerChip extends ConsumerWidget {
-  const ServerChip({super.key, this.releaseMode = kReleaseMode});
+  const ServerChip({
+    super.key,
+    this.releaseMode = kReleaseMode,
+    this.enabled = true,
+  });
 
   final bool releaseMode;
+
+  /// False while another action is in flight (e.g. sign-in), so saving a
+  /// server cannot restart the shared engine mid-request.
+  final bool enabled;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -43,9 +51,22 @@ class ServerChip extends ConsumerWidget {
     final configured = ref.watch(
       sessionControllerProvider.select((session) => session.serverConfigured),
     );
-    final url = ref.watch(savedServerUrlProvider).value;
+    final urlAsync = ref.watch(savedServerUrlProvider);
+    final url = urlAsync.value;
     final usable =
         configured && isUsableServerUrl(url, releaseMode: releaseMode);
+    // While the saved address loads, neither "Set server" nor a warning:
+    // loading is not missing.
+    if (urlAsync.isLoading && url == null) {
+      return Center(
+        child: RelayButton(
+          label: l10n.bootLoading,
+          icon: Icons.dns_rounded,
+          variant: RelayButtonVariant.text,
+          loading: true,
+        ),
+      );
+    }
     return Center(
       child: RelayButton(
         label: usable && url != null
@@ -53,7 +74,9 @@ class ServerChip extends ConsumerWidget {
             : l10n.welcomeServerMissing,
         icon: usable ? Icons.dns_rounded : Icons.warning_rounded,
         variant: RelayButtonVariant.text,
-        onPressed: () => showServerSheet(context, releaseMode: releaseMode),
+        onPressed: enabled
+            ? () => showServerSheet(context, releaseMode: releaseMode)
+            : null,
       ),
     );
   }

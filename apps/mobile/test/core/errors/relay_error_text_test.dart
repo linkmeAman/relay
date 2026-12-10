@@ -172,6 +172,21 @@ void main() {
       expect(text(RelayErrorCode.internal, RelayErrorContext.code), generic);
     });
 
+    test('forgot password: invalid_request uses check-details instead of password length', () {
+      expect(
+        text(RelayErrorCode.invalidRequest, RelayErrorContext.forgotPassword),
+        l10n.errorCheckDetails,
+      );
+      expect(
+        text(RelayErrorCode.invalidInput, RelayErrorContext.forgotPassword),
+        l10n.errorCheckDetails,
+      );
+      expect(
+        text(RelayErrorCode.internal, RelayErrorContext.forgotPassword),
+        generic,
+      );
+    });
+
     test(
       'reset password: invalid_code, invalid_request, network, internal',
       () {

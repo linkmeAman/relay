@@ -359,6 +359,12 @@ mod tests {
         round_trip::<ErrorFrame>(include_str!(
             "../../../docs/protocol/fixtures/ws/error_invalid_frame.json"
         ));
+        // Intentionally version 2: the version-compatibility fixture for a
+        // future server's `unsupported_version` error (`PRO-016`, `TST-012`).
+        // The payload shape still round-trips through `ErrorFrame`.
+        round_trip::<ErrorFrame>(include_str!(
+            "../../../docs/protocol/fixtures/ws/error_unsupported_version.json"
+        ));
     }
 
     #[test]

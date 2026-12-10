@@ -22,10 +22,13 @@ mixin ResendCountdown<T extends StatefulWidget> on State<T> {
   /// Starts (or restarts) the cooldown.
   void startResendCountdown() {
     _resendTimer?.cancel();
+    // The binding clock follows wall time and Flutter's virtual test time.
+    final clock = WidgetsBinding.instance.samplingClock;
+    final deadline = clock.now().add(const Duration(seconds: cooldownSeconds));
     _setLeft(cooldownSeconds);
     _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) return timer.cancel();
-      _setLeft(_resendLeft - 1);
+      _setLeft(resendSecondsRemaining(deadline, clock.now()));
       if (_resendLeft <= 0) timer.cancel();
     });
   }
@@ -45,6 +48,14 @@ mixin ResendCountdown<T extends StatefulWidget> on State<T> {
     _resendTimer?.cancel();
     super.dispose();
   }
+}
+
+/// Whole seconds until [deadline], rounded up so resending is never early.
+int resendSecondsRemaining(DateTime deadline, DateTime now) {
+  final remaining = deadline.difference(now).inMicroseconds;
+  return remaining <= 0
+      ? 0
+      : (remaining / Duration.microsecondsPerSecond).ceil();
 }
 
 /// `m:ss`, as the countdown shows it.

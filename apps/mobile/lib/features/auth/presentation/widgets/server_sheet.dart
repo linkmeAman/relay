@@ -56,7 +56,13 @@ class _ServerSheetFormState extends ConsumerState<ServerSheetForm> {
   }
 
   Future<void> _prefill() async {
-    final url = await ref.read(savedServerUrlProvider.future);
+    String url;
+    try {
+      url = await ref.read(savedServerUrlProvider.future);
+    } on Object {
+      // Leave the field empty rather than escaping as an uncaught error.
+      return;
+    }
     if (!mounted || _address.text.isNotEmpty) return;
     _address.text = url;
   }
@@ -117,39 +123,44 @@ class _ServerSheetFormState extends ConsumerState<ServerSheetForm> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          l10n.serverSheetBody,
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+    // While a save is pending the sheet cannot be dismissed: the write
+    // must not finish behind a closed sheet with stale provider state.
+    return PopScope(
+      canPop: !_busy,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            l10n.serverSheetBody,
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-        ),
-        const SizedBox(height: RelaySpacing.lg),
-        RelayTextField(
-          label: l10n.fieldServerAddress,
-          hint: l10n.serverSheetHint,
-          controller: _address,
-          error: _error,
-          keyboardType: TextInputType.url,
-          textInputAction: TextInputAction.done,
-          autofillHints: const [AutofillHints.url],
-          enabled: !_busy,
-          onChanged: _error == null
-              ? null
-              : (_) => setState(() => _error = null),
-          onSubmitted: (_) => _save(),
-        ),
-        const SizedBox(height: RelaySpacing.xl),
-        RelayButton(
-          label: l10n.actionSave,
-          loading: _busy,
-          expand: true,
-          onPressed: _save,
-        ),
-      ],
+          const SizedBox(height: RelaySpacing.lg),
+          RelayTextField(
+            label: l10n.fieldServerAddress,
+            hint: l10n.serverSheetHint,
+            controller: _address,
+            error: _error,
+            keyboardType: TextInputType.url,
+            textInputAction: TextInputAction.done,
+            autofillHints: const [AutofillHints.url],
+            enabled: !_busy,
+            onChanged: _error == null
+                ? null
+                : (_) => setState(() => _error = null),
+            onSubmitted: (_) => _save(),
+          ),
+          const SizedBox(height: RelaySpacing.xl),
+          RelayButton(
+            label: l10n.actionSave,
+            loading: _busy,
+            expand: true,
+            onPressed: _save,
+          ),
+        ],
+      ),
     );
   }
 }

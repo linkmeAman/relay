@@ -68,6 +68,7 @@ class EngineService {
   bool _restarting = false;
   bool _hasActiveSession = false;
   String? _startedServerUrl;
+  int _sessionGeneration = 0;
   StreamSubscription<EngineSessionEvent>? _sessionSub;
   Future<void> _startQueue = Future<void>.value();
   Future<void> _eventQueue = Future<void>.value();
@@ -112,6 +113,10 @@ class EngineService {
     }
 
     if (_startedServerUrl != null) {
+      // Invalidate events already queued from the old stream: they must not
+      // run against the next server (they would tag one server's
+      // credentials with another server's URL).
+      _sessionGeneration += 1;
       _restarting = true;
       _hasActiveSession = false;
       _paused = false;
@@ -152,10 +157,20 @@ class EngineService {
   }
 
   void _attachSessionStream() {
+    final generation = ++_sessionGeneration;
+    final serverUrl = _startedServerUrl;
     _sessionSub = _bridge.sessionStream().listen(
       (event) {
+        // Bind the event to this subscription's generation and server at
+        // receipt, before it joins the queue.
         _eventQueue = _eventQueue
-            .then((_) => _handleSessionEvent(event))
+            .then(
+              (_) => _handleSessionEvent(
+                event,
+                generation: generation,
+                serverUrl: serverUrl,
+              ),
+            )
             .catchError((Object _) {});
       },
       onError: (Object _) {
@@ -164,10 +179,13 @@ class EngineService {
     );
   }
 
-  Future<void> _handleSessionEvent(EngineSessionEvent event) async {
-    if (_restarting) return;
+  Future<void> _handleSessionEvent(
+    EngineSessionEvent event, {
+    required int generation,
+    required String? serverUrl,
+  }) async {
+    if (_restarting || generation != _sessionGeneration) return;
     if (event.kind == EngineSessionEventKind.rotated && event.session != null) {
-      final serverUrl = _startedServerUrl;
       if (serverUrl == null) return;
       _hasActiveSession = true;
       await _sessionStore.writeSession(event.session!.issuedBy(serverUrl));

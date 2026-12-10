@@ -623,6 +623,38 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('Message 3'), findsOneWidget);
   });
+
+  testWidgets(
+    'queued bubbles hiding unread messages prevent markRead until visible',
+    (tester) async {
+      final base = DateTime.now().subtract(const Duration(minutes: 30));
+      final queued = [
+        for (var i = 25; i >= 1; i -= 1)
+          message(
+            id: 'q-$i',
+            text: 'Queued $i',
+            status: ChatMessageStatus.pending,
+            at: base.add(Duration(minutes: 10 + i)),
+          ),
+      ];
+      final confirmed = history(4);
+      final repository = FakeChatRepository()
+        ..conversations = [conversation(lastRead: 2, unread: 2)]
+        ..messages = {
+          'c-1': [...queued, ...confirmed],
+        };
+      await pumpChat(tester, repository);
+      expect(find.text('Message 4'), findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(repository.markedRead, isEmpty);
+
+      repository.setMessages('c-1', confirmed);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(repository.markedRead, [(conversationId: 'c-1', upTo: 4)]);
+    },
+  );
 }
 
 /// Holds the message stream open so the loading state stays on screen.

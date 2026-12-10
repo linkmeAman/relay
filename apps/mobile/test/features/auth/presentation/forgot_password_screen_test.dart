@@ -85,6 +85,28 @@ void main() {
     );
   });
 
+  testWidgets('invalid_request does not show password length error', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      auth: FakeAuthRepository()
+        ..failures['forgot'] = failure(RelayErrorCode.invalidRequest),
+    );
+
+    await tester.enterText(authField('Email'), 'alice@example.com');
+    await tester.tap(authCta('Send code'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Use at least 10 characters.'), findsNothing);
+    expect(
+      find.text(
+        "Something in your details isn't right. Check them and try again.",
+      ),
+      findsOneWidget,
+    );
+  });
+
   // Ported from screens_test "forgot password rejects a malformed address
   // inline".
   testWidgets('rejects a malformed address inline', (tester) async {

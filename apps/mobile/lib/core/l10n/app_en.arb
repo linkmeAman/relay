@@ -484,7 +484,7 @@
   },
   "actionTryAgain": "Try again",
   "@actionTryAgain": {
-    "description": "Message sheet row that retries a failed send (design/14 §3.2)."
+    "description": "Message sheet row that retries a failed send (design/14 §3.2) and button that retries restoring the session (design/13 §9)."
   },
   "actionDeleteMessage": "Delete",
   "@actionDeleteMessage": {
@@ -838,10 +838,6 @@
   "@restoreTitle": {
     "description": "Title of the Restore screen (design/13 §9)."
   },
-  "actionTryAgain": "Try again",
-  "@actionTryAgain": {
-    "description": "Retries restoring the session (design/13 §9)."
-  },
   "restoreSignOutTitle": "Sign out of this device?",
   "@restoreSignOutTitle": {
     "description": "Title of the sign-out dialog on Restore (design/13 §9)."
@@ -921,5 +917,9 @@
         "example": "0.1.0"
       }
     }
+  },
+  "a11yInProgress": "In progress",
+  "@a11yInProgress": {
+    "description": "Screen-reader value added to an action button while it is loading."
   }
 }

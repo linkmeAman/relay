@@ -11,6 +11,14 @@ import '../../../support/fakes.dart';
 
 const String _password = 'correct horse battery';
 
+/// A store whose read fails, as a secure-store read can (cubic P2,
+/// sign_up_controller.dart:158).
+class _ThrowingStore extends FakeSessionStore {
+  @override
+  Future<String?> readServerUrl() async =>
+      throw StateError('store unavailable');
+}
+
 void main() {
   late FakeAuthRepository auth;
   late FakeSessionStore store;
@@ -120,6 +128,32 @@ void main() {
       SessionStatus.signedIn,
     );
   });
+
+  test(
+    'signIn returns false instead of throwing when the store read fails',
+    () async {
+      // Regression (cubic P2, sign_up_controller.dart:158): the read error
+      // used to escape signIn, skipping password clearing and the sign-in
+      // fallback in the screen's _onVerified.
+      final throwingContainer = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(auth),
+          sessionStoreProvider.overrideWithValue(_ThrowingStore()),
+        ],
+      );
+      addTearDown(throwingContainer.dispose);
+      throwingContainer.listen(signUpControllerProvider, (previous, next) {});
+      final throwingController = throwingContainer.read(
+        signUpControllerProvider.notifier,
+      );
+      throwingController
+        ..submitHandle('alice')
+        ..submitEmail('alice@example.com');
+
+      expect(await throwingController.signIn(_password), isFalse);
+      expect(auth.loginCalls, 0);
+    },
+  );
 
   test('start over resets every field', () async {
     fillForm();

@@ -9,6 +9,7 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_chat_row.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
@@ -248,4 +249,47 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('Tap to start chatting'), findsOneWidget);
   });
+
+  testWidgets('pressing search during debounce runs lookup and opens chat', (
+    tester,
+  ) async {
+    final router = await pumpRouted(tester, FakeChatRepository());
+
+    await tester.enterText(field, 'alice');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+
+    expect(router.state.uri.path, '/conversations/c-1');
+  });
+
+  testWidgets('editing while opening keeps the pending open and navigates', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final repository = _GatedOpenChatRepository(gate);
+    final router = await pumpRouted(tester, repository);
+
+    await search(tester, 'alice');
+    await tester.tap(find.text('Tap to start chatting'));
+    await tester.pump();
+    await tester.enterText(field, 'bob');
+    await tester.pump();
+
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(router.state.uri.path, '/conversations/c-1');
+  });
+}
+
+class _GatedOpenChatRepository extends FakeChatRepository {
+  _GatedOpenChatRepository(this.openGate);
+
+  final Completer<void> openGate;
+
+  @override
+  Future<ConversationSummary> openDirect(String handle) async {
+    await openGate.future;
+    return super.openDirect(handle);
+  }
 }

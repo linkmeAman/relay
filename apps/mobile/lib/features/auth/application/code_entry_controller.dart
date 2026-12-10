@@ -99,21 +99,30 @@ class CodeEntryController extends Notifier<CodeEntryState> {
     Future<void> Function(AuthRepository repository, String serverUrl) action, {
     required bool busy,
   }) async {
-    state = CodeEntryState(busy: busy, resending: !busy, done: state.done);
+    // Capture everything the post-await paths need before the first await:
+    // after dispose, reading `state` or `ref` may throw (cubic P2 :108).
+    final wasDone = state.done;
+    final repository = ref.read(authRepositoryProvider);
+    final session = ref.read(sessionControllerProvider.notifier);
+    void setState(CodeEntryState next) {
+      if (ref.mounted) state = next;
+    }
+
+    setState(CodeEntryState(busy: busy, resending: !busy, done: wasDone));
     try {
-      final serverUrl = await ref
-          .read(sessionControllerProvider.notifier)
-          .savedServerUrl();
-      await action(ref.read(authRepositoryProvider), serverUrl);
-      state = CodeEntryState(done: busy || state.done);
+      final serverUrl = await session.savedServerUrl();
+      await action(repository, serverUrl);
+      setState(CodeEntryState(done: busy || wasDone));
       return true;
     } on RelayFailure catch (failure) {
-      state = CodeEntryState(failure: failure, done: state.done);
+      setState(CodeEntryState(failure: failure, done: wasDone));
       return false;
     } on Object {
-      state = CodeEntryState(
-        failure: const RelayFailure(RelayErrorCode.internal),
-        done: state.done,
+      setState(
+        CodeEntryState(
+          failure: const RelayFailure(RelayErrorCode.internal),
+          done: wasDone,
+        ),
       );
       return false;
     }

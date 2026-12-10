@@ -88,6 +88,22 @@ class _App {
   String get location => router.state.uri.toString();
 }
 
+/// A store whose saved-address read waits on [gate] while it is held, which is
+/// the await that comes before a sign-in starts.
+class _GatedUrlStore extends FakeSessionStore {
+  _GatedUrlStore(this.gate) {
+    serverUrl = 'http://192.168.1.20:8080';
+  }
+
+  Completer<void> gate;
+
+  @override
+  Future<String?> readServerUrl() async {
+    await gate.future;
+    return serverUrl;
+  }
+}
+
 Finder _username() => find.widgetWithText(TextField, 'Username');
 Finder _password() => find.widgetWithText(TextField, 'Password');
 Finder _signIn() => find.widgetWithText(FilledButton, 'Sign in');
@@ -141,6 +157,27 @@ void main() {
 
     app.auth.loginGate!.complete();
     await tester.pumpAndSettle();
+  });
+
+  // Regression: a second tap while the first sign-in is still checking the
+  // server must not start a second login (cubic P2, sign_in_screen.dart:85).
+  // The saved-address read is held, which is the await before login starts.
+  testWidgets('a double tap starts one login', (tester) async {
+    final gate = Completer<void>()..complete();
+    final store = _GatedUrlStore(gate);
+    final app = _App(auth: FakeAuthRepository(), store: store);
+    await app.pump(tester);
+    await _fill(tester);
+
+    // Hold the saved-address read only for the taps, after the screen is up.
+    store.gate = Completer<void>();
+    await tester.tap(_signIn());
+    await tester.tap(_signIn());
+    await tester.pump();
+    store.gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(app.auth.loginCalls, 1);
   });
 
   // Ported from login_screen_test "login invalid_credentials shows mapped

@@ -10,8 +10,8 @@ relay server http://127.0.0.1:8080
 relay register alice alice@example.test
 relay verify --email alice@example.test <code-from-Mailpit>
 relay resend --email alice@example.test
-relay me
 relay login alice
+relay me
 relay whoami
 relay devices
 relay lookup bob

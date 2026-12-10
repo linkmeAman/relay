@@ -63,11 +63,17 @@ pub struct Device {
 }
 
 /// The signed-in user's own identity from `GET /v1/me` (ADR-031).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Me {
     pub user_id: String,
     pub handle: String,
     pub email: String,
+}
+
+impl fmt::Debug for Me {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Me { email: [REDACTED] }")
+    }
 }
 
 /// Verified handle lookup; email is deliberately absent.
@@ -273,6 +279,18 @@ pub async fn session_stream(sink: StreamSink<SessionEvent>) -> Result<(), Bridge
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn me_debug_redacts_email() {
+        let me = Me {
+            user_id: "00000000-0000-0000-0000-000000000001".into(),
+            handle: "alice".into(),
+            email: "alice-secret@example.test".into(),
+        };
+        let debug = format!("{me:?}");
+        assert!(!debug.contains("alice-secret@example.test"));
+        assert_eq!(debug, "Me { email: [REDACTED] }");
+    }
+
     #[test]
     fn stored_session_debug_redacts_refresh_and_invalid_ids_are_typed() {
         let stored = StoredSession {

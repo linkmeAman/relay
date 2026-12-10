@@ -55,6 +55,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
   /// The session failure is shown only after this screen tried to sign in,
   /// never a stale one from before.
   bool _attempted = false;
+  bool _submitting = false;
 
   @override
   void dispose() {
@@ -79,21 +80,32 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
     final l10n = AppLocalizations.of(context);
     setState(() => _submitted = true);
     if (_handleError(l10n) != null || _passwordError(l10n) != null) return;
     if (ref.read(sessionControllerProvider).busy) return;
-    if (!await ensureServer(context, ref, releaseMode: widget.releaseMode)) {
-      return;
+    // Guard before the first await: session.busy is only set inside
+    // login(), after ensureServer(), so rapid taps could otherwise run
+    // concurrent logins.
+    _submitting = true;
+    try {
+      if (!await ensureServer(context, ref, releaseMode: widget.releaseMode)) {
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _attempted = true);
+      final session = ref.read(sessionControllerProvider.notifier);
+      await session.login(
+        serverUrl: await session.savedServerUrl(),
+        handle: _handle.text,
+        password: _password.text,
+      );
+    } on Object {
+      // A secure-store read failure must not escape as an uncaught error.
+    } finally {
+      _submitting = false;
     }
-    if (!mounted) return;
-    setState(() => _attempted = true);
-    final session = ref.read(sessionControllerProvider.notifier);
-    await session.login(
-      serverUrl: await session.savedServerUrl(),
-      handle: _handle.text,
-      password: _password.text,
-    );
   }
 
   Widget _failureBanner(AppLocalizations l10n, RelayFailure failure) {
@@ -161,7 +173,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
                 ? null
                 : () => context.pushNamed(AppRoutes.verifyEmailName),
           ),
-          ServerChip(releaseMode: widget.releaseMode),
+          ServerChip(releaseMode: widget.releaseMode, enabled: !busy),
         ],
       ),
       child: AutofillGroup(

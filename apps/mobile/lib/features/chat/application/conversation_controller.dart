@@ -76,6 +76,7 @@ class ConversationController extends Notifier<ConversationViewState> {
   bool _loaded = false;
   int? _captured;
   int _newestConfirmed = 0;
+  int? _visibleConfirmed;
   int _lastMarked = 0;
 
   @override
@@ -121,6 +122,19 @@ class ConversationController extends Notifier<ConversationViewState> {
       _schedule();
     } else {
       _markRead?.cancel();
+    }
+  }
+
+  /// Reports the highest confirmed sequence currently visible in the
+  /// viewport, preventing off-screen unread messages above queued bubbles from
+  /// being marked read prematurely.
+  void setVisibleConfirmed(int sequence) {
+    if (_visibleConfirmed == sequence) return;
+    _visibleConfirmed = sequence;
+    if (!_canFlush) {
+      _markRead?.cancel();
+    } else if (_markRead?.isActive != true) {
+      _schedule();
     }
   }
 
@@ -173,22 +187,33 @@ class ConversationController extends Notifier<ConversationViewState> {
     _schedule();
   }
 
-  bool get _canMarkRead =>
+  int get _targetReadSequence => switch (_visibleConfirmed) {
+    final visible? => visible < _newestConfirmed ? visible : _newestConfirmed,
+    null => _newestConfirmed,
+  };
+
+  bool get _canSchedule =>
       _atBottom &&
       _resumed &&
       _captured != null &&
       _newestConfirmed > _lastMarked;
 
+  bool get _canFlush =>
+      _atBottom &&
+      _resumed &&
+      _captured != null &&
+      _targetReadSequence > _lastMarked;
+
   void _schedule() {
-    if (!_canMarkRead) return;
+    if (!_canSchedule) return;
     _markRead?.cancel();
     _markRead = Timer(markReadDebounce, _flush);
   }
 
   void _flush() {
-    if (!_canMarkRead) return;
+    if (!_canFlush) return;
     final previous = _lastMarked;
-    final upTo = _newestConfirmed;
+    final upTo = _targetReadSequence;
     _lastMarked = upTo;
     unawaited(
       ref

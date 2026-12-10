@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -320,6 +322,60 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.text('@alice'), findsOneWidget);
+  });
+
+  testWidgets('dismissing during clipboard copy does not pop ChatsScreen', (
+    tester,
+  ) async {
+    final clipboardGate = Completer<void>();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          await clipboardGate.future;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    await tester.pumpWidget(
+      relayTestApp(
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const ChatsScreen()),
+            ),
+            child: const Text('Open chats'),
+          ),
+        ),
+        overrides: overrides(FakeChatRepository()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open chats'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatsScreen), findsOneWidget);
+
+    await tester.longPress(find.byType(RelayChatRow));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy username'));
+    await tester.pump();
+    // Sheet was popped synchronously before the clipboard await; tapping
+    // empty space where the sheet's scrim sat cannot dismiss another route.
+    await tester.tapAt(const Offset(400, 150));
+    await tester.pump();
+
+    clipboardGate.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(ChatsScreen), findsOneWidget);
+    expect(find.text('Username copied.'), findsOneWidget);
   });
 }
 

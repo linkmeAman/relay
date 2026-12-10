@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/services/engine/engine_service.dart';
+import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../support/fakes.dart';
 
@@ -56,6 +57,17 @@ class FakeEngineBridge implements EngineBridge {
 
   void emit(EngineSessionEvent event) {
     _streamController?.add(event);
+  }
+}
+
+class _GatedSessionStore extends FakeSessionStore {
+  Completer<void>? gate;
+
+  @override
+  Future<void> writeSession(StoredSession value) async {
+    final pending = gate;
+    if (pending != null) await pending.future;
+    await super.writeSession(value);
   }
 }
 
@@ -219,6 +231,36 @@ void main() {
     await service.flushEvents();
     expect(store.session, isNull);
     expect(signOuts, 1);
+  });
+
+  test('queued rotation from old stream is discarded after restart', () async {
+    final bridge = FakeEngineBridge();
+    final gate = Completer<void>();
+    final store = _GatedSessionStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..gate = gate;
+    final service = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+    );
+    addTearDown(service.dispose);
+    await service.ensureStarted();
+
+    final first = sampleSession(refreshToken: 'first-refresh');
+    final stale = sampleSession(refreshToken: 'stale-refresh');
+    bridge.emit(EngineSessionEvent.rotated(first));
+    await Future<void>.delayed(Duration.zero);
+    // The first rotation is in flight in writeSession; queue a second one
+    // behind it, then restart onto another server.
+    bridge.emit(EngineSessionEvent.rotated(stale));
+    await Future<void>.delayed(Duration.zero);
+    await service.ensureStarted('http://192.168.1.10:8080');
+    gate.complete();
+    await service.flushEvents();
+
+    expect(store.session?.refreshToken, first.refreshToken);
+    expect(store.session?.serverUrl, 'http://127.0.0.1:8080');
   });
 
   test('pause and resume guard duplicate transitions', () async {

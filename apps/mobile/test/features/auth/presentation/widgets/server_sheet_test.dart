@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +14,28 @@ import 'package:relay/services/secure_storage/session_store.dart';
 import '../../../../support/fakes.dart';
 import '../../../../support/pump.dart';
 
+/// A store whose saved-address read waits on [gate].
+class _GatedServerStore extends FakeSessionStore {
+  _GatedServerStore(this.gate) {
+    serverUrl = 'http://192.168.1.46:8080';
+  }
+
+  final Completer<void> gate;
+
+  @override
+  Future<String?> readServerUrl() async {
+    await gate.future;
+    return serverUrl;
+  }
+}
+
+/// A store whose saved-address read fails (cubic P2, server_sheet.dart:59).
+class _ThrowingServerStore extends FakeSessionStore {
+  @override
+  Future<String?> readServerUrl() async =>
+      throw StateError('store unavailable');
+}
+
 /// A session controller whose save can be made to fail.
 class _Session extends SessionController {
   _Session(this.failure);
@@ -19,28 +43,39 @@ class _Session extends SessionController {
   final RelayFailure? failure;
   final saved = <String>[];
 
+  Completer<void>? _saveGate;
+
+  /// Holds the next save open, holding the sheet busy.
+  Completer<void> holdNextSave() => _saveGate = Completer<void>();
+
   @override
-  SessionState build() => const SessionState(status: SessionStatus.signedOut);
+  SessionState build() => const SessionState(
+    status: SessionStatus.signedOut,
+    serverConfigured: true,
+  );
 
   @override
   Future<ServerSaveResult> saveServerUrl(String serverUrl) async {
     final failure = this.failure;
     if (failure != null) throw failure;
+    final gate = _saveGate;
+    if (gate != null) await gate.future;
     saved.add(serverUrl);
     return super.saveServerUrl(serverUrl);
   }
 }
 
 class _Host extends StatelessWidget {
-  const _Host({required this.releaseMode});
+  const _Host({required this.releaseMode, this.chipEnabled = true});
 
   final bool releaseMode;
+  final bool chipEnabled;
 
   @override
   Widget build(BuildContext context) => Scaffold(
     body: Column(
       children: [
-        ServerChip(releaseMode: releaseMode),
+        ServerChip(releaseMode: releaseMode, enabled: chipEnabled),
         Builder(
           builder: (context) => TextButton(
             onPressed: () => showServerSheet(context, releaseMode: releaseMode),
@@ -200,6 +235,113 @@ void main() {
     await tester.tap(find.text('Set server'));
     await tester.pumpAndSettle();
     expect(field(), findsOneWidget);
+  });
+
+  // Regression: while the saved address loads, the chip is neither "Set
+  // server" nor a warning (cubic P3, server_chip.dart:46).
+  testWidgets('the chip shows a loading state, not a missing server', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    store = _GatedServerStore(gate);
+    session = _Session(null);
+    await tester.pumpWidget(
+      relayTestApp(
+        const _Host(releaseMode: false),
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+          sessionStoreProvider.overrideWithValue(store),
+          sessionControllerProvider.overrideWith(() => session),
+        ],
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Set server'), findsNothing);
+    expect(find.byIcon(Icons.warning_rounded), findsNothing);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Server: 192.168.1.46:8080'), findsOneWidget);
+  });
+
+  // Regression: a disabled chip cannot open the sheet while a sign-in runs,
+  // since saving a server restarts the engine (cubic P2, sign_in_screen.dart:164).
+  testWidgets('a disabled chip does not open the Server sheet', (tester) async {
+    await pump(tester);
+    await tester.pumpWidget(
+      relayTestApp(
+        const _Host(releaseMode: false, chipEnabled: false),
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+          sessionStoreProvider.overrideWithValue(store),
+          sessionControllerProvider.overrideWith(() => session),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Server: 192.168.1.46:8080'));
+    await tester.pumpAndSettle();
+    expect(field(), findsNothing);
+  });
+
+  // Regression (cubic P2, server_sheet.dart:59): a store read failure used
+  // to escape the fire-and-forget prefill as an uncaught async error.
+  testWidgets('a store read failure leaves the field empty, without throwing', (
+    tester,
+  ) async {
+    store = _ThrowingServerStore();
+    session = _Session(null);
+    await tester.pumpWidget(
+      relayTestApp(
+        const _Host(releaseMode: false),
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+          sessionStoreProvider.overrideWithValue(store),
+          sessionControllerProvider.overrideWith(() => session),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await open(tester);
+
+    expect(tester.takeException(), isNull);
+    expect(field(), findsOneWidget);
+    expect(tester.widget<TextField>(field()).controller?.text, isEmpty);
+  });
+
+  // Regression (cubic P2, server_sheet.dart:104): dismissing the sheet
+  // while the save was pending let the write finish behind it, leaving the
+  // chip showing the cached old URL.
+  testWidgets('the sheet cannot be dismissed while a save is pending', (
+    tester,
+  ) async {
+    await pump(tester);
+    final gate = session.holdNextSave();
+    await open(tester);
+
+    await tester.enterText(field(), 'https://relay.example.com');
+    await tester.tap(find.text('Save'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // System back is refused while busy...
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(field(), findsOneWidget);
+
+    // ...and so is a barrier tap.
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pump();
+    expect(field(), findsOneWidget);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(field(), findsNothing);
+    expect(session.saved, ['https://relay.example.com']);
   });
 
   testWidgets('the sheet fits at 200% text', (tester) async {

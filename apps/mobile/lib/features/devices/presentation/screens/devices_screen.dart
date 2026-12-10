@@ -134,6 +134,7 @@ class _OtherDevices extends ConsumerStatefulWidget {
 class _OtherDevicesState extends ConsumerState<_OtherDevices> {
   late List<_DeviceItem> _shown = widget.devices;
   final Set<String> _leaving = {};
+  final Set<String> _revoking = {};
 
   @override
   void didUpdateWidget(_OtherDevices oldWidget) {
@@ -161,6 +162,7 @@ class _OtherDevicesState extends ConsumerState<_OtherDevices> {
   }
 
   Future<void> _revoke(_DeviceItem device) async {
+    if (_revoking.contains(device.id) || _leaving.contains(device.id)) return;
     final l10n = AppLocalizations.of(context);
     final confirmed = await RelayDialog.confirm(
       context,
@@ -171,17 +173,22 @@ class _OtherDevicesState extends ConsumerState<_OtherDevices> {
       destructive: true,
     );
     if (!confirmed || !mounted) return;
-    final failure = await ref
-        .read(devicesControllerProvider.notifier)
-        .revoke(device.id);
-    if (!mounted) return;
-    if (failure != null) RelayHaptics.error();
-    RelaySnackbar.show(
-      context,
-      message: failure == null
-          ? l10n.devicesRevoked(device.label)
-          : relayFailureText(l10n, failure),
-    );
+    setState(() => _revoking.add(device.id));
+    try {
+      final failure = await ref
+          .read(devicesControllerProvider.notifier)
+          .revoke(device.id);
+      if (!mounted) return;
+      if (failure != null) RelayHaptics.error();
+      RelaySnackbar.show(
+        context,
+        message: failure == null
+            ? l10n.devicesRevoked(device.label)
+            : relayFailureText(l10n, failure),
+      );
+    } finally {
+      if (mounted) setState(() => _revoking.remove(device.id));
+    }
   }
 
   @override
@@ -219,7 +226,11 @@ class _OtherDevicesState extends ConsumerState<_OtherDevices> {
                 null => null,
               },
               signOutLabel: l10n.actionSignOut,
-              onSignOut: () => _revoke(device),
+              revoking: _revoking.contains(device.id),
+              onSignOut:
+                  _revoking.contains(device.id) || _leaving.contains(device.id)
+                  ? null
+                  : () => _revoke(device),
             ),
           ),
       ],
@@ -234,18 +245,21 @@ class _OtherDeviceRow extends StatelessWidget {
     required this.device,
     required this.subtitle,
     required this.signOutLabel,
+    required this.revoking,
     required this.onSignOut,
   });
 
   final _DeviceItem device;
   final String? subtitle;
   final String signOutLabel;
-  final VoidCallback onSignOut;
+  final bool revoking;
+  final VoidCallback? onSignOut;
 
   @override
   Widget build(BuildContext context) {
     final button = _DestructiveTextButton(
       label: signOutLabel,
+      loading: revoking,
       onPressed: onSignOut,
     );
     final stacked = MediaQuery.textScalerOf(context).scale(1) > 1.5;
@@ -279,10 +293,15 @@ class _OtherDeviceRow extends StatelessWidget {
 /// `RelayButton.text` in the theme's `error` color, the way
 /// [RelayDialog.confirm] draws its destructive action (`design/15` §2).
 class _DestructiveTextButton extends StatelessWidget {
-  const _DestructiveTextButton({required this.label, required this.onPressed});
+  const _DestructiveTextButton({
+    required this.label,
+    this.loading = false,
+    required this.onPressed,
+  });
 
   final String label;
-  final VoidCallback onPressed;
+  final bool loading;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -295,6 +314,7 @@ class _DestructiveTextButton extends StatelessWidget {
       child: RelayButton(
         label: label,
         variant: RelayButtonVariant.text,
+        loading: loading,
         onPressed: onPressed,
       ),
     );

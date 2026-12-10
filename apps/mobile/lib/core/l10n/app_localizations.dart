@@ -672,7 +672,7 @@ abstract class AppLocalizations {
   /// **'Copied.'**
   String get textCopied;
 
-  /// Retries restoring the session (design/13 §9).
+  /// Message sheet row that retries a failed send (design/14 §3.2) and button that retries restoring the session (design/13 §9).
   ///
   /// In en, this message translates to:
   /// **'Try again'**
@@ -1235,6 +1235,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Version {version}'**
   String settingsVersion(String version);
+
+  /// Screen-reader value added to an action button while it is loading.
+  ///
+  /// In en, this message translates to:
+  /// **'In progress'**
+  String get a11yInProgress;
 }
 
 class _AppLocalizationsDelegate
