@@ -37,6 +37,9 @@ jobs:
       - name: Run post-merge verification decision tests
         run: bash .github/scripts/test_verify_post_merge.sh
 
+      - name: Run APK signer verification tests
+        run: bash .github/scripts/test_verify_apk_signer.sh
+
       - name: Check governance rulebook format
         run: python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governance
 
