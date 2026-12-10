@@ -1,6 +1,6 @@
 # ADR-037: Changelog as Android Release Notes
 
-- **Status:** Proposed
+- **Status:** Accepted (owner, 2026-12-11)
 - **Date:** 2026-12-11
 - **Deciders:** project owner
 
