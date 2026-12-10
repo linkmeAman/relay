@@ -136,16 +136,21 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     super.dispose();
   }
 
-  void _onScroll() {
+  void _onScrollMetrics() {
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
     _controller.setAtBottom(position.pixels < _bottomSlop);
     _scheduleMeasure();
     final showJump = position.pixels > position.viewportDimension;
     if (showJump != _showJump) setState(() => _showJump = showJump);
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    _onScrollMetrics();
     // The list is reversed, so the top of the history is the end of its
     // extent (UIA-029).
-    if (position.extentAfter < _loadOlderExtent) {
+    if (_scroll.position.extentAfter < _loadOlderExtent) {
       _controller.loadOlder();
     }
   }
@@ -204,13 +209,19 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: _Body(
-                    conversationId: widget.conversationId,
-                    scroll: _scroll,
-                    listKey: _listKey,
-                    openedAt: _openedAt,
-                    onRegisterConfirmed: _registerConfirmed,
-                    onUnregisterConfirmed: _unregisterConfirmed,
+                  child: NotificationListener<ScrollMetricsNotification>(
+                    onNotification: (notification) {
+                      if (notification.depth == 0) _onScrollMetrics();
+                      return false;
+                    },
+                    child: _Body(
+                      conversationId: widget.conversationId,
+                      scroll: _scroll,
+                      listKey: _listKey,
+                      openedAt: _openedAt,
+                      onRegisterConfirmed: _registerConfirmed,
+                      onUnregisterConfirmed: _unregisterConfirmed,
+                    ),
                   ),
                 ),
                 if (_showJump)

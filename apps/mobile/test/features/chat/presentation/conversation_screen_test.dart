@@ -655,6 +655,58 @@ void main() {
       expect(repository.markedRead, [(conversationId: 'c-1', upTo: 4)]);
     },
   );
+
+  testWidgets(
+    'viewport resize hiding unread bubbles cancels pending markRead',
+    (tester) async {
+      final base = DateTime.now().subtract(const Duration(minutes: 30));
+      final queued = [
+        for (var i = 5; i >= 1; i -= 1)
+          message(
+            id: 'q-$i',
+            text: 'Queued $i',
+            status: ChatMessageStatus.pending,
+            at: base.add(Duration(minutes: 10 + i)),
+          ),
+      ];
+      final repository = FakeChatRepository()
+        ..conversations = [conversation(lastRead: 2, unread: 2)]
+        ..messages = {
+          'c-1': [...queued, ...history(4)],
+        };
+      final insets = ValueNotifier<EdgeInsets>(EdgeInsets.zero);
+      addTearDown(insets.dispose);
+
+      await tester.pumpWidget(
+        relayTestApp(
+          ValueListenableBuilder<EdgeInsets>(
+            valueListenable: insets,
+            builder: (context, viewInsets, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(viewInsets: viewInsets),
+              child: child!,
+            ),
+            child: const ConversationScreen(conversationId: 'c-1'),
+          ),
+          overrides: overrides(repository),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Message 4'), findsOneWidget);
+      expect(repository.markedRead, isEmpty);
+
+      // Opening the keyboard shrinks the ListView without scrolling, pushing
+      // Message 4 off the top of the viewport while the debounce is pending.
+      insets.value = const EdgeInsets.only(bottom: 350);
+      await tester.pump();
+      await tester.pump();
+      expect(tester.getSize(find.byType(ListView)).height, lessThan(200));
+      expect(find.text('Message 4'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(repository.markedRead, isEmpty);
+    },
+  );
 }
 
 /// Holds the message stream open so the loading state stays on screen.
