@@ -61,3 +61,8 @@ If `full=true` and any of the three post-merge workflows (`rust`, `mobile`, `gov
 
 - **Release builds** (`.github/workflows/release-android.yml`): triggered on version tags (`vMAJOR.MINOR.PATCH`), validate `main` ancestry and `apps/mobile/pubspec.yaml` SemVer (`WF-035`), build release Rust libraries, and run their own `flutter analyze` and `flutter test` (including Linux goldens) before signing and publishing the APK. See [release.md](release.md).
 - **Scheduled security audit** (`.github/workflows/audit.yml`): runs weekly (`cargo deny` and `cargo audit`) to detect new advisories and license issues (`WF-020`, `TST-035`).
+
+## Concurrency
+
+- **Pull requests:** runs are grouped per PR number, and a new push cancels the outdated run.
+- **`main` and reusable calls:** runs are grouped per run or per commit. They are never cancelled or replaced, so every merge is verified even when several land in quick succession.
