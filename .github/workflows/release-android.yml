@@ -32,6 +32,11 @@ jobs:
           version=$(awk '/^version:/ {print $2}' apps/mobile/pubspec.yaml)
           test "$GITHUB_REF_NAME" = "v${version%+*}"
 
+      - name: Prepare release notes
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: bash .github/scripts/changelog_section.sh "${RELEASE_TAG#v}" > "$RUNNER_TEMP/release-notes.md"
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -122,7 +127,7 @@ jobs:
       - name: Publish private pre-release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --prerelease --title "Relay $GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --notes-file "$RUNNER_TEMP/release-notes.md" --prerelease --title "Relay $GITHUB_REF_NAME"
 
       - name: Clean up signing files
         if: always()

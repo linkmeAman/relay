@@ -4,7 +4,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
-## [0.1.1] - Unreleased
+## [0.1.1] - 2026-12-11
 
 ### Added
 - One-to-one chats, exact username lookup, message sync and encrypted local storage.
