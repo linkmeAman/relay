@@ -352,7 +352,7 @@ jobs:
           ${failed_jobs}
           - Full results: \`rust=${RUST_RESULT}\`, \`mobile=${MOBILE_RESULT}\`, \`governance=${GOVERNANCE_RESULT}\`
 
-          > **Note:** Because GitHub Actions does not trigger \`pull_request\` workflows on PRs opened with \`GITHUB_TOKEN\`, please re-run checks or merge directly after review since this revert restores the previously green \`main\` state.
+          > **Note:** Because GitHub Actions does not trigger \`pull_request\` workflows on PRs opened with \`GITHUB_TOKEN\`, review this revert PR, run CI on it (re-run checks or push an empty commit to \`${branch}\` to trigger \`pull_request\`), and merge only when all required checks are green (\`WF-011\`).
           EOF
           )
 

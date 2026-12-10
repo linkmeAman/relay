@@ -53,9 +53,10 @@ If `full=true` and any of the three post-merge workflows (`rust`, `mobile`, `gov
 3. Pushes `fix/revert-<short-sha>` and opens a PR targeting `main` titled `fix(ci): revert <short-sha> after failed post-merge CI (WF-002, WF-011)` linking to the failed run, the original PR (if any), and the failing workflows.
 4. Is idempotent: if `fix/revert-<short-sha>` or its PR already exists, it posts a status comment on the existing PR instead of failing or creating duplicates.
 
-**Important GitHub Actions limitation:** Pull requests created with `GITHUB_TOKEN` do not trigger `pull_request` workflows (GitHub prevents recursive token-triggered CI runs, and Relay stores no personal access tokens per `WF-034`). Because a revert PR only restores the previously green state of `main`, the repository owner should either:
-- Re-run / dispatch checks manually if desired (or close and reopen from a maintainer session), or
-- Review the revert diff and merge the revert PR directly to restore a green `main` (`WF-002`, `WF-011`).
+**Important GitHub Actions limitation:** Pull requests created with `GITHUB_TOKEN` do not trigger `pull_request` workflows (GitHub prevents recursive token-triggered CI runs, and Relay stores no personal access tokens per `WF-034`). Do not merge a revert PR without CI validation: a revert removes only the failing commit from the current `main` tip, and later commits on `main` may depend on it. Before merging a revert PR, the repository owner must (`WF-002`, `WF-011`):
+- Review the revert PR diff and check for dependent changes on `main`.
+- Run CI on the revert PR (re-run checks, or push an empty commit `git commit --allow-empty -m "chore(ci): trigger PR checks (WF-011)"` to the `fix/revert-<short-sha>` branch to trigger `pull_request`).
+- Merge the revert PR only after all required CI checks are green.
 
 ## Release and scheduled workflows
 
