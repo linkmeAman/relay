@@ -29,7 +29,7 @@ The [workflow](../.github/workflows/release-android.yml) checks out full history
 
 ## Verify, install and smoke test
 
-Download both assets from the public GitHub release ([ADR-033 Amendment 2 (Proposed — owner must accept before merging)](adr/ADR-033-android-tls-roots-and-release-pipeline.md#amendment-2-proposed-public-repository)):
+Download both assets from the public GitHub release ([ADR-038 (Proposed — owner must accept before merging)](adr/ADR-038-public-repository-and-release-distribution.md)):
 
 ```sh
 gh release download v<MAJOR.MINOR.PATCH> -D <download-dir>
