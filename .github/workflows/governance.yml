@@ -43,6 +43,9 @@ jobs:
       - name: Run changelog section tests
         run: bash .github/scripts/test_changelog_section.sh
 
+      - name: Run release workflow tests
+        run: python3 .github/scripts/test_release_workflow.py
+
       - name: Check governance rulebook format
         run: python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governance
 
