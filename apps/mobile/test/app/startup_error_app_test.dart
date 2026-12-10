@@ -30,6 +30,20 @@ class _RetryStore extends FakeSessionStore {
 }
 
 void main() {
+  testWidgets('repeated startup failures are handled', (tester) async {
+    await tester.pumpWidget(
+      StartupGate(
+        bootstrap: () async => throw StateError('failure'),
+        appBuilder: (_) => const SizedBox(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text("Relay couldn't start"), findsOneWidget);
+  });
+
   testWidgets('retry after storage failure reuses bridge initialization', (
     tester,
   ) async {

@@ -36,7 +36,7 @@ class _StartupGateState extends State<StartupGate> {
       if (snapshot.hasError) {
         return StartupErrorApp(
           onRetry: () => setState(() {
-            _startup = widget.bootstrap();
+            _startup = widget.bootstrap()..ignore();
           }),
         );
       }
