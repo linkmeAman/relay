@@ -52,7 +52,11 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen>
     with ResendCountdown {
   static const _purpose = CodePurpose.resetPassword;
 
-  late final bool _askEmail = (widget.email ?? '').trim().isEmpty;
+  // An invalid ?email= asks again (prefilled) so it can be corrected,
+  // instead of hiding the only editable field behind a dead end.
+  late final bool _askEmail = !AuthFieldRules.isEmail(
+    (widget.email ?? '').trim(),
+  );
   late final _email = TextEditingController(text: widget.email?.trim() ?? '');
   final _code = TextEditingController();
   final _password = TextEditingController();
@@ -187,7 +191,8 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen>
         size: RelayButtonSize.large,
         expand: true,
         loading: entry.busy,
-        onPressed: _code.text.length == codeLength && _passwordOk
+        onPressed:
+            _code.text.length == codeLength && _passwordOk && !entry.resending
             ? _submit
             : null,
       ),
@@ -245,7 +250,7 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen>
               secondsLeft: resendSecondsLeft,
               label: wrongCode ? l10n.actionSendNewCode : l10n.actionResendCode,
               loading: entry.resending,
-              onPressed: _resend,
+              onPressed: entry.busy ? null : _resend,
             ),
             const SizedBox(height: RelaySpacing.lg),
             RelayTextField(
@@ -264,8 +269,8 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen>
             const SizedBox(height: RelaySpacing.sm),
             PasswordRule(
               met:
-                  AuthFieldRules.passwordLength(_password.text) !=
-                  PasswordLength.tooShort,
+                  AuthFieldRules.passwordLength(_password.text) ==
+                  PasswordLength.ok,
             ),
           ],
         ),

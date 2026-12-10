@@ -31,6 +31,23 @@ class _SlowResetRepository extends FakeAuthRepository {
   }
 }
 
+/// Holds the forgot (resend) call open so the resending state can be
+/// asserted (cubic P2, reset_password_screen.dart:248).
+class _SlowForgotRepository extends FakeAuthRepository {
+  final forgotGate = Completer<void>();
+  int forgotCalls = 0;
+
+  @override
+  Future<void> forgotPassword({
+    required String serverUrl,
+    required String email,
+  }) async {
+    forgotCalls += 1;
+    await forgotGate.future;
+    return super.forgotPassword(serverUrl: serverUrl, email: email);
+  }
+}
+
 Future<AuthTestApp> _pump(
   WidgetTester tester, {
   FakeAuthRepository? auth,
@@ -218,6 +235,78 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(app.auth.lastResetEmail, 'alice@example.com');
+  });
+
+  // Regression (cubic P2, reset_password_screen.dart:55): a non-empty but
+  // invalid ?email= used to hide the only editable email field, dead-ending
+  // every resend and submission.
+  testWidgets('an invalid email in the route asks again, prefilled', (
+    tester,
+  ) async {
+    final app = await _pump(
+      tester,
+      location: '/reset-password?email=not-an-email',
+    );
+
+    expect(authField('Email'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(authField('Email')).controller?.text,
+      'not-an-email',
+    );
+
+    await tester.enterText(authField('Email'), 'alice@example.com');
+    await _fill(tester);
+    await tester.tap(authCta('Set new password'));
+    await tester.pumpAndSettle();
+
+    expect(app.auth.lastResetEmail, 'alice@example.com');
+  });
+
+  // Regression (cubic P2, reset_password_screen.dart:248): overlapping
+  // verify/resend calls were silently rejected by the controller.
+  testWidgets('the primary action is disabled while a resend runs', (
+    tester,
+  ) async {
+    final auth = _SlowForgotRepository();
+    await _pump(tester, auth: auth);
+    await _fill(tester);
+    await tester.pump(const Duration(seconds: 60));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Resend code'));
+    await tester.pump();
+
+    expect(auth.forgotCalls, 1);
+    expect(
+      tester.widget<FilledButton>(authCta('Set new password')).onPressed,
+      isNull,
+    );
+
+    auth.forgotGate.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('the resend action is disabled while verification runs', (
+    tester,
+  ) async {
+    final auth = _SlowResetRepository();
+    await _pump(tester, auth: auth);
+    await _fill(tester);
+    await tester.pump(const Duration(seconds: 60));
+    await tester.pumpAndSettle();
+
+    await tester.tap(authCta('Set new password'));
+    await tester.pump();
+
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Resend code'))
+          .onPressed,
+      isNull,
+    );
+
+    auth.resetGate.complete();
+    await tester.pumpAndSettle();
   });
 
   testWidgets('fits at 200% text in dark mode', (tester) async {
