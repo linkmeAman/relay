@@ -1,6 +1,6 @@
 # ADR-039: Parallel Android Release Builds
 
-- **Status:** Proposed
+- **Status:** Accepted (owner, 2026-12-11)
 - **Date:** 2026-12-11
 - **Deciders:** project owner
 
