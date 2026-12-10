@@ -55,7 +55,8 @@ async fn drains_written_rows_and_wakes_latest_head() {
         Arc::new(AtomicOutboxMetrics::default()),
     );
     let task = tokio::spawn(publisher.run(cancel.clone()));
-    tokio::time::timeout(Duration::from_secs(5), async {
+    // Hang detector only; publishing through the container is not a latency assertion.
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let count: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM outbox_events WHERE published_at IS NULL")
@@ -65,7 +66,7 @@ async fn drains_written_rows_and_wakes_latest_head() {
             if count == 0 {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
         }
     })
     .await

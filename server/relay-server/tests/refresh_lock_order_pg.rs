@@ -173,8 +173,9 @@ async fn request(
     }
     stream.write_all(wire.as_bytes()).await.unwrap();
     let mut response = String::new();
+    // Hang detector only; debug Argon2 and container I/O can be slow under CPU contention.
     tokio::time::timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(60),
         stream.read_to_string(&mut response),
     )
     .await
@@ -225,7 +226,7 @@ async fn install_rotate_pause_trigger(pool: &PgPool) {
 }
 
 async fn wait_for_lock(pool: &PgPool, event: &str) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let waiting: bool = sqlx::query_scalar(
                 "SELECT EXISTS (
@@ -311,7 +312,8 @@ async fn barriered_refresh_and_device_revoke_follow_device_then_session_lock_ord
 
         blocker.commit().await.unwrap();
 
-        let (refresh_res, revoke_res) = tokio::time::timeout(Duration::from_secs(5), async {
+        // Hang detector only: PostgreSQL deadlocks error after deadlock_timeout (1 s), failing results.
+        let (refresh_res, revoke_res) = tokio::time::timeout(Duration::from_secs(60), async {
             tokio::join!(refresh, revoke)
         })
         .await
@@ -424,7 +426,7 @@ async fn barriered_refresh_and_password_reset_follow_device_then_session_lock_or
 
         blocker.commit().await.unwrap();
 
-        let (refresh_res, reset_res) = tokio::time::timeout(Duration::from_secs(5), async {
+        let (refresh_res, reset_res) = tokio::time::timeout(Duration::from_secs(60), async {
             tokio::join!(refresh, reset)
         })
         .await
@@ -520,7 +522,7 @@ async fn concurrent_refresh_against_device_revoke_and_reset_stay_consistent() {
             .await
         });
 
-        let (refresh_res, revoke_res) = tokio::time::timeout(Duration::from_secs(5), async {
+        let (refresh_res, revoke_res) = tokio::time::timeout(Duration::from_secs(60), async {
             tokio::join!(refresh, revoke)
         })
         .await
@@ -596,7 +598,7 @@ async fn concurrent_refresh_against_device_revoke_and_reset_stay_consistent() {
             .await
         });
 
-        let (refresh_res, reset_res) = tokio::time::timeout(Duration::from_secs(5), async {
+        let (refresh_res, reset_res) = tokio::time::timeout(Duration::from_secs(60), async {
             tokio::join!(refresh, reset)
         })
         .await

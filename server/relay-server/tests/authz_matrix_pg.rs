@@ -136,7 +136,7 @@ async fn http_request(
         use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(60)))
             .unwrap();
         stream.write_all(wire.as_bytes()).unwrap();
         let mut response = String::new();
@@ -177,7 +177,7 @@ async fn send_frame(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStrea
 }
 
 async fn recv_json(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>) -> Value {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             match ws.next().await.unwrap().unwrap() {
                 Message::Text(text) => return serde_json::from_str(&text).unwrap(),
@@ -197,7 +197,7 @@ async fn recv_of_type(
     ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     frame_type: &str,
 ) -> Value {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let frame = recv_json(ws).await;
             if frame["type"] == frame_type {
