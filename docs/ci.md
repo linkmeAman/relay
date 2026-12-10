@@ -65,9 +65,13 @@ If `full=true` and any of the three post-merge workflows (`rust`, `mobile`, `gov
   ```
 - Merge the revert PR only after all required CI checks are green.
 
+## Android release cache warm-up
+
+The Android Release workflow also runs a read-only warm-up on pushes to `main` in the original repository, never on pull requests or forks. It builds each ABI with the locked release profile, then assembles an unsigned-for-distribution APK to warm Flutter, pub and Gradle caches. This is separate from post-merge verification because its fast path and mobile CI's debug builds do not produce release-profile caches. The shared local cache action defines identical keys and paths for producer and consumer; release jobs only restore, while main warm-up saves. Flutter and Java built-in caches are disabled in release jobs. Cache hits depend on trusted main-produced content and can be evicted or miss after dependency or toolchain changes.
+
 ## Release and scheduled workflows
 
-- **Release builds** (`.github/workflows/release-android.yml`): triggered on version tags (`vMAJOR.MINOR.PATCH`), validate `main` ancestry and `apps/mobile/pubspec.yaml` SemVer (`WF-035`), build release Rust libraries, and run their own `flutter analyze` and `flutter test` (including Linux goldens) before signing and publishing the APK. See [release.md](release.md).
+- **Release builds** (`.github/workflows/release-android.yml`): triggered on version tags (`vMAJOR.MINOR.PATCH`) or a main-only dry run, validate `main` ancestry and `apps/mobile/pubspec.yaml` SemVer (`WF-035`), build release Rust libraries, and run their own `flutter analyze` and `flutter test` (including Linux goldens) before signing and publishing the APK. See [release.md](release.md).
 - **Scheduled security audit** (`.github/workflows/audit.yml`): runs weekly (`cargo deny` and `cargo audit`) to detect new advisories and license issues (`WF-020`, `TST-035`).
 
 ## Concurrency

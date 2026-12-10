@@ -1,6 +1,6 @@
 # Android release procedure
 
-This procedure follows [ADR-033](adr/ADR-033-android-tls-roots-and-release-pipeline.md), [ADR-037](adr/ADR-037-changelog-release-notes.md), WF-035, SEC-023, SEC-032 and CE-048. The owner controls release signing and gate sign-off. For keystore creation, offline backup, and configuration of `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_ALIAS` and repository variable `ANDROID_SIGNING_CERT_SHA256`, see [release signing](release-signing.md).
+This procedure follows [ADR-033](adr/ADR-033-android-tls-roots-and-release-pipeline.md), [ADR-037](adr/ADR-037-changelog-release-notes.md), [ADR-039](adr/ADR-039-parallel-android-release.md), WF-035, SEC-023, SEC-032 and CE-048. The owner controls release signing and gate sign-off. For keystore creation, offline backup, and configuration of `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_ALIAS` and repository variable `ANDROID_SIGNING_CERT_SHA256`, see [release signing](release-signing.md).
 
 ## Version and pre-release checklist
 
@@ -25,7 +25,13 @@ gh run watch
 
 Use the exact pubspec version name, including any pre-release suffix; select **Android Release**. For the next release use `v0.1.1`, not the already existing `v0.1.0` tag. Do not move or reuse a tag.
 
-The [workflow](../.github/workflows/release-android.yml) checks out full history, checks that the tag commit is an ancestor of `origin/main` and the tag matches pubspec, and requires a non-empty changelog section for that version before building. It installs Java 17, Rust 1.100.1, Android targets and NDK 28.2.13676358, cargo-ndk 4.1.2 and Flutter 3.50.2. It removes old native libraries, builds release Rust libraries for arm64-v8a, armeabi-v7a and x86_64 with `--locked`, fetches locked Flutter packages, runs `flutter analyze` and `flutter test`, materialises the signing files, and runs `flutter build apk --release --dart-define=RELAY_VERSION=<version>`. It checks the APK signer against `ANDROID_SIGNING_CERT_SHA256`, generates `SHA256SUMS.txt`, and uses `gh release create --verify-tag --notes-file ... --prerelease` to publish the APK and checksum with the changelog section as release notes (ADR-037). Signing files are removed even on failure. A missing local signing configuration may use the debug key, but the pipeline signer check prevents publishing it.
+The [workflow](../.github/workflows/release-android.yml) validates main ancestry, the matching pubspec version and the non-empty changelog section first. Three release-profile Rust ABI builds run in parallel with Flutter analysis and tests, including Linux goldens. After the native builds, the APK job clears `jniLibs`, assembles exactly those three libraries, signs the universal APK, verifies its signer and produces the existing APK and `SHA256SUMS.txt`. It removes signing files even on failure. Publication waits for both the APK and Flutter checks and uses the validated notes with `gh release create --verify-tag --notes-file ... --prerelease`. A debug-signed APK fails the signer check.
+
+## Rehearse without publishing
+
+In GitHub, open **Actions → Android Release → Run workflow**, select **main**, leave **dry_run** checked, and run it. This validates the pubspec's changelog section and builds and verifies a signed APK using the configured signing secrets; download the `android-dist` artifact from the run. No GitHub Release is created. Dispatch on another ref or with `dry_run` unchecked fails validation; publish by pushing a matching tag instead.
+
+The previous sequential run took about 18 minutes. Rough, unmeasured estimates for the parallel critical path are 8–11 minutes cold and 3–8 minutes warm, plus runner scheduling and cache/artifact transfers. Individual ABI timings and cache effectiveness must be measured in Actions; 8–9 minutes cold is not guaranteed. See [CI](ci.md) for main-only cache warming.
 
 ## Verify, install and smoke test
 

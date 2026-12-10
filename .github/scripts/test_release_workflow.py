@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Exercise release ref validation and shared cache key selection."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def block(path, start, end):
+    text = (ROOT / path).read_text().split(start, 1)[1].split(end, 1)[0]
+    return textwrap.dedent(text)
+
+
+class ReleaseWorkflowTest(unittest.TestCase):
+    def test_validation(self):
+        script = block('.github/workflows/release-android.yml', '          DRY_RUN: ${{ inputs.dry_run }}\n        run: |\n', '      - uses: actions/upload-artifact@v4')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'apps/mobile').mkdir(parents=True)
+            (root / 'apps/mobile/pubspec.yaml').write_text('version: 1.2.3+4\n')
+            (root / '.github/scripts').mkdir(parents=True)
+            (root / '.github/scripts/changelog_section.sh').write_text('test "$1" = 1.2.3\n')
+            (root / 'git').write_text('#!/bin/sh\ncase "$1" in merge-base) exit 0;; rev-parse) echo same;; esac\n')
+            (root / 'git').chmod(0o755)
+            env = dict(os.environ, PATH=f'{root}:' + os.environ['PATH'], RUNNER_TEMP=tmp,
+                       GITHUB_OUTPUT=str(root / 'output'), EVENT='workflow_dispatch',
+                       REF='refs/heads/main', REF_NAME='main', DRY_RUN='true')
+            def run(**changes):
+                return subprocess.run(['bash', '-e', '-c', script], cwd=root,
+                                      env=env | changes, capture_output=True).returncode
+            self.assertEqual(run(), 0)
+            self.assertNotEqual(run(REF='refs/heads/other'), 0)
+            self.assertNotEqual(run(DRY_RUN='false'), 0)
+            self.assertEqual(run(EVENT='push', REF_NAME='v1.2.3'), 0)
+            self.assertNotEqual(run(EVENT='push', REF_NAME='v1.2.4'), 0)
+            (root / '.github/scripts/changelog_section.sh').write_text('exit 1\n')
+            self.assertNotEqual(run(), 0)
+
+    def test_cache_keys_are_shared_and_abi_specific(self):
+        script = block('.github/actions/release-cache/action.yml', '      run: |\n', '    - if: inputs.save')
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'output'
+            env = dict(os.environ, KIND='target', ABI='arm64-v8a', OS='Linux', ARCH='X64',
+                       CARGO_LOCK='cargo', PUB_LOCK='pub', GRADLE_FILES='gradle',
+                       GITHUB_WORKSPACE=tmp, RUNNER_TOOL_CACHE=tmp, GITHUB_OUTPUT=str(output))
+            subprocess.run(['bash', '-e', '-c', script], env=env, check=True)
+            first = output.read_text()
+            output.unlink()
+            subprocess.run(['bash', '-e', '-c', script], env=env | {'ABI': 'x86_64'}, check=True)
+            self.assertIn('rust-1.100.1-ndk-28.2.13676358-arm64-v8a-cargo', first)
+            self.assertIn('x86_64-cargo', output.read_text())
+            self.assertNotEqual(first, output.read_text())
+            self.assertNotEqual(subprocess.run(['bash', '-e', '-c', script], env=env | {'KIND': 'unknown'}).returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

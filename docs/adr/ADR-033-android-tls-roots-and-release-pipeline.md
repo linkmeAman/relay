@@ -1,6 +1,6 @@
 # ADR-033: Android TLS Roots, Safe Startup, and Signed GitHub Releases
 
-- **Status:** Accepted (owner, 2026-12-09); partially superseded by [ADR-038](ADR-038-public-repository-and-release-distribution.md) (repository visibility and release distribution)
+- **Status:** Accepted (owner, 2026-12-09); partially superseded by [ADR-038](ADR-038-public-repository-and-release-distribution.md) (repository visibility and release distribution); partially superseded by [ADR-039](ADR-039-parallel-android-release.md) (release build job layout and dry run)
 - **Date:** 2026-12-09
 - **Deciders:** project owner
 
