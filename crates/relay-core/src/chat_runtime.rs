@@ -93,7 +93,9 @@ impl<B: AccountApi> ChatRuntime<B> {
     /// Clear `/me` even when restore has not opened the chat service (ADR-031).
     async fn session_event(&mut self, event: &SessionEvent) {
         if matches!(event, SessionEvent::SignedOut)
-            && let Some(identity) = self.identity
+            && let Some(identity) = self
+                .identity
+                .or_else(|| self.service.as_ref().map(|(id, _)| *id))
         {
             self.pending_me_clear.push(identity.user_id);
             if let Some((_, service)) = &self.service {
@@ -517,6 +519,53 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn coalesced_sign_out_never_returns_me_for_another_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let session = account.restore(stored("refresh")).await.unwrap();
+        let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+        let mut previous = ChatRuntime::default();
+        previous
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let old_service = previous.get(account.clone(), api()).await.unwrap();
+        let me = Me {
+            user_id: session.user_id,
+            handle: "alice".into(),
+            email: "alice@example.test".into(),
+        };
+        old_service.store_me(&me).await.unwrap();
+        drop(previous);
+        let mut restarted = ChatRuntime::default();
+        restarted
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        // Restore and clear coalesce: this runtime receives SignedOut only.
+        account.restore(stored("refresh")).await.unwrap();
+        account.clear().await;
+        restarted.session_event(&SessionEvent::SignedOut).await;
+        assert_eq!(old_service.cached_me().await.unwrap(), None);
+        let mut other = stored("other");
+        other.user_id = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+        account.restore(other).await.unwrap();
+        assert_eq!(old_service.cached_me().await.unwrap(), None);
+        let service = restarted.get(account, api()).await.unwrap();
+        // A persisted value also validates its owner instead of trusting the file name.
+        let value = old_service
+            .store
+            .run(|s| s.setting(crate::chat::ME_KEY))
+            .await
+            .unwrap()
+            .unwrap();
+        service
+            .store
+            .run(move |s| s.put_setting(crate::chat::ME_KEY, &value))
+            .await
+            .unwrap();
+        assert_eq!(service.cached_me().await.unwrap(), None);
     }
 
     #[tokio::test]
