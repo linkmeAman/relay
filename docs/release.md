@@ -29,7 +29,7 @@ The [workflow](../.github/workflows/release-android.yml) checks out full history
 
 ## Verify, install and smoke test
 
-Download both assets from the private release; only repository collaborators can download directly:
+Download both assets from the public GitHub release:
 
 ```sh
 gh release download v<MAJOR.MINOR.PATCH> -D <download-dir>
@@ -40,7 +40,7 @@ apksigner verify --print-certs relay-v<MAJOR.MINOR.PATCH>-android.apk
 
 On Linux use `sha256sum -c SHA256SUMS.txt`. Compare every signer SHA-256 digest from `apksigner` with the independently obtained owner fingerprint `ANDROID_SIGNING_CERT_SHA256` (normalize case and remove colons). The checksum and signer must both match before distribution. The checksum alongside the APK detects corruption, not a malicious replacement of both files; obtain the expected signer fingerprint separately.
 
-Install with `adb install -r relay-v<MAJOR.MINOR.PATCH>-android.apk`, or open the APK on Android and allow **Install unknown apps** for the opening app. An update requires the same signing key and a higher version code. Run [the phone test](qa/phone-test.md) on the published APK; sign-up, sign-in, send or receive failure blocks sharing. For different cities use the [remote friend guide](qa/remote-friend-test.md). Share the APK and checksum directly if the friend cannot access the private repository.
+Install with `adb install -r relay-v<MAJOR.MINOR.PATCH>-android.apk`, or open the APK on Android and allow **Install unknown apps** for the opening app. An update requires the same signing key and a higher version code. Run [the phone test](qa/phone-test.md) on the published APK; sign-up, sign-in, send or receive failure blocks sharing. For different cities use the [remote friend guide](qa/remote-friend-test.md).
 
 ## Rollback and hotfix
 
