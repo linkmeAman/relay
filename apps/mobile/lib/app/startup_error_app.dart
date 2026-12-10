@@ -35,7 +35,9 @@ class _StartupGateState extends State<StartupGate> {
     builder: (context, snapshot) {
       if (snapshot.hasError) {
         return StartupErrorApp(
-          onRetry: () => setState(() => _startup = widget.bootstrap()),
+          onRetry: () => setState(() {
+            _startup = widget.bootstrap();
+          }),
         );
       }
       if (snapshot.hasData) return widget.appBuilder(snapshot.requireData);

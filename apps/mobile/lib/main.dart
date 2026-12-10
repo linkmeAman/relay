@@ -37,6 +37,9 @@ Future<void> main() async {
     }
   }
 
+  // The ProviderScope is built by appBuilder once startup succeeds; the gate
+  // and the error screen use no providers.
+  // ignore: riverpod_lint/missing_provider_scope
   runApp(
     StartupGate(
       bootstrap: start,
