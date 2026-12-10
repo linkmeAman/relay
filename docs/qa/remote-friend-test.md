@@ -1,0 +1,50 @@
+# Remote friend test
+
+Two Android phones in different cities can test through the owner's temporary HTTPS tunnel. This is limited to ADR-033 D1 development testing; the owner must first record the D1 reasoning in `docs/gates/G2.md`. A private release is accessible only to repository collaborators, so the owner shares its APK and checksum directly when necessary. Use test messages, not sensitive information: the tunnel exposes the dev server to anyone with the URL and rate limits are not yet built.
+
+## Owner: prepare the server and email
+
+1. Follow the server setup in the [root README](../../README.md): configure `.env` from `.env.example` with valid database and token-key settings, then run from the repository root:
+
+   ```sh
+   ./scripts/dev.sh
+   ```
+
+   Keep this terminal open. The script starts Postgres and Mailpit, migrates and starts the local server. Protect `.env` and signing keys; never share their contents.
+2. **Needs owner decision:** use real email delivery or relay codes by phone. The server accepts `RELAY_SMTP_URL` and `RELAY_SMTP_FROM` in `.env` (ADR-023/031); a real provider needs an account, verified sender, credentials and a provider-compatible URL. Use `smtps` or `tls=required` for a remote provider, never plaintext. Verify delivery to both inboxes before relying on it. The provider and exact settings have not been selected. Alternatively keep the local Mailpit configuration, open `http://127.0.0.1:8025` on the server machine, and read the friend's six-digit code to them privately by phone. Verification codes expire in 30 minutes; a newly issued code invalidates older ones. Never expose Mailpit through the tunnel.
+3. Install the tunnel tool once, then start it in another terminal:
+
+   ```sh
+   brew install cloudflared
+   cloudflared tunnel --url http://localhost:8080
+   ```
+
+   Copy the displayed `https://<random-words>.trycloudflare.com` URL. Keep both terminals open and the server machine awake. Stop the tunnel with Ctrl-C when finished. A restart creates a different URL; both people must enter the new one.
+
+## Both people: install and sign in
+
+1. The owner downloads the APK and `SHA256SUMS.txt` from the private GitHub Release, verifies the checksum and signing certificate as in [release procedure](../release.md), and sends both files and the expected signer fingerprint by a separate trusted channel. A collaborator may download from the release directly. Verify the checksum and signer before installing.
+2. Open the APK, allow **Install unknown apps** for the app opening it when Android prompts, and install. Open Relay, tap the **Server** chip on Welcome, enter the shared `https://<server address>` and tap **Save**.
+3. Each person selects **Create account**, chooses a unique username, enters their email and a password of at least 10 characters, then enters the latest six-digit verification code. Never send passwords or codes in feedback. Exchange usernames verbally.
+4. In Chats, tap **New chat**, enter the other person's exact username, tap the result and open the conversation.
+
+## On the call
+
+For each step record pass/fail and what happened, including how long recovery took.
+
+1. With both apps open, send short messages in both directions; confirm each arrives and the sender's status changes.
+2. Close and reopen each app; check the conversation and send again.
+3. Enable airplane mode on one phone, then disable it; try messages again after connectivity returns. Record any stalled reconnect or pending message; retry by reopening the app if needed.
+4. Switch Wi-Fi to mobile data and back; repeat send/receive and record recovery. Network changes can stall until a restart.
+5. Sign out using **You**, then sign back in; check the conversation and exchange another message.
+6. Enable dark mode and set Android text size to 200%; check that sign-in, chat and controls remain readable and usable.
+
+Send the owner step numbers, pass/fail, approximate times, phone model, Android and app versions, network type and a redacted screenshot if useful. Do not include message text, email addresses, passwords, codes, tokens or the tunnel URL in feedback.
+
+## Troubleshooting
+
+- If the server cannot be reached, confirm both server and tunnel are running, the machine is awake, and both phones have the current HTTPS URL. Check connectivity on each phone.
+- Mailpit only receives messages on the owner's machine; use the phone-code alternative or configure the chosen real SMTP provider. Check spam and request a fresh code when needed.
+- No push notifications exist yet: keep Relay open and connected. Sleep or backgrounding can interrupt delivery.
+- Offline reconnect and network-change recovery can stall; ADR-036 is proposed and not implemented. Restart the app and report the failure rather than assuming the message was lost.
+- Android backup can restore an unusable encrypted database key or secure storage. Do not clear data or reinstall to troubleshoot without considering possible local data loss.

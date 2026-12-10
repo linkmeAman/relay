@@ -75,6 +75,8 @@ Or use the helper script from the repo root to build, install over `adb`, forwar
 ./scripts/mobile-android.sh
 ```
 
+See the [changelog](CHANGELOG.md) for release history.
+
 ## Tests and checks
 
 See [`docs/ci.md`](docs/ci.md) for the full PR and post-merge CI matrix.
