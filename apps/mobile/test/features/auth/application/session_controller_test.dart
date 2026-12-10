@@ -585,7 +585,10 @@ void _sessionStorageRegressions() {
       password: 'password123',
     );
     expect(retryOk, isTrue);
-    expect(container.read(sessionControllerProvider).status, SessionStatus.signedIn);
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedIn,
+    );
     expect(store.session, isNotNull);
   });
 
@@ -603,90 +606,102 @@ void _sessionStorageRegressions() {
     expect(store.serverUrl, isNull);
   });
 
-  test('restore sets restoreFailed when persisting the rotated session throws', () async {
-    final auth = FakeAuthRepository()
-      ..restoreResult = sampleSession(refreshToken: 'rotated-token');
-    final store = _ThrowingWriteStore()
-      ..serverUrl = 'http://127.0.0.1:8080'
-      ..session = sampleSession()
-      ..throwOnWriteSession = true;
-    final container = _container(auth, store);
+  test(
+    'restore sets restoreFailed when persisting the rotated session throws',
+    () async {
+      final auth = FakeAuthRepository()
+        ..restoreResult = sampleSession(refreshToken: 'rotated-token');
+      final store = _ThrowingWriteStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = sampleSession()
+        ..throwOnWriteSession = true;
+      final container = _container(auth, store);
 
-    await container.read(sessionControllerProvider.notifier).restore();
+      await container.read(sessionControllerProvider.notifier).restore();
 
-    final state = container.read(sessionControllerProvider);
-    expect(state.status, SessionStatus.restoreFailed);
-    expect(state.failure?.code, RelayErrorCode.internal);
-    expect(state.serverConfigured, isTrue);
-  });
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.restoreFailed);
+      expect(state.failure?.code, RelayErrorCode.internal);
+      expect(state.serverConfigured, isTrue);
+    },
+  );
 
   // Regression: when reading the saved server URL throws during logout, skip
   // the remote revoke instead of falling back to the default URL, clear local
   // session state and tokens, and log only the error type (cubic P1, SEC-001).
-  test('logout skips remote revoke and logs error type when saved URL read throws', () async {
-    final logs = <String>[];
-    final previousDebugPrint = debugPrint;
-    debugPrint = (String? message, {int? wrapWidth}) {
-      if (message != null) logs.add(message);
-    };
-    addTearDown(() => debugPrint = previousDebugPrint);
+  test(
+    'logout skips remote revoke and logs error type when saved URL read throws',
+    () async {
+      final logs = <String>[];
+      final previousDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null) logs.add(message);
+      };
+      addTearDown(() => debugPrint = previousDebugPrint);
 
-    final auth = FakeAuthRepository()
-      ..loginResult = sampleSession(
-        refreshToken: 'secret-refresh-token',
+      final auth = FakeAuthRepository()
+        ..loginResult = sampleSession(
+          refreshToken: 'secret-refresh-token',
+          serverUrl: 'https://custom.example.com',
+        );
+      final store = _ThrowingUrlReadStore();
+      final container = _container(auth, store);
+      final controller = container.read(sessionControllerProvider.notifier);
+
+      await controller.login(
         serverUrl: 'https://custom.example.com',
+        handle: 'alice',
+        password: 'password123',
       );
-    final store = _ThrowingUrlReadStore();
-    final container = _container(auth, store);
-    final controller = container.read(sessionControllerProvider.notifier);
+      store.throwOnReadUrl = true;
 
-    await controller.login(
-      serverUrl: 'https://custom.example.com',
-      handle: 'alice',
-      password: 'password123',
-    );
-    store.throwOnReadUrl = true;
+      await controller.logout();
 
-    await controller.logout();
-
-    expect(auth.logoutCalls, 0);
-    expect(store.session, isNull);
-    expect(store.clearCalls, greaterThan(0));
-    final state = container.read(sessionControllerProvider);
-    expect(state.status, SessionStatus.signedOut);
-    expect(state.session, isNull);
-    expect(logs.any((line) => line.contains('StateError')), isTrue);
-    for (final line in logs) {
-      expect(line, isNot(contains('custom.example.com')));
-      expect(line, isNot(contains('secret-url-in-exception')));
-      expect(line, isNot(contains('secret-refresh-token')));
-    }
-  });
+      expect(auth.logoutCalls, 0);
+      expect(store.session, isNull);
+      expect(store.clearCalls, greaterThan(0));
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedOut);
+      expect(state.session, isNull);
+      expect(logs.any((line) => line.contains('StateError')), isTrue);
+      for (final line in logs) {
+        expect(line, isNot(contains('custom.example.com')));
+        expect(line, isNot(contains('secret-url-in-exception')));
+        expect(line, isNot(contains('secret-refresh-token')));
+      }
+    },
+  );
 
   // Regression (cubic, agy6 #2): transient restoreFailed must keep
   // serverConfigured as it was before the failure so logout returns to
   // Welcome with the configured server intact.
-  test('restoreFailed keeps serverConfigured through transient failure and logout', () async {
-    final auth = FakeAuthRepository()
-      ..failures['restore'] = failure(RelayErrorCode.network);
-    final store = FakeSessionStore()
-      ..serverUrl = 'http://127.0.0.1:8080'
-      ..session = sampleSession();
-    final container = _container(auth, store);
-    final controller = container.read(sessionControllerProvider.notifier);
+  test(
+    'restoreFailed keeps serverConfigured through transient failure and logout',
+    () async {
+      final auth = FakeAuthRepository()
+        ..failures['restore'] = failure(RelayErrorCode.network);
+      final store = FakeSessionStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = sampleSession();
+      final container = _container(auth, store);
+      final controller = container.read(sessionControllerProvider.notifier);
 
-    expect(container.read(sessionControllerProvider).serverConfigured, isTrue);
+      expect(
+        container.read(sessionControllerProvider).serverConfigured,
+        isTrue,
+      );
 
-    await controller.restore();
-    final failed = container.read(sessionControllerProvider);
-    expect(failed.status, SessionStatus.restoreFailed);
-    expect(failed.serverConfigured, isTrue);
+      await controller.restore();
+      final failed = container.read(sessionControllerProvider);
+      expect(failed.status, SessionStatus.restoreFailed);
+      expect(failed.serverConfigured, isTrue);
 
-    await controller.logout();
-    final signedOut = container.read(sessionControllerProvider);
-    expect(signedOut.status, SessionStatus.signedOut);
-    expect(signedOut.serverConfigured, isTrue);
-  });
+      await controller.logout();
+      final signedOut = container.read(sessionControllerProvider);
+      expect(signedOut.status, SessionStatus.signedOut);
+      expect(signedOut.serverConfigured, isTrue);
+    },
+  );
 }
 
 /// A store whose session read fails, as a locked keychain can.

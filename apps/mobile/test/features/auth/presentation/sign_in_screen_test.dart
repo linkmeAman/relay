@@ -20,13 +20,9 @@ import '../../../support/fakes.dart';
 import '../../../support/pump.dart';
 
 class _App {
-  _App({
-    FakeAuthRepository? auth,
-    FakeSessionStore? store,
-    SessionController Function()? session,
-  }) : auth = auth ?? FakeAuthRepository(),
-       store = store ?? FakeSessionStore(),
-       session = session;
+  _App({FakeAuthRepository? auth, FakeSessionStore? store, this.session})
+    : auth = auth ?? FakeAuthRepository(),
+      store = store ?? FakeSessionStore();
 
   final FakeAuthRepository auth;
   final FakeSessionStore store;
@@ -395,31 +391,33 @@ void main() {
   // Regression (cubic sign_in_screen:104, agy6 #4): a read error from
   // savedServerUrl must show the generic failure instead of exposing a stale
   // session failure or appearing unresponsive.
-  testWidgets('savedServerUrl failure shows generic error and hides stale failure', (
-    tester,
-  ) async {
-    final store = _ThrowingUrlStore()
-      ..serverUrl = 'http://192.168.1.20:8080'
-      ..throwOnRead = false;
-    final app = _App(
-      store: store,
-      session: () =>
-          _SeededFailureSession(const RelayFailure(RelayErrorCode.unauthorized)),
-    );
-    await app.pump(tester);
-    await _fill(tester);
+  testWidgets(
+    'savedServerUrl failure shows generic error and hides stale failure',
+    (tester) async {
+      final store = _ThrowingUrlStore()
+        ..serverUrl = 'http://192.168.1.20:8080'
+        ..throwOnRead = false;
+      final app = _App(
+        store: store,
+        session: () => _SeededFailureSession(
+          const RelayFailure(RelayErrorCode.unauthorized),
+        ),
+      );
+      await app.pump(tester);
+      await _fill(tester);
 
-    // Fail only the submit-time read after ensureServer/initial chip load.
-    store.throwOnRead = true;
-    await _submit(tester);
+      // Fail only the submit-time read after ensureServer/initial chip load.
+      store.throwOnRead = true;
+      await _submit(tester);
 
-    expect(find.text('Your session has ended. Sign in again.'), findsNothing);
-    expect(
-      find.text('Something went wrong on our side. Try again.'),
-      findsOneWidget,
-    );
-    expect(app.auth.loginCalls, 0);
-  });
+      expect(find.text('Your session has ended. Sign in again.'), findsNothing);
+      expect(
+        find.text('Something went wrong on our side. Try again.'),
+        findsOneWidget,
+      );
+      expect(app.auth.loginCalls, 0);
+    },
+  );
 
   // Regression (cubic sign_in_screen:104): an ensureServer read failure must
   // surface the generic failure rather than silently doing nothing.

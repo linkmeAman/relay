@@ -292,7 +292,8 @@ class SessionController extends Notifier<SessionState> {
         String? serverUrl;
         try {
           serverUrl =
-              await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
+              await store.readServerUrl() ??
+              SecureSessionStore.defaultServerUrl;
         } on Object catch (error) {
           serverUrl = null;
           debugPrint(
