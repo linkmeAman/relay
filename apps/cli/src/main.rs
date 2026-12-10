@@ -181,7 +181,7 @@ fn friendly_error(code: relay_protocol::http::HttpErrorCode) -> &'static str {
     match code {
         InvalidRequest => "Check the supplied fields and try again.",
         InvalidCode => {
-            "The code is wrong or expired. For verification, run relay resend --email <email>; for a password reset, request a new code with relay reset-password --email <email>."
+            "The code is wrong or expired. For verification, run relay resend --email <email>; for a password reset, request a new code with relay forgot-password <email>."
         }
         InvalidToken => "The verification or reset link is invalid or expired.",
         InvalidCredentials => "Check your handle and password.",
@@ -190,7 +190,7 @@ fn friendly_error(code: relay_protocol::http::HttpErrorCode) -> &'static str {
         NotFound => "The requested user, device or chat was not found.",
         HandleTaken => "Choose another handle.",
         DeviceLimit => {
-            "Remove a device from another signed-in phone, or run relay reset-password --email <email> to sign out every device and free the slots."
+            "Remove a device from another signed-in phone, or run relay forgot-password <email>, then relay reset-password --email <email> <code> to sign out every device and free the slots."
         }
         _ => "The server could not complete the request; try again later.",
     }
@@ -206,10 +206,27 @@ mod tests {
         let code = friendly_error(HttpErrorCode::InvalidCode);
         assert!(code.contains("wrong or expired"));
         assert!(code.contains("relay resend --email <email>"));
-        assert!(code.contains("relay reset-password --email <email>"));
+        assert!(code.contains("relay forgot-password <email>"));
+        assert_eq!(
+            args::parse(["forgot-password", "<email>"].map(str::to_owned)),
+            Ok(Command::ForgotPassword("<email>".into()))
+        );
+        assert_eq!(
+            args::parse(["resend", "--email", "<email>"].map(str::to_owned)),
+            Ok(Command::Resend("<email>".into()))
+        );
         let limit = friendly_error(HttpErrorCode::DeviceLimit);
         assert!(limit.contains("another signed-in phone"));
         assert!(limit.contains("relay reset-password --email <email>"));
+        assert!(limit.contains("relay forgot-password <email>"));
+        assert!(limit.find("forgot-password") < limit.find("reset-password"));
+        assert_eq!(
+            args::parse(["reset-password", "--email", "<email>", "<code>"].map(str::to_owned)),
+            Ok(Command::ResetPassword {
+                email: "<email>".into(),
+                code: "<code>".into(),
+            })
+        );
         assert!(limit.contains("sign out every device and free the slots"));
     }
 
