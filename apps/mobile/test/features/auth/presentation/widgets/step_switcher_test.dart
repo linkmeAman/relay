@@ -48,6 +48,7 @@ class _CountedState extends State<_Counted> {
 void main() {
   testWidgets('outgoing step keeps its state during the swap', (tester) async {
     final first = <int>[];
+    final second = <int>[];
     Widget step(int n, List<int> inits) => Directionality(
       textDirection: TextDirection.ltr,
       child: StepSwitcher(
@@ -57,13 +58,18 @@ void main() {
       ),
     );
     await tester.pumpWidget(step(1, first));
-    await tester.pumpWidget(step(2, <int>[]));
+    await tester.pumpWidget(step(2, second));
     await tester.pump(const Duration(milliseconds: 50));
 
     // Rebuilding the outgoing step from scratch would rerun its initState
     // (autofocus, timers) and drop its field state mid-transition.
     expect(first, hasLength(1));
+    expect(second, hasLength(1));
     await tester.pumpAndSettle();
+    // Removing the key on the wrapper recreates the incoming step once the
+    // outgoing step unmounts and Stack shrinks from 2 children to 1.
+    expect(first, hasLength(1));
+    expect(second, hasLength(1));
   });
 
   testWidgets('outgoing step ends after short while incoming continues', (
@@ -100,6 +106,42 @@ void main() {
     expect(newTaps, 1);
     await tester.pumpAndSettle();
     semantics.dispose();
+  });
+
+  testWidgets('outgoing step excludes keyboard focus during the swap', (
+    tester,
+  ) async {
+    final outgoingFocus = FocusNode(debugLabel: 'step1');
+    final incomingFocus = FocusNode(debugLabel: 'step2');
+    addTearDown(outgoingFocus.dispose);
+    addTearDown(incomingFocus.dispose);
+    Widget focusStep(int n, FocusNode node) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: FocusScope(
+        child: StepSwitcher(
+          stepKey: ValueKey('step $n'),
+          forward: true,
+          child: Focus(
+            focusNode: node,
+            autofocus: true,
+            child: const SizedBox(width: 80, height: 80),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(focusStep(1, outgoingFocus));
+    await tester.pump();
+    expect(outgoingFocus.hasFocus, isTrue);
+
+    await tester.pumpWidget(focusStep(2, incomingFocus));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(incomingFocus.hasFocus, isTrue);
+    expect(outgoingFocus.hasFocus, isFalse);
+
+    incomingFocus.previousFocus();
+    await tester.pump();
+    expect(outgoingFocus.hasFocus, isFalse);
+    await tester.pumpAndSettle();
   });
 
   testWidgets('reduced motion keeps both phases at most short', (tester) async {
