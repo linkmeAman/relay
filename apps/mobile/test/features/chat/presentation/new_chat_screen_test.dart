@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -265,6 +266,7 @@ void main() {
   testWidgets('editing while opening keeps the pending open and navigates', (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
     final gate = Completer<void>();
     final repository = _GatedOpenChatRepository(gate);
     final router = await pumpRouted(tester, repository);
@@ -272,13 +274,36 @@ void main() {
     await search(tester, 'alice');
     await tester.tap(find.text('Tap to start chatting'));
     await tester.pump();
+
+    // Regression (PR7 #5): the search field and its clear button must be
+    // genuinely disabled while opening (not merely covered by AbsorbPointer),
+    // blocking focus, keyboard/IME input, clear taps, and semantics actions.
+    expect(tester.widget<TextField>(field).enabled, isFalse);
+    expect(
+      tester.getSemantics(find.byType(EditableText)).flagsCollection.isEnabled,
+      Tristate.isFalse,
+    );
+    final clearFinder = find.ancestor(
+      of: find.byIcon(Icons.close_rounded),
+      matching: find.byType(IconButton),
+    );
+    expect(tester.widget<IconButton>(clearFinder).onPressed, isNull);
+    expect(
+      tester.getSemantics(clearFinder).flagsCollection.isEnabled,
+      Tristate.isFalse,
+    );
+    await tester.tap(find.byTooltip('Clear'), warnIfMissed: false);
+    await tester.pump();
+    expect(tester.widget<TextField>(field).controller!.text, 'alice');
     await tester.enterText(field, 'bob');
     await tester.pump();
+    expect(tester.widget<TextField>(field).controller!.text, 'alice');
 
     gate.complete();
     await tester.pumpAndSettle();
 
     expect(router.state.uri.path, '/conversations/c-1');
+    semantics.dispose();
   });
 }
 

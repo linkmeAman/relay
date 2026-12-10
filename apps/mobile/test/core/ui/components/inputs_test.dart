@@ -313,6 +313,7 @@ void main() {
       String? prefixText,
       ValueChanged<String>? onChanged,
       ValueChanged<String>? onSubmitted,
+      bool enabled = true,
       bool autofocus = true,
     }) {
       return Padding(
@@ -323,6 +324,7 @@ void main() {
           prefixText: prefixText,
           onChanged: onChanged,
           onSubmitted: onSubmitted,
+          enabled: enabled,
           autofocus: autofocus,
         ),
       );
@@ -431,6 +433,20 @@ void main() {
         tester.getSize(find.byType(TextField)).height,
         greaterThanOrEqualTo(48),
       );
+    });
+
+    testWidgets('disables text input, focus and clear button when disabled', (
+      tester,
+    ) async {
+      final controller = TextEditingController(text: 'asha');
+      await tester.pumpWidget(harness(search(controller, enabled: false)));
+      await tester.pump();
+
+      expect(tester.widget<TextField>(find.byType(TextField)).enabled, isFalse);
+      expect(_editable(tester).focusNode.hasFocus, isFalse);
+      await tester.tap(find.byTooltip('Clear'), warnIfMissed: false);
+      await tester.pump();
+      expect(controller.text, 'asha');
     });
   });
 }

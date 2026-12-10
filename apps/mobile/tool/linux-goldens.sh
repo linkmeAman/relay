@@ -15,7 +15,8 @@
 set -euo pipefail
 
 readonly FLUTTER_VERSION=3.50.2
-readonly IMAGE="relay-flutter:${FLUTTER_VERSION}"
+# -r2 invalidates cached images built before libglu1-mesa was added to the Containerfile.
+readonly IMAGE="relay-flutter:${FLUTTER_VERSION}-r2"
 readonly PLATFORM=linux/amd64
 readonly TARBALL="https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
 readonly GOLDENS=test/core/ui/goldens

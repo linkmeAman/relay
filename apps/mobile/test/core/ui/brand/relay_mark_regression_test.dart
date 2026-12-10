@@ -40,4 +40,21 @@ void main() {
     expect(progress(tester), 1);
     expect(tester.hasRunningAnimations, isFalse);
   });
+
+  testWidgets(
+    'initially reduced-motion animate mark does not replay when motion enables',
+    (tester) async {
+      Widget app({required bool reduced}) => harness(
+        const RelayMark(size: 96, animate: true),
+        reduceMotion: reduced,
+      );
+      await tester.pumpWidget(app(reduced: true));
+      expect(progress(tester), 1);
+      expect(tester.hasRunningAnimations, isFalse);
+
+      await tester.pumpWidget(app(reduced: false));
+      expect(progress(tester), 1);
+      expect(tester.hasRunningAnimations, isFalse);
+    },
+  );
 }

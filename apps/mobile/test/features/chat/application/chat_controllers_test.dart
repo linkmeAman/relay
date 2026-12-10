@@ -1,5 +1,8 @@
 import 'dart:async';
 
+// Already locked via flutter_test; avoids adding a direct dev_dependency.
+// ignore: depend_on_referenced_packages
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/core/errors/relay_failure.dart';
@@ -26,9 +29,42 @@ NewChatController listenNewChat(ProviderContainer providers) {
   return providers.read(newChatProvider.notifier);
 }
 
-/// Past the 400 ms New chat debounce.
-Future<void> afterDebounce() =>
-    Future<void>.delayed(const Duration(milliseconds: 450));
+/// Tracks [future] completion synchronously inside a `fakeAsync` block.
+({bool Function() isDone, T Function() value}) track<T>(Future<T> future) {
+  var done = false;
+  late T result;
+  Object? error;
+  StackTrace? stackTrace;
+  future.then(
+    (value) {
+      done = true;
+      result = value;
+    },
+    onError: (Object e, StackTrace st) {
+      done = true;
+      error = e;
+      stackTrace = st;
+    },
+  );
+  return (
+    isDone: () {
+      if (error != null) Error.throwWithStackTrace(error!, stackTrace!);
+      return done;
+    },
+    value: () {
+      if (error != null) Error.throwWithStackTrace(error!, stackTrace!);
+      expect(done, isTrue, reason: 'expected future to complete in fakeAsync');
+      return result;
+    },
+  );
+}
+
+/// Flushes microtasks in [async] and returns the resolved value of [future].
+T settle<T>(FakeAsync async, Future<T> future) {
+  final tracked = track(future);
+  async.flushMicrotasks();
+  return tracked.value();
+}
 
 void main() {
   group('composer', () {
@@ -133,129 +169,143 @@ void main() {
   });
 
   group('new chat', () {
-    test('waits 400 ms after the last keystroke before looking up', () async {
-      final repository = FakeChatRepository();
-      final providers = container(repository);
-      final newChat = listenNewChat(providers);
+    test('waits 400 ms after the last keystroke before looking up', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository();
+        final providers = container(repository);
+        final newChat = listenNewChat(providers);
 
-      newChat.query('ali');
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      newChat.query('alice');
-      expect(providers.read(newChatProvider), isA<NewChatSearching>());
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(repository.lookups, isEmpty);
+        newChat.query('ali');
+        async.elapse(const Duration(milliseconds: 200));
+        newChat.query('alice');
+        expect(providers.read(newChatProvider), isA<NewChatSearching>());
+        async.elapse(const Duration(milliseconds: 200));
+        expect(repository.lookups, isEmpty);
+        async.elapse(const Duration(milliseconds: 199));
+        expect(repository.lookups, isEmpty);
 
-      await afterDebounce();
-      expect(repository.lookups, ['alice']);
-      final state = providers.read(newChatProvider);
-      expect(state, isA<NewChatFound>());
-      expect((state as NewChatFound).handle, 'alice');
+        async.elapse(const Duration(milliseconds: 1));
+        expect(repository.lookups, ['alice']);
+        final state = providers.read(newChatProvider);
+        expect(state, isA<NewChatFound>());
+        expect((state as NewChatFound).handle, 'alice');
+      });
     });
 
-    test(
-      'an empty field is idle and invalid text errors after 400 ms',
-      () async {
+    test('an empty field is idle and invalid text errors after 400 ms', () {
+      fakeAsync((async) {
         final repository = FakeChatRepository();
         final providers = container(repository);
         final newChat = listenNewChat(providers);
 
         newChat.query('A!');
         expect(providers.read(newChatProvider), isA<NewChatTyping>());
-        await afterDebounce();
+        async.elapse(NewChatController.debounce);
         expect(providers.read(newChatProvider), isA<NewChatInvalid>());
         expect(repository.lookups, isEmpty);
 
         newChat.query('');
         expect(providers.read(newChatProvider), isA<NewChatIdle>());
-      },
-    );
+      });
+    });
 
-    test('a stale lookup result is ignored', () async {
-      final gate = Completer<void>();
-      final repository = FakeChatRepository()..lookupGates['alice'] = gate;
-      final providers = container(repository);
-      final newChat = listenNewChat(providers);
+    test('a stale lookup result is ignored', () {
+      fakeAsync((async) {
+        final gate = Completer<void>();
+        final repository = FakeChatRepository()..lookupGates['alice'] = gate;
+        final providers = container(repository);
+        final newChat = listenNewChat(providers);
 
-      newChat.query('alice');
-      await afterDebounce();
-      newChat.query('nobody');
-      await afterDebounce();
-      expect(providers.read(newChatProvider), isA<NewChatNotFound>());
+        newChat.query('alice');
+        async.elapse(NewChatController.debounce);
+        newChat.query('nobody');
+        async.elapse(NewChatController.debounce);
+        expect(providers.read(newChatProvider), isA<NewChatNotFound>());
 
-      gate.complete();
-      await pumpEventQueue();
-      final state = providers.read(newChatProvider);
-      expect(state, isA<NewChatNotFound>());
-      expect((state as NewChatNotFound).handle, 'nobody');
+        gate.complete();
+        async.flushMicrotasks();
+        final state = providers.read(newChatProvider);
+        expect(state, isA<NewChatNotFound>());
+        expect((state as NewChatNotFound).handle, 'nobody');
+      });
     });
 
     // Ported: "new chat reports a missing handle".
-    test('reports a missing handle', () async {
-      final repository = FakeChatRepository();
-      final providers = container(repository);
+    test('reports a missing handle', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository();
+        final providers = container(repository);
 
-      listenNewChat(providers).query('nobody');
-      await afterDebounce();
+        listenNewChat(providers).query('nobody');
+        async.elapse(NewChatController.debounce);
 
-      expect(providers.read(newChatProvider), isA<NewChatNotFound>());
+        expect(providers.read(newChatProvider), isA<NewChatNotFound>());
+      });
     });
 
     // Ported from the deleted settings lookup controller (design/12 §6).
-    test('surfaces a failure other than not_found', () async {
-      final repository = FakeChatRepository()
-        ..failures['lookup'] = const RelayFailure(RelayErrorCode.network);
-      final providers = container(repository);
+    test('surfaces a failure other than not_found', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository()
+          ..failures['lookup'] = const RelayFailure(RelayErrorCode.network);
+        final providers = container(repository);
 
-      listenNewChat(providers).query('alice');
-      await afterDebounce();
-      final state = providers.read(newChatProvider);
+        listenNewChat(providers).query('alice');
+        async.elapse(NewChatController.debounce);
+        final state = providers.read(newChatProvider);
 
-      expect(state, isNot(isA<NewChatNotFound>()));
-      expect(state, isA<NewChatError>());
-      expect((state as NewChatError).failure.code, RelayErrorCode.network);
+        expect(state, isNot(isA<NewChatNotFound>()));
+        expect(state, isA<NewChatError>());
+        expect((state as NewChatError).failure.code, RelayErrorCode.network);
+      });
     });
 
-    test('retry looks the failed handle up again', () async {
-      final repository = FakeChatRepository()
-        ..failures['lookup'] = const RelayFailure(RelayErrorCode.network);
-      final providers = container(repository);
-      final newChat = listenNewChat(providers);
-      newChat.query('alice');
-      await afterDebounce();
+    test('retry looks the failed handle up again', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository()
+          ..failures['lookup'] = const RelayFailure(RelayErrorCode.network);
+        final providers = container(repository);
+        final newChat = listenNewChat(providers);
+        newChat.query('alice');
+        async.elapse(NewChatController.debounce);
 
-      repository.failures.remove('lookup');
-      newChat.retry();
-      await pumpEventQueue();
+        repository.failures.remove('lookup');
+        newChat.retry();
+        async.flushMicrotasks();
 
-      expect(repository.lookups, ['alice', 'alice']);
-      expect(providers.read(newChatProvider), isA<NewChatFound>());
+        expect(repository.lookups, ['alice', 'alice']);
+        expect(providers.read(newChatProvider), isA<NewChatFound>());
+      });
     });
 
     // Ported: "new chat blocks chatting with yourself".
-    test('blocks chatting with yourself', () async {
-      final repository = FakeChatRepository()..selfHandles = {'myself'};
-      final providers = container(repository);
+    test('blocks chatting with yourself', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository()..selfHandles = {'myself'};
+        final providers = container(repository);
 
-      listenNewChat(providers).query('myself');
-      await afterDebounce();
+        listenNewChat(providers).query('myself');
+        async.elapse(NewChatController.debounce);
 
-      expect(providers.read(newChatProvider), isA<NewChatSelf>());
+        expect(providers.read(newChatProvider), isA<NewChatSelf>());
+      });
     });
 
-    test('open returns the chat id of the found handle', () async {
-      final repository = FakeChatRepository();
-      final providers = container(repository);
-      final newChat = listenNewChat(providers);
-      newChat.query('alice');
-      await afterDebounce();
+    test('open returns the chat id of the found handle', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository();
+        final providers = container(repository);
+        final newChat = listenNewChat(providers);
+        newChat.query('alice');
+        async.elapse(NewChatController.debounce);
 
-      expect(await newChat.open(), 'c-1');
+        expect(settle(async, newChat.open()), 'c-1');
+      });
     });
 
     // Ported: "new chat reports a missing handle" (from opening).
-    test(
-      'open maps invalid_request to self and not_found to not found',
-      () async {
+    test('open maps invalid_request to self and not_found to not found', () {
+      fakeAsync((async) {
         final repository = FakeChatRepository();
         final providers = container(repository);
         final newChat = listenNewChat(providers);
@@ -267,16 +317,15 @@ void main() {
         ]) {
           repository.failures['open'] = RelayFailure(code);
           newChat.query('alice');
-          await afterDebounce();
-          expect(await newChat.open(), isNull);
+          async.elapse(NewChatController.debounce);
+          expect(settle(async, newChat.open()), isNull, reason: code.wire);
           expect(providers.read(newChatProvider), expected, reason: code.wire);
         }
-      },
-    );
+      });
+    });
 
-    test(
-      'open during debounce runs the lookup immediately and opens',
-      () async {
+    test('open during debounce runs the lookup immediately and opens', () {
+      fakeAsync((async) {
         final repository = FakeChatRepository();
         final providers = container(repository);
         final newChat = listenNewChat(providers);
@@ -284,78 +333,88 @@ void main() {
         newChat.query('alice');
         expect(repository.lookups, isEmpty);
 
-        expect(await newChat.open(), 'c-1');
+        expect(settle(async, newChat.open()), 'c-1');
         expect(repository.lookups, ['alice']);
-      },
-    );
-
-    test('open during an in-flight lookup awaits it and opens once', () async {
-      final gate = Completer<void>();
-      final repository = FakeChatRepository()..lookupGates['alice'] = gate;
-      final providers = container(repository);
-      final newChat = listenNewChat(providers);
-
-      newChat.query('alice');
-      await afterDebounce();
-      expect(repository.lookups, ['alice']);
-
-      final pending = newChat.open();
-      gate.complete();
-      expect(await pending, 'c-1');
-      expect(repository.lookups, ['alice']);
+      });
     });
 
-    test(
-      'editing while openDirect is pending does not discard the open',
-      () async {
+    test('open during an in-flight lookup awaits it and opens once', () {
+      fakeAsync((async) {
+        final gate = Completer<void>();
+        final repository = FakeChatRepository()..lookupGates['alice'] = gate;
+        final providers = container(repository);
+        final newChat = listenNewChat(providers);
+
+        newChat.query('alice');
+        async.elapse(NewChatController.debounce);
+        expect(repository.lookups, ['alice']);
+
+        final pending = track(newChat.open());
+        async.flushMicrotasks();
+        expect(pending.isDone(), isFalse);
+
+        gate.complete();
+        async.flushMicrotasks();
+        expect(pending.value(), 'c-1');
+        expect(repository.lookups, ['alice']);
+      });
+    });
+
+    test('editing while openDirect is pending does not discard the open', () {
+      fakeAsync((async) {
         final gate = Completer<void>();
         final repository = _GatedOpenChatRepository(gate);
         final providers = container(repository);
         final newChat = listenNewChat(providers);
 
         newChat.query('alice');
-        await afterDebounce();
-        final pending = newChat.open();
+        async.elapse(NewChatController.debounce);
+        final pending = track(newChat.open());
+        async.flushMicrotasks();
         newChat.query('bob');
 
         gate.complete();
-        expect(await pending, 'c-1');
-      },
-    );
+        async.flushMicrotasks();
+        expect(pending.value(), 'c-1');
+      });
+    });
   });
 
   group('connection status', () {
-    test('reports not live only after two seconds', () async {
-      final repository = FakeChatRepository()..phase = ConnectionPhase.offline;
-      final providers = container(repository);
-      final subscription = providers.listen(
-        connectionStatusProvider,
-        (_, _) {},
-      );
-      addTearDown(subscription.close);
-      await pumpEventQueue();
+    test('reports not live only after two seconds', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository()
+          ..phase = ConnectionPhase.offline;
+        final providers = container(repository);
+        final subscription = providers.listen(
+          connectionStatusProvider,
+          (_, _) {},
+        );
+        addTearDown(subscription.close);
+        async.flushMicrotasks();
 
-      var status = providers.read(connectionStatusProvider);
-      expect(status.phase, ChatConnection.offline);
-      expect(status.notLiveFor, Duration.zero);
+        var status = providers.read(connectionStatusProvider);
+        expect(status.phase, ChatConnection.offline);
+        expect(status.notLiveFor, Duration.zero);
 
-      await Future<void>.delayed(const Duration(milliseconds: 2050));
-      status = providers.read(connectionStatusProvider);
-      expect(status.notLiveFor, ConnectionStatus.bannerThreshold);
+        async.elapse(ConnectionStatus.bannerThreshold);
+        status = providers.read(connectionStatusProvider);
+        expect(status.notLiveFor, ConnectionStatus.bannerThreshold);
 
-      repository.setPhase(ConnectionPhase.updateRequired);
-      await pumpEventQueue();
-      expect(
-        providers.read(connectionStatusProvider).phase,
-        ChatConnection.offline,
-      );
+        repository.setPhase(ConnectionPhase.updateRequired);
+        async.flushMicrotasks();
+        expect(
+          providers.read(connectionStatusProvider).phase,
+          ChatConnection.offline,
+        );
 
-      repository.setPhase(ConnectionPhase.live);
-      await pumpEventQueue();
-      expect(
-        providers.read(connectionStatusProvider),
-        const ConnectionStatus(),
-      );
+        repository.setPhase(ConnectionPhase.live);
+        async.flushMicrotasks();
+        expect(
+          providers.read(connectionStatusProvider),
+          const ConnectionStatus(),
+        );
+      });
     });
   });
 

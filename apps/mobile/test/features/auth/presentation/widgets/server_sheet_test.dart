@@ -36,6 +36,13 @@ class _ThrowingServerStore extends FakeSessionStore {
       throw StateError('store unavailable');
 }
 
+/// A store whose saved-address write fails (cubic P1, agy6 #1).
+class _ThrowingWriteServerStore extends FakeSessionStore {
+  @override
+  Future<void> writeServerUrl(String value) async =>
+      throw StateError('store write failed');
+}
+
 /// A session controller whose save can be made to fail.
 class _Session extends SessionController {
   _Session(this.failure);
@@ -257,6 +264,10 @@ void main() {
     );
     await tester.pump();
 
+    final semantics = tester.ensureSemantics();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.bySemanticsLabel('Getting things ready…'), findsOneWidget);
+    semantics.dispose();
     expect(find.text('Set server'), findsNothing);
     expect(find.byIcon(Icons.warning_rounded), findsNothing);
 
@@ -265,8 +276,8 @@ void main() {
     expect(find.text('Server: 192.168.1.46:8080'), findsOneWidget);
   });
 
-  // Regression: a disabled chip cannot open the sheet while a sign-in runs,
-  // since saving a server restarts the engine (cubic P2, sign_in_screen.dart:164).
+  // Unit check for ServerChip(enabled: false); sign_in_screen_test.dart drives
+  // the real SignInScreen while login is in flight (agy6 #9).
   testWidgets('a disabled chip does not open the Server sheet', (tester) async {
     await pump(tester);
     await tester.pumpWidget(
@@ -310,6 +321,37 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(field(), findsOneWidget);
     expect(tester.widget<TextField>(field()).controller?.text, isEmpty);
+  });
+
+  // Regression (cubic P1, agy6 #1): a storage write failure must surface as
+  // the generic error instead of closing the sheet with "Server saved.".
+  testWidgets('a store write failure keeps the sheet open with generic error', (
+    tester,
+  ) async {
+    store = _ThrowingWriteServerStore()..serverUrl = 'http://192.168.1.46:8080';
+    session = _Session(null);
+    await tester.pumpWidget(
+      relayTestApp(
+        const _Host(releaseMode: false),
+        overrides: [
+          authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
+          sessionStoreProvider.overrideWithValue(store),
+          sessionControllerProvider.overrideWith(() => session),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await open(tester);
+    await save(tester, 'https://relay.example.com');
+
+    expect(
+      find.text('Something went wrong on our side. Try again.'),
+      findsOneWidget,
+    );
+    expect(find.text('Server saved.'), findsNothing);
+    expect(field(), findsOneWidget);
+    expect(store.serverUrl, 'http://192.168.1.46:8080');
   });
 
   // Regression (cubic P2, server_sheet.dart:104): dismissing the sheet

@@ -9,20 +9,24 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/features/auth/application/session_controller.dart';
+import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/auth/presentation/screens/sign_in_screen.dart';
+import 'package:relay/features/auth/presentation/widgets/server_sheet.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../support/fakes.dart';
 import '../../../support/pump.dart';
 
 class _App {
-  _App({FakeAuthRepository? auth, FakeSessionStore? store})
+  _App({FakeAuthRepository? auth, FakeSessionStore? store, this.session})
     : auth = auth ?? FakeAuthRepository(),
       store = store ?? FakeSessionStore();
 
   final FakeAuthRepository auth;
   final FakeSessionStore store;
+  final SessionController Function()? session;
   late final GoRouter router;
 
   Future<void> pump(
@@ -65,6 +69,7 @@ class _App {
         overrides: [
           authRepositoryProvider.overrideWithValue(auth),
           sessionStoreProvider.overrideWithValue(store),
+          if (session != null) sessionControllerProvider.overrideWith(session!),
         ],
         child: MaterialApp.router(
           theme: AppTheme.light(),
@@ -102,6 +107,36 @@ class _GatedUrlStore extends FakeSessionStore {
     await gate.future;
     return serverUrl;
   }
+}
+
+class _ThrowingWriteSessionStore extends FakeSessionStore {
+  @override
+  Future<void> writeSession(StoredSession value) async {
+    throw StateError('keychain write failed');
+  }
+}
+
+class _ThrowingUrlStore extends FakeSessionStore {
+  bool throwOnRead = true;
+
+  @override
+  Future<String?> readServerUrl() async {
+    if (throwOnRead) throw StateError('keychain read failed');
+    return super.readServerUrl();
+  }
+}
+
+class _SeededFailureSession extends SessionController {
+  _SeededFailureSession(this.initialFailure);
+
+  final RelayFailure initialFailure;
+
+  @override
+  SessionState build() => SessionState(
+    status: SessionStatus.signedOut,
+    failure: initialFailure,
+    serverConfigured: true,
+  );
 }
 
 Finder _username() => find.widgetWithText(TextField, 'Username');
@@ -159,6 +194,29 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  // Regression (agy6 #9): drives the real SignInScreen while session.busy is
+  // true and verifies tapping the ServerChip does not open ServerSheetForm.
+  testWidgets('server chip does not open the sheet while login is busy', (
+    tester,
+  ) async {
+    final app = _App(auth: FakeAuthRepository()..loginGate = Completer());
+    await app.pump(tester);
+    await _fill(tester);
+
+    await tester.tap(_signIn());
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.auth.loginCalls, 1);
+    await tester.tap(find.textContaining('Server: '));
+    await tester.pump();
+    expect(find.byType(ServerSheetForm), findsNothing);
+    expect(find.widgetWithText(TextField, 'Server address'), findsNothing);
+
+    app.auth.loginGate!.complete();
+    await tester.pumpAndSettle();
+  });
+
   // Regression: a second tap while the first sign-in is still checking the
   // server must not start a second login (cubic P2, sign_in_screen.dart:85).
   // The saved-address read is held, which is the await before login starts.
@@ -177,6 +235,31 @@ void main() {
     store.gate.complete();
     await tester.pumpAndSettle();
 
+    expect(app.auth.loginCalls, 1);
+  });
+
+  // Regression (cubic sign_in_screen:176): ServerChip must stay disabled while
+  // _submitting is awaiting savedServerUrl() before session.busy turns true.
+  testWidgets('server chip is disabled while submitting before login starts', (
+    tester,
+  ) async {
+    final gate = Completer<void>()..complete();
+    final store = _GatedUrlStore(gate);
+    final app = _App(auth: FakeAuthRepository(), store: store);
+    await app.pump(tester);
+    await _fill(tester);
+
+    store.gate = Completer<void>();
+    await tester.tap(_signIn());
+    await tester.pump();
+
+    expect(app.auth.loginCalls, 0);
+    await tester.tap(find.text('Server: 192.168.1.20:8080'));
+    await tester.pump();
+    expect(find.widgetWithText(TextField, 'Server address'), findsNothing);
+
+    store.gate.complete();
+    await tester.pumpAndSettle();
     expect(app.auth.loginCalls, 1);
   });
 
@@ -286,6 +369,71 @@ void main() {
       find.text('Something went wrong on our side. Try again.'),
       findsOneWidget,
     );
+  });
+
+  // Regression (cubic P1, agy6 #1): a session persistence failure must not
+  // report signedIn and must surface the generic error banner.
+  testWidgets('storage write failure on login shows the generic error', (
+    tester,
+  ) async {
+    final app = _App(store: _ThrowingWriteSessionStore());
+    await app.pump(tester);
+    await _fill(tester);
+    await _submit(tester);
+
+    expect(
+      find.text('Something went wrong on our side. Try again.'),
+      findsOneWidget,
+    );
+    expect(app.store.session, isNull);
+  });
+
+  // Regression (cubic sign_in_screen:104, agy6 #4): a read error from
+  // savedServerUrl must show the generic failure instead of exposing a stale
+  // session failure or appearing unresponsive.
+  testWidgets(
+    'savedServerUrl failure shows generic error and hides stale failure',
+    (tester) async {
+      final store = _ThrowingUrlStore()
+        ..serverUrl = 'http://192.168.1.20:8080'
+        ..throwOnRead = false;
+      final app = _App(
+        store: store,
+        session: () => _SeededFailureSession(
+          const RelayFailure(RelayErrorCode.unauthorized),
+        ),
+      );
+      await app.pump(tester);
+      await _fill(tester);
+
+      // Fail only the submit-time read after ensureServer/initial chip load.
+      store.throwOnRead = true;
+      await _submit(tester);
+
+      expect(find.text('Your session has ended. Sign in again.'), findsNothing);
+      expect(
+        find.text('Something went wrong on our side. Try again.'),
+        findsOneWidget,
+      );
+      expect(app.auth.loginCalls, 0);
+    },
+  );
+
+  // Regression (cubic sign_in_screen:104): an ensureServer read failure must
+  // surface the generic failure rather than silently doing nothing.
+  testWidgets('ensureServer storage read failure shows generic error', (
+    tester,
+  ) async {
+    final app = _App(store: _ThrowingUrlStore()..throwOnRead = true);
+    await app.pump(tester);
+    await _fill(tester);
+    await _submit(tester);
+
+    expect(
+      find.text('Something went wrong on our side. Try again.'),
+      findsOneWidget,
+    );
+    expect(app.auth.loginCalls, 0);
   });
 
   // Ported from login_screen_test "login empty submit shows a validation

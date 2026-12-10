@@ -16,6 +16,7 @@ class RelaySearchField extends StatefulWidget {
     this.prefixText,
     this.onChanged,
     this.onSubmitted,
+    this.enabled = true,
     this.autofocus = true,
   });
 
@@ -24,6 +25,7 @@ class RelaySearchField extends StatefulWidget {
   final String? prefixText;
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
+  final bool enabled;
   final bool autofocus;
 
   @override
@@ -69,6 +71,7 @@ class _RelaySearchFieldState extends State<RelaySearchField> {
     );
     return TextField(
       controller: widget.controller,
+      enabled: widget.enabled,
       autofocus: widget.autofocus,
       onChanged: widget.onChanged,
       onSubmitted: widget.onSubmitted,
@@ -100,7 +103,7 @@ class _RelaySearchFieldState extends State<RelaySearchField> {
             : IconButton(
                 tooltip: AppLocalizations.of(context).a11yClear,
                 icon: const Icon(Icons.close_rounded),
-                onPressed: _clear,
+                onPressed: widget.enabled ? _clear : null,
               ),
       ),
     );

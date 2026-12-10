@@ -63,6 +63,14 @@ jobs:
         working-directory: apps/mobile
         run: flutter test
 
+      # The DST regression only bites in a zone with daylight saving time.
+      - name: Flutter DST regression test (America/New_York)
+        working-directory: apps/mobile
+        env:
+          TZ: America/New_York
+          RELAY_REQUIRE_DST: '1'
+        run: flutter test test/core/ui/formatting/relay_dst_regression_test.dart
+
       - name: Check Dart architecture
         run: python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib --package relay
 
