@@ -66,7 +66,7 @@ async fn drains_written_rows_and_wakes_latest_head() {
             if count == 0 {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
