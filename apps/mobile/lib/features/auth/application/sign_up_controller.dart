@@ -112,24 +112,30 @@ class SignUpController extends Notifier<SignUpState> {
   /// code step begins; `handle_taken` returns to step 1 with the failure.
   Future<bool> register(String password) async {
     if (state.busy || state.phase != SignUpPhase.form) return false;
+    // Capture everything post-await paths need before the first await: this
+    // notifier is autoDispose, so reading `state` or `ref` after dispose
+    // throws.
+    final handle = state.handle;
+    final email = state.email;
+    final repository = ref.read(authRepositoryProvider);
+    final session = ref.read(sessionControllerProvider.notifier);
     state = state.copyWith(busy: true, clearFailure: true);
     try {
-      final serverUrl = await ref
-          .read(sessionControllerProvider.notifier)
-          .savedServerUrl();
-      await ref
-          .read(authRepositoryProvider)
-          .register(
-            serverUrl: serverUrl,
-            handle: state.handle,
-            email: state.email,
-            password: password,
-          );
-      state = state.copyWith(
-        busy: false,
-        phase: SignUpPhase.code,
-        forward: true,
+      final serverUrl = await session.savedServerUrl();
+      if (!ref.mounted) return false;
+      await repository.register(
+        serverUrl: serverUrl,
+        handle: handle,
+        email: email,
+        password: password,
       );
+      if (ref.mounted) {
+        state = state.copyWith(
+          busy: false,
+          phase: SignUpPhase.code,
+          forward: true,
+        );
+      }
       return true;
     } on RelayFailure catch (failure) {
       _fail(failure);
@@ -141,6 +147,7 @@ class SignUpController extends Notifier<SignUpState> {
   }
 
   void _fail(RelayFailure failure) {
+    if (!ref.mounted) return;
     state = failure.code == RelayErrorCode.handleTaken
         ? state.copyWith(busy: false, step: 1, forward: false, failure: failure)
         : state.copyWith(busy: false, failure: failure);
@@ -154,12 +161,13 @@ class SignUpController extends Notifier<SignUpState> {
   /// Signs in automatically after verification with the [password] the
   /// screen still holds; true when the session is signed in.
   Future<bool> signIn(String password) async {
+    final handle = state.handle;
     final session = ref.read(sessionControllerProvider.notifier);
     try {
       final serverUrl = await session.savedServerUrl();
       return await session.login(
         serverUrl: serverUrl,
-        handle: state.handle,
+        handle: handle,
         password: password,
       );
     } on Object {
