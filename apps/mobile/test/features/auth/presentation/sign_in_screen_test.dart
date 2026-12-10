@@ -13,6 +13,7 @@ import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/auth/presentation/screens/sign_in_screen.dart';
+import 'package:relay/features/auth/presentation/widgets/server_sheet.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../support/fakes.dart';
@@ -192,6 +193,29 @@ void main() {
 
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(tester.widget<TextField>(_username()).enabled, isFalse);
+
+    app.auth.loginGate!.complete();
+    await tester.pumpAndSettle();
+  });
+
+  // Regression (agy6 #9): drives the real SignInScreen while session.busy is
+  // true and verifies tapping the ServerChip does not open ServerSheetForm.
+  testWidgets('server chip does not open the sheet while login is busy', (
+    tester,
+  ) async {
+    final app = _App(auth: FakeAuthRepository()..loginGate = Completer());
+    await app.pump(tester);
+    await _fill(tester);
+
+    await tester.tap(_signIn());
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.auth.loginCalls, 1);
+    await tester.tap(find.textContaining('Server: '));
+    await tester.pump();
+    expect(find.byType(ServerSheetForm), findsNothing);
+    expect(find.widgetWithText(TextField, 'Server address'), findsNothing);
 
     app.auth.loginGate!.complete();
     await tester.pumpAndSettle();

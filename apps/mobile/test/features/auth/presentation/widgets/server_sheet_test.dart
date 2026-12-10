@@ -264,6 +264,10 @@ void main() {
     );
     await tester.pump();
 
+    final semantics = tester.ensureSemantics();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.bySemanticsLabel('Getting things ready…'), findsOneWidget);
+    semantics.dispose();
     expect(find.text('Set server'), findsNothing);
     expect(find.byIcon(Icons.warning_rounded), findsNothing);
 
@@ -272,8 +276,8 @@ void main() {
     expect(find.text('Server: 192.168.1.46:8080'), findsOneWidget);
   });
 
-  // Regression: a disabled chip cannot open the sheet while a sign-in runs,
-  // since saving a server restarts the engine (cubic P2, sign_in_screen.dart:164).
+  // Unit check for ServerChip(enabled: false); sign_in_screen_test.dart drives
+  // the real SignInScreen while login is in flight (agy6 #9).
   testWidgets('a disabled chip does not open the Server sheet', (tester) async {
     await pump(tester);
     await tester.pumpWidget(
