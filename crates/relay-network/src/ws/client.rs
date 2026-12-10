@@ -1,5 +1,6 @@
 //! WebSocket transport client (`ADR-017`, `ADR-025`, `CE-040`, `CE-043`, `CE-045`, `CE-046`, `CE-048`).
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
@@ -154,13 +155,14 @@ struct RawEnvelope {
 struct MismatchedUnsupportedVersion<'a> {
     version: u16,
     #[serde(rename = "type")]
-    frame_type: &'a str,
+    frame_type: Cow<'a, str>,
+    #[serde(borrow)]
     payload: MismatchedUnsupportedVersionPayload<'a>,
 }
 
 #[derive(Deserialize)]
 struct MismatchedUnsupportedVersionPayload<'a> {
-    code: &'a str,
+    code: Cow<'a, str>,
 }
 
 /// WebSocket transport entrypoint (`ADR-017`, `CE-040`).
@@ -704,6 +706,20 @@ mod tests {
                 "must stay rejected: {rejected}"
             );
             assert_eq!(decode_server_frame(&rejected), Err(WsError::Decode));
+        }
+    }
+
+    #[test]
+    fn mismatched_unsupported_version_peek_accepts_json_escapes() {
+        // Serde cannot borrow a `&str` out of JSON that contains escapes; the
+        // projection must still recognise the same frame after unescaping.
+        let escaped_type =
+            r#"{"version":2,"type":"err\u006fr","payload":{"code":"unsupported_version"}}"#;
+        let escaped_code =
+            r#"{"version":2,"type":"error","payload":{"code":"unsupported_vers\u0069on"}}"#;
+        for escaped in [escaped_type, escaped_code] {
+            assert!(is_mismatched_unsupported_version(escaped));
+            assert_eq!(decode_server_frame(escaped), Err(WsError::Decode));
         }
     }
 
