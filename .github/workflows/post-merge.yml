@@ -51,47 +51,76 @@ jobs:
             local head_tree="$5"
             local check_runs_file="$6"
             local pr_files_file="${7:-}"
+            local api_error="${8:-}"
 
             local pr_number=""
             local head_sha=""
             local full="true"
             local reason=""
 
-            pr_number=$(jq -r '
-              [.[] | select(.merged_at != null and .base.ref == "main")]
-              | sort_by(.merged_at)
-              | last
-              | .number // empty
-            ' "$pulls_file")
-
-            if [ -n "$pr_number" ]; then
-              head_sha=$(jq -r '
+            if [ -n "$pulls_file" ] && [ -s "$pulls_file" ]; then
+              if pr_number=$(jq -r '
                 [.[] | select(.merged_at != null and .base.ref == "main")]
                 | sort_by(.merged_at)
                 | last
-                | .head.sha // empty
-              ' "$pulls_file")
+                | .number // empty
+              ' "$pulls_file" 2>/dev/null); then
+                if [ -n "$pr_number" ]; then
+                  if ! head_sha=$(jq -r '
+                    [.[] | select(.merged_at != null and .base.ref == "main")]
+                    | sort_by(.merged_at)
+                    | last
+                    | .head.sha // empty
+                  ' "$pulls_file" 2>/dev/null); then
+                    head_sha=""
+                    if [ -z "$api_error" ]; then
+                      api_error="pulls"
+                    fi
+                  fi
+                fi
+              else
+                pr_number=""
+                if [ -z "$api_error" ]; then
+                  api_error="pulls"
+                fi
+              fi
             fi
 
             if [ "$req_force_full" = "true" ]; then
               full="true"
               reason="force_full input was set to true; running full CI"
+            elif [ -n "$api_error" ]; then
+              full="true"
+              reason="GitHub API lookup failed (${api_error}); running full CI"
+            elif [ -z "$pulls_file" ] || [ ! -s "$pulls_file" ]; then
+              full="true"
+              reason="GitHub API lookup failed (pulls); running full CI"
             elif [ -z "$pr_number" ] || [ -z "$head_sha" ]; then
               full="true"
               reason="no merged PR targeting main found for commit ${commit_sha:0:7} (direct push or unlinked commit)"
-            elif [ -z "$commit_tree" ] || [ -z "$head_tree" ] || [ "$commit_tree" != "$head_tree" ]; then
+            elif [ -z "$commit_tree" ] || [ -z "$head_tree" ]; then
+              full="true"
+              reason="GitHub API lookup failed (commit trees); running full CI"
+            elif [ "$commit_tree" != "$head_tree" ]; then
               full="true"
               reason="PR #${pr_number} head tree (${head_tree:0:7}) differs from main commit tree (${commit_tree:0:7}); merged state was not tested as a whole"
+            elif [ -z "$check_runs_file" ] || [ ! -s "$check_runs_file" ]; then
+              full="true"
+              reason="GitHub API lookup failed (check-runs); running full CI"
+            elif [ -n "$pr_files_file" ] && [ ! -s "$pr_files_file" ]; then
+              full="true"
+              reason="GitHub API lookup failed (PR files); running full CI"
             else
               local cleanup_pr_files="false"
-              if [ -z "$pr_files_file" ] || [ ! -f "$pr_files_file" ]; then
+              if [ -z "$pr_files_file" ]; then
                 pr_files_file=$(mktemp)
                 printf '[]\n' > "$pr_files_file"
                 cleanup_pr_files="true"
               fi
 
               local check_failure
-              check_failure=$(jq -r --slurpfile pr_files_doc "$pr_files_file" '
+              local jq_ok="true"
+              if ! check_failure=$(jq -r --slurpfile pr_files_doc "$pr_files_file" '
                 def always_required: [
                   "Format, Clippy, and Test",
                   "PostgreSQL Migrations and SQLx Offline Check",
@@ -140,13 +169,18 @@ jobs:
                   )) as $has_mobile_runs
                 | (always_required + (if ($touches_mobile or $has_mobile_runs) then mobile_jobs else [] end)) as $required
                 | [$required[] | check_job($all_runs; .) | select(. != "")] | .[0] // empty
-              ' "$check_runs_file")
+              ' "$check_runs_file" 2>/dev/null); then
+                jq_ok="false"
+              fi
 
               if [ "$cleanup_pr_files" = "true" ]; then
                 rm -f "$pr_files_file"
               fi
 
-              if [ -n "$check_failure" ]; then
+              if [ "$jq_ok" != "true" ]; then
+                full="true"
+                reason="GitHub API lookup failed (check-runs/PR files); running full CI"
+              elif [ -n "$check_failure" ]; then
                 full="true"
                 reason="PR #${pr_number} check verification failed (${check_failure})"
               else
@@ -165,33 +199,58 @@ jobs:
           pulls_file="$tmpdir/pulls.json"
           check_runs_file="$tmpdir/check_runs.json"
           pr_files_file="$tmpdir/pr_files.json"
+          api_error=""
 
-          gh api "repos/$REPO/commits/$SHA/pulls" --paginate --jq '.[]' | jq -s '.' > "$pulls_file"
+          if ! gh api "repos/$REPO/commits/$SHA/pulls" --paginate --jq '.[]' > "$tmpdir/pulls.ndjson" \
+             || ! jq -s '.' "$tmpdir/pulls.ndjson" > "$pulls_file"; then
+            echo "::warning::GitHub API lookup failed (pulls); falling back to full CI"
+            : > "$pulls_file"
+            api_error="pulls"
+          fi
 
-          pr_number=$(jq -r '
-            [.[] | select(.merged_at != null and .base.ref == "main")]
-            | sort_by(.merged_at)
-            | last
-            | .number // empty
-          ' "$pulls_file")
-          head_sha=$(jq -r '
-            [.[] | select(.merged_at != null and .base.ref == "main")]
-            | sort_by(.merged_at)
-            | last
-            | .head.sha // empty
-          ' "$pulls_file")
+          pr_number=""
+          head_sha=""
+          if [ -z "$api_error" ] && [ -s "$pulls_file" ]; then
+            pr_number=$(jq -r '
+              [.[] | select(.merged_at != null and .base.ref == "main")]
+              | sort_by(.merged_at)
+              | last
+              | .number // empty
+            ' "$pulls_file")
+            head_sha=$(jq -r '
+              [.[] | select(.merged_at != null and .base.ref == "main")]
+              | sort_by(.merged_at)
+              | last
+              | .head.sha // empty
+            ' "$pulls_file")
+          fi
 
           commit_tree=""
           head_tree=""
           printf '{"check_runs":[]}\n' > "$check_runs_file"
           printf '[]\n' > "$pr_files_file"
 
-          if [ "$FORCE_FULL" != "true" ] && [ -n "$pr_number" ] && [ -n "$head_sha" ]; then
-            commit_tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq '.tree.sha // empty')
-            head_tree=$(gh api "repos/$REPO/git/commits/$head_sha" --jq '.tree.sha // empty')
-            if [ -n "$commit_tree" ] && [ "$commit_tree" = "$head_tree" ]; then
-              gh api "repos/$REPO/commits/$head_sha/check-runs" --paginate --jq '.check_runs[]' | jq -s '{check_runs: .}' > "$check_runs_file"
-              gh api "repos/$REPO/pulls/$pr_number/files" --paginate --jq '.[]' | jq -s '.' > "$pr_files_file"
+          if [ "$FORCE_FULL" != "true" ] && [ -z "$api_error" ] && [ -n "$pr_number" ] && [ -n "$head_sha" ]; then
+            if ! commit_tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq '.tree.sha // empty'); then
+              echo "::warning::GitHub API lookup failed (commit tree); falling back to full CI"
+              commit_tree=""
+              api_error="commit tree"
+            elif ! head_tree=$(gh api "repos/$REPO/git/commits/$head_sha" --jq '.tree.sha // empty'); then
+              echo "::warning::GitHub API lookup failed (head commit tree); falling back to full CI"
+              head_tree=""
+              api_error="head commit tree"
+            elif [ -n "$commit_tree" ] && [ "$commit_tree" = "$head_tree" ]; then
+              if ! gh api "repos/$REPO/commits/$head_sha/check-runs" --paginate --jq '.check_runs[]' > "$tmpdir/check_runs.ndjson" \
+                 || ! jq -s '{check_runs: .}' "$tmpdir/check_runs.ndjson" > "$check_runs_file"; then
+                echo "::warning::GitHub API lookup failed (check-runs); falling back to full CI"
+                : > "$check_runs_file"
+                api_error="check-runs"
+              elif ! gh api "repos/$REPO/pulls/$pr_number/files" --paginate --jq '.[]' > "$tmpdir/pr_files.ndjson" \
+                 || ! jq -s '.' "$tmpdir/pr_files.ndjson" > "$pr_files_file"; then
+                echo "::warning::GitHub API lookup failed (PR files); falling back to full CI"
+                : > "$pr_files_file"
+                api_error="PR files"
+              fi
             fi
           fi
 
@@ -199,7 +258,7 @@ jobs:
             IFS= read -r full
             IFS= read -r pr_out
             IFS= read -r reason
-          } < <(evaluate_post_merge "$FORCE_FULL" "$SHA" "$pulls_file" "$commit_tree" "$head_tree" "$check_runs_file" "$pr_files_file")
+          } < <(evaluate_post_merge "$FORCE_FULL" "$SHA" "$pulls_file" "$commit_tree" "$head_tree" "$check_runs_file" "$pr_files_file" "$api_error")
 
           {
             echo "full=$full"
@@ -270,7 +329,7 @@ jobs:
           if [ -n "$ORIG_PR" ]; then
             orig_label="PR #${ORIG_PR}"
           else
-            orig_label="direct push to \`main\` (no PR)"
+            orig_label="no linked PR (direct push to \`main\` or API lookup fallback)"
           fi
 
           failed_jobs=""

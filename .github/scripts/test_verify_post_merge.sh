@@ -145,4 +145,24 @@ assert_case "mobile_pr_missing_checks" "true" "42" "missing required check run: 
 assert_case "rerun_passes" "false" "42" "verified by PR #42 — tree identical, all required checks green" \
   "false" "$sha" "$pulls_merged" "$tree_a" "$tree_a" "$checks_rerun" "$files_mobile"
 
-echo "ALL 9 verify decision logic tests passed"
+# Extra 10-14. GitHub API lookup failures fall back to full CI without failing verify
+empty_file="$tmpdir/empty.json"
+: > "$empty_file"
+missing_file="$tmpdir/does_not_exist.json"
+
+assert_case "api_failure_pulls_empty" "true" "" "GitHub API lookup failed (pulls); running full CI" \
+  "false" "$sha" "$empty_file" "$tree_a" "$tree_a" "$checks_green" "$files_docs"
+
+assert_case "api_failure_trees_empty" "true" "42" "GitHub API lookup failed (commit trees); running full CI" \
+  "false" "$sha" "$pulls_merged" "" "$tree_a" "$checks_green" "$files_docs"
+
+assert_case "api_failure_check_runs_missing" "true" "42" "GitHub API lookup failed (check-runs); running full CI" \
+  "false" "$sha" "$pulls_merged" "$tree_a" "$tree_a" "$missing_file" "$files_docs"
+
+assert_case "api_failure_pr_files_empty" "true" "42" "GitHub API lookup failed (PR files); running full CI" \
+  "false" "$sha" "$pulls_merged" "$tree_a" "$tree_a" "$checks_green" "$empty_file"
+
+assert_case "api_failure_explicit_error" "true" "42" "GitHub API lookup failed (check-runs); running full CI" \
+  "false" "$sha" "$pulls_merged" "$tree_a" "$tree_a" "$checks_green" "$files_docs" "check-runs"
+
+echo "ALL 14 verify decision logic tests passed"
