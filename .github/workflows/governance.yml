@@ -93,9 +93,24 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Rust stable toolchain
+      - name: Install Rust toolchain
         if: steps.rust.outputs.exists == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Cache Cargo registry, git, and advisory DB
+        if: steps.rust.outputs.exists == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cargo/advisory-dbs
+          key: gov-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'deny.toml') }}
+          restore-keys: |
+            gov-cargo-${{ runner.os }}-
 
       - name: Check Rust crate dependency boundaries
         if: steps.rust.outputs.exists == 'true'

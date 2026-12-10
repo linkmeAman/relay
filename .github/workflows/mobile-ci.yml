@@ -29,13 +29,8 @@ permissions:
   contents: read
 
 jobs:
-  flutter:
-    name: Flutter (Linux)
-    # Golden (screenshot) baselines in test/core/ui/goldens/components/ are rendered on
-    # this runner, so Linux owns them (UIA-040, UID-040): regenerate a changed baseline
-    # on Linux with `flutter test --update-goldens test/core/ui/goldens`, never on macOS,
-    # whose anti-aliasing differs by about 0.2% of pixels. The image is pinned so a runner
-    # upgrade cannot silently re-render every baseline.
+  flutter-static:
+    name: Flutter Format, Analyze, and Architecture
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -46,6 +41,15 @@ jobs:
         with:
           flutter-version: 3.50.2
           channel: stable
+          cache: true
+
+      - name: Cache Pub packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('apps/mobile/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
 
       - name: Get Flutter packages (locked)
         working-directory: apps/mobile
@@ -59,10 +63,6 @@ jobs:
         working-directory: apps/mobile
         run: flutter analyze
 
-      - name: Flutter tests
-        working-directory: apps/mobile
-        run: flutter test
-
       # The DST regression only bites in a zone with daylight saving time.
       - name: Flutter DST regression test (America/New_York)
         working-directory: apps/mobile
@@ -73,6 +73,64 @@ jobs:
 
       - name: Check Dart architecture
         run: python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib --package relay
+
+  flutter-test:
+    name: Flutter Tests (Linux ${{ matrix.shard }}/3)
+    # Golden (screenshot) baselines in test/core/ui/goldens/components/ are rendered on
+    # this runner, so Linux owns them (UIA-040, UID-040): regenerate a changed baseline
+    # on Linux with `flutter test --update-goldens test/core/ui/goldens`, never on macOS,
+    # whose anti-aliasing differs by about 0.2% of pixels. The image is pinned so a runner
+    # upgrade cannot silently re-render every baseline.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+          channel: stable
+          cache: true
+
+      - name: Cache Pub packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('apps/mobile/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
+      - name: Get Flutter packages (locked)
+        working-directory: apps/mobile
+        run: flutter pub get --enforce-lockfile
+
+      - name: Flutter tests (shard ${{ matrix.shard }}/3)
+        working-directory: apps/mobile
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: flutter test --concurrency=4 --total-shards=3 --shard-index="$((SHARD - 1))"
+
+  flutter:
+    name: Flutter (Linux)
+    needs: [flutter-static, flutter-test]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify Flutter checks and tests succeeded
+        env:
+          FLUTTER_STATIC: ${{ needs.flutter-static.result }}
+          FLUTTER_TEST: ${{ needs.flutter-test.result }}
+        run: |
+          set -euo pipefail
+          if [ "$FLUTTER_STATIC" != "success" ] || [ "$FLUTTER_TEST" != "success" ]; then
+            echo "::error::Flutter (Linux) check failed (flutter-static=$FLUTTER_STATIC, flutter-test=$FLUTTER_TEST)"
+            exit 1
+          fi
 
   rust-mobile-cross:
     name: Rust mobile cross-compile
@@ -85,17 +143,29 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
-      - name: Install Android targets
-        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
 
       - name: Set up Android NDK
         uses: android-actions/setup-android@v3
         with:
           packages: ndk;28.2.13676358
 
+      - name: Cache cargo-ndk binary
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo-ndk
+          key: cargo-ndk-4.1.2-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --version 4.1.2 --locked
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --version 4.1.2 --locked --root "$HOME/.cargo-ndk"
+
+      - name: Add cargo-ndk to PATH
+        run: echo "$HOME/.cargo-ndk/bin" >> "$GITHUB_PATH"
 
       - name: Cross-compile relay-bridge for Android
         run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 build -p relay-bridge --locked
@@ -111,9 +181,10 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
 
-      - name: Install iOS targets
-        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
 
       - name: Cross-compile relay-bridge for iOS
         # Rust defaults the iOS deployment target to 10.0, but SQLCipher's objects
@@ -137,14 +208,45 @@ jobs:
           toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
           components: rustfmt  # codegen runs rustfmt (rust_format: true); without it output differs
 
+      - name: Cache Cargo registry and git
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-reg-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-reg-${{ runner.os }}-
+
+      - name: Cache flutter_rust_bridge_codegen binary
+        id: frb-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.frb-codegen
+          key: frb-codegen-2.13.0-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install flutter_rust_bridge_codegen
-        run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
+        if: steps.frb-cache.outputs.cache-hit != 'true'
+        run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked --root "$HOME/.frb-codegen"
+
+      - name: Add flutter_rust_bridge_codegen to PATH
+        run: echo "$HOME/.frb-codegen/bin" >> "$GITHUB_PATH"
 
       - name: Install Flutter SDK
         uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.50.2
           channel: stable
+          cache: true
+
+      - name: Cache Pub packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('apps/mobile/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
 
       - name: Regenerate bridge bindings
         working-directory: crates/relay-bridge
