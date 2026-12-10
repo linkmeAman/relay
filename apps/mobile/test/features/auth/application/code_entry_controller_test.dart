@@ -115,6 +115,56 @@ void main() {
         isFalse,
       );
     });
+
+    // Regression (cubic P2, code_entry_controller.dart:108): navigating
+    // away disposes this auto-disposed controller mid-request; completing
+    // the request afterwards must not touch state or throw.
+    test('disposing mid-verify completes without touching state', () async {
+      final auth = FakeAuthRepository()..verifyGate = Completer<void>();
+      final container = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(auth),
+          sessionStoreProvider.overrideWithValue(FakeSessionStore()),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(codeEntryControllerProvider(purpose), (_, _) {});
+      final pending = container
+          .read(codeEntryControllerProvider(purpose).notifier)
+          .verify('a@example.test', '123456');
+      await Future<void>.delayed(Duration.zero);
+      expect(auth.verifyCalls, 1);
+
+      container.dispose();
+      auth.verifyGate!.complete();
+      expect(await pending, isTrue);
+    });
+
+    test(
+      'disposing mid-verify reports failure without touching state',
+      () async {
+        final auth = FakeAuthRepository()
+          ..verifyGate = Completer<void>()
+          ..failures['verify'] = failure(RelayErrorCode.invalidCode);
+        final container = ProviderContainer(
+          overrides: [
+            authRepositoryProvider.overrideWithValue(auth),
+            sessionStoreProvider.overrideWithValue(FakeSessionStore()),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.listen(codeEntryControllerProvider(purpose), (_, _) {});
+        final pending = container
+            .read(codeEntryControllerProvider(purpose).notifier)
+            .verify('a@example.test', '000000');
+        await Future<void>.delayed(Duration.zero);
+        expect(auth.verifyCalls, 1);
+
+        container.dispose();
+        auth.verifyGate!.complete();
+        expect(await pending, isFalse);
+      },
+    );
   });
 
   group('reset password', () {
