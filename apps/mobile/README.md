@@ -33,9 +33,20 @@ flutter gen-l10n
 flutter analyze
 dart format --output=none --set-exit-if-changed lib/app lib/core lib/features lib/services lib/main.dart test
 flutter test
-flutter build apk --debug
-./scripts/mobile-android.sh   # from repo root: builds jniLibs + APK, installs, reverses 8080, launches dev.relay.app
 ```
+
+### Android build: compile the Rust library first
+
+`flutter build apk` does not build `relay_bridge`; the app loads `librelay_bridge.so` from `apps/mobile/android/app/src/main/jniLibs/` at startup. From the repo root, build the library before the APK:
+
+```sh
+cargo ndk -t arm64-v8a -o apps/mobile/android/app/src/main/jniLibs build -p relay-bridge
+(cd apps/mobile && flutter build apk --debug)
+```
+
+`./scripts/mobile-android.sh` (from repo root) runs both steps and then installs the APK, reverses `tcp:8080`, and launches `dev.relay.app`; pass `--no-install` to stop after the APK. If the library step is skipped the APK still builds, but startup shows "Relay couldn't start" with `dlopen failed: library "librelay_bridge.so" not found` (`APP3`, `CE-017`).
+
+Release builds run the same library step for `arm64-v8a`, `armeabi-v7a`, and `x86_64` (`.github/workflows/release-android.yml`).
 
 Run from repo root to verify Dart layer/token boundaries (`UIA-003`–`UIA-015`, `UID-006`):
 
