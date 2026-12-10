@@ -25,11 +25,18 @@ class StepSwitcher extends StatelessWidget {
     final reduced = RelayMotion.reduced(context);
     return AnimatedSwitcher(
       duration: RelayMotion.of(context, RelayMotion.medium, fade: true),
+      reverseDuration: RelayMotion.of(context, RelayMotion.short, fade: true),
       switchInCurve: RelayMotion.enter,
       switchOutCurve: RelayMotion.exit,
       layoutBuilder: (current, previous) => Stack(
         alignment: AlignmentDirectional.topStart,
-        children: [...previous, ?current],
+        // Every child gets the same keyed wrapper, so a step keeps its state
+        // when it moves from current to outgoing; only the outgoing one is
+        // inert to taps and screen readers.
+        children: [
+          for (final child in previous) _inert(child, inert: true),
+          if (current != null) _inert(current, inert: false),
+        ],
       ),
       transitionBuilder: (child, animation) {
         if (reduced) return FadeTransition(opacity: animation, child: child);
@@ -55,4 +62,10 @@ class StepSwitcher extends StatelessWidget {
       child: KeyedSubtree(key: stepKey, child: child),
     );
   }
+
+  static Widget _inert(Widget child, {required bool inert}) => IgnorePointer(
+    key: child.key,
+    ignoring: inert,
+    child: ExcludeSemantics(excluding: inert, child: child),
+  );
 }
