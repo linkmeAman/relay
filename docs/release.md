@@ -48,3 +48,6 @@ assets; the owner shares them directly with development testers.
 Generated notes retain GitHub's default format. GitHub's release configuration
 groups by PR labels rather than title prefixes, so `feat`/`fix` title grouping
 would require an additional labelling process outside this phase.
+
+After installing, run the phone test in
+[`docs/qa/phone-test.md`](qa/phone-test.md).
