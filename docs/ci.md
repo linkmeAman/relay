@@ -9,11 +9,13 @@ Every pull request targeting `main` runs the required workflows (`WF-011`) with 
 1. **Rust CI** (`.github/workflows/rust-ci.yml`)
    - **Format, Clippy, and Test**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` with `SQLX_OFFLINE=true` (`WF-022`, `WF-023`, `WF-027`, `TST-034`, `TST-036`).
    - **PostgreSQL Migrations and SQLx Offline Check**: applies `server/relay-server/migrations` to a fresh database and upgrades from `N-1` to latest, verifying `cargo sqlx prepare --workspace --check -- --all-targets` (`WF-025`, `TST-037`).
-2. **Mobile CI** (`.github/workflows/mobile-ci.yml`) — runs on PRs touching `apps/mobile/**`, `crates/relay-bridge/**`, or `crates/relay-core/**` (and on pushes to `dev/**`):
+2. **Mobile CI** (`.github/workflows/mobile-ci.yml`) — triggers on every PR (and on pushes to `dev/**` touching mobile paths):
    - **Flutter (Linux)**: `flutter pub get --enforce-lockfile`, `dart format`, `flutter analyze`, `flutter test` (including Linux golden baselines), and `check_dart_architecture.py` (`WF-023`, `WF-024`, `WF-028`, `TST-038`).
    - **Rust mobile cross-compile**: Android NDK build of `relay-bridge` for `arm64-v8a`, `armeabi-v7a`, and `x86_64` (`TST-039`).
    - **Rust mobile cross-compile (macOS)**: iOS build of `relay-bridge` for `aarch64-apple-ios` and `aarch64-apple-ios-sim` (`TST-039`).
    - **Bridge codegen drift**: regenerates `flutter_rust_bridge` bindings and fails if committed generated outputs differ (`WF-026`, `TST-040`).
+
+   On pull requests, an initial `changes` job checks `git diff` against the PR base so heavy mobile build/test jobs only run when `apps/mobile/**`, `crates/relay-bridge/**`, `crates/relay-core/**`, or `.github/workflows/mobile-ci.yml` changed. When none of those paths changed, those jobs are skipped and the required **Flutter (Linux)** gate job still runs and reports success (`no mobile changes; skipped`), so branch protection never stalls on non-mobile PRs (`WF-011`). Pushes to `dev/**` and `workflow_call` runs from `post-merge.yml` always set `mobile=true` and run all mobile jobs.
 3. **Governance** (`.github/workflows/governance.yml`)
    - **Governance rules format and checker tests**: unit tests, rulebook format, SQLx offline heuristic, protected paths (`prj-docs/` and generated bridge outputs), protocol golden fixtures, `check_todos.py` tracking-reference check, secret scanning, `deny_unknown_fields` guard, and PR title Conventional Commit + rule ID checks (`WF-005`, `WF-006`, `WF-029`, `WF-031`, `WF-033`, `TST-041`, `SEC-032`).
    - **Rust crate architecture and cargo-deny**: `check_architecture.py` and `cargo deny check` (`WF-020`, `WF-021`).
