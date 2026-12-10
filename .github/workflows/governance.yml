@@ -40,6 +40,9 @@ jobs:
       - name: Run APK signer verification tests
         run: bash .github/scripts/test_verify_apk_signer.sh
 
+      - name: Run changelog section tests
+        run: bash .github/scripts/test_changelog_section.sh
+
       - name: Check governance rulebook format
         run: python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governance
 
