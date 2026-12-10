@@ -29,7 +29,7 @@ use sync_driver::ChatChange;
 use tokio::sync::{Notify, broadcast};
 
 /// Settings key of the cached `/me` value (ADR-031 "Engine and bridge").
-const ME_KEY: &str = "me";
+pub(crate) const ME_KEY: &str = "me";
 
 /// The signed-in user's own identity, as last read from `GET /v1/me` (ADR-031).
 #[derive(Clone, PartialEq, Eq)]

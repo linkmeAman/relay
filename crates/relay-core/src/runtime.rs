@@ -307,8 +307,13 @@ impl EngineRuntime {
             }
             self.chat.lock().await.clear();
         });
-        self.chat_state
-            .send_replace(crate::chat::sync_driver::SyncState::SignedOut);
+        self.chat_state.send_if_modified(|current| {
+            if *current == crate::chat::sync_driver::SyncState::UpdateRequired {
+                return false;
+            }
+            *current = crate::chat::sync_driver::SyncState::SignedOut;
+            true
+        });
         self.lifecycle
             .lock()
             .map_err(|_| CoreError::Internal)?

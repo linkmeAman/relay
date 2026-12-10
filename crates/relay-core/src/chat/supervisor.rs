@@ -78,9 +78,10 @@ impl DriverSupervisor {
         track: impl FnOnce(Forwarder) -> JoinHandle<()>,
     ) -> Option<Arc<DriverControl>> {
         let mut current = self.current();
-        if current
-            .as_ref()
-            .is_some_and(|current| !current.control.is_cancelled())
+        if *self.state.borrow() == SyncState::UpdateRequired
+            || current
+                .as_ref()
+                .is_some_and(|current| !current.control.is_cancelled())
         {
             return None;
         }
@@ -110,8 +111,13 @@ impl DriverSupervisor {
     /// Paused: no driver runs and subscribers see offline with no retry scheduled.
     pub(crate) fn pause(&self) {
         self.stop();
-        self.state
-            .send_replace(SyncState::Offline { retry_in_ms: 0 });
+        self.state.send_if_modified(|state| {
+            if *state == SyncState::UpdateRequired {
+                return false;
+            }
+            *state = SyncState::Offline { retry_in_ms: 0 };
+            true
+        });
     }
 }
 
@@ -242,6 +248,26 @@ mod tests {
             *state.borrow_and_update(),
             SyncState::Offline { retry_in_ms: 0 }
         );
+    }
+
+    #[tokio::test]
+    async fn update_required_survives_pause_and_blocks_restart() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let mut state = sup.subscribe_state();
+        sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        // The driver maps close code 4003 to this terminal state.
+        drivers.set_state(0, SyncState::UpdateRequired);
+        wait_for_state(&mut state, SyncState::UpdateRequired).await;
+        sup.pause();
+        assert!(drivers.token(0).is_cancelled());
+        assert!(
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .is_none()
+        );
+        assert_eq!(drivers.len(), 1);
+        assert_eq!(*state.borrow(), SyncState::UpdateRequired);
     }
 
     #[tokio::test]

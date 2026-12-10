@@ -50,6 +50,8 @@ struct ChatConfig {
 
 pub(crate) struct ChatRuntime<B: AccountApi> {
     config: Option<ChatConfig>,
+    identity: Option<SessionIdentity>,
+    pending_me_clear: Vec<relay_domain::UserId>,
     service: Option<(SessionIdentity, Arc<ChatService<NetworkChatApi, B>>)>,
     recovery: Arc<tokio::sync::Mutex<()>>,
     driver: Option<Arc<DriverControl>>,
@@ -67,6 +69,8 @@ impl<B: AccountApi> ChatRuntime<B> {
     pub(crate) fn with_changes(changes: tokio::sync::broadcast::Sender<ChatChange>) -> Self {
         Self {
             config: None,
+            identity: None,
+            pending_me_clear: Vec::new(),
             service: None,
             recovery: Arc::new(tokio::sync::Mutex::new(())),
             driver: None,
@@ -86,13 +90,29 @@ impl<B: AccountApi> ChatRuntime<B> {
         }
     }
 
-    /// A sign-out forgets the cached `/me` value before the store is released (ADR-031).
+    /// Clear `/me` even when restore has not opened the chat service (ADR-031).
     async fn session_event(&mut self, event: &SessionEvent) {
         if matches!(event, SessionEvent::SignedOut)
-            && let Some((_, service)) = &self.service
+            && let Some(identity) = self.identity
         {
-            // Best effort: the cache is unreadable while signed out either way.
-            let _ = service.clear_me().await;
+            self.pending_me_clear.push(identity.user_id);
+            if let Some((_, service)) = &self.service {
+                if service.clear_me().await.is_ok() {
+                    self.pending_me_clear.retain(|id| *id != identity.user_id);
+                }
+            } else if let Some(config) = &self.config {
+                let path = config
+                    .data_dir
+                    .join(format!("relay-{}.db", identity.user_id));
+                if let Ok(store) = StoreHandle::open(path, config.key).await
+                    && store
+                        .run(|s| s.delete_setting(crate::chat::ME_KEY))
+                        .await
+                        .is_ok()
+                {
+                    self.pending_me_clear.retain(|id| *id != identity.user_id);
+                }
+            }
         }
         self.session_changed(event);
     }
@@ -102,6 +122,7 @@ impl<B: AccountApi> ChatRuntime<B> {
             SessionEvent::Rotated(session) => Some(session.identity()),
             SessionEvent::SignedOut => None,
         };
+        self.identity = identity;
         if self
             .service
             .as_ref()
@@ -141,6 +162,7 @@ impl<B: AccountApi> ChatRuntime<B> {
                 return Err(error);
             }
         };
+        self.identity = Some(identity);
         if let Some((current, service)) = &self.service
             && *current == identity
         {
@@ -175,6 +197,10 @@ impl<B: AccountApi> ChatRuntime<B> {
             ChatService::new(api, account, identity.user_id, store)
                 .with_changes(self.changes.clone()),
         );
+        if self.pending_me_clear.contains(&identity.user_id) {
+            service.clear_me().await?;
+            self.pending_me_clear.retain(|id| *id != identity.user_id);
+        }
         self.service = Some((identity, service.clone()));
         Ok(service)
     }
@@ -217,7 +243,11 @@ impl EngineRuntime {
 
     /// The cached `/me` value of the signed-in user, with no network call (ADR-031).
     pub async fn account_me_cached(&self) -> Result<Option<Me>, CoreError> {
-        self.chat().await?.cached_me().await
+        match self.chat().await {
+            Ok(chat) => chat.cached_me().await,
+            Err(CoreError::NotSignedIn) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn chat_changes(
@@ -304,7 +334,11 @@ impl EngineRuntime {
                         let event = events.borrow_and_update().clone();
                         chat.session_event(&event).await;
                         if matches!(event, SessionEvent::SignedOut) {
-                            state.send_replace(crate::chat::sync_driver::SyncState::SignedOut);
+                            state.send_if_modified(|current| {
+                                if *current == crate::chat::sync_driver::SyncState::UpdateRequired { return false; }
+                                *current = crate::chat::sync_driver::SyncState::SignedOut;
+                                true
+                            });
                         }
                     }
                 }
@@ -439,6 +473,50 @@ mod tests {
         account.restore(stored("refresh")).await.unwrap();
         let service = chat.get(account, api()).await.unwrap();
         assert_eq!(service.cached_me().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn restore_then_sign_out_without_opening_chat_clears_me() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let session = account.restore(stored("refresh")).await.unwrap();
+        let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+        let mut previous = ChatRuntime::default();
+        previous
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let service = previous.get(account.clone(), api()).await.unwrap();
+        service
+            .store_me(&Me {
+                user_id: session.user_id,
+                handle: "alice".into(),
+                email: "alice@example.test".into(),
+            })
+            .await
+            .unwrap();
+        drop(service);
+        drop(previous);
+        let mut restarted = ChatRuntime::default();
+        restarted
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        restarted
+            .session_event(&SessionEvent::Rotated(session))
+            .await;
+        assert!(restarted.service.is_none());
+        account.clear().await;
+        restarted.session_event(&SessionEvent::SignedOut).await;
+        account.restore(stored("refresh")).await.unwrap();
+        assert_eq!(
+            restarted
+                .get(account, api())
+                .await
+                .unwrap()
+                .cached_me()
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]
