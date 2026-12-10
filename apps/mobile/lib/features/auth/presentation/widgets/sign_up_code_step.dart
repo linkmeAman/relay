@@ -152,7 +152,7 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
           child: RelayCodeField(
             controller: _code,
             onCompleted: _verify,
-            enabled: !entry.busy,
+            enabled: !entry.busy && !entry.resending,
             error: wrongCode ? l10n.errorInvalidCode : null,
             semanticsLabel: l10n.codeFieldLabel,
           ),
@@ -174,7 +174,7 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
               label: l10n.actionPaste,
               icon: Icons.content_paste_rounded,
               variant: RelayButtonVariant.tonal,
-              onPressed: entry.busy ? null : _paste,
+              onPressed: entry.busy || entry.resending ? null : _paste,
             ),
             if (mailApp)
               RelayButton(
@@ -206,7 +206,7 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
           size: RelayButtonSize.large,
           expand: true,
           loading: entry.busy,
-          onPressed: _code.text.length == codeLength
+          onPressed: _code.text.length == codeLength && !entry.resending
               ? () => _verify(_code.text)
               : null,
         ),

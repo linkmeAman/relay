@@ -41,6 +41,21 @@ class _MailApp implements MailAppLauncher {
   }
 }
 
+/// Holds the resend call open so the resending state can be asserted
+/// (cubic P2, sign_up_code_step.dart:155).
+class _SlowResendRepository extends FakeAuthRepository {
+  final resendGate = Completer<void>();
+
+  @override
+  Future<void> resendVerification({
+    required String serverUrl,
+    required String email,
+  }) async {
+    await resendGate.future;
+    return super.resendVerification(serverUrl: serverUrl, email: email);
+  }
+}
+
 class _App {
   _App({FakeAuthRepository? auth, this.mailApp})
     : auth = auth ?? FakeAuthRepository();
@@ -550,6 +565,45 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Resend code in 1:00'), findsOneWidget);
+    });
+
+    // Regression (cubic P2, sign_up_code_step.dart:155): during a resend,
+    // verify() rejects calls, so Entry, Paste and Verify must be disabled
+    // instead of dropping a completed code.
+    testWidgets('code entry, Paste and Verify are disabled while resending', (
+      tester,
+    ) async {
+      final auth = _SlowResendRepository();
+      final app = _App(auth: auth);
+      await app.pump(tester);
+      await _toCode(tester);
+      await tester.pump(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Resend code'));
+      await tester.pump();
+
+      // A completed code set now would be dropped by verify() while the
+      // resend runs; the controls must already refuse it.
+      tester.widget<TextField>(_code).controller!.text = '123456';
+      await tester.pump();
+
+      expect(tester.widget<TextField>(_code).enabled, isFalse);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Paste'))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Verify'))
+            .onPressed,
+        isNull,
+      );
+
+      auth.resendGate.complete();
+      await tester.pumpAndSettle();
     });
 
     testWidgets('Paste fills and submits six digits', (tester) async {
