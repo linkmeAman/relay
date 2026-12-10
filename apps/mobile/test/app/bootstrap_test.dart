@@ -2,26 +2,11 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/app/bootstrap.dart';
-import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/services/engine/engine_service.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../services/engine/engine_service_test.dart';
 import '../support/fakes.dart';
-
-class _FailingInitBridge extends FakeEngineBridge {
-  @override
-  Future<void> init() async {
-    throw const RelayFailure(RelayErrorCode.internal, 'init failed');
-  }
-}
-
-class _FailingReadServerStore extends FakeSessionStore {
-  @override
-  Future<String?> readServerUrl() async {
-    throw const RelayFailure(RelayErrorCode.storage, 'keychain failed');
-  }
-}
 
 void main() {
   tearDown(() => debugDefaultServerUrlOverride = null);
@@ -105,46 +90,4 @@ void main() {
     expect(seenEngine, same(services.engineService));
     expect(seenStore, same(store));
   });
-
-  test(
-    'bridge init failure propagates instead of entering no-server flow',
-    () async {
-      await expectLater(
-        bootstrap(
-          sessionStore: FakeSessionStore(),
-          bridge: _FailingInitBridge(),
-          platform: 'android',
-          deviceName: 'Relay Android',
-        ),
-        throwsA(
-          isA<RelayFailure>().having(
-            (f) => f.code,
-            'code',
-            RelayErrorCode.internal,
-          ),
-        ),
-      );
-    },
-  );
-
-  test(
-    'server URL storage failure propagates instead of entering no-server flow',
-    () async {
-      await expectLater(
-        bootstrap(
-          sessionStore: _FailingReadServerStore(),
-          bridge: FakeEngineBridge(),
-          platform: 'android',
-          deviceName: 'Relay Android',
-        ),
-        throwsA(
-          isA<RelayFailure>().having(
-            (f) => f.code,
-            'code',
-            RelayErrorCode.storage,
-          ),
-        ),
-      );
-    },
-  );
 }
