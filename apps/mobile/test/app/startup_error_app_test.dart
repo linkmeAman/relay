@@ -1,12 +1,63 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/bootstrap.dart';
+import 'package:relay/app/once_async.dart';
 import 'package:relay/app/startup_error_app.dart';
+import 'package:relay/core/errors/relay_failure.dart';
 
 import '../services/engine/engine_service_test.dart';
 import '../support/fakes.dart';
 
+class _OnceBridge extends FakeEngineBridge {
+  final _once = OnceAsync();
+  var initCalls = 0;
+
+  @override
+  Future<void> init() => _once.run(() async {
+    if (++initCalls > 1) throw StateError('initialized twice');
+    await super.init();
+  });
+}
+
+class _RetryStore extends FakeSessionStore {
+  var reads = 0;
+
+  @override
+  Future<String?> readServerUrl() async {
+    if (++reads == 1) throw const RelayFailure(RelayErrorCode.storage);
+    return '';
+  }
+}
+
 void main() {
+  testWidgets('retry after storage failure reuses bridge initialization', (
+    tester,
+  ) async {
+    final bridge = _OnceBridge();
+    final store = _RetryStore();
+    AppServices? services;
+    await tester.pumpWidget(
+      StartupGate(
+        bootstrap: () async => services = await bootstrap(
+          sessionStore: store,
+          bridge: bridge,
+          platform: 'android',
+          deviceName: 'Relay Android',
+        ),
+        appBuilder: (_) => const MaterialApp(home: Text('Normal app')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text("Relay couldn't start"), findsOneWidget);
+    expect(bridge.initCalls, 1);
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(find.text('Normal app'), findsOneWidget);
+    expect(bridge.initCalls, 1);
+    expect(store.reads, 2);
+    addTearDown(services!.engineService.dispose);
+  });
+
   testWidgets('retry starts the normal app after failure', (tester) async {
     var attempts = 0;
     final services = await bootstrap(
