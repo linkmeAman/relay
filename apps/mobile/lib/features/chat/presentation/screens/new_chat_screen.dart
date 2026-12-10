@@ -79,15 +79,13 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          AbsorbPointer(
-            absorbing: opening,
-            child: RelaySearchField(
-              controller: _handle,
-              hint: l10n.newChatSearchHint,
-              prefixText: '@',
-              onChanged: _onChanged,
-              onSubmitted: (_) => _open(),
-            ),
+          RelaySearchField(
+            controller: _handle,
+            hint: l10n.newChatSearchHint,
+            prefixText: '@',
+            enabled: !opening,
+            onChanged: _onChanged,
+            onSubmitted: (_) => _open(),
           ),
           if (state is NewChatInvalid)
             Padding(
