@@ -828,6 +828,12 @@ abstract class AppLocalizations {
   /// **'Save'**
   String get actionSave;
 
+  /// Server change refused while credentials are stored (ADR-033).
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out before changing servers.'**
+  String get serverSessionStored;
+
   /// Snackbar after the server address is saved (design/13 §3).
   ///
   /// In en, this message translates to:

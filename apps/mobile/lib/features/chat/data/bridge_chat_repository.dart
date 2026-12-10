@@ -105,6 +105,7 @@ class BridgeChatRepository implements ChatRepository {
   /// Messages loaded per conversation: the base page plus older pages
   /// (UIA-029).
   final Map<String, int> _windows = {};
+  final Set<String> _exhausted = {};
 
   /// Key bytes and directory of the first successful read, reused by every
   /// later configure (CE-020).
@@ -173,15 +174,20 @@ class BridgeChatRepository implements ChatRepository {
 
   @override
   Future<void> loadOlder(String conversationId) async {
+    if (_exhausted.contains(conversationId)) return;
     await _ensureConfigured();
     final window = _windows[conversationId] ?? _pageSize;
     final shown = await _fetchMessages(conversationId, limit: window);
-    if (shown.isEmpty) return;
+    if (shown.length < window) {
+      _exhausted.add(conversationId);
+      return;
+    }
     final older = await _fetchMessages(
       conversationId,
       before: shown.last.sequence,
       limit: _pageSize,
     );
+    if (older.length < _pageSize) _exhausted.add(conversationId);
     if (older.isEmpty) return;
     _windows[conversationId] = window + older.length;
     _publish(_localMessages, conversationId);
@@ -493,6 +499,11 @@ class BridgeChatRepository implements ChatRepository {
         (event) {
           attempt = 0;
           if (!alive()) return;
+          if (event.kind == _resyncAll) {
+            _exhausted.clear();
+          } else if (event.kind == 'messages') {
+            _exhausted.remove(event.conversationId);
+          }
           controller.add((
             kind: event.kind,
             conversationId: event.conversationId,
@@ -505,6 +516,7 @@ class BridgeChatRepository implements ChatRepository {
         cancelOnError: true,
       );
       if (restart) {
+        _exhausted.clear();
         controller.add((kind: _resyncAll, conversationId: null));
       }
     }

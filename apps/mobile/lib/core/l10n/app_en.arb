@@ -598,6 +598,10 @@
   "@actionSave": {
     "description": "Saves the server address (design/13 §3)."
   },
+  "serverSessionStored": "Sign out before changing servers.",
+  "@serverSessionStored": {
+    "description": "Server change refused while credentials are stored (ADR-033)."
+  },
   "serverSaved": "Server saved.",
   "@serverSaved": {
     "description": "Snackbar after the server address is saved (design/13 §3)."

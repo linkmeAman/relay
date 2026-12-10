@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/core/errors/relay_failure.dart';
@@ -70,6 +72,31 @@ void main() {
       await pending;
       expect(auth.verifyCalls, 2);
     });
+
+    test(
+      'resend and clearing errors cannot release an in-flight verify',
+      () async {
+        final auth = FakeAuthRepository()..verifyGate = Completer<void>();
+        final container = _container(auth, purpose);
+        final controller = container.read(
+          codeEntryControllerProvider(purpose).notifier,
+        );
+        final first = controller.verify('a@example.test', '123456');
+        await Future<void>.delayed(Duration.zero);
+        expect(auth.verifyCalls, 1);
+        expect(await controller.resend('a@example.test'), isFalse);
+        controller.clearFailure();
+        expect(
+          container.read(codeEntryControllerProvider(purpose)).busy,
+          isTrue,
+        );
+        expect(await controller.verify('a@example.test', '123456'), isFalse);
+        expect(auth.verifyCalls, 1);
+        expect(auth.resendCalls, 0);
+        auth.verifyGate!.complete();
+        expect(await first, isTrue);
+      },
+    );
 
     test('resend asks for a verification code', () async {
       final auth = FakeAuthRepository();

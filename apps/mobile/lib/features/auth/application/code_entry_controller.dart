@@ -49,7 +49,7 @@ class CodeEntryController extends Notifier<CodeEntryState> {
   /// Checks [code] for [email]. A reset also sets [newPassword]. Each try
   /// clears the last failure first, so a repeated wrong code is a new error.
   Future<bool> verify(String email, String code, {String? newPassword}) {
-    if (state.busy) return Future.value(false);
+    if (state.busy || state.resending) return Future.value(false);
     return _run(busy: true, (repository, serverUrl) async {
       switch (purpose) {
         case CodePurpose.verifyEmail:
@@ -72,7 +72,7 @@ class CodeEntryController extends Notifier<CodeEntryState> {
   /// Asks for a new code. The server answers the same whether or not the
   /// account exists (ADR-031).
   Future<bool> resend(String email) {
-    if (state.resending) return Future.value(false);
+    if (state.busy || state.resending) return Future.value(false);
     return _run(busy: false, (repository, serverUrl) async {
       switch (purpose) {
         case CodePurpose.verifyEmail:
@@ -88,7 +88,11 @@ class CodeEntryController extends Notifier<CodeEntryState> {
 
   void clearFailure() {
     if (state.failure == null) return;
-    state = CodeEntryState(done: state.done);
+    state = CodeEntryState(
+      busy: state.busy,
+      resending: state.resending,
+      done: state.done,
+    );
   }
 
   Future<bool> _run(

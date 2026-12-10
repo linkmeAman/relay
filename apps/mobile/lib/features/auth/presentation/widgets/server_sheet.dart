@@ -90,7 +90,12 @@ class _ServerSheetFormState extends ConsumerState<ServerSheetForm> {
     });
     String? error;
     try {
-      await ref.read(sessionControllerProvider.notifier).saveServerUrl(url);
+      final result = await ref
+          .read(sessionControllerProvider.notifier)
+          .saveServerUrl(url);
+      if (result == ServerSaveResult.sessionStored) {
+        error = l10n.serverSessionStored;
+      }
     } on RelayFailure catch (failure) {
       error = relayFailureText(l10n, failure, serverAddress: url);
     } on Object {

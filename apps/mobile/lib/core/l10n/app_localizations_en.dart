@@ -447,6 +447,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get actionSave => 'Save';
 
   @override
+  String get serverSessionStored => 'Sign out before changing servers.';
+
+  @override
   String get serverSaved => 'Server saved.';
 
   @override

@@ -57,6 +57,7 @@ class FakeAuthRepository implements AuthRepository {
   StoredSession? restoreResult;
   Completer<void>? loginGate;
   Completer<void>? restoreGate;
+  Completer<void>? verifyGate;
   int loginCalls = 0;
   int restoreCalls = 0;
   int registerCalls = 0;
@@ -94,6 +95,7 @@ class FakeAuthRepository implements AuthRepository {
     required String code,
   }) async {
     verifyCalls += 1;
+    if (verifyGate != null) await verifyGate!.future;
     lastVerifyCode = code;
     lastVerifyEmail = email;
     final failure = _failure('verify');

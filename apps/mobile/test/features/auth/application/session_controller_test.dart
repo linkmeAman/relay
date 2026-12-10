@@ -400,7 +400,7 @@ void main() {
   });
 
   testWidgets('a restore result after the timeout keeps restore failed but '
-      'persists the rotated session', (tester) async {
+      'does not persist a stale rotated session', (tester) async {
     final auth = FakeAuthRepository()
       ..restoreGate = Completer<void>()
       ..restoreResult = sampleSession(refreshToken: 'rotated-token');
@@ -416,7 +416,61 @@ void main() {
       container.read(sessionControllerProvider).status,
       SessionStatus.restoreFailed,
     );
-    expect(store.session?.refreshToken, 'rotated-token');
+    // V2-FIX #8: a stale restore must not write secure storage.
+    expect(store.session?.refreshToken, isNot('rotated-token'));
+    expect(store.writeCalls, 0);
+  });
+
+  for (final signInAgain in [false, true]) {
+    testWidgets(
+      'late restore cannot overwrite ${signInAgain ? "a new account" : "sign-out"}',
+      (tester) async {
+        final gate = Completer<void>();
+        final auth = FakeAuthRepository()
+          ..restoreGate = gate
+          ..restoreResult = sampleSession(refreshToken: 'stale');
+        final store = FakeSessionStore()..session = sampleSession();
+        final container = _container(auth, store);
+        final controller = container.read(sessionControllerProvider.notifier);
+        unawaited(controller.restore());
+        await tester.pump(SessionController.restoreTimeout);
+        await controller.logout();
+        expect(auth.logoutCalls, 1);
+        if (signInAgain) {
+          auth.loginResult = sampleSession(refreshToken: 'new-account');
+          await controller.login(
+            serverUrl: 'http://127.0.0.1:8080',
+            handle: 'bob',
+            password: 'password123',
+          );
+        }
+        final writes = store.writeCalls;
+        gate.complete();
+        await tester.pump();
+        expect(store.writeCalls, writes);
+        expect(
+          store.session?.refreshToken,
+          signInAgain ? 'new-account' : isNull,
+        );
+        expect(
+          container.read(sessionControllerProvider).status,
+          signInAgain ? SessionStatus.signedIn : SessionStatus.signedOut,
+        );
+      },
+    );
+  }
+
+  test('logout from restoreFailed revokes the stored session', () async {
+    final auth = FakeAuthRepository()
+      ..failures['restore'] = failure(RelayErrorCode.network);
+    final store = FakeSessionStore()..session = sampleSession();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+    await controller.restore();
+    expect(container.read(sessionControllerProvider).session, isNull);
+    await controller.logout();
+    expect(auth.logoutCalls, 1);
+    expect(store.session, isNull);
   });
 
   testWidgets('retry after a timeout restores the session', (tester) async {

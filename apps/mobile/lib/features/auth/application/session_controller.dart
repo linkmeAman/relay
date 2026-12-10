@@ -9,6 +9,8 @@ import '../../../services/secure_storage/session_store.dart';
 import '../data/auth_repository.dart';
 import 'session_state.dart';
 
+enum ServerSaveResult { saved, sessionStored }
+
 final sessionControllerProvider =
     NotifierProvider<SessionController, SessionState>(SessionController.new);
 
@@ -32,6 +34,7 @@ class SessionController extends Notifier<SessionState> {
     if (engine != null) {
       final sub = engine.signedOutStream.listen((_) {
         if (!_loggingOut && state.status == SessionStatus.signedIn) {
+          _restoreRun += 1;
           state = const SessionState(
             status: SessionStatus.signedOut,
             failure: RelayFailure(RelayErrorCode.unauthorized),
@@ -49,18 +52,23 @@ class SessionController extends Notifier<SessionState> {
   Future<String> savedServerUrl() async =>
       await ref.read(sessionStoreProvider).readServerUrl() ?? defaultServerUrl;
 
-  Future<void> saveServerUrl(String serverUrl) async {
+  Future<ServerSaveResult> saveServerUrl(String serverUrl) async {
     final trimmed = serverUrl.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty) {
+      throw const RelayFailure(RelayErrorCode.invalidInput);
+    }
     final store = ref.read(sessionStoreProvider);
     // The server is fixed while a session is stored: switching it would send
     // this device's credentials somewhere else (`ADR-033` §2).
-    if (await store.readSession() != null) return;
+    if (await store.readSession() != null) {
+      return ServerSaveResult.sessionStored;
+    }
     // Restart the engine on the new server before persisting it, so a refused
     // address surfaces here as the sheet's error (`design/13` §3).
     await ref.read(engineServiceProvider)?.ensureStarted(trimmed);
     await store.writeServerUrl(trimmed);
     state = state.copyWith(serverConfigured: true);
+    return ServerSaveResult.saved;
   }
 
   /// Reads the stored session and refreshes it on app start (CONTEXT §13b).
@@ -68,8 +76,7 @@ class SessionController extends Notifier<SessionState> {
   /// retain the stored session and expose retry UI.
   ///
   /// After [restoreTimeout] the session becomes `restoreFailed` with
-  /// `network`; a later result still persists a rotated session but no
-  /// longer changes the state.
+  /// `network`; a stale result cannot change storage or state.
   Future<void> restore() async {
     final run = ++_restoreRun;
     try {
@@ -96,6 +103,7 @@ class SessionController extends Notifier<SessionState> {
     } on Object {
       stored = null;
     }
+    if (run != _restoreRun) return;
     if (stored == null) {
       emit(state.copyWith(status: SessionStatus.signedOut));
       return;
@@ -103,6 +111,7 @@ class SessionController extends Notifier<SessionState> {
     emit(state.copyWith(busy: true, clearFailure: true));
     final serverUrl =
         await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
+    if (run != _restoreRun) return;
     if (serverUrl.isEmpty) {
       // No server is configured: sign out and let Welcome ask for one
       // (`ADR-033` §2).
@@ -129,9 +138,11 @@ class SessionController extends Notifier<SessionState> {
                   .read(authRepositoryProvider)
                   .restore(serverUrl: serverUrl, session: stored))
               .issuedBy(serverUrl);
+      if (run != _restoreRun) return;
       await store.writeSession(rotated);
       emit(SessionState(status: SessionStatus.signedIn, session: rotated));
     } on RelayFailure catch (failure) {
+      if (run != _restoreRun) return;
       if (_isRejectedCredentials(failure.code)) {
         await store.clearSession();
         emit(SessionState(status: SessionStatus.signedOut, failure: failure));
@@ -164,6 +175,7 @@ class SessionController extends Notifier<SessionState> {
     required String handle,
     required String password,
   }) async {
+    _restoreRun += 1;
     state = state.copyWith(busy: true, clearFailure: true);
     try {
       final session =
@@ -196,10 +208,11 @@ class SessionController extends Notifier<SessionState> {
 
   /// Revokes this device on the server, then always clears local storage.
   Future<void> logout() async {
+    _restoreRun += 1;
     _loggingOut = true;
     try {
-      final session = state.session;
       final store = ref.read(sessionStoreProvider);
+      final session = state.session ?? await store.readSession();
       if (session != null) {
         final serverUrl =
             await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;

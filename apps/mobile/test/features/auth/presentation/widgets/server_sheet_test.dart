@@ -23,11 +23,11 @@ class _Session extends SessionController {
   SessionState build() => const SessionState(status: SessionStatus.signedOut);
 
   @override
-  Future<void> saveServerUrl(String serverUrl) async {
+  Future<ServerSaveResult> saveServerUrl(String serverUrl) async {
     final failure = this.failure;
     if (failure != null) throw failure;
     saved.add(serverUrl);
-    await super.saveServerUrl(serverUrl);
+    return super.saveServerUrl(serverUrl);
   }
 }
 
@@ -157,6 +157,19 @@ void main() {
     expect(field(), findsNothing);
     expect(find.text('Server saved.'), findsOneWidget);
     expect(find.text('Server: relay.example.com'), findsOneWidget);
+  });
+
+  testWidgets('stored session shows a refusal and never reports saved', (
+    tester,
+  ) async {
+    await pump(tester);
+    store.session = sampleSession();
+    await open(tester);
+    await save(tester, 'https://relay.example.com');
+    expect(find.text('Sign out before changing servers.'), findsOneWidget);
+    expect(find.text('Server saved.'), findsNothing);
+    expect(field(), findsOneWidget);
+    expect(store.serverUrl, 'http://192.168.1.46:8080');
   });
 
   testWidgets('save failure shows the mapped text in the field', (

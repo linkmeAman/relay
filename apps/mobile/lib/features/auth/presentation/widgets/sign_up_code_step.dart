@@ -162,7 +162,7 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
             secondsLeft: resendSecondsLeft,
             label: l10n.actionSendNewCode,
             loading: entry.resending,
-            onPressed: _resend,
+            onPressed: entry.busy ? null : _resend,
           ),
         const SizedBox(height: RelaySpacing.lg),
         Wrap(
@@ -191,7 +191,7 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
             secondsLeft: resendSecondsLeft,
             label: l10n.actionResendCode,
             loading: entry.resending,
-            onPressed: _resend,
+            onPressed: entry.busy ? null : _resend,
           ),
         Center(
           child: RelayButton(

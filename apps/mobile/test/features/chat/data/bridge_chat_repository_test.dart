@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:relay/bridge/generated/api.dart' as bridge;
 import 'package:relay/bridge/generated/api/chat.dart' as bridge_chat;
 import 'package:relay/core/errors/relay_failure.dart';
@@ -9,7 +10,10 @@ import 'package:relay/features/chat/data/bridge_chat_repository.dart';
 import 'package:relay/features/chat/data/chat_bridge_api.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/services/secure_storage/database_key_store.dart';
+
+import '../../../support/pump.dart';
 
 bridge_chat.ChatSummary summary({
   String id = 'c-1',
@@ -531,42 +535,92 @@ void main() {
     },
   );
 
-  test(
-    'loadOlder pages before the oldest sequence and grows the window',
-    () async {
-      api.history = List<bridge_chat.ChatMessage>.generate(
-        60,
-        (index) => confirmed(id: 'm-${60 - index}', sequence: 60 - index),
-      );
+  test('loadOlder pages before the oldest sequence and grows the window', () async {
+    api.history = List<bridge_chat.ChatMessage>.generate(
+      60,
+      (index) => confirmed(id: 'm-${60 - index}', sequence: 60 - index),
+    );
 
-      final events = <List<ChatMessage>>[];
-      final subscription = repository.watchMessages('c-1').listen(events.add);
-      await pumpEventQueue();
-      expect(events.single, hasLength(50));
-      expect(events.single.last.sequence, 11);
+    final events = <List<ChatMessage>>[];
+    final subscription = repository.watchMessages('c-1').listen(events.add);
+    await pumpEventQueue();
+    expect(events.single, hasLength(50));
+    expect(events.single.last.sequence, 11);
 
+    await repository.loadOlder('c-1');
+    await pumpEventQueue();
+
+    expect(api.pages, [
+      (before: null, limit: 50),
+      (before: null, limit: 50),
+      (before: BigInt.from(11), limit: 50),
+      (before: null, limit: 60),
+    ]);
+    expect(events, hasLength(2));
+    expect(events.last, hasLength(60));
+    expect(events.last.last.sequence, 1);
+
+    // Repeated top-of-history requests do not cross the bridge once exhausted.
+    final pages = api.pages.length;
+    for (var scroll = 0; scroll < 5; scroll++) {
       await repository.loadOlder('c-1');
-      await pumpEventQueue();
+    }
+    expect(api.pages.length, pages);
 
-      expect(api.pages, [
-        (before: null, limit: 50),
-        (before: null, limit: 50),
-        (before: BigInt.from(11), limit: 50),
-        (before: null, limit: 60),
-      ]);
-      expect(events, hasLength(2));
-      expect(events.last, hasLength(60));
-      expect(events.last.last.sequence, 1);
+    await pumpEventQueue();
+    expect(events, hasLength(2));
+    expect(events.last, hasLength(60));
 
-      // Nothing older is left, so the window stays put.
-      await repository.loadOlder('c-1');
-      await pumpEventQueue();
-      expect(events, hasLength(2));
-      expect(events.last, hasLength(60));
+    await subscription.cancel();
+  });
 
-      await subscription.cancel();
-    },
-  );
+  testWidgets('scrolling at exhausted history makes no more bridge loads', (
+    tester,
+  ) async {
+    api.history = List<bridge_chat.ChatMessage>.generate(
+      60,
+      (index) => confirmed(id: 'm-${60 - index}', sequence: 60 - index),
+    );
+    await tester.pumpWidget(
+      relayTestApp(
+        const ConversationScreen(conversationId: 'c-1'),
+        overrides: [chatRepositoryProvider.overrideWithValue(repository)],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final scroll = tester.widget<ListView>(find.byType(ListView)).controller!;
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final pages = api.pages.length;
+    for (var attempt = 0; attempt < 5; attempt++) {
+      scroll.jumpTo(scroll.position.maxScrollExtent - 20);
+      await tester.pumpAndSettle();
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+    }
+    expect(api.pages.length, pages);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('an empty history page stays exhausted until messages change', () async {
+    api.history = List<bridge_chat.ChatMessage>.generate(
+      50,
+      (index) => confirmed(id: 'm-${50 - index}', sequence: 50 - index),
+    );
+    final subscription = repository.watchMessages('c-1').listen((_) {});
+    await pumpEventQueue();
+    await repository.loadOlder('c-1');
+    final pages = api.pages.length;
+    await repository.loadOlder('c-1');
+    await repository.loadOlder('c-1');
+    expect(api.pages.length, pages);
+    api.emitChange('messages', conversationId: 'c-1');
+    await pumpEventQueue();
+    final reloaded = api.pages.length;
+    await repository.loadOlder('c-1');
+    expect(api.pages.length, greaterThan(reloaded));
+    await subscription.cancel();
+  });
 
   test('loadOlder does nothing before any message is confirmed', () async {
     api.pendingRows = [pendingRow()];

@@ -169,7 +169,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
                 secondsLeft: resendSecondsLeft,
                 label: l10n.actionSendMeCode,
                 loading: entry.resending,
-                onPressed: _sendCode,
+                onPressed: entry.busy ? null : _sendCode,
               ),
             const SizedBox(height: RelaySpacing.lg),
             CodeFocus(
@@ -188,7 +188,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
                 secondsLeft: resendSecondsLeft,
                 label: l10n.actionSendNewCode,
                 loading: entry.resending,
-                onPressed: _sendCode,
+                onPressed: entry.busy ? null : _sendCode,
               ),
           ],
         ),
