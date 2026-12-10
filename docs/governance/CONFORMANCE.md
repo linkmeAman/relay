@@ -16,15 +16,15 @@
 | `03_solid.md` | 21 | 0 | 0 | 0 | 21 | 12 | 33 |
 | `04_backend.md` | 17 | 2 | 0 | 0 | 15 | 32 | 49 |
 | `05_protocol.md` | 25 | 20 | 0 | 2 | 3 | 15 | 40 |
-| `06_client_engine.md` | 14 | 10 | 0 | 3 | 1 | 34 | 48 |
+| `06_client_engine.md` | 14 | 11 | 0 | 2 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
 | `09_security_privacy.md` | 31 | 18 | 0 | 3 | 10 | 18 | 49 |
-| `10_testing_quality.md` | 18 | 10 | 2 | 0 | 6 | 26 | 44 |
+| `10_testing_quality.md` | 18 | 11 | 1 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
 | `12_release_gates.md` | 16 | 6 | 1 | 0 | 9 | 32 | 48 |
 | `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **99** | **4** | **12** | **127** | **309** | **551** |
+| **Total** | **242** | **101** | **3** | **11** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -62,9 +62,6 @@
 #### `lint:missing-docs` (1 rule)
 - **WF-030** (MUST, G0, MISSING) — Document Rust public APIs and concurrency invariants
 
-#### `test:bridge-api` (1 rule)
-- **CE-015** (MUST, G1, MISSING) — Typed flat bridge-safe error enum
-
 #### `test:bridge-panic-guard` (1 rule)
 - **CE-014** (MUST NOT, G1, MISSING) — No Rust panic crosses the FFI boundary
 
@@ -79,9 +76,6 @@
 
 #### `test:session_revocation_control` (1 rule)
 - **SEC-011** (MUST, G2, MISSING) — Revocation control
-
-#### `test:unit` (1 rule)
-- **TST-008** (MUST, G2, PARTIAL) — Unit tests for domain, validation, and idempotency
 
 #### `test:websocket_upgrade_auth` (1 rule)
 - **SEC-008** (MUST, G2, MISSING) — WebSocket upgrade credentials
