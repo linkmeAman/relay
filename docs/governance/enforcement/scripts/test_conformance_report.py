@@ -203,6 +203,41 @@ class ConformanceReportTests(unittest.TestCase):
             strict_res, _ = self.run_script(root, '--gate', 'G2', '--strict')
             self.assertEqual(strict_res.returncode, 1)
 
+    def test_arc022_email_codes_owned_by_auth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root, {
+                '02_architecture.md': make_rule('ARC-022', 'MUST', 'review:ok', 'G2'),
+            })
+            pg = root / 'server' / 'relay-server' / 'src' / 'infrastructure' / 'postgres'
+            pg.mkdir(parents=True)
+            (pg / 'email_codes.rs').write_text(
+                'fn q() {\n'
+                '    let _ = "INSERT INTO email_codes (id) VALUES ($1)";\n'
+                '    let _ = "UPDATE email_codes SET used_at = $1";\n'
+                '    let _ = "DELETE FROM email_codes WHERE id IN (SELECT id FROM email_codes)";\n'
+                '    let _ = "INSERT INTO users (id) VALUES ($1)";\n'
+                '}\n',
+                encoding='utf-8',
+            )
+            (pg / 'users.rs').write_text(
+                'fn q() {\n'
+                '    let _ = "INSERT INTO email_codes (id) VALUES ($1)";\n'
+                '}\n',
+                encoding='utf-8',
+            )
+
+            res, report = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res.returncode, 0)
+            self.assertNotIn('email_codes.rs:2:', report)
+            self.assertNotIn('email_codes.rs:3:', report)
+            self.assertNotIn('email_codes.rs:4:', report)
+            self.assertIn('email_codes.rs:5: table `users` belongs to `users`, written in `email_codes.rs`', report)
+            self.assertIn('users.rs:2: table `email_codes` belongs to `auth`, written in `users.rs`', report)
+
+            strict_res, _ = self.run_script(root, '--gate', 'G2', '--strict')
+            self.assertEqual(strict_res.returncode, 1)
+
     def test_git_protected_files_scan_e(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
