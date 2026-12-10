@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/core/errors/relay_failure.dart';
@@ -17,6 +19,13 @@ class _ThrowingStore extends FakeSessionStore {
   @override
   Future<String?> readServerUrl() async =>
       throw StateError('store unavailable');
+}
+
+class _GatedServerStore extends FakeSessionStore {
+  final Completer<String?> serverUrlGate = Completer<String?>();
+
+  @override
+  Future<String?> readServerUrl() => serverUrlGate.future;
 }
 
 void main() {
@@ -165,4 +174,62 @@ void main() {
     expect(state().handle, isEmpty);
     expect(state().email, isEmpty);
   });
+
+  test('disposing mid-register completes without touching state', () async {
+    auth.registerGate = Completer<void>();
+    fillForm();
+
+    final pending = controller().register(_password);
+    await Future<void>.delayed(Duration.zero);
+    expect(auth.registerCalls, 1);
+
+    container.dispose();
+    auth.registerGate!.complete();
+    expect(await pending, isTrue);
+  });
+
+  test(
+    'disposing mid-register failure reports false without touching state',
+    () async {
+      auth
+        ..registerGate = Completer<void>()
+        ..failures['register'] = failure(RelayErrorCode.handleTaken);
+      fillForm();
+
+      final pending = controller().register(_password);
+      await Future<void>.delayed(Duration.zero);
+      expect(auth.registerCalls, 1);
+
+      container.dispose();
+      auth.registerGate!.complete();
+      expect(await pending, isFalse);
+    },
+  );
+
+  test(
+    'signIn uses handle captured before await if autoDisposed mid-read',
+    () async {
+      final gatedStore = _GatedServerStore()
+        ..serverUrl = 'http://10.0.2.2:8080';
+      final gatedContainer = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(auth),
+          sessionStoreProvider.overrideWithValue(gatedStore),
+        ],
+      );
+      addTearDown(gatedContainer.dispose);
+      final sub = gatedContainer.listen(signUpControllerProvider, (_, _) {});
+      final ctrl = gatedContainer.read(signUpControllerProvider.notifier)
+        ..submitHandle('alice')
+        ..submitEmail('alice@example.com');
+
+      final pending = ctrl.signIn(_password);
+      sub.close();
+      await gatedContainer.pump();
+      gatedStore.serverUrlGate.complete('http://10.0.2.2:8080');
+
+      expect(await pending, isTrue);
+      expect(auth.loginCalls, 1);
+    },
+  );
 }

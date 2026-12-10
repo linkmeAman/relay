@@ -32,7 +32,7 @@ class StepSwitcher extends StatelessWidget {
         alignment: AlignmentDirectional.topStart,
         // Every child gets the same keyed wrapper, so a step keeps its state
         // when it moves from current to outgoing; only the outgoing one is
-        // inert to taps and screen readers.
+        // inert to taps, keyboard focus, and screen readers.
         children: [
           for (final child in previous) _inert(child, inert: true),
           if (current != null) _inert(current, inert: false),
@@ -66,6 +66,9 @@ class StepSwitcher extends StatelessWidget {
   static Widget _inert(Widget child, {required bool inert}) => IgnorePointer(
     key: child.key,
     ignoring: inert,
-    child: ExcludeSemantics(excluding: inert, child: child),
+    child: ExcludeFocus(
+      excluding: inert,
+      child: ExcludeSemantics(excluding: inert, child: child),
+    ),
   );
 }
