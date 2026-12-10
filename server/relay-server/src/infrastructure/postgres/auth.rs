@@ -57,6 +57,24 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         next: RotatedSession,
         now: OffsetDateTime,
     ) -> Result<RotateOutcome, AuthError> {
+        // Global lock order: device -> session (matches revoke_device and revoke_all_devices).
+        // Locking the owning device FOR UPDATE before touching sessions avoids deadlocks
+        // with concurrent device revocation or password reset and covers touch_last_seen.
+        let device_id = sqlx::query_scalar!(
+            r#"SELECT d.id
+               FROM sessions s
+               JOIN devices d ON d.id = s.device_id
+               WHERE s.refresh_token_hash = $1
+               FOR UPDATE OF d"#,
+            &old_hash[..],
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+        if device_id.is_none() {
+            return Ok(RotateOutcome::Invalid);
+        }
+
         let rotated = sqlx::query!(
             r#"UPDATE sessions s
                SET rotated_at = $2
