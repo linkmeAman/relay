@@ -22,12 +22,13 @@ SQL_WRITE_PATTERNS = (
 LOG_MACRO_NAMES = {'trace', 'debug', 'info', 'warn', 'error'}
 SENSITIVE_RE = re.compile(r'\b(token|password|body|secret|key)\b', re.IGNORECASE)
 
-# ARC-022 + CONTEXT §8 (email_tokens owned by auth; outbox_events owned by infrastructure/outbox)
+# ARC-022 + CONTEXT §8 + ADR-031/ADR-034 (email_tokens and email_codes owned by auth; outbox_events owned by infrastructure/outbox)
 TABLE_OWNERS = {
     'users': 'users',
     'devices': 'devices',
     'sessions': 'auth',
     'email_tokens': 'auth',
+    'email_codes': 'auth',
     'conversations': 'conversations',
     'conversation_counters': 'conversations',
     'conversation_members': 'conversations',
@@ -35,6 +36,10 @@ TABLE_OWNERS = {
     'user_events': 'sync',
     'user_event_counters': 'sync',
     'outbox_events': 'outbox',
+}
+# Postgres adapter file stems whose module owner differs from their filename stem.
+POSTGRES_FILE_OWNERS = {
+    'email_codes': 'auth',
 }
 ARC019_REQUIRED = ('mod.rs', 'model.rs', 'error.rs', 'ports.rs', 'service.rs')
 CE003_CRATES = ('relay-core', 'relay-network', 'relay-bridge', 'relay-protocol', 'relay-domain')
@@ -486,7 +491,7 @@ def scan_arc022(root: Path) -> list[str]:
         return []
     findings: list[str] = []
     for path in sorted(pg_dir.glob('*.rs')):
-        owner = path.stem
+        owner = POSTGRES_FILE_OWNERS.get(path.stem, path.stem)
         tokens = tokenize_rust(path.read_text(encoding='utf-8', errors='replace'))
         rel = path.relative_to(root).as_posix()
         for tok in tokens:
@@ -498,10 +503,10 @@ def scan_arc022(root: Path) -> list[str]:
                     line = tok.line + tok.value[:m.start()].count('\n')
                     expected_owner = TABLE_OWNERS.get(table)
                     if expected_owner is None:
-                        findings.append(f'{rel}:{line}: write to unmapped table `{table}` in `{owner}.rs`')
+                        findings.append(f'{rel}:{line}: write to unmapped table `{table}` in `{path.name}`')
                     elif expected_owner != owner:
                         findings.append(
-                            f'{rel}:{line}: table `{table}` belongs to `{expected_owner}`, written in `{owner}.rs`'
+                            f'{rel}:{line}: table `{table}` belongs to `{expected_owner}`, written in `{path.name}`'
                         )
     return findings
 
