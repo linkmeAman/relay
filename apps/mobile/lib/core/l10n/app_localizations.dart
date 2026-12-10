@@ -1241,6 +1241,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'In progress'**
   String get a11yInProgress;
+
+  /// Title shown when app startup fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay couldn\'t start'**
+  String get startupErrorTitle;
+
+  /// Recovery guidance when app startup fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong while opening the app. Try again, and if it keeps happening, reinstall the app.'**
+  String get startupErrorBody;
+
+  /// Action to retry app startup.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get startupErrorRetry;
 }
 
 class _AppLocalizationsDelegate
