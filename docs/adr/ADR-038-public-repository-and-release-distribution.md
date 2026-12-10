@@ -1,6 +1,6 @@
 # ADR-038: Public Repository and Release Distribution
 
-- **Status:** Proposed
+- **Status:** Accepted (owner, 2026-12-11)
 - **Date:** 2026-12-11
 - **Deciders:** project owner
 
