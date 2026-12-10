@@ -11,7 +11,7 @@ Relay HTTP responses use a fixed error body shape:
 | Code | HTTP status | When | Endpoints |
 |---|---|---|---|
 | `invalid_request` | 400 | Malformed or invalid request body or field (for example a code that is not six digits) | All JSON endpoints (`POST /v1/auth/*`) |
-| `invalid_code` | 400 | Wrong, expired, burned, used or missing six-digit code, an already-verified account on verify, or an unknown email (one uniform body, ADR-031) | `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset/confirm` |
+| `invalid_code` | 400 | Wrong, expired, burned, used, or no active code issued, an already-verified account on verify, or an unknown email (one uniform body, ADR-031) | `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset/confirm` |
 | `invalid_credentials` | 401 | Unknown handle or wrong password (uniform response) | `POST /v1/auth/login` |
 | `unauthorized` | 401 | Missing, invalid or expired access token | Bearer endpoints (`POST /v1/auth/logout`, `GET /v1/me`, `GET /v1/devices`, `DELETE /v1/devices/{id}`) |
 | `token_reused` | 401 | A rotated refresh token was reused; its family is revoked | `POST /v1/auth/refresh` |
