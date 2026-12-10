@@ -12,7 +12,7 @@ apps/mobile/lib/
     errors/                 # engine error to user-facing message mapping
   bridge/generated/         # generated flutter_rust_bridge output only
   services/                 # secure storage, push, lifecycle platform adapters
-  features/<feature>/       # auth, conversations, chat, devices, profile, settings
+  features/<feature>/       # auth, chat, devices, profile, settings
     data/                   # bridge repositories and DTO mapping
     application/            # Riverpod providers, notifiers, immutable view state
     presentation/screens/   # route-level widgets
