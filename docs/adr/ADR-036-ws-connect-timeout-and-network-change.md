@@ -1,4 +1,4 @@
-# ADR-035: Bound WebSocket Connection Attempts and React to Network Changes
+# ADR-036: Bound WebSocket Connection Attempts and React to Network Changes
 
 - **Status:** Proposed
 - **Date:** 2026-12-10

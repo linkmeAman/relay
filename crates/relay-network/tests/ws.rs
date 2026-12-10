@@ -45,7 +45,7 @@ async fn stalled_upgrade_currently_remains_pending() {
         1
     );
 
-    // Current behavior: replace with a bounded failure assertion after ADR-035 is accepted.
+    // Current behavior: replace with a bounded failure assertion after ADR-036 is accepted.
     assert!(
         tokio::time::timeout(Duration::from_secs(1), &mut connect)
             .await
