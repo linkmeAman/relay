@@ -106,6 +106,7 @@ class BridgeChatRepository implements ChatRepository {
   /// (UIA-029).
   final Map<String, int> _windows = {};
   final Set<String> _exhausted = {};
+  int _historyGeneration = 0;
 
   /// Key bytes and directory of the first successful read, reused by every
   /// later configure (CE-020).
@@ -175,11 +176,12 @@ class BridgeChatRepository implements ChatRepository {
   @override
   Future<void> loadOlder(String conversationId) async {
     if (_exhausted.contains(conversationId)) return;
+    final generation = _historyGeneration;
     await _ensureConfigured();
     final window = _windows[conversationId] ?? _pageSize;
     final shown = await _fetchMessages(conversationId, limit: window);
     if (shown.length < window) {
-      _exhausted.add(conversationId);
+      if (generation == _historyGeneration) _exhausted.add(conversationId);
       return;
     }
     final older = await _fetchMessages(
@@ -187,7 +189,9 @@ class BridgeChatRepository implements ChatRepository {
       before: shown.last.sequence,
       limit: _pageSize,
     );
-    if (older.length < _pageSize) _exhausted.add(conversationId);
+    if (older.length < _pageSize && generation == _historyGeneration) {
+      _exhausted.add(conversationId);
+    }
     if (older.isEmpty) return;
     _windows[conversationId] = window + older.length;
     _publish(_localMessages, conversationId);
@@ -499,6 +503,7 @@ class BridgeChatRepository implements ChatRepository {
         (event) {
           attempt = 0;
           if (!alive()) return;
+          _historyGeneration += 1;
           if (event.kind == _resyncAll) {
             _exhausted.clear();
           } else if (event.kind == 'messages') {
@@ -516,6 +521,7 @@ class BridgeChatRepository implements ChatRepository {
         cancelOnError: true,
       );
       if (restart) {
+        _historyGeneration += 1;
         _exhausted.clear();
         controller.add((kind: _resyncAll, conversationId: null));
       }
@@ -536,6 +542,7 @@ class BridgeChatRepository implements ChatRepository {
   }
 
   void _publish(String kind, String conversationId) {
+    _historyGeneration += 1;
     final bus = _bus;
     if (bus == null || bus.isClosed) return;
     bus.add((kind: kind, conversationId: conversationId));

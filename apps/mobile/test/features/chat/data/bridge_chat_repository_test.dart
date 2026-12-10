@@ -98,6 +98,8 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   /// Every `messages` call, in order.
   final List<({BigInt? before, int limit})> pages = [];
+  Completer<void>? olderPageGate;
+  Completer<void>? olderPageStarted;
 
   String openDirectResult = 'c-1';
   String? openedHandle;
@@ -187,7 +189,12 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
         : history.indexWhere((message) => message.sequence == before) + 1;
     final from = found < 0 ? 0 : found;
     final to = from + limit < history.length ? from + limit : history.length;
-    return history.sublist(from, to);
+    final page = history.sublist(from, to);
+    if (before != null && olderPageGate != null) {
+      olderPageStarted?.complete();
+      await olderPageGate!.future;
+    }
+    return page;
   }
 
   @override
@@ -639,6 +646,36 @@ void main() {
 
     await subscription.cancel();
   });
+
+  test(
+    'message arrival during loadOlder does not cache stale exhaustion',
+    () async {
+      api.history = List<bridge_chat.ChatMessage>.generate(
+        60,
+        (index) => confirmed(id: 'm-${60 - index}', sequence: 60 - index),
+      );
+      final events = <List<ChatMessage>>[];
+      final subscription = repository.watchMessages('c-1').listen(events.add);
+      await pumpEventQueue();
+      api.olderPageGate = Completer<void>();
+      api.olderPageStarted = Completer<void>();
+      final loading = repository.loadOlder('c-1');
+      await api.olderPageStarted!.future;
+      api.history.insert(0, confirmed(id: 'm-61', sequence: 61));
+      api.emitChange('messages', conversationId: 'c-1');
+      await pumpEventQueue();
+      api.olderPageGate!.complete();
+      await loading;
+      await pumpEventQueue();
+      expect(events.last.last.sequence, 2);
+      api.olderPageGate = null;
+      await repository.loadOlder('c-1');
+      await pumpEventQueue();
+      expect(events.last, hasLength(61));
+      expect(events.last.last.sequence, 1);
+      await subscription.cancel();
+    },
+  );
 
   test('watchConnection maps every engine sync state', () async {
     final phases = <ConnectionPhase>[];
