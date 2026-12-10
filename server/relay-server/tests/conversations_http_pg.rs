@@ -490,7 +490,7 @@ async fn request(
         use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(60)))
             .unwrap();
         stream.write_all(wire.as_bytes()).unwrap();
         let mut response = String::new();

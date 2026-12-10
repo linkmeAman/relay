@@ -3,9 +3,11 @@ name: Rust CI
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
+  workflow_call:
+
+concurrency:
+  group: rust-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

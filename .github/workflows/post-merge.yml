@@ -1,0 +1,337 @@
+# Post-merge verification and auto-revert on main (WF-002, WF-005, WF-006, WF-011).
+name: Post-Merge
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force_full:
+        description: 'Force a full CI run even if PR checks are green'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: post-merge-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify PR coverage on main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      full: ${{ steps.decide.outputs.full }}
+      pr: ${{ steps.decide.outputs.pr }}
+    steps:
+      - name: Evaluate post-merge verification
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          FORCE_FULL: ${{ inputs.force_full == true }}
+        run: |
+          set -euo pipefail
+
+          # BEGIN verify-decision-logic
+          evaluate_post_merge() {
+            local req_force_full="$1"
+            local commit_sha="$2"
+            local pulls_file="$3"
+            local commit_tree="$4"
+            local head_tree="$5"
+            local check_runs_file="$6"
+            local pr_files_file="${7:-}"
+
+            local pr_number=""
+            local head_sha=""
+            local full="true"
+            local reason=""
+
+            pr_number=$(jq -r '
+              [.[] | select(.merged_at != null and .base.ref == "main")]
+              | sort_by(.merged_at)
+              | last
+              | .number // empty
+            ' "$pulls_file")
+
+            if [ -n "$pr_number" ]; then
+              head_sha=$(jq -r '
+                [.[] | select(.merged_at != null and .base.ref == "main")]
+                | sort_by(.merged_at)
+                | last
+                | .head.sha // empty
+              ' "$pulls_file")
+            fi
+
+            if [ "$req_force_full" = "true" ]; then
+              full="true"
+              reason="force_full input was set to true; running full CI"
+            elif [ -z "$pr_number" ] || [ -z "$head_sha" ]; then
+              full="true"
+              reason="no merged PR targeting main found for commit ${commit_sha:0:7} (direct push or unlinked commit)"
+            elif [ -z "$commit_tree" ] || [ -z "$head_tree" ] || [ "$commit_tree" != "$head_tree" ]; then
+              full="true"
+              reason="PR #${pr_number} head tree (${head_tree:0:7}) differs from main commit tree (${commit_tree:0:7}); merged state was not tested as a whole"
+            else
+              local cleanup_pr_files="false"
+              if [ -z "$pr_files_file" ] || [ ! -f "$pr_files_file" ]; then
+                pr_files_file=$(mktemp)
+                printf '[]\n' > "$pr_files_file"
+                cleanup_pr_files="true"
+              fi
+
+              local check_failure
+              check_failure=$(jq -r --slurpfile pr_files_doc "$pr_files_file" '
+                def always_required: [
+                  "Format, Clippy, and Test",
+                  "PostgreSQL Migrations and SQLx Offline Check",
+                  "Governance rules format and checker tests",
+                  "Rust crate architecture and cargo-deny",
+                  "Dart layer and import architecture",
+                  "Governance conformance report"
+                ];
+                def mobile_jobs: [
+                  "Flutter (Linux)",
+                  "Rust mobile cross-compile",
+                  "Rust mobile cross-compile (macOS)",
+                  "Bridge codegen drift"
+                ];
+                def ok_conclusions: ["success", "skipped", "neutral"];
+                def latest_runs($all; $name):
+                  [$all[] | select(.name == $name)] as $matches
+                  | if ($matches | length) == 0 then []
+                    elif ($matches | any(.id != null)) then [$matches | max_by(.id // 0)]
+                    else $matches
+                    end;
+                def check_job($all; $name):
+                  latest_runs($all; $name) as $runs
+                  | if ($runs | length) == 0 then
+                      "missing required check run: \($name)"
+                    else
+                      [
+                        $runs[] |
+                        if .status != "completed" then
+                          "pending check run: \($name) (status=\(.status // "unknown"))"
+                        elif ((.conclusion // "") as $c | ok_conclusions | index($c)) == null then
+                          "unsuccessful check run: \($name) (conclusion=\(.conclusion // "null"))"
+                        else
+                          empty
+                        end
+                      ][0] // empty
+                    end;
+
+                (.check_runs // []) as $all_runs
+                | ($pr_files_doc[0] // []) as $pr_files
+                | ($pr_files | any(
+                    (.filename // "") | test("^(apps/mobile/|crates/relay-bridge/|crates/relay-core/)")
+                  )) as $touches_mobile
+                | ($all_runs | any(
+                    (.name // "") as $n | (mobile_jobs | index($n)) != null
+                  )) as $has_mobile_runs
+                | (always_required + (if ($touches_mobile or $has_mobile_runs) then mobile_jobs else [] end)) as $required
+                | [$required[] | check_job($all_runs; .) | select(. != "")] | .[0] // empty
+              ' "$check_runs_file")
+
+              if [ "$cleanup_pr_files" = "true" ]; then
+                rm -f "$pr_files_file"
+              fi
+
+              if [ -n "$check_failure" ]; then
+                full="true"
+                reason="PR #${pr_number} check verification failed (${check_failure})"
+              else
+                full="false"
+                reason="verified by PR #${pr_number} — tree identical, all required checks green"
+              fi
+            fi
+
+            printf '%s\n%s\n%s\n' "$full" "$pr_number" "$reason"
+          }
+          # END verify-decision-logic
+
+          tmpdir=$(mktemp -d)
+          trap 'rm -rf "$tmpdir"' EXIT
+
+          pulls_file="$tmpdir/pulls.json"
+          check_runs_file="$tmpdir/check_runs.json"
+          pr_files_file="$tmpdir/pr_files.json"
+
+          gh api "repos/$REPO/commits/$SHA/pulls" --paginate --jq '.[]' | jq -s '.' > "$pulls_file"
+
+          pr_number=$(jq -r '
+            [.[] | select(.merged_at != null and .base.ref == "main")]
+            | sort_by(.merged_at)
+            | last
+            | .number // empty
+          ' "$pulls_file")
+          head_sha=$(jq -r '
+            [.[] | select(.merged_at != null and .base.ref == "main")]
+            | sort_by(.merged_at)
+            | last
+            | .head.sha // empty
+          ' "$pulls_file")
+
+          commit_tree=""
+          head_tree=""
+          printf '{"check_runs":[]}\n' > "$check_runs_file"
+          printf '[]\n' > "$pr_files_file"
+
+          if [ "$FORCE_FULL" != "true" ] && [ -n "$pr_number" ] && [ -n "$head_sha" ]; then
+            commit_tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq '.tree.sha // empty')
+            head_tree=$(gh api "repos/$REPO/git/commits/$head_sha" --jq '.tree.sha // empty')
+            if [ -n "$commit_tree" ] && [ "$commit_tree" = "$head_tree" ]; then
+              gh api "repos/$REPO/commits/$head_sha/check-runs" --paginate --jq '.check_runs[]' | jq -s '{check_runs: .}' > "$check_runs_file"
+              gh api "repos/$REPO/pulls/$pr_number/files" --paginate --jq '.[]' | jq -s '.' > "$pr_files_file"
+            fi
+          fi
+
+          {
+            IFS= read -r full
+            IFS= read -r pr_out
+            IFS= read -r reason
+          } < <(evaluate_post_merge "$FORCE_FULL" "$SHA" "$pulls_file" "$commit_tree" "$head_tree" "$check_runs_file" "$pr_files_file")
+
+          {
+            echo "full=$full"
+            echo "pr=$pr_out"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Post-merge verification"
+            echo ""
+            echo "- **Result:** \`full=$full\`"
+            if [ -n "$pr_out" ]; then
+              echo "- **PR:** #$pr_out"
+            fi
+            echo "- **Summary:** $reason"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  rust:
+    needs: verify
+    if: needs.verify.outputs.full == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rust-ci.yml
+
+  mobile:
+    needs: verify
+    if: needs.verify.outputs.full == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mobile-ci.yml
+
+  governance:
+    needs: verify
+    if: needs.verify.outputs.full == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/governance.yml
+
+  revert-on-failure:
+    name: Open revert PR on failure
+    needs: [verify, rust, mobile, governance]
+    if: always() && needs.verify.outputs.full == 'true' && (needs.rust.result == 'failure' || needs.mobile.result == 'failure' || needs.governance.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create or update revert PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          ORIG_PR: ${{ needs.verify.outputs.pr }}
+          RUST_RESULT: ${{ needs.rust.result }}
+          MOBILE_RESULT: ${{ needs.mobile.result }}
+          GOVERNANCE_RESULT: ${{ needs.governance.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          short_sha="${SHA:0:7}"
+          branch="fix/revert-${short_sha}"
+          pr_title="fix(ci): revert ${short_sha} after failed post-merge CI (WF-002, WF-011)"
+
+          if [ -n "$ORIG_PR" ]; then
+            orig_label="PR #${ORIG_PR}"
+          else
+            orig_label="direct push to \`main\` (no PR)"
+          fi
+
+          failed_jobs=""
+          for entry in "rust:${RUST_RESULT}" "mobile:${MOBILE_RESULT}" "governance:${GOVERNANCE_RESULT}"; do
+            job_name="${entry%%:*}"
+            job_result="${entry#*:}"
+            if [ "$job_result" = "failure" ]; then
+              failed_jobs="${failed_jobs}- \`${job_name}\`: \`${job_result}\`"$'\n'
+            fi
+          done
+
+          pr_body=$(cat <<EOF
+          Automated revert after post-merge CI failed on \`main\` (\`WF-002\`, \`WF-011\`).
+
+          - **Failed run:** ${RUN_URL}
+          - **Commit:** \`${SHA}\`
+          - **Source:** ${orig_label}
+
+          ### Failed post-merge workflows
+          ${failed_jobs}
+          - Full results: \`rust=${RUST_RESULT}\`, \`mobile=${MOBILE_RESULT}\`, \`governance=${GOVERNANCE_RESULT}\`
+
+          > **Note:** Because GitHub Actions does not trigger \`pull_request\` workflows on PRs opened with \`GITHUB_TOKEN\`, please re-run checks or merge directly after review since this revert restores the previously green \`main\` state.
+          EOF
+          )
+
+          existing_open_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing_open_pr" ]; then
+            gh pr comment "$existing_open_pr" --repo "$GITHUB_REPOSITORY" --body "$pr_body"
+            exit 0
+          fi
+
+          existing_any_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --state all --json number --jq '.[0].number // empty')
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            if [ -n "$existing_any_pr" ]; then
+              gh pr comment "$existing_any_pr" --repo "$GITHUB_REPOSITORY" --body "$pr_body"
+              exit 0
+            fi
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --title "$pr_title" --body "$pr_body"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -b "$branch" origin/main
+
+          read -ra parents <<< "$(git rev-list --no-walk --parents "$SHA")"
+          if (( ${#parents[@]} > 2 )); then
+            if ! git revert --no-edit -m 1 "$SHA"; then
+              git revert --abort || true
+              echo "::error::Failed to revert merge commit $SHA cleanly; manual intervention required."
+              exit 1
+            fi
+          else
+            if ! git revert --no-edit "$SHA"; then
+              git revert --abort || true
+              echo "::error::Failed to revert commit $SHA cleanly; manual intervention required."
+              exit 1
+            fi
+          fi
+
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --title "$pr_title" --body "$pr_body"

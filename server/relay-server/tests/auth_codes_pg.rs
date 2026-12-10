@@ -170,8 +170,9 @@ async fn request(
     }
     stream.write_all(wire.as_bytes()).await.unwrap();
     let mut response = String::new();
+    // Hang detector only; debug Argon2 and container I/O can be slow under CPU contention.
     tokio::time::timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(60),
         stream.read_to_string(&mut response),
     )
     .await
@@ -519,31 +520,26 @@ async fn mixed_resend_verify_and_reset_finish_without_deadlock() {
     auth.flush_email().await;
     let reset = sender.last_reset_code();
 
-    let mut tasks = JoinSet::new();
-    {
+    let resend = {
         let auth = auth.clone();
-        tasks.spawn(async move { auth.resend_verification("alice@example.com").await });
-    }
-    {
+        tokio::spawn(async move { auth.resend_verification("alice@example.com").await })
+    };
+    let verify = {
         let auth = auth.clone();
-        let code = code.clone();
-        tasks.spawn(async move { auth.verify_email("alice@example.com", &code).await });
-    }
-    tasks.spawn(async move {
+        tokio::spawn(async move { auth.verify_email("alice@example.com", &code).await })
+    };
+    let reset = tokio::spawn(async move {
         auth.confirm_password_reset("alice@example.com", &reset, password("new valid password"))
             .await
     });
-    let results = tokio::time::timeout(Duration::from_secs(5), async {
-        let mut results = Vec::new();
-        while let Some(result) = tasks.join_next().await {
-            results.push(result.unwrap());
-        }
-        results
+    // Hang detector only: PostgreSQL deadlocks error after deadlock_timeout (1 s), failing results.
+    let (resend, verify, reset) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(resend, verify, reset)
     })
     .await
     .expect("a mixed resend, verify and reset must not deadlock");
-    assert!(results[0].is_ok(), "resend always answers 202");
-    for result in &results[1..] {
+    assert_eq!(resend.unwrap(), Ok(()), "resend always answers 202");
+    for result in [verify.unwrap(), reset.unwrap()] {
         assert!(matches!(
             result,
             Ok(()) | Err(AuthServiceError::InvalidCode)
@@ -557,7 +553,7 @@ async fn password_reset_succeeds_with_one_pool_connection() {
     // Reproduce RELAY_DB_MAX_CONNECTIONS=1; companion tests use the default pool.
     let single = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
-        .acquire_timeout(Duration::from_secs(2))
+        .acquire_timeout(Duration::from_secs(60))
         .connect_with(pool.connect_options().as_ref().clone())
         .await
         .unwrap();
@@ -586,7 +582,7 @@ async fn password_reset_succeeds_with_one_pool_connection() {
         .unwrap();
     auth.flush_email().await;
     tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(60),
         auth.confirm_password_reset(
             "alice@example.com",
             &sender.last_reset_code(),
@@ -683,7 +679,7 @@ async fn concurrent_reset_and_http_device_revoke_follow_device_then_session_lock
         });
         wait_for_lock(&pool, "transactionid").await;
         blocker.commit().await.unwrap();
-        let (reset, revoke) = tokio::time::timeout(Duration::from_secs(5), async {
+        let (reset, revoke) = tokio::time::timeout(Duration::from_secs(60), async {
             tokio::join!(reset, revoke)
         })
         .await
@@ -696,7 +692,7 @@ async fn concurrent_reset_and_http_device_revoke_follow_device_then_session_lock
 }
 
 async fn wait_for_lock(pool: &PgPool, event: &str) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = $1 AND datname = current_database())")
                 .bind(event).fetch_one(pool).await.unwrap();

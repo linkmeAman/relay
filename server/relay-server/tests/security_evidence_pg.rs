@@ -126,7 +126,7 @@ async fn send_frame(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStrea
 }
 
 async fn recv_json(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>) -> Value {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let msg = ws.next().await.unwrap().unwrap();
             if let Message::Text(text) = msg {
@@ -141,7 +141,7 @@ async fn recv_json(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream
 async fn recv_json_or_close(
     ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
 ) -> Option<Value> {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let msg = match ws.next().await? {
                 Ok(m) => m,

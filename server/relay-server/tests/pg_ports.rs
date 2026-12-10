@@ -231,10 +231,13 @@ async fn device_list_and_revoke() {
         );
         stream.write_all(wire.as_bytes()).await.unwrap();
         let mut response = String::new();
-        tokio::time::timeout(Duration::from_secs(2), stream.read_to_string(&mut response))
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            stream.read_to_string(&mut response),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let (headers, body) = response.split_once("\r\n\r\n").unwrap();
         (
             headers.split_whitespace().nth(1).unwrap().parse().unwrap(),
@@ -321,7 +324,7 @@ async fn device_list_and_revoke() {
     let (status, _) = request(address, &caller.access_token, "DELETE", &path).await;
     assert_eq!(status, 204);
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(2), output.recv())
+        tokio::time::timeout(Duration::from_secs(60), output.recv())
             .await
             .unwrap(),
         Some(WsFrame::Close(Some(4002)))
@@ -346,7 +349,7 @@ async fn device_list_and_revoke() {
     assert_eq!(devices.devices.len(), 1);
     assert_eq!(devices.devices[0].id, caller.device_id);
     drain.cancel();
-    tokio::time::timeout(Duration::from_secs(2), server)
+    tokio::time::timeout(Duration::from_secs(60), server)
         .await
         .unwrap()
         .unwrap()

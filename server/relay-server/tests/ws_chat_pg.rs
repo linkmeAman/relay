@@ -138,7 +138,7 @@ async fn send_frame(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStrea
 }
 
 async fn recv_json(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>) -> Value {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let msg = ws.next().await.unwrap().unwrap();
             match msg {
@@ -158,7 +158,7 @@ async fn recv_of_type(
     ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     frame_type: &str,
 ) -> Value {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let frame = recv_json(ws).await;
             if frame["type"] == frame_type {
@@ -448,7 +448,7 @@ async fn ws_chat_end_to_end_live_wake_reconnect_backlog_and_auth() {
     })
     .await
     .unwrap();
-    let close_code = tokio::time::timeout(Duration::from_secs(5), async {
+    let close_code = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             match alice_ws.next().await {
                 Some(Ok(Message::Close(Some(frame)))) => break Some(u16::from(frame.code)),

@@ -131,7 +131,7 @@ async fn http_get(address: SocketAddr, token: &str, path: &str) -> (u16, Value) 
         use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(Duration::from_secs(60)))
             .unwrap();
         stream.write_all(wire.as_bytes()).unwrap();
         let mut response = String::new();
@@ -161,7 +161,7 @@ async fn recv_of_type(
     ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     frame_type: &str,
 ) -> Value {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             match ws.next().await.unwrap().unwrap() {
                 Message::Text(text) => {

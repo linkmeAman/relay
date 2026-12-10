@@ -26,7 +26,7 @@ async fn health_and_shutdown() {
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
     assert!(response.ends_with("\r\n\r\nok"), "{response}");
     token.cancel();
-    tokio::time::timeout(Duration::from_secs(1), task)
+    tokio::time::timeout(Duration::from_secs(60), task)
         .await
         .unwrap()
         .unwrap()
