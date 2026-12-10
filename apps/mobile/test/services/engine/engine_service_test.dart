@@ -71,7 +71,43 @@ class _GatedSessionStore extends FakeSessionStore {
   }
 }
 
+class _ShutdownGatedBridge extends FakeEngineBridge {
+  Completer<void>? stopped;
+
+  @override
+  Stream<EngineSessionEvent> sessionStream() {
+    stopped = Completer<void>();
+    return StreamController<EngineSessionEvent>(onCancel: () => stopped!.future)
+        .stream;
+  }
+
+  @override
+  void shutdown() {
+    stopped!.complete();
+    super.shutdown();
+  }
+}
+
 void main() {
+  test(
+    'server switch stops engine before waiting for stream cancellation',
+    () async {
+      final bridge = _ShutdownGatedBridge();
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: FakeSessionStore(),
+        platform: 'android',
+      );
+      await service.ensureStarted('http://first');
+      await service
+          .ensureStarted('http://second')
+          .timeout(const Duration(seconds: 1));
+      expect(service.currentServerUrl, 'http://second');
+      bridge.shutdown();
+      await service.dispose();
+    },
+  );
+
   test('ensureStarted initializes once and skips duplicate start', () async {
     final bridge = FakeEngineBridge();
     final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';

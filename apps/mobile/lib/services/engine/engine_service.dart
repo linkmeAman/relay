@@ -120,7 +120,7 @@ class EngineService {
       _restarting = true;
       _hasActiveSession = false;
       _paused = false;
-      await _sessionSub?.cancel();
+      final cancellation = _sessionSub?.cancel();
       _sessionSub = null;
       _startedServerUrl = null;
       try {
@@ -128,6 +128,7 @@ class EngineService {
       } finally {
         _restarting = false;
       }
+      await cancellation;
     }
 
     var activeUrl = targetUrl;
