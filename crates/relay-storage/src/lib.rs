@@ -4,8 +4,16 @@ mod recovery;
 pub use recovery::*;
 
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
-use rusqlite::{Connection, OptionalExtension, Row, params, types::Type};
-use std::{fmt::Write, path::Path, str::FromStr};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, types::Type};
+use std::{
+    fmt::Write,
+    path::Path,
+    str::FromStr,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -179,19 +187,57 @@ pub struct Snapshot {
     pub messages: Vec<ConfirmedMessage>,
 }
 
+static SQLCIPHER_READY: AtomicBool = AtomicBool::new(false);
+static SQLCIPHER_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Open a SQLite connection and apply the raw 32-byte SQLCipher key (CE-019, CE-021).
+///
+/// Serializes the first keyed open in the process: SQLite sets `isInit = 1` and
+/// releases `pInitMutex` before running `SQLITE_EXTRA_INIT` (`sqlcipher_extra_init`),
+/// so concurrent first `PRAGMA key` calls can otherwise observe `sqlcipher_init == 0`
+/// and fail with `SQLITE_ERROR` (`StorageError::Database`).
+pub(crate) fn open_keyed_connection(
+    path: &Path,
+    flags: Option<OpenFlags>,
+    key: &[u8; 32],
+) -> Result<Connection, StorageError> {
+    let mut key_value = String::from("x'");
+    for byte in key {
+        write!(&mut key_value, "{byte:02x}").map_err(|_| StorageError::Database)?;
+    }
+    key_value.push('\'');
+
+    let open = || -> Result<Connection, StorageError> {
+        let conn = match flags {
+            Some(flags) => Connection::open_with_flags(path, flags),
+            None => Connection::open(path),
+        }
+        .map_err(open_error)?;
+        // CE-019/CE-021: rusqlite quotes the raw-key value when issuing PRAGMA key.
+        conn.pragma_update(None, "key", key_value.as_str())
+            .map_err(open_error)?;
+        Ok(conn)
+    };
+
+    if SQLCIPHER_READY.load(Ordering::Acquire) {
+        return open();
+    }
+
+    let _guard = SQLCIPHER_INIT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if SQLCIPHER_READY.load(Ordering::Acquire) {
+        drop(_guard);
+        return open();
+    }
+    let conn = open()?;
+    SQLCIPHER_READY.store(true, Ordering::Release);
+    Ok(conn)
+}
+
 impl Store {
     pub fn open(path: impl AsRef<Path>, key: &[u8; 32]) -> Result<Self, StorageError> {
-        let mut conn = Connection::open(path).map_err(open_error)?;
-        {
-            let mut key_value = String::from("x'");
-            for byte in key {
-                write!(&mut key_value, "{byte:02x}").map_err(|_| StorageError::Database)?;
-            }
-            key_value.push('\'');
-            // CE-019/CE-021: rusqlite quotes the raw-key value when issuing PRAGMA key.
-            conn.pragma_update(None, "key", key_value.as_str())
-                .map_err(open_error)?;
-        }
+        let mut conn = open_keyed_connection(path.as_ref(), None, key)?;
         conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
             r.get::<_, i64>(0)
         })
