@@ -215,6 +215,15 @@ impl EngineRuntime {
         self.chat.lock().await.configure(data_dir, key)
     }
 
+    async fn chat_service(
+        &self,
+    ) -> Result<Arc<ChatService<NetworkChatApi, NetworkAccountApi>>, CoreError> {
+        let account = self.account()?;
+        let api = self.chat_api()?;
+        let mut chat = self.chat.lock().await;
+        chat.get(account, api).await
+    }
+
     /// Lazily open the signed-in user's encrypted store after chat configuration.
     pub async fn chat(
         &self,
@@ -245,7 +254,7 @@ impl EngineRuntime {
 
     /// The cached `/me` value of the signed-in user, with no network call (ADR-031).
     pub async fn account_me_cached(&self) -> Result<Option<Me>, CoreError> {
-        match self.chat().await {
+        match self.chat_service().await {
             Ok(chat) => chat.cached_me().await,
             Err(CoreError::NotSignedIn) => Ok(None),
             Err(error) => Err(error),
