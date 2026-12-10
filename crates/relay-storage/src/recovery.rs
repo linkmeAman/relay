@@ -1,7 +1,6 @@
-use crate::{PendingSend, PendingStatus, StorageError, Store, decode_id, open_error};
-use rusqlite::{Connection, OpenFlags, Row};
+use crate::{PendingSend, PendingStatus, StorageError, Store, decode_id, open_keyed_connection};
+use rusqlite::{OpenFlags, Row};
 use std::{
-    fmt::Write,
     fs,
     path::{Path, PathBuf},
 };
@@ -103,15 +102,7 @@ fn discard_staging(path: &Path) -> Result<(), StorageError> {
 }
 
 fn export_pending(path: &Path, key: &[u8; 32]) -> Result<(Vec<PendingSend>, usize), StorageError> {
-    let conn =
-        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(open_error)?;
-    let mut key_value = String::from("x'");
-    for byte in key {
-        write!(&mut key_value, "{byte:02x}").map_err(|_| StorageError::Database)?;
-    }
-    key_value.push('\'');
-    conn.pragma_update(None, "key", key_value.as_str())
-        .map_err(open_error)?;
+    let conn = open_keyed_connection(path, Some(OpenFlags::SQLITE_OPEN_READ_ONLY), key)?;
     let mut statement = conn.prepare("SELECT client_message_id, conversation_id, body, created_at, attempts, last_error, status FROM pending_sends ORDER BY rowid")?;
     let mut rows = statement.query([])?;
     let mut pending = Vec::new();
