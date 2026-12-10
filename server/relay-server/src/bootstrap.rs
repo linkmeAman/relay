@@ -20,7 +20,7 @@ use crate::{
         },
         postgres::{self, ports::PgAuthPorts},
     },
-    modules::auth::{AuthService, PasswordHasherPool, TokenKeyring},
+    modules::auth::{AuthService, EmailCodePruner, PasswordHasherPool, TokenKeyring},
     transport::{
         http::{self, state::AppState},
         ws::{ConnectionRegistry, WsState, kicker::RegistryKicker},
@@ -161,6 +161,11 @@ pub async fn run() -> anyhow::Result<()> {
         Arc::new(AtomicOutboxMetrics::default()),
     );
     let publisher_task = tokio::spawn(publisher.run(token.clone()));
+    let code_pruner = EmailCodePruner::new(
+        postgres::email_codes::PgEmailCodeRepository::new(pool.clone()),
+        relay_domain::SystemClock,
+    );
+    let pruner_task = tokio::spawn(code_pruner.run(token.clone()));
     let ws_state = WsState::new(
         messaging,
         sync,
@@ -188,17 +193,21 @@ pub async fn run() -> anyhow::Result<()> {
     token.cancel();
     ws_state.shutdown().await;
     auth.shutdown_email().await;
-    let mut publisher_task = publisher_task;
-    if tokio::time::timeout(std::time::Duration::from_secs(5), &mut publisher_task)
-        .await
-        .is_err()
-    {
-        publisher_task.abort();
-        let _ = publisher_task.await;
-    }
+    shutdown_task(publisher_task).await;
+    shutdown_task(pruner_task).await;
     pool.close().await;
     serve_result?;
     Ok(())
+}
+
+async fn shutdown_task(mut task: tokio::task::JoinHandle<()>) {
+    if tokio::time::timeout(std::time::Duration::from_secs(5), &mut task)
+        .await
+        .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
 }
 
 #[cfg(test)]

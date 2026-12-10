@@ -222,6 +222,16 @@ pub trait EmailCodeRepository<Tx: Send>: Send + Sync {
     ) -> impl Future<Output = Result<(), AuthError>> + Send;
 }
 
+/// Retention port for pruning expired `email_codes` rows (ADR-034, SOL-020).
+pub trait EmailCodeRetention: Send + Sync {
+    /// Deletes at most `batch` rows with `created_at < older_than` and returns the deleted count.
+    fn prune_email_codes(
+        &self,
+        older_than: OffsetDateTime,
+        batch: i64,
+    ) -> impl Future<Output = Result<u64, AuthError>> + Send;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

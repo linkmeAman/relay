@@ -596,6 +596,80 @@ async fn email_codes_migration_applies_fresh_and_from_a_chat_database() {
 }
 
 #[tokio::test]
+async fn email_codes_retention_migration_applies_fresh_and_from_0003() {
+    let (_fresh, pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+
+    let indexes: Vec<String> = sqlx::query(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'email_codes'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.get::<String, _>("indexdef"))
+    .collect();
+    assert!(
+        indexes
+            .iter()
+            .any(|def| def.contains("email_codes_created_idx") && def.contains("(created_at)")),
+        "missing email_codes_created_idx retention index: {indexes:?}"
+    );
+    pool.close().await;
+
+    // N-1: a database at 0003 receives 0004 forward-only, preserving existing email_codes rows.
+    let (_n_minus_1, pool) = start_postgres().await;
+    migrator_through(3).run(&pool).await.unwrap();
+    let user_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO users (id, handle, email, password_hash) VALUES ($1, 'carol_01', 'carol@example.com', '$argon2id$v=19$m=19456,t=2,p=1$salt$hash')")
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO email_codes (id, user_id, purpose, code_hash, expires_at)
+         VALUES ($1, $2, 'verify_email', '$argon2id$hash', now() + interval '30 minutes')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(user_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM email_codes")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "0004 must preserve existing email_codes rows");
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version = 4 AND success = true",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(applied, 1, "0004 must be recorded once");
+    let indexes: Vec<String> = sqlx::query(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'email_codes'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.get::<String, _>("indexdef"))
+    .collect();
+    assert!(
+        indexes
+            .iter()
+            .any(|def| def.contains("email_codes_created_idx") && def.contains("(created_at)")),
+        "missing email_codes_created_idx after 0004 upgrade: {indexes:?}"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn migrate_subcommand_applies_schema_and_rejects_unknown_subcommand() {
     let container = Postgres::default()
         .with_tag("17-alpine")
