@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../../../core/validation/relay_validators.dart';
 
 /// How a password compares with the server's length rule (10 to 128
@@ -16,15 +18,18 @@ abstract final class AuthFieldRules {
   static final RegExp _whitespace = RegExp(r'\s');
 
   /// The server's email rule: exactly one `@`, a non-empty local part, a
-  /// domain with an inner `.`, at most 254 characters and no spaces.
+  /// domain with an inner `.`, at most 254 UTF-8 bytes and no spaces.
   static bool isEmail(String value) {
-    if (value.isEmpty || value.length > emailMaxLength) return false;
+    if (value.isEmpty || utf8.encode(value).length > emailMaxLength) {
+      return false;
+    }
     if (_whitespace.hasMatch(value)) return false;
     final parts = value.split('@');
     if (parts.length != 2) return false;
     final local = parts[0];
     final domain = parts[1];
     if (local.isEmpty || domain.length < 3) return false;
+    if (domain.startsWith('.') || domain.endsWith('.')) return false;
     final dot = domain.indexOf('.', 1);
     return dot > 0 && dot < domain.length - 1;
   }
