@@ -36,6 +36,7 @@ class RelayMark extends StatefulWidget {
 class _RelayMarkState extends State<RelayMark>
     with SingleTickerProviderStateMixin {
   AnimationController? _controller;
+  bool _settled = false;
 
   @override
   void didChangeDependencies() {
@@ -46,8 +47,11 @@ class _RelayMarkState extends State<RelayMark>
   @override
   void didUpdateWidget(RelayMark oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.animate && !oldWidget.animate && !RelayMotion.reduced(context)) {
-      _controller?.forward(from: 0);
+    if (widget.animate && !oldWidget.animate) {
+      _settled = false;
+      if (!RelayMotion.reduced(context)) {
+        _controller?.forward(from: 0);
+      }
     }
     _syncAnimation();
   }
@@ -56,7 +60,11 @@ class _RelayMarkState extends State<RelayMark>
     if (!widget.animate || RelayMotion.reduced(context)) {
       _controller?.stop();
       _controller?.value = 1;
-    } else {
+      // An animate: true mark shown complete under reduced motion must not
+      // replay if reduced motion is later turned off.
+      _settled = widget.animate;
+    } else if (!_settled) {
+      _settled = true;
       _controller ??= AnimationController(
         vsync: this,
         duration: RelayMotion.hero,
