@@ -51,9 +51,9 @@ class AppServices {
 
 /// Builds the app's services and starts the engine (UIA-001, UIA-025).
 ///
-/// Startup never throws out of `main`: an empty, invalid or disallowed server
-/// URL leaves the engine unstarted, so the session controller reports "no
-/// server" and Welcome requires the Server sheet (`ADR-033` §2).
+/// An empty, invalid or disallowed server URL leaves the engine unstarted so
+/// the session controller reports "no server" and Welcome requires the Server
+/// sheet (`ADR-033` §2); unrelated bridge or storage failures propagate.
 Future<AppServices> bootstrap({
   required SessionStore sessionStore,
   required EngineBridge bridge,
@@ -66,8 +66,6 @@ Future<AppServices> bootstrap({
     platform: platform,
     deviceName: deviceName,
   );
-  // A refused URL must not crash a fresh install; the session controller
-  // reports it on restore instead (`ADR-033` §2).
-  await engineService.ensureStarted().catchError((Object _) {});
+  await engineService.ensureStarted();
   return AppServices(sessionStore: sessionStore, engineService: engineService);
 }
