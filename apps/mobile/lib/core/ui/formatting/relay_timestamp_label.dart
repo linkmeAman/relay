@@ -5,11 +5,11 @@ import 'package:intl/intl.dart';
 int _daysAgo(DateTime when, DateTime now) {
   final local = when.toLocal();
   final today = now.toLocal();
-  return DateTime(
+  return DateTime.utc(
     today.year,
     today.month,
     today.day,
-  ).difference(DateTime(local.year, local.month, local.day)).inDays;
+  ).difference(DateTime.utc(local.year, local.month, local.day)).inDays;
 }
 
 /// Formats an authoritative server timestamp for lists and chat rows (UID-015).
