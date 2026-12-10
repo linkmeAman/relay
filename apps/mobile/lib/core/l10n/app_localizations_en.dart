@@ -683,4 +683,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String settingsVersion(String version) {
     return 'Version $version';
   }
+
+  @override
+  String get a11yInProgress => 'In progress';
 }

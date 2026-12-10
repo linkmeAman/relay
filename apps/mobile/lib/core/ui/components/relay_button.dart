@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../l10n/app_localizations.dart';
 import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
 import '../tokens/relay_typography.dart';
@@ -140,6 +141,7 @@ class _RelayButtonState extends State<RelayButton> {
       button: loading ? true : null,
       enabled: loading ? false : null,
       label: loading ? widget.label : null,
+      value: loading ? AppLocalizations.of(context).a11yInProgress : null,
       liveRegion: loading ? true : null,
       excludeSemantics: loading,
       child: SizedBox(
