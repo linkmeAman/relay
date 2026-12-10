@@ -90,7 +90,7 @@ Owner's choice: `A`
 - `docs/governance/12_release_gates.md` (`REL-001`, `REL-003`, `REL-042`)
 - `docs/governance/13_workflow.md` (`WF-022`, `WF-023`, `WF-024`, `WF-034`, `WF-035`)
 
-## Amendment 1 (Proposed): startup failures other than the server URL
+## Amendment 1 (Accepted by owner, 2026-12-10): startup failures other than the server URL
 
 The existing safe-startup behavior remains unchanged for an empty, invalid, or
 refused server URL: the engine stays unstarted and the Welcome / Server-sheet
