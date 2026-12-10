@@ -622,9 +622,9 @@ class _Bubble extends ConsumerWidget {
               title: l10n.actionCopyText,
               icon: Icons.content_copy_rounded,
               onTap: () async {
+                Navigator.of(context).pop();
                 await Clipboard.setData(ClipboardData(text: text));
                 if (!context.mounted) return;
-                Navigator.of(context).pop();
                 RelaySnackbar.show(context, message: l10n.textCopied);
               },
             ),
