@@ -102,3 +102,25 @@ reads, or engine start errors other than a refused URL, propagates out of
 instead of crashing or entering the no-server flow. The screen offers a retry
 that reruns bootstrap and opens the normal app on success. Diagnostics record
 only the error code or type, in accordance with `SEC-001`.
+
+## Amendment 2 (Proposed): public repository
+
+**Context:** The owner made the repository public on 2026-12-11. Source,
+history and release assets are world-readable.
+
+**Decision (owner acceptance required):** Release APKs remain GitHub
+**pre-releases** and are publicly downloadable. The build has no default server
+URL (`RELAY_DEFAULT_SERVER_URL` is empty), so a downloaded APK can reach the
+owner's server only if the owner shares its URL. The D1 limit of at most five
+named development testers is enforced by sharing the server URL, not the APK.
+Never post the tunnel URL, test accounts or test results in issues or pull
+requests. Verify the signer fingerprint through a separate trusted channel.
+
+**Consequences:** Anyone can inspect the source and APKs. No secrets are
+committed: a history scan on 2026-12-11 found only test or placeholder values.
+Commit author emails in the history are public.
+
+Once accepted, this amendment supersedes the private-repository context, the
+private-release and direct-sharing distribution statements, and the rejected
+public-repository alternative above only for visibility and distribution.
+Everything else in ADR-033 stands.
