@@ -126,6 +126,7 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
 
   Future<void> _back() async {
     final state = ref.read(signUpControllerProvider);
+    if (state.busy) return;
     switch (state.phase) {
       case SignUpPhase.form when state.step > 1:
         _controller.back();
@@ -260,8 +261,8 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
           const SizedBox(height: RelaySpacing.sm),
           PasswordRule(
             met:
-                AuthFieldRules.passwordLength(_password.text) !=
-                PasswordLength.tooShort,
+                AuthFieldRules.passwordLength(_password.text) ==
+                PasswordLength.ok,
           ),
         ],
       ),

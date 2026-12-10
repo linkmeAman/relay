@@ -66,6 +66,7 @@ class FakeAuthRepository implements AuthRepository {
   StoredSession loginResult = sampleSession();
   StoredSession? restoreResult;
   Completer<void>? loginGate;
+  Completer<void>? registerGate;
   Completer<void>? restoreGate;
   Completer<void>? verifyGate;
   int loginCalls = 0;
@@ -94,6 +95,7 @@ class FakeAuthRepository implements AuthRepository {
   }) async {
     registerCalls += 1;
     lastServerUrl = serverUrl;
+    if (registerGate != null) await registerGate!.future;
     final failure = _failure('register');
     if (failure != null) throw failure;
   }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -315,6 +317,34 @@ void main() {
         findsOneWidget,
       );
       expect(_enabled(tester, 'Create account'), isFalse);
+      // Regression: a too-long password must not tick the length rule
+      // (cubic P2, sign_up_screen.dart:263).
+      expect(find.byIcon(Icons.check_circle_rounded), findsNothing);
+    });
+
+    // Regression: Back while register is running must not leave the screen
+    // and abandon the request (cubic P1, sign_up_screen.dart:129).
+    testWidgets('back is ignored while the account is being created', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      final auth = FakeAuthRepository()..registerGate = gate;
+      final app = _App(auth: auth);
+      await app.pump(tester);
+      await _toPassword(tester);
+      await _type(tester, 'Password', _password);
+
+      await tester.tap(_cta('Create account'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Back'));
+      // The busy spinner never settles while the request is held, so pump a
+      // fixed time instead of waiting for the frame queue to empty.
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(app.location, AppRoutes.signUp);
+      expect(app.state.step, 3);
+      gate.complete();
+      await tester.pumpAndSettle();
     });
 
     testWidgets('back moves between steps and keeps the values', (
