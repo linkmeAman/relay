@@ -193,6 +193,12 @@ void main() {
         ..._signedOutRoutes,
         '/verify-email?email=a@example.com',
         '/no-such-route',
+        '/chats/typo',
+        '/chats/new/extra',
+        '/you/typo',
+        '/you/settings/typo',
+        '/conversations/',
+        '/conversations/c-1/extra',
       ]) {
         expect(
           _redirect(SessionStatus.signedIn, location),

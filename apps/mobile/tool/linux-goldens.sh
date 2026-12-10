@@ -53,7 +53,7 @@ if ! podman image exists "$IMAGE"; then
 FROM docker.io/library/ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \\
- && apt-get install -y --no-install-recommends git curl xz-utils unzip ca-certificates \\
+ && apt-get install -y --no-install-recommends git curl xz-utils unzip ca-certificates libglu1-mesa \\
  && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL "$TARBALL" | tar -xJ -C /opt
 ENV PATH=/opt/flutter/bin:/opt/flutter/bin/cache/dart-sdk/bin:\$PATH
@@ -73,7 +73,7 @@ fi
 
 echo "linux-goldens: $mode in $IMAGE"
 status=0
-podman run --rm --platform "$PLATFORM" -v "$PWD":/app -w /app "$IMAGE" \
+podman run --rm --platform "$PLATFORM" -v "$PWD":/app -v relay-flutter-pub-cache:/root/.pub-cache -w /app "$IMAGE" \
   bash -lc "git config --global --add safe.directory '*'; flutter --version && flutter pub get --enforce-lockfile && $test_cmd" ||
   status=$?
 

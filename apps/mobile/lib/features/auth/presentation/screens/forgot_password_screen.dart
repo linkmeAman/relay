@@ -87,7 +87,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           if (failure != null) ...[
             AuthFailureBanner(
               failure: failure,
-              errorContext: RelayErrorContext.resetPassword,
+              errorContext: RelayErrorContext.forgotPassword,
               releaseMode: widget.releaseMode,
             ),
             const SizedBox(height: RelaySpacing.lg),

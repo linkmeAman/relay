@@ -181,4 +181,23 @@ void main() {
     await controller.loadOlder();
     expect(repository.loadOlderCalls, 2);
   });
+
+  test('markRead caps at the highest visible confirmed sequence', () async {
+    final providers = await open(repository);
+    final controller = providers.read(
+      conversationControllerProvider('c-1').notifier,
+    );
+
+    controller.setVisibleConfirmed(0);
+    await afterDebounce();
+    expect(repository.markedRead, isEmpty);
+
+    controller.setVisibleConfirmed(3);
+    await afterDebounce();
+    expect(repository.markedRead, [(conversationId: 'c-1', upTo: 3)]);
+
+    controller.setVisibleConfirmed(4);
+    await afterDebounce();
+    expect(repository.markedRead.map((call) => call.upTo), [3, 4]);
+  });
 }

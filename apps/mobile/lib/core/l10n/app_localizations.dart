@@ -672,7 +672,7 @@ abstract class AppLocalizations {
   /// **'Copied.'**
   String get textCopied;
 
-  /// Retries restoring the session (design/13 §9).
+  /// Message sheet row that retries a failed send (design/14 §3.2) and button that retries restoring the session (design/13 §9).
   ///
   /// In en, this message translates to:
   /// **'Try again'**

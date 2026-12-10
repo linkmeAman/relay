@@ -56,14 +56,59 @@ class ConversationScreen extends ConsumerStatefulWidget {
 
 class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   final _scroll = ScrollController();
+  final GlobalKey _listKey = GlobalKey();
+  final Map<int, BuildContext> _confirmedBubbles = {};
   late final AppLifecycleListener _lifecycle;
 
   /// Pending bubbles newer than this were sent here and rise in.
   final DateTime _openedAt = DateTime.now();
   bool _showJump = false;
+  bool _measureScheduled = false;
 
   ConversationController get _controller =>
       ref.read(conversationControllerProvider(widget.conversationId).notifier);
+
+  void _registerConfirmed(int sequence, BuildContext bubbleContext) {
+    _confirmedBubbles[sequence] = bubbleContext;
+  }
+
+  void _unregisterConfirmed(int sequence, BuildContext bubbleContext) {
+    if (identical(_confirmedBubbles[sequence], bubbleContext)) {
+      _confirmedBubbles.remove(sequence);
+    }
+  }
+
+  void _scheduleMeasure() {
+    if (_measureScheduled) return;
+    _measureScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measureScheduled = false;
+      if (!mounted) return;
+      _measureVisibility();
+    });
+  }
+
+  void _measureVisibility() {
+    final listBox = _listKey.currentContext?.findRenderObject() as RenderBox?;
+    if (listBox == null || !listBox.hasSize || !listBox.attached) {
+      _controller.setVisibleConfirmed(0);
+      return;
+    }
+    final height = listBox.size.height;
+    var maxVisible = 0;
+    for (final entry in _confirmedBubbles.entries) {
+      final ctx = entry.value;
+      if (!ctx.mounted) continue;
+      final box = ctx.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize || !box.attached) continue;
+      final top = box.localToGlobal(Offset.zero, ancestor: listBox).dy;
+      final bottom = top + box.size.height;
+      if (bottom > 0 && top < height && entry.key > maxVisible) {
+        maxVisible = entry.key;
+      }
+    }
+    _controller.setVisibleConfirmed(maxVisible);
+  }
 
   @override
   void initState() {
@@ -79,6 +124,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       if (mounted && lifecycle != null) {
         _controller.setResumed(lifecycle == AppLifecycleState.resumed);
       }
+      if (mounted) _measureVisibility();
     });
   }
 
@@ -94,6 +140,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
     _controller.setAtBottom(position.pixels < _bottomSlop);
+    _scheduleMeasure();
     final showJump = position.pixels > position.viewportDimension;
     if (showJump != _showJump) setState(() => _showJump = showJump);
     // The list is reversed, so the top of the history is the end of its
@@ -133,6 +180,10 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       conversationControllerProvider(widget.conversationId),
       (_, _) {},
     );
+    ref.listen(
+      timelineProvider(widget.conversationId),
+      (_, _) => _scheduleMeasure(),
+    );
     final router = GoRouter.maybeOf(context);
     final scaffold = Scaffold(
       appBar: RelayAppBar(
@@ -156,7 +207,10 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
                   child: _Body(
                     conversationId: widget.conversationId,
                     scroll: _scroll,
+                    listKey: _listKey,
                     openedAt: _openedAt,
+                    onRegisterConfirmed: _registerConfirmed,
+                    onUnregisterConfirmed: _unregisterConfirmed,
                   ),
                 ),
                 if (_showJump)
@@ -227,12 +281,18 @@ class _Body extends ConsumerWidget {
   const _Body({
     required this.conversationId,
     required this.scroll,
+    required this.listKey,
     required this.openedAt,
+    required this.onRegisterConfirmed,
+    required this.onUnregisterConfirmed,
   });
 
   final String conversationId;
   final ScrollController scroll;
+  final GlobalKey listKey;
   final DateTime openedAt;
+  final void Function(int sequence, BuildContext context) onRegisterConfirmed;
+  final void Function(int sequence, BuildContext context) onUnregisterConfirmed;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -267,7 +327,10 @@ class _Body extends ConsumerWidget {
               conversationId: conversationId,
               count: count,
               scroll: scroll,
+              listKey: listKey,
               openedAt: openedAt,
+              onRegisterConfirmed: onRegisterConfirmed,
+              onUnregisterConfirmed: onUnregisterConfirmed,
             ),
     );
   }
@@ -304,13 +367,19 @@ class _Timeline extends ConsumerWidget {
     required this.conversationId,
     required this.count,
     required this.scroll,
+    required this.listKey,
     required this.openedAt,
+    required this.onRegisterConfirmed,
+    required this.onUnregisterConfirmed,
   });
 
   final String conversationId;
   final int count;
   final ScrollController scroll;
+  final GlobalKey listKey;
   final DateTime openedAt;
+  final void Function(int sequence, BuildContext context) onRegisterConfirmed;
+  final void Function(int sequence, BuildContext context) onUnregisterConfirmed;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -319,6 +388,7 @@ class _Timeline extends ConsumerWidget {
           .select((state) => state.loadingOlder),
     );
     return ListView.builder(
+      key: listKey,
       controller: scroll,
       reverse: true,
       padding: const EdgeInsets.symmetric(vertical: RelaySpacing.md),
@@ -338,6 +408,8 @@ class _Timeline extends ConsumerWidget {
                 conversationId: conversationId,
                 index: index,
                 openedAt: openedAt,
+                onRegisterConfirmed: onRegisterConfirmed,
+                onUnregisterConfirmed: onUnregisterConfirmed,
               );
         return Center(
           child: ConstrainedBox(
@@ -357,11 +429,15 @@ class _TimelineRow extends ConsumerWidget {
     required this.conversationId,
     required this.index,
     required this.openedAt,
+    required this.onRegisterConfirmed,
+    required this.onUnregisterConfirmed,
   });
 
   final String conversationId;
   final int index;
   final DateTime openedAt;
+  final void Function(int sequence, BuildContext context) onRegisterConfirmed;
+  final void Function(int sequence, BuildContext context) onUnregisterConfirmed;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -384,14 +460,72 @@ class _TimelineRow extends ConsumerWidget {
       TimelineUnreadDivider() => RelayUnreadDivider(
         label: l10n.conversationNewMessages,
       ),
-      TimelineBubble(:final item, :final position) => _Bubble(
-        conversationId: conversationId,
-        item: item,
-        position: position,
-        openedAt: openedAt,
-      ),
+      TimelineBubble(:final item, :final position) => switch (item.sequence) {
+        final seq? => _ConfirmedSequenceObserver(
+          sequence: seq,
+          onRegister: onRegisterConfirmed,
+          onUnregister: onUnregisterConfirmed,
+          child: _Bubble(
+            conversationId: conversationId,
+            item: item,
+            position: position,
+            openedAt: openedAt,
+          ),
+        ),
+        null => _Bubble(
+          conversationId: conversationId,
+          item: item,
+          position: position,
+          openedAt: openedAt,
+        ),
+      },
     };
   }
+}
+
+class _ConfirmedSequenceObserver extends StatefulWidget {
+  const _ConfirmedSequenceObserver({
+    required this.sequence,
+    required this.onRegister,
+    required this.onUnregister,
+    required this.child,
+  });
+
+  final int sequence;
+  final void Function(int sequence, BuildContext context) onRegister;
+  final void Function(int sequence, BuildContext context) onUnregister;
+  final Widget child;
+
+  @override
+  State<_ConfirmedSequenceObserver> createState() =>
+      _ConfirmedSequenceObserverState();
+}
+
+class _ConfirmedSequenceObserverState
+    extends State<_ConfirmedSequenceObserver> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onRegister(widget.sequence, context);
+  }
+
+  @override
+  void didUpdateWidget(_ConfirmedSequenceObserver oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sequence != widget.sequence) {
+      oldWidget.onUnregister(oldWidget.sequence, context);
+      widget.onRegister(widget.sequence, context);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onUnregister(widget.sequence, context);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class _Bubble extends ConsumerWidget {
@@ -488,9 +622,9 @@ class _Bubble extends ConsumerWidget {
               title: l10n.actionCopyText,
               icon: Icons.content_copy_rounded,
               onTap: () async {
+                Navigator.of(context).pop();
                 await Clipboard.setData(ClipboardData(text: text));
                 if (!context.mounted) return;
-                Navigator.of(context).pop();
                 RelaySnackbar.show(context, message: l10n.textCopied);
               },
             ),

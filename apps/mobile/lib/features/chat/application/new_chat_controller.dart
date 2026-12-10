@@ -80,6 +80,9 @@ class NewChatController extends Notifier<NewChatState> {
 
   Timer? _debounce;
   int _query = 0;
+  Future<void>? _pendingLookup;
+  int? _pendingLookupQuery;
+  bool _submitting = false;
 
   @override
   NewChatState build() {
@@ -87,10 +90,20 @@ class NewChatController extends Notifier<NewChatState> {
     return const NewChatIdle();
   }
 
-  /// The field's text changed.
+  bool get _isOpening => switch (state) {
+    NewChatFound(:final opening) => opening,
+    _ => false,
+  };
+
+  /// The field's text changed. Ignored while opening a chat so an in-flight
+  /// `openDirect` result cannot be discarded.
   void query(String text) {
+    if (_isOpening) return;
     final handle = text.trim();
     _debounce?.cancel();
+    _pendingLookup = null;
+    _pendingLookupQuery = null;
+    _submitting = false;
     final query = ++_query;
     if (handle.isEmpty) {
       state = const NewChatIdle();
@@ -100,7 +113,7 @@ class NewChatController extends Notifier<NewChatState> {
     state = valid ? NewChatSearching(handle) : NewChatTyping(handle);
     _debounce = Timer(debounce, () {
       if (valid) {
-        unawaited(_lookup(handle, query));
+        _startLookup(handle, query);
       } else {
         state = NewChatInvalid(handle);
       }
@@ -109,22 +122,64 @@ class NewChatController extends Notifier<NewChatState> {
 
   /// Looks the handle of a failed lookup or open up again.
   void retry() {
+    if (_isOpening) return;
     final current = state;
     if (current is! NewChatError) return;
     _debounce?.cancel();
+    _submitting = false;
     final query = ++_query;
     state = NewChatSearching(current.handle);
-    unawaited(_lookup(current.handle, query));
+    _startLookup(current.handle, query);
   }
 
-  /// Opens the chat with the found handle; its id, or null when it failed
-  /// and the state says why.
+  void _startLookup(String handle, int query) {
+    _pendingLookupQuery = query;
+    _pendingLookup = _lookup(handle, query).whenComplete(() {
+      if (_pendingLookupQuery == query) {
+        _pendingLookup = null;
+        _pendingLookupQuery = null;
+      }
+    });
+  }
+
+  /// Opens the chat with the found handle, running or awaiting any pending
+  /// lookup when submitted early; its id, or null when it failed and the state
+  /// says why.
   Future<String?> open() async {
     final current = state;
+    if (current is NewChatTyping) {
+      _debounce?.cancel();
+      state = NewChatInvalid(current.handle);
+      return null;
+    }
+    if (current is NewChatSearching) {
+      if (_submitting) return null;
+      final query = _query;
+      _submitting = true;
+      try {
+        if (_debounce?.isActive ?? false) {
+          _debounce!.cancel();
+          _startLookup(current.handle, query);
+        }
+        final pending = _pendingLookup;
+        if (pending != null && _pendingLookupQuery == query) {
+          await pending;
+        }
+      } finally {
+        if (_current(query)) _submitting = false;
+      }
+      if (!_current(query)) return null;
+      final resolved = state;
+      if (resolved is! NewChatFound) return null;
+      return _openFound(resolved.handle);
+    }
     if (current is! NewChatFound || current.opening) return null;
     _debounce?.cancel();
+    return _openFound(current.handle);
+  }
+
+  Future<String?> _openFound(String handle) async {
     final query = ++_query;
-    final handle = current.handle;
     state = NewChatFound(handle, opening: true);
     try {
       final conversation = await ref

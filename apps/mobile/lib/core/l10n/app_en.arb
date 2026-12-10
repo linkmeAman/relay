@@ -484,7 +484,7 @@
   },
   "actionTryAgain": "Try again",
   "@actionTryAgain": {
-    "description": "Message sheet row that retries a failed send (design/14 §3.2)."
+    "description": "Message sheet row that retries a failed send (design/14 §3.2) and button that retries restoring the session (design/13 §9)."
   },
   "actionDeleteMessage": "Delete",
   "@actionDeleteMessage": {
@@ -837,10 +837,6 @@
   "restoreTitle": "Couldn't reach your account",
   "@restoreTitle": {
     "description": "Title of the Restore screen (design/13 §9)."
-  },
-  "actionTryAgain": "Try again",
-  "@actionTryAgain": {
-    "description": "Retries restoring the session (design/13 §9)."
   },
   "restoreSignOutTitle": "Sign out of this device?",
   "@restoreSignOutTitle": {

@@ -17,7 +17,10 @@ enum RelayErrorContext {
   /// (`design/13` §4.4, §6).
   code,
 
-  /// Forgot and Reset password (`design/13` §7–§8).
+  /// Forgot password (`design/13` §7).
+  forgotPassword,
+
+  /// Reset password (`design/13` §8).
   resetPassword,
 }
 
