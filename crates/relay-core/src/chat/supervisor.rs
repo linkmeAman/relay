@@ -18,6 +18,7 @@ pub(crate) type Forwarder = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
 struct Current {
     control: Arc<DriverControl>,
+    state: watch::Receiver<SyncState>,
     forwarder: Option<JoinHandle<()>>,
 }
 
@@ -88,6 +89,7 @@ impl DriverSupervisor {
         let control = Arc::new(DriverControl::new(token.clone()));
         self.state.send_replace(SyncState::Connecting);
         let handle = spawn(token);
+        let driver_state = handle.state.clone();
         let forwarder: Forwarder = Box::pin(forward(
             handle,
             control.clone(),
@@ -96,22 +98,25 @@ impl DriverSupervisor {
         ));
         *current = Some(Current {
             control: control.clone(),
+            state: driver_state,
             forwarder: Some(track(forwarder)),
         });
         Some(control)
     }
 
-    /// Cancel the live driver, if any; its events are not published from now on.
-    pub(crate) fn stop(&self) {
-        if let Some(current) = self.current().as_ref() {
-            current.control.cancel();
-        }
-    }
-
-    /// Paused: no driver runs and subscribers see offline with no retry scheduled.
+    /// Cancel before reading the driver's latest state; forwarding may still be pending.
+    /// Update-required stays terminal, otherwise subscribers see offline with no retry.
     pub(crate) fn pause(&self) {
-        self.stop();
+        let current = self.current();
+        let update_required = current.as_ref().is_some_and(|current| {
+            current.control.cancel();
+            *current.state.borrow() == SyncState::UpdateRequired
+        });
         self.state.send_if_modified(|state| {
+            if update_required {
+                *state = SyncState::UpdateRequired;
+                return true;
+            }
             if *state == SyncState::UpdateRequired {
                 return false;
             }
@@ -268,6 +273,25 @@ mod tests {
         );
         assert_eq!(drivers.len(), 1);
         assert_eq!(*state.borrow(), SyncState::UpdateRequired);
+    }
+
+    #[tokio::test]
+    async fn update_required_before_forwarder_runs_survives_pause() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        // No await: the current-thread runtime cannot run the forwarder yet.
+        drivers.set_state(0, SyncState::UpdateRequired);
+        assert_eq!(*sup.subscribe_state().borrow(), SyncState::Connecting);
+        sup.pause();
+        assert!(drivers.token(0).is_cancelled());
+        assert!(
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .is_none()
+        );
+        assert_eq!(drivers.len(), 1);
+        assert_eq!(*sup.subscribe_state().borrow(), SyncState::UpdateRequired);
     }
 
     #[tokio::test]
