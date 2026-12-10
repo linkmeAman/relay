@@ -155,12 +155,18 @@ class SignUpController extends Notifier<SignUpState> {
   /// screen still holds; true when the session is signed in.
   Future<bool> signIn(String password) async {
     final session = ref.read(sessionControllerProvider.notifier);
-    final serverUrl = await session.savedServerUrl();
-    return session.login(
-      serverUrl: serverUrl,
-      handle: state.handle,
-      password: password,
-    );
+    try {
+      final serverUrl = await session.savedServerUrl();
+      return await session.login(
+        serverUrl: serverUrl,
+        handle: state.handle,
+        password: password,
+      );
+    } on Object {
+      // A secure-store read failure used to escape here, skipping the
+      // password clearing and sign-in fallback in `_onVerified`.
+      return false;
+    }
   }
 
   /// "Wrong email? Start over": step 1 with nothing filled in.
