@@ -104,6 +104,13 @@ class _GatedUrlStore extends FakeSessionStore {
   }
 }
 
+class _ThrowingWriteSessionStore extends FakeSessionStore {
+  @override
+  Future<void> writeSession(StoredSession value) async {
+    throw StateError('keychain write failed');
+  }
+}
+
 Finder _username() => find.widgetWithText(TextField, 'Username');
 Finder _password() => find.widgetWithText(TextField, 'Password');
 Finder _signIn() => find.widgetWithText(FilledButton, 'Sign in');
@@ -286,6 +293,23 @@ void main() {
       find.text('Something went wrong on our side. Try again.'),
       findsOneWidget,
     );
+  });
+
+  // Regression (cubic P1, agy6 #1): a session persistence failure must not
+  // report signedIn and must surface the generic error banner.
+  testWidgets('storage write failure on login shows the generic error', (
+    tester,
+  ) async {
+    final app = _App(store: _ThrowingWriteSessionStore());
+    await app.pump(tester);
+    await _fill(tester);
+    await _submit(tester);
+
+    expect(
+      find.text('Something went wrong on our side. Try again.'),
+      findsOneWidget,
+    );
+    expect(app.store.session, isNull);
   });
 
   // Ported from login_screen_test "login empty submit shows a validation

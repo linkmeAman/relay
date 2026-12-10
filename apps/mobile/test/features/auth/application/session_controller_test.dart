@@ -553,6 +553,71 @@ void _sessionStorageRegressions() {
       SessionStatus.signedOut,
     );
   });
+
+  // Regression: storage write failures must propagate out of _enqueueStorage so
+  // login/restore/saveServerUrl never report success without persisting, and
+  // the queue stays usable afterwards (cubic P1, agy6 #1).
+  test('login does not sign in when persisting the session throws', () async {
+    final auth = FakeAuthRepository();
+    final store = _ThrowingWriteStore()..throwOnWriteSession = true;
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    final ok = await controller.login(
+      serverUrl: 'http://127.0.0.1:8080',
+      handle: 'alice',
+      password: 'password123',
+    );
+
+    expect(ok, isFalse);
+    final failedState = container.read(sessionControllerProvider);
+    expect(failedState.status, SessionStatus.signedOut);
+    expect(failedState.session, isNull);
+    expect(failedState.failure?.code, RelayErrorCode.internal);
+    expect(store.session, isNull);
+
+    // Subsequent queued writes still run after a failed write.
+    store.throwOnWriteSession = false;
+    final retryOk = await controller.login(
+      serverUrl: 'http://127.0.0.1:8080',
+      handle: 'alice',
+      password: 'password123',
+    );
+    expect(retryOk, isTrue);
+    expect(container.read(sessionControllerProvider).status, SessionStatus.signedIn);
+    expect(store.session, isNotNull);
+  });
+
+  test('saveServerUrl propagates storage write errors', () async {
+    final auth = FakeAuthRepository();
+    final store = _ThrowingWriteStore()..throwOnWriteUrl = true;
+    final container = _container(auth, store);
+
+    await expectLater(
+      container
+          .read(sessionControllerProvider.notifier)
+          .saveServerUrl('http://10.0.2.2:8080'),
+      throwsA(isA<StateError>()),
+    );
+    expect(store.serverUrl, isNull);
+  });
+
+  test('restore sets restoreFailed when persisting the rotated session throws', () async {
+    final auth = FakeAuthRepository()
+      ..restoreResult = sampleSession(refreshToken: 'rotated-token');
+    final store = _ThrowingWriteStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession()
+      ..throwOnWriteSession = true;
+    final container = _container(auth, store);
+
+    await container.read(sessionControllerProvider.notifier).restore();
+
+    final state = container.read(sessionControllerProvider);
+    expect(state.status, SessionStatus.restoreFailed);
+    expect(state.failure?.code, RelayErrorCode.internal);
+    expect(state.serverConfigured, isTrue);
+  });
 }
 
 /// A store whose session read fails, as a locked keychain can.
@@ -560,5 +625,23 @@ class _ThrowingReadStore extends FakeSessionStore {
   @override
   Future<StoredSession?> readSession() async {
     throw StateError('keychain locked');
+  }
+}
+
+/// A store whose writes can be made to fail, simulating keychain/keystore errors.
+class _ThrowingWriteStore extends FakeSessionStore {
+  bool throwOnWriteUrl = false;
+  bool throwOnWriteSession = false;
+
+  @override
+  Future<void> writeServerUrl(String value) async {
+    if (throwOnWriteUrl) throw StateError('keychain write failed');
+    await super.writeServerUrl(value);
+  }
+
+  @override
+  Future<void> writeSession(StoredSession value) async {
+    if (throwOnWriteSession) throw StateError('keychain write failed');
+    await super.writeSession(value);
   }
 }

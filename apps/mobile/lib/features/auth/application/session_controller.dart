@@ -43,8 +43,8 @@ class SessionController extends Notifier<SessionState> {
   /// Runs [action] after every storage commit already queued, so login and
   /// logout writes never interleave with a restore write still in flight.
   Future<void> _enqueueStorage(Future<void> Function() action) {
-    final next = _storageQueue.then((_) => action()).catchError((Object _) {});
-    _storageQueue = next;
+    final next = _storageQueue.then((_) => action());
+    _storageQueue = next.catchError((Object _) {});
     return next;
   }
 
@@ -131,35 +131,35 @@ class SessionController extends Notifier<SessionState> {
       return;
     }
     emit(state.copyWith(busy: true, clearFailure: true));
-    final serverUrl =
-        await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
-    if (run != _restoreRun) return;
-    if (serverUrl.isEmpty) {
-      // No server is configured: sign out and let Welcome ask for one
-      // (`ADR-033` §2).
-      await _commitStorage(run, store.clearSession);
-      emit(
-        const SessionState(
-          status: SessionStatus.signedOut,
-          serverConfigured: false,
-        ),
-      );
-      return;
-    }
-    if (stored.serverUrl != serverUrl) {
-      // A session is only ever sent back to the server that issued it, so a
-      // session from another server is cleared locally and never sent there
-      // (`ADR-033` §2).
-      await _commitStorage(run, store.clearSession);
-      emit(
-        const SessionState(
-          status: SessionStatus.signedOut,
-          serverConfigured: true,
-        ),
-      );
-      return;
-    }
     try {
+      final serverUrl =
+          await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
+      if (run != _restoreRun) return;
+      if (serverUrl.isEmpty) {
+        // No server is configured: sign out and let Welcome ask for one
+        // (`ADR-033` §2).
+        await _commitStorage(run, store.clearSession);
+        emit(
+          const SessionState(
+            status: SessionStatus.signedOut,
+            serverConfigured: false,
+          ),
+        );
+        return;
+      }
+      if (stored.serverUrl != serverUrl) {
+        // A session is only ever sent back to the server that issued it, so a
+        // session from another server is cleared locally and never sent there
+        // (`ADR-033` §2).
+        await _commitStorage(run, store.clearSession);
+        emit(
+          const SessionState(
+            status: SessionStatus.signedOut,
+            serverConfigured: true,
+          ),
+        );
+        return;
+      }
       final rotated =
           (await ref
                   .read(authRepositoryProvider)
@@ -177,14 +177,24 @@ class SessionController extends Notifier<SessionState> {
     } on RelayFailure catch (failure) {
       if (run != _restoreRun) return;
       if (_isRejectedCredentials(failure.code)) {
-        await _commitStorage(run, store.clearSession);
-        emit(
-          SessionState(
-            status: SessionStatus.signedOut,
-            failure: failure,
-            serverConfigured: true,
-          ),
-        );
+        try {
+          await _commitStorage(run, store.clearSession);
+          emit(
+            SessionState(
+              status: SessionStatus.signedOut,
+              failure: failure,
+              serverConfigured: true,
+            ),
+          );
+        } on Object {
+          emit(
+            SessionState(
+              status: SessionStatus.restoreFailed,
+              failure: const RelayFailure(RelayErrorCode.internal),
+              serverConfigured: state.serverConfigured,
+            ),
+          );
+        }
       } else {
         emit(
           SessionState(status: SessionStatus.restoreFailed, failure: failure),
@@ -287,7 +297,13 @@ class SessionController extends Notifier<SessionState> {
           // Local sign-out proceeds even when the server is unreachable.
         }
       }
-      await _enqueueStorage(store.clearSession);
+      try {
+        await _enqueueStorage(store.clearSession);
+      } on Object catch (error) {
+        debugPrint(
+          'SessionController.logout: clearSession failed (${error.runtimeType})',
+        );
+      }
       state = SessionState(
         status: SessionStatus.signedOut,
         serverConfigured: state.serverConfigured,
