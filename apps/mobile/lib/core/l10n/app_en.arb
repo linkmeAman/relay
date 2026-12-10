@@ -921,5 +921,9 @@
         "example": "0.1.0"
       }
     }
+  },
+  "a11yInProgress": "In progress",
+  "@a11yInProgress": {
+    "description": "Screen-reader value added to an action button while it is loading."
   }
 }

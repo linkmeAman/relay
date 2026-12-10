@@ -1235,6 +1235,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Version {version}'**
   String settingsVersion(String version);
+
+  /// Screen-reader value added to an action button while it is loading.
+  ///
+  /// In en, this message translates to:
+  /// **'In progress'**
+  String get a11yInProgress;
 }
 
 class _AppLocalizationsDelegate

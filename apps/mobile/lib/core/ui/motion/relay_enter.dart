@@ -32,13 +32,14 @@ class _RelayEnterState extends State<RelayEnter>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
     if (!widget.animate || RelayMotion.reduced(context)) {
-      _controller.value = 1;
-    } else {
+      _controller
+        ..stop()
+        ..value = 1;
+    } else if (!_started) {
       _controller.forward();
     }
+    _started = true;
   }
 
   @override

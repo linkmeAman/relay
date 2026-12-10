@@ -40,16 +40,27 @@ class _RelayMarkState extends State<RelayMark>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!widget.animate || _controller != null) return;
-    final controller = AnimationController(
-      vsync: this,
-      duration: RelayMotion.hero,
-    );
-    _controller = controller;
-    if (RelayMotion.reduced(context)) {
-      controller.value = 1;
+    _syncAnimation();
+  }
+
+  @override
+  void didUpdateWidget(RelayMark oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.animate && !oldWidget.animate && !RelayMotion.reduced(context)) {
+      _controller?.forward(from: 0);
+    }
+    _syncAnimation();
+  }
+
+  void _syncAnimation() {
+    if (!widget.animate || RelayMotion.reduced(context)) {
+      _controller?.stop();
+      _controller?.value = 1;
     } else {
-      controller.forward();
+      _controller ??= AnimationController(
+        vsync: this,
+        duration: RelayMotion.hero,
+      )..forward();
     }
   }
 

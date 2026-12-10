@@ -4,6 +4,7 @@ import '../tokens/relay_radius.dart';
 import '../tokens/relay_semantic_colors.dart';
 import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
+import '../tokens/relay_typography.dart';
 import 'relay_button.dart';
 
 enum RelayBannerKind { info, success, warning, error }
@@ -71,7 +72,6 @@ class RelayBanner extends StatelessWidget {
               onPressed: onAction,
             ),
           );
-    final stacked = MediaQuery.textScalerOf(context).scale(1) > 1.5;
     return Semantics(
       liveRegion: true,
       container: true,
@@ -84,27 +84,55 @@ class RelayBanner extends StatelessWidget {
           color: background,
           borderRadius: BorderRadius.circular(RelayRadius.md),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              crossAxisAlignment: action != null && !stacked
-                  ? CrossAxisAlignment.center
-                  : CrossAxisAlignment.start,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            double textWidth(String value, TextStyle? style) {
+              final painter = TextPainter(
+                text: TextSpan(text: value, style: style),
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+              )..layout();
+              final width = painter.width;
+              painter.dispose();
+              return width;
+            }
+
+            final stacked =
+                MediaQuery.textScalerOf(context).scale(1) > 1.5 ||
+                (action != null &&
+                    textWidth(message, theme.textTheme.bodyMedium) +
+                            textWidth(label!, RelayTypography.labelLarge) +
+                            RelaySize.icon +
+                            RelaySpacing.md +
+                            RelaySpacing.sm +
+                            RelaySpacing.xl * 2 >
+                        constraints.maxWidth);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, color: foreground, size: RelaySize.icon),
-                const SizedBox(width: RelaySpacing.md),
-                Expanded(child: text),
-                if (action != null && !stacked) ...[
-                  const SizedBox(width: RelaySpacing.sm),
-                  action,
-                ],
+                Row(
+                  crossAxisAlignment: action != null && !stacked
+                      ? CrossAxisAlignment.center
+                      : CrossAxisAlignment.start,
+                  children: [
+                    Icon(icon, color: foreground, size: RelaySize.icon),
+                    const SizedBox(width: RelaySpacing.md),
+                    Expanded(child: text),
+                    if (action != null && !stacked) ...[
+                      const SizedBox(width: RelaySpacing.sm),
+                      action,
+                    ],
+                  ],
+                ),
+                if (action != null && stacked)
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: action,
+                  ),
               ],
-            ),
-            if (action != null && stacked)
-              Align(alignment: AlignmentDirectional.centerEnd, child: action),
-          ],
+            );
+          },
         ),
       ),
     );

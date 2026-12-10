@@ -91,7 +91,11 @@ abstract final class RelayTransitions {
     final share =
         RelayMotion.short.inMicroseconds / RelayMotion.medium.inMicroseconds;
     return FadeTransition(
-      opacity: CurvedAnimation(parent: animation, curve: Interval(0, share)),
+      opacity: CurvedAnimation(
+        parent: animation,
+        curve: Interval(0, share),
+        reverseCurve: Interval(1 - share, 1),
+      ),
       child: child,
     );
   }

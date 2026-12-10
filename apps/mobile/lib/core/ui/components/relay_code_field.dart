@@ -1,3 +1,4 @@
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -75,7 +76,9 @@ class _RelayCodeFieldState extends State<RelayCodeField>
       oldWidget.controller.removeListener(_onChanged);
       widget.controller.addListener(_onChanged);
       _lastText = widget.controller.text;
+      _completed = widget.controller.text.length >= widget.length;
     }
+    _syncCaret();
     if (widget.error != null && widget.error != oldWidget.error) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _shake.currentState?.shake();
@@ -99,7 +102,10 @@ class _RelayCodeFieldState extends State<RelayCodeField>
   }
 
   void _syncCaret() {
-    if (_focus.hasFocus && !RelayMotion.reduced(context)) {
+    if (widget.enabled &&
+        widget.controller.text.length < widget.length &&
+        _focus.hasFocus &&
+        !RelayMotion.reduced(context)) {
       if (!_caret.isAnimating) _caret.repeat(reverse: true);
     } else {
       _caret
@@ -117,6 +123,7 @@ class _RelayCodeFieldState extends State<RelayCodeField>
     }
     if (value.text == _lastText) return;
     _lastText = value.text;
+    _syncCaret();
     if (value.text.length >= widget.length) {
       if (!_completed) {
         _completed = true;
@@ -126,6 +133,16 @@ class _RelayCodeFieldState extends State<RelayCodeField>
       _completed = false;
     }
     setState(() {});
+  }
+
+  Future<void> _pasteCode() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted || !widget.enabled || data?.text == null) return;
+    widget.controller.value = RelayCodeFormatter(widget.length)
+        .formatEditUpdate(
+          TextEditingValue.empty,
+          TextEditingValue(text: data!.text!),
+        );
   }
 
   @override
@@ -200,12 +217,20 @@ class _RelayCodeFieldState extends State<RelayCodeField>
           label: widget.semanticsLabel,
           value: l10n.a11yCodeProgress(text.length, widget.length),
           onTap: widget.enabled ? _focus.requestFocus : null,
+          customSemanticsActions: widget.enabled
+              ? {
+                  CustomSemanticsAction(
+                    label: MaterialLocalizations.of(context).pasteButtonLabel,
+                  ): _pasteCode,
+                }
+              : null,
           excludeSemantics: true,
           child: RelayShake(
             key: _shake,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: widget.enabled ? _focus.requestFocus : null,
+              onLongPress: widget.enabled ? _pasteCode : null,
               child: Stack(
                 alignment: Alignment.center,
                 children: [

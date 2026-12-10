@@ -26,32 +26,34 @@ class RelayFab extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final duration = RelayMotion.of(context, RelayMotion.short);
-    final Widget text = extended
-        ? Text(
-            label,
-            style: theme.textTheme.labelLarge?.copyWith(
-              color: theme.colorScheme.onPrimary,
-            ),
-          )
-        : const SizedBox.shrink();
-    return FloatingActionButton.extended(
-      tooltip: label,
-      onPressed: onPressed,
-      isExtended: true,
-      extendedPadding: EdgeInsets.symmetric(
-        horizontal: extended ? RelaySpacing.xl : RelaySpacing.lg,
+    final target = extended ? 1.0 : 0.0;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: target, end: target),
+      duration: duration,
+      curve: RelayMotion.standard,
+      builder: (context, expansion, _) => FloatingActionButton.extended(
+        tooltip: label,
+        onPressed: onPressed,
+        isExtended: true,
+        extendedPadding: EdgeInsets.symmetric(
+          horizontal: RelaySpacing.lg + RelaySpacing.sm * expansion,
+        ),
+        icon: Icon(icon, size: RelaySize.icon),
+        label: expansion == 0
+            ? const SizedBox.shrink()
+            : ClipRect(
+                child: Align(
+                  widthFactor: expansion,
+                  child: Text(
+                    label,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: theme.colorScheme.onPrimary,
+                    ),
+                  ),
+                ),
+              ),
+        extendedIconLabelSpacing: RelaySpacing.sm * expansion,
       ),
-      icon: Icon(icon, size: RelaySize.icon),
-      // A zero-length AnimatedSize re-dirties itself during layout, so reduced
-      // motion swaps the label without one (UID-012).
-      label: duration == Duration.zero
-          ? text
-          : AnimatedSize(
-              duration: duration,
-              curve: RelayMotion.standard,
-              child: text,
-            ),
-      extendedIconLabelSpacing: extended ? RelaySpacing.sm : 0,
     );
   }
 }
