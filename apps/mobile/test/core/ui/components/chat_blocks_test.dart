@@ -615,6 +615,5 @@ void main() {
       );
       semantics.dispose();
     });
-
   });
 }

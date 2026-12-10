@@ -4,13 +4,7 @@ import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
 import '../tokens/relay_typography.dart';
 
-enum RelayButtonVariant {
-  primary,
-  tonal,
-  outlined,
-  text,
-  destructive,
-}
+enum RelayButtonVariant { primary, tonal, outlined, text, destructive }
 
 enum RelayButtonSize { regular, large }
 
