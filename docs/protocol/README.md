@@ -35,3 +35,16 @@ must carry the `compat` label and document its impact on deployed clients
 | Upgraded client, upgraded server | Yes (`head: Some(H)`) | Client retains `H`, fetches snapshot, atomically replaces synced state while preserving `pending_sends`, stores `H`, and resumes `sync.hello` from `H`. |
 
 Deploy head-emitting servers before enabling client snapshot recovery.
+
+## `unsupported_version` error from a newer server (`PRO-016`, `TST-012`)
+
+`fixtures/ws/error_unsupported_version.json` is intentionally envelope
+version `2`, not a version-1 golden: it is the frame a future server sends
+an older client before closing with `4003`. The current client decoder
+rejects every other version mismatch, but must recognise this one frame —
+identified only by `type: "error"` and `payload.code` exactly
+`"unsupported_version"`, read as that minimal shape and nothing more — and
+keep reading so the following close `4003` maps to
+`WsError::UnsupportedVersion` (update required, no retry). A mismatched
+frame of any other type or code is still rejected as `Decode`.
+

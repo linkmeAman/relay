@@ -146,6 +146,23 @@ struct RawEnvelope {
     payload: serde_json::Value,
 }
 
+/// Minimal projection read on a version mismatch (`PRO-016`): only the
+/// envelope `type` and `payload.code` are read, nothing else, so a future
+/// server's `unsupported_version` error can be recognised by an older
+/// client whose strict decoder would otherwise reject the whole frame.
+#[derive(Deserialize)]
+struct MismatchedUnsupportedVersion<'a> {
+    version: u16,
+    #[serde(rename = "type")]
+    frame_type: &'a str,
+    payload: MismatchedUnsupportedVersionPayload<'a>,
+}
+
+#[derive(Deserialize)]
+struct MismatchedUnsupportedVersionPayload<'a> {
+    code: &'a str,
+}
+
 /// WebSocket transport entrypoint (`ADR-017`, `CE-040`).
 pub struct WsClient;
 
@@ -366,12 +383,23 @@ where
         })?;
         activity.send_replace(Instant::now());
         match msg {
-            Message::Text(text) => {
-                let frame = decode_server_frame(text.as_str())?;
-                if inbound_tx.send(Ok(frame)).await.is_err() {
-                    return Ok(());
+            Message::Text(text) => match decode_server_frame(text.as_str()) {
+                Ok(frame) => {
+                    if inbound_tx.send(Ok(frame)).await.is_err() {
+                        return Ok(());
+                    }
                 }
-            }
+                // `PRO-016`: a mismatched-version `unsupported_version`
+                // error is sent immediately before close 4003. Swallow
+                // only that frame and keep reading so the close maps to
+                // `WsError::UnsupportedVersion` (`PRO-020`, `CE-043`).
+                // Every other mismatched frame falls through to the
+                // strict decoder's `Decode` rejection, exactly as before.
+                Err(WsError::Decode) if is_mismatched_unsupported_version(text.as_str()) => {
+                    continue;
+                }
+                Err(err) => return Err(err),
+            },
             Message::Ping(_) | Message::Pong(_) => {}
             Message::Binary(_) | Message::Frame(_) => return Err(WsError::Decode),
             Message::Close(frame) => return Err(map_close_frame(frame)),
@@ -514,6 +542,15 @@ fn map_close_frame(frame: Option<CloseFrame>) -> WsError {
     }
 }
 
+fn is_mismatched_unsupported_version(text: &str) -> bool {
+    let Ok(frame) = serde_json::from_str::<MismatchedUnsupportedVersion>(text) else {
+        return false;
+    };
+    frame.version != PROTOCOL_VERSION
+        && frame.frame_type == "error"
+        && frame.payload.code == "unsupported_version"
+}
+
 fn decode_server_frame(text: &str) -> Result<ServerFrame, WsError> {
     if text.len() > MAX_FRAME_BYTES {
         return Err(WsError::FrameTooLarge);
@@ -623,6 +660,51 @@ mod tests {
             }
         );
         assert!(!format!("{decoded:?}").contains("never-logged"));
+    }
+
+    #[test]
+    fn mismatched_unsupported_version_peek_is_narrow() {
+        // The one accepted mismatch (`PRO-016`): a future-version error
+        // envelope whose code is exactly `unsupported_version`. No other
+        // fields are read, so message/retryable may be absent or junk.
+        let accepted = json!({
+            "version": 2,
+            "type": "error",
+            "payload": { "code": "unsupported_version" }
+        })
+        .to_string();
+        assert!(is_mismatched_unsupported_version(&accepted));
+
+        for rejected in [
+            // Another type, even carrying the code.
+            json!({ "version": 2, "type": "sync.caught_up",
+                    "payload": { "code": "unsupported_version" } })
+            .to_string(),
+            // An error envelope with any other code.
+            json!({ "version": 2, "type": "error",
+                    "payload": { "code": "internal" } })
+            .to_string(),
+            // Code matching is exact.
+            json!({ "version": 2, "type": "error",
+                    "payload": { "code": "Unsupported_Version" } })
+            .to_string(),
+            json!({ "version": 2, "type": "ERROR",
+                    "payload": { "code": "unsupported_version" } })
+            .to_string(),
+            // Missing code.
+            json!({ "version": 2, "type": "error", "payload": {} }).to_string(),
+            // Matching version is not a mismatch; the strict decoder owns it.
+            json!({ "version": 1, "type": "error",
+                    "payload": { "code": "unsupported_version" } })
+            .to_string(),
+            "not json".to_string(),
+        ] {
+            assert!(
+                !is_mismatched_unsupported_version(&rejected),
+                "must stay rejected: {rejected}"
+            );
+            assert_eq!(decode_server_frame(&rejected), Err(WsError::Decode));
+        }
     }
 
     #[test]

@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "type": "error",
+  "request_id": "019b0000-0000-7000-8000-000000000016",
+  "payload": {
+    "code": "unsupported_version",
+    "message": "unsupported protocol version",
+    "retryable": false
+  }
+}

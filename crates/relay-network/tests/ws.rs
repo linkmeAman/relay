@@ -301,6 +301,66 @@ async fn close_codes_map_4001_4002_4003_and_others() {
 }
 
 #[tokio::test]
+async fn mismatched_unsupported_version_error_then_close_4003_gives_unsupported_version() {
+    // `PRO-016` fixture: version 2 (≠ client version 1) error envelope.
+    const FUTURE_UNSUPPORTED_VERSION: &str =
+        include_str!("../../../docs/protocol/fixtures/ws/error_unsupported_version.json");
+    let server = TestWsServer::start(
+        |_| UpgradeDecision::Accept,
+        |mut ws| async move {
+            ws.send(Message::Text(FUTURE_UNSUPPORTED_VERSION.to_string().into()))
+                .await
+                .unwrap();
+            ws.send(Message::Close(Some(CloseFrame {
+                code: WsCloseCode::from(CloseCode::ProtocolViolation.as_u16()),
+                reason: "closing".into(),
+            })))
+            .await
+            .unwrap();
+        },
+    )
+    .await;
+
+    let (_sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
+        .await
+        .unwrap();
+    assert_eq!(receiver.recv().await, Err(WsError::UnsupportedVersion));
+    receiver.close().await;
+}
+
+#[tokio::test]
+async fn mismatched_frames_other_than_unsupported_version_error_are_rejected() {
+    for frame in [
+        // Other type at a mismatched version.
+        json!({ "version": 2, "type": "sync.caught_up", "payload": { "head": 1 } }),
+        // Error envelope at a mismatched version with any other code.
+        json!({ "version": 2, "type": "error",
+                "payload": { "code": "internal", "message": "x", "retryable": true } }),
+        // Exact-code requirement: casing must not be folded.
+        json!({ "version": 2, "type": "error",
+                "payload": { "code": "Unsupported_Version", "message": "x", "retryable": false } }),
+    ] {
+        let text = frame.to_string();
+        let server = TestWsServer::start(
+            |_| UpgradeDecision::Accept,
+            move |mut ws| {
+                let text = text.clone();
+                async move {
+                    ws.send(Message::Text(text.into())).await.unwrap();
+                }
+            },
+        )
+        .await;
+
+        let (_sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
+            .await
+            .unwrap();
+        assert_eq!(receiver.recv().await, Err(WsError::Decode), "{frame}");
+        receiver.close().await;
+    }
+}
+
+#[tokio::test]
 async fn silence_marks_connection_dead_after_timeout() {
     let hold = Arc::new(Notify::new());
     let hold_server = Arc::clone(&hold);
