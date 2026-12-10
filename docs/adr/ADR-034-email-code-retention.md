@@ -1,6 +1,6 @@
 # ADR-034: `email_codes` Retention and Hourly Pruner
 
-- **Status:** Proposed
+- **Status:** Accepted (owner, 2026-12-10)
 - **Date:** 2026-12-10
 - **Deciders:** project owner
 
