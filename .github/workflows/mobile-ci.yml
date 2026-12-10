@@ -14,12 +14,16 @@ on:
       - 'crates/relay-core/**'
   push:
     branches:
-      - main
       - dev/**
     paths:
       - 'apps/mobile/**'
       - 'crates/relay-bridge/**'
       - 'crates/relay-core/**'
+  workflow_call:
+
+concurrency:
+  group: mobile-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
