@@ -109,12 +109,8 @@ jobs:
         env:
           ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
-          test -n "$ANDROID_SIGNING_CERT_SHA256"
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
-          certificates=$("$apksigner" verify --print-certs apps/mobile/build/app/outputs/flutter-apk/app-release.apk)
-          printf '%s\n' "$certificates"
-          actual=$(printf '%s\n' "$certificates" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')
-          test "$actual" = "$ANDROID_SIGNING_CERT_SHA256"
+          "$apksigner" verify --print-certs apps/mobile/build/app/outputs/flutter-apk/app-release.apk | bash .github/scripts/verify_apk_signer.sh "$ANDROID_SIGNING_CERT_SHA256"
 
       - name: Prepare release assets
         run: |
