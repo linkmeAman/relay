@@ -6,7 +6,7 @@ use std::{
 };
 
 /// Whether opening required rebuilding the synced cache (CE-025).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenOutcome {
     /// The database opened without recovery.
     Opened,
@@ -17,7 +17,7 @@ pub enum OpenOutcome {
     Recovered {
         /// Pending sends carried over from the damaged database.
         pending_restored: usize,
-        /// Rows skipped because they could not be decoded.
+        /// Rows skipped because they could not be decoded; encrypted `.corrupt` originals remain.
         pending_lost: usize,
     },
 }
@@ -27,6 +27,7 @@ pub enum OpenOutcome {
 /// Unreadable/newer databases and an unreadable pending table are left in place.
 /// An interrupted file swap restores the retained .corrupt file set before opening.
 /// Stale .recovering* files are removed before opening or retrying recovery.
+/// Partial salvage retains `.corrupt` originals; further recovery refuses to overwrite them.
 pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcome), StorageError> {
     let backup = database_files(path).remove(0).1;
     if !path.try_exists().map_err(|_| StorageError::Database)?
@@ -51,6 +52,12 @@ pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcom
         Ok(rows) => rows,
         Err(_) => return Err(original),
     };
+    // A previous partial salvage still owns these originals; never overwrite them.
+    if let Ok((retained, lost)) = export_pending(&backup, key)
+        && (!retained.is_empty() || lost > 0)
+    {
+        return Err(original);
+    }
     let files = move_aside(path)?;
     let rebuilt = replace_store(path, key, &pending);
     let store = match rebuilt {
@@ -63,9 +70,11 @@ pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcom
             return Err(error);
         }
     };
-    // Only committed pending rows make it safe to discard the old synced cache.
-    for (_, backup) in database_files(path) {
-        let _ = fs::remove_file(backup);
+    // Undecodable rows may still contain recoverable user data in the originals.
+    if pending_lost == 0 {
+        for (_, backup) in database_files(path) {
+            let _ = fs::remove_file(backup);
+        }
     }
     Ok((
         store,

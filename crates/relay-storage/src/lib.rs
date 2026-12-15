@@ -572,8 +572,21 @@ impl Store {
         new_cursor: EventSeq,
         self_user_id: UserId,
     ) -> Result<(), StorageError> {
+        self.apply_batch_with_conversations(&[], batch, new_cursor, self_user_id)
+    }
+    /// Atomically materializes conversation/message events and their cursor (CE-029).
+    pub fn apply_batch_with_conversations(
+        &mut self,
+        conversations: &[ConversationRow],
+        batch: &[ConfirmedMessage],
+        new_cursor: EventSeq,
+        self_user_id: UserId,
+    ) -> Result<(), StorageError> {
         let cursor = encode_sequence(new_cursor.0)?;
         let tx = self.conn.transaction()?;
+        for conversation in conversations {
+            upsert_conversation(&tx, conversation)?;
+        }
         for message in batch {
             upsert_message(&tx, message, self_user_id)?;
         }

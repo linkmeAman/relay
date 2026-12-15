@@ -154,6 +154,7 @@ fn undecodable_pending_row_does_not_hide_later_rows() {
             [],
         )
         .unwrap();
+    let original = std::fs::read(&path).unwrap();
     let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
     assert_eq!(
         outcome,
@@ -165,6 +166,42 @@ fn undecodable_pending_row_does_not_hide_later_rows() {
     assert_eq!(
         store.list_in_creation_order().unwrap(),
         vec![rows[1].clone()]
+    );
+    let backup = dir.path().join("store.db.corrupt");
+    assert_eq!(
+        std::fs::read(&backup).unwrap(),
+        original,
+        "partial recovery must retain encrypted originals"
+    );
+    assert_ne!(&original[..16], b"SQLite format 3\0");
+    let raw: Vec<u8> = connection(&backup)
+        .query_row(
+            "SELECT body FROM pending_sends WHERE client_message_id = 'invalid'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, rows[0].body);
+    drop(store);
+    let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
+    assert_eq!(outcome, OpenOutcome::Opened);
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+    assert_eq!(
+        store.list_in_creation_order().unwrap(),
+        vec![rows[1].clone()]
+    );
+    drop(store);
+    connection(&path)
+        .pragma_update(None, "user_version", 0)
+        .unwrap();
+    assert!(matches!(
+        open_or_recover(&path, &KEY),
+        Err(StorageError::Migration)
+    ));
+    assert_eq!(
+        std::fs::read(&backup).unwrap(),
+        original,
+        "another recovery must not overwrite lost rows"
     );
 }
 
