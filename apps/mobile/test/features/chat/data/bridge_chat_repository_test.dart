@@ -98,6 +98,23 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   /// Every `messages` call, in order.
   final List<({BigInt? before, int limit})> pages = [];
+
+  /// Thrown by every `messages` call while set, like a failed backfill.
+  Object? historyError;
+
+  /// Runs as a `messages` call starts, before it reads [history].
+  void Function(BigInt? before)? onMessages;
+
+  /// Runs as a `pending` call starts, before it reads [pendingRows].
+  void Function()? onPending;
+
+  /// When set, the next `messages` call waits on it after reading its page.
+  Completer<void>? messagesGate;
+  Completer<void>? messagesStarted;
+
+  /// When set, `pending` and `conversations` wait on it.
+  Completer<void>? readGate;
+  Completer<void>? readStarted;
   Completer<void>? olderPageGate;
   Completer<void>? olderPageStarted;
 
@@ -143,7 +160,11 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
-  Future<List<bridge_chat.ChatSummary>> conversations() async => summaries;
+  Future<List<bridge_chat.ChatSummary>> conversations() async {
+    final current = summaries;
+    await _gate();
+    return current;
+  }
 
   @override
   Future<bridge_chat.ChatSummary?> conversation(String conversationId) async {
@@ -184,12 +205,28 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
     required int limit,
   }) async {
     pages.add((before: before, limit: limit));
-    final found = before == null
-        ? 0
-        : history.indexWhere((message) => message.sequence == before) + 1;
-    final from = found < 0 ? 0 : found;
-    final to = from + limit < history.length ? from + limit : history.length;
-    final page = history.sublist(from, to);
+    // The engine refuses a page outside 1..=100 (relay-core `messages`,
+    // relay-protocol HISTORY_MAX_LIMIT).
+    if (limit < 1 || limit > 100) {
+      throw const bridge.BridgeError(
+        code: 'invalid_input',
+        message: 'history limit out of range',
+      );
+    }
+    final error = historyError;
+    if (error != null) throw error;
+    onMessages?.call(before);
+    final page = history
+        .where((message) => before == null || message.sequence < before)
+        .take(limit)
+        .toList();
+    // The page is read; a change committed while this waits is not in it.
+    final gate = messagesGate;
+    if (gate != null) {
+      messagesGate = null;
+      messagesStarted?.complete();
+      await gate.future;
+    }
     if (before != null && olderPageGate != null) {
       olderPageStarted?.complete();
       await olderPageGate!.future;
@@ -200,7 +237,19 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   @override
   Future<List<bridge_chat.PendingMessage>> pending(
     String conversationId,
-  ) async => pendingRows;
+  ) async {
+    onPending?.call();
+    await _gate();
+    return pendingRows;
+  }
+
+  Future<void> _gate() async {
+    final gate = readGate;
+    if (gate == null) return;
+    readGate = null;
+    readStarted?.complete();
+    await gate.future;
+  }
 
   @override
   Future<String> send({
@@ -315,6 +364,12 @@ class _FakeKeyStore implements DatabaseKeyStore {
   Future<void> delete() async {}
 }
 
+/// The timeline's messages alone, for tests about what a window holds.
+extension on BridgeChatRepository {
+  Stream<List<ChatMessage>> watchMessageList(String conversationId) =>
+      watchMessages(conversationId).map((window) => window.messages);
+}
+
 void main() {
   late _FakeChatBridgeApi api;
   late _FakeKeyStore keyStore;
@@ -354,7 +409,7 @@ void main() {
     expect(conversation.lastMessagePreview, isNull);
     expect(conversation.unreadCount, 0);
 
-    final messages = await repository.watchMessages('c-1').first;
+    final messages = await repository.watchMessageList('c-1').first;
     expect(messages.map((message) => message.clientMessageId).toList(), [
       'p-1',
       'm-2',
@@ -400,7 +455,7 @@ void main() {
       pendingRow(clientMessageId: 'm-1', createdAt: '2026-12-08T10:00:00Z'),
     ];
 
-    final messages = await repository.watchMessages('c-1').first;
+    final messages = await repository.watchMessageList('c-1').first;
 
     expect(messages.map((message) => message.clientMessageId).toList(), [
       'p-new',
@@ -510,7 +565,9 @@ void main() {
       api.pendingRows = [pendingRow()];
 
       final events = <List<ChatMessage>>[];
-      final subscription = repository.watchMessages('c-1').listen(events.add);
+      final subscription = repository
+          .watchMessageList('c-1')
+          .listen(events.add);
       await pumpEventQueue();
       expect(events, hasLength(1));
       expect(events.single, hasLength(2));
@@ -549,7 +606,7 @@ void main() {
     );
 
     final events = <List<ChatMessage>>[];
-    final subscription = repository.watchMessages('c-1').listen(events.add);
+    final subscription = repository.watchMessageList('c-1').listen(events.add);
     await pumpEventQueue();
     expect(events.single, hasLength(50));
     expect(events.single.last.sequence, 11);
@@ -614,7 +671,7 @@ void main() {
       50,
       (index) => confirmed(id: 'm-${50 - index}', sequence: 50 - index),
     );
-    final subscription = repository.watchMessages('c-1').listen((_) {});
+    final subscription = repository.watchMessageList('c-1').listen((_) {});
     await pumpEventQueue();
     await repository.loadOlder('c-1');
     final pages = api.pages.length;
@@ -633,7 +690,7 @@ void main() {
     api.pendingRows = [pendingRow()];
 
     final events = <List<ChatMessage>>[];
-    final subscription = repository.watchMessages('c-1').listen(events.add);
+    final subscription = repository.watchMessageList('c-1').listen(events.add);
     await pumpEventQueue();
     expect(events.single, hasLength(1));
 
@@ -655,7 +712,9 @@ void main() {
         (index) => confirmed(id: 'm-${60 - index}', sequence: 60 - index),
       );
       final events = <List<ChatMessage>>[];
-      final subscription = repository.watchMessages('c-1').listen(events.add);
+      final subscription = repository
+          .watchMessageList('c-1')
+          .listen(events.add);
       await pumpEventQueue();
       api.olderPageGate = Completer<void>();
       api.olderPageStarted = Completer<void>();
@@ -700,9 +759,10 @@ void main() {
     await pumpEventQueue();
     expect(phases.last, ConnectionPhase.offline);
 
+    // A resync only a server update can finish is not "updating" (ADR-029).
     api.emitState('reset_required');
     await pumpEventQueue();
-    expect(phases.last, ConnectionPhase.updating);
+    expect(phases.last, ConnectionPhase.serverUpdateNeeded);
 
     api.emitState('signed_out');
     await pumpEventQueue();
@@ -820,7 +880,7 @@ void main() {
   test('pending RFC3339 millisecond timestamps parse exactly', () async {
     api.pendingRows = [pendingRow(createdAt: '2026-12-09T10:00:04.987Z')];
 
-    final messages = await repository.watchMessages('c-1').first;
+    final messages = await repository.watchMessageList('c-1').first;
 
     expect(
       messages.single.sentAt,
@@ -848,7 +908,7 @@ void main() {
       timelines = [];
       listSubscription = repository.watchConversations().listen(lists.add);
       timelineSubscription = repository
-          .watchMessages('c-1')
+          .watchMessageList('c-1')
           .listen(timelines.add);
       await pumpEventQueue();
       expect((lists.length, timelines.length), (1, 1));
@@ -906,7 +966,9 @@ void main() {
       pendingRow(clientMessageId: 'p-failed', status: 'failed'),
     ];
     final timelines = <List<ChatMessage>>[];
-    final subscription = repository.watchMessages('c-1').listen(timelines.add);
+    final subscription = repository
+        .watchMessageList('c-1')
+        .listen(timelines.add);
     await pumpEventQueue();
     expect(timelines.single, hasLength(3));
 
@@ -1028,5 +1090,209 @@ void main() {
     expect(handles, ['asha']);
     expect(errors, isEmpty);
     await subscription.cancel();
+  });
+
+  group('history pages stay within the engine limit (F1)', () {
+    test('a window past 150 messages loads in pages of at most 100', () async {
+      api.history = List<bridge_chat.ChatMessage>.generate(
+        230,
+        (index) => confirmed(id: 'm-${230 - index}', sequence: 230 - index),
+      );
+      final events = <MessageWindow>[];
+      final subscription = repository.watchMessages('c-1').listen(events.add);
+      await pumpEventQueue();
+      expect(events.single.messages, hasLength(50));
+
+      for (var scroll = 0; scroll < 6; scroll++) {
+        await repository.loadOlder('c-1');
+        await pumpEventQueue();
+      }
+
+      expect(api.pages.map((page) => page.limit), everyElement(lessThan(101)));
+      final window = events.last;
+      expect(window.historyFailure, isNull);
+      expect(window.messages, hasLength(230));
+      expect(
+        window.messages.map((message) => message.sequence),
+        List<int>.generate(230, (index) => 230 - index),
+      );
+      // The 230-message window is read as 100 + 100 + 30 by sequence.
+      expect(api.pages.reversed.take(3).toList().reversed, [
+        (before: null, limit: 100),
+        (before: BigInt.from(131), limit: 100),
+        (before: BigInt.from(31), limit: 30),
+      ]);
+
+      final pages = api.pages.length;
+      await repository.loadOlder('c-1');
+      expect(api.pages.length, pages, reason: 'exhausted history');
+      await subscription.cancel();
+    });
+  });
+
+  group('cached and pending messages survive a failed history read (F2)', () {
+    test('an empty chat opened offline shows its pending send', () async {
+      api.pendingRows = [pendingRow(clientMessageId: 'p-1', body: 'hi')];
+      api.historyError = const bridge.BridgeError(
+        code: 'network',
+        message: 'offline',
+      );
+
+      final window = await repository.watchMessages('c-1').first;
+
+      expect(window.messages.map((message) => message.clientMessageId), [
+        'p-1',
+      ]);
+      expect(window.messages.single.status, ChatMessageStatus.pending);
+      expect(window.historyFailure?.code, RelayErrorCode.network);
+    });
+
+    test(
+      'a sparse chat keeps its history and shows a new pending send',
+      () async {
+        api.history = [
+          confirmed(id: 'm-9', sequence: 9),
+          confirmed(id: 'm-4', sequence: 4),
+        ];
+        final events = <MessageWindow>[];
+        final subscription = repository.watchMessages('c-1').listen(events.add);
+        await pumpEventQueue();
+        expect(events.single.messages, hasLength(2));
+        expect(events.single.historyFailure, isNull);
+
+        // Offline now: the gap's backfill fails, and a send is queued.
+        api.historyError = const bridge.BridgeError(
+          code: 'network',
+          message: 'offline',
+        );
+        api.pendingRows = [pendingRow(clientMessageId: 'p-1', body: 'later')];
+        api.emitChange('pending', conversationId: 'c-1');
+        await pumpEventQueue();
+
+        expect(events, hasLength(2));
+        expect(events.last.messages.map((message) => message.clientMessageId), [
+          'p-1',
+          'm-9',
+          'm-4',
+        ]);
+        expect(events.last.historyFailure?.code, RelayErrorCode.network);
+
+        // Back online: the next read clears the notice.
+        api.historyError = null;
+        api.emitChange('messages', conversationId: 'c-1');
+        await pumpEventQueue();
+        expect(events.last.historyFailure, isNull);
+        expect(events.last.messages, hasLength(3));
+        await subscription.cancel();
+      },
+    );
+  });
+
+  group('initial reads and change events do not race (F10)', () {
+    test('a change during the first conversations read reloads', () async {
+      api.summaries = [summary(preview: 'old')];
+      final gate = api.readGate = Completer<void>();
+      api.readStarted = Completer<void>();
+      final events = <List<ConversationSummary>>[];
+      final subscription = repository.watchConversations().listen(events.add);
+      await api.readStarted!.future;
+
+      // Committed after the read took its snapshot, announced before it ends.
+      api.summaries = [summary(preview: 'new')];
+      api.emitChange('conversations');
+      gate.complete();
+      await pumpEventQueue();
+
+      expect(events.first.single.lastMessagePreview, 'old');
+      expect(events.last.single.lastMessagePreview, 'new');
+      await subscription.cancel();
+    });
+
+    test('a change during the first messages read reloads', () async {
+      api.history = [confirmed(id: 'm-1', sequence: 1)];
+      final gate = api.messagesGate = Completer<void>();
+      api.messagesStarted = Completer<void>();
+      final events = <List<ChatMessage>>[];
+      final subscription = repository
+          .watchMessageList('c-1')
+          .listen(events.add);
+      await api.messagesStarted!.future;
+
+      api.history = [
+        confirmed(id: 'm-2', sequence: 2),
+        confirmed(id: 'm-1', sequence: 1),
+      ];
+      api.emitChange('messages', conversationId: 'c-1');
+      gate.complete();
+      await pumpEventQueue();
+
+      expect(events.last.map((message) => message.id), ['m-2', 'm-1']);
+      await subscription.cancel();
+    });
+
+    /// The engine confirming `p-1` as `m-2`: one transaction inserts the
+    /// message and deletes the pending row, then announces both changes.
+    void promote() {
+      api.pendingRows = [];
+      api.history = [
+        confirmed(id: 'm-2', sequence: 2, body: 'hi'),
+        confirmed(id: 'm-1', sequence: 1),
+      ];
+      api.emitChange('messages', conversationId: 'c-1');
+      api.emitChange('pending', conversationId: 'c-1');
+    }
+
+    void holdOneSend() {
+      api.history = [confirmed(id: 'm-1', sequence: 1)];
+      api.pendingRows = [pendingRow(clientMessageId: 'p-1', body: 'hi')];
+    }
+
+    bool twice(List<ChatMessage> messages) =>
+        messages.where((message) => message.text == 'hi').length > 1;
+
+    test('a promotion during the confirmed read shows the send once', () async {
+      holdOneSend();
+      var promoted = false;
+      api.onMessages = (_) {
+        if (promoted) return;
+        promoted = true;
+        promote();
+      };
+      final events = <List<ChatMessage>>[];
+      final subscription = repository
+          .watchMessageList('c-1')
+          .listen(events.add);
+      await pumpEventQueue();
+
+      expect(events, isNotEmpty);
+      expect(events.where(twice), isEmpty);
+      expect(events.last.map((message) => message.clientMessageId), [
+        'm-2',
+        'm-1',
+      ]);
+      await subscription.cancel();
+    });
+
+    test('a promotion between the reads shows the send once', () async {
+      holdOneSend();
+      var promoted = false;
+      api.onPending = () {
+        if (promoted) return;
+        promoted = true;
+        promote();
+      };
+      final events = <List<ChatMessage>>[];
+      final subscription = repository
+          .watchMessageList('c-1')
+          .listen(events.add);
+      await pumpEventQueue();
+
+      expect(events.where(twice), isEmpty);
+      expect(events.last.map((message) => message.clientMessageId), [
+        'm-2',
+        'm-1',
+      ]);
+      await subscription.cancel();
+    });
   });
 }

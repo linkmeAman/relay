@@ -11,6 +11,7 @@ import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_app_bar.dart';
 import '../../../../core/ui/components/relay_avatar.dart';
 import '../../../../core/ui/components/relay_badge.dart';
+import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_error_view.dart';
@@ -205,6 +206,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SafeArea(bottom: false, child: ChatConnectionBanner()),
+          _HistoryNotice(conversationId: widget.conversationId),
           Expanded(
             child: Stack(
               children: [
@@ -326,7 +328,7 @@ class _Body extends ConsumerWidget {
             child: RelayErrorView(
               message: relayFailureText(l10n, failure),
               onRetry: relayFailureRetryable(failure)
-                  ? () => ref.invalidate(messagesProvider(conversationId))
+                  ? () => ref.invalidate(messageWindowProvider(conversationId))
                   : null,
             ),
           ),
@@ -343,6 +345,30 @@ class _Body extends ConsumerWidget {
               onRegisterConfirmed: onRegisterConfirmed,
               onUnregisterConfirmed: onUnregisterConfirmed,
             ),
+    );
+  }
+}
+
+/// A failed history read, shown above the messages that did load: cached
+/// and pending messages stay usable, and Retry reads again when the failure
+/// is retryable (UID-017, UID-041, ADR-010).
+class _HistoryNotice extends ConsumerWidget {
+  const _HistoryNotice({required this.conversationId});
+
+  final String conversationId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final failure = ref.watch(historyFailureProvider(conversationId));
+    if (failure == null) return const SizedBox.shrink();
+    final l10n = AppLocalizations.of(context);
+    return RelayBanner(
+      kind: RelayBannerKind.warning,
+      message: l10n.conversationHistoryUnavailable,
+      actionLabel: relayFailureRetryable(failure) ? l10n.actionRetry : null,
+      onAction: relayFailureRetryable(failure)
+          ? () => ref.invalidate(messageWindowProvider(conversationId))
+          : null,
     );
   }
 }

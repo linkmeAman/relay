@@ -95,12 +95,22 @@ class FakeChatRepository implements ChatRepository {
     yield* _conversations.stream.map((_) => conversations);
   }
 
+  /// A history failure per conversation, reported next to its messages.
+  final Map<String, RelayFailure> historyFailures = {};
+
+  MessageWindow _window(String conversationId) => MessageWindow(
+    messages[conversationId] ?? const [],
+    historyFailure: historyFailures[conversationId],
+  );
+
+  /// How often a timeline subscribed; a retry subscribes again.
+  int watchMessagesCalls = 0;
+
   @override
-  Stream<List<ChatMessage>> watchMessages(String conversationId) async* {
-    yield messages[conversationId] ?? const [];
-    yield* _messages.stream
-        .where((id) => id == conversationId)
-        .map((id) => messages[id] ?? const []);
+  Stream<MessageWindow> watchMessages(String conversationId) async* {
+    watchMessagesCalls += 1;
+    yield _window(conversationId);
+    yield* _messages.stream.where((id) => id == conversationId).map(_window);
   }
 
   @override

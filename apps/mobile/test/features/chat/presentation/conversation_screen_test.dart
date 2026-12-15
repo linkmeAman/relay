@@ -554,6 +554,64 @@ void main() {
     expect(find.text('Waiting for network…'), findsOneWidget);
   });
 
+  testWidgets(
+    'a failed history read keeps pending messages with a retry notice',
+    (tester) async {
+      final repository = FakeChatRepository()
+        ..messages = {
+          'c-1': [
+            message(
+              id: 'p-1',
+              text: 'Sent while offline',
+              status: ChatMessageStatus.pending,
+            ),
+          ],
+        }
+        ..historyFailures['c-1'] = const RelayFailure(RelayErrorCode.network);
+      await pumpChat(tester, repository);
+
+      expect(find.text('Sent while offline'), findsOneWidget);
+      expect(
+        find.text(
+          "Couldn't load the message history. Showing what's on this device.",
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Loading messages'), findsNothing);
+
+      repository.historyFailures.clear();
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+
+      expect(repository.watchMessagesCalls, 2);
+      expect(find.text('Sent while offline'), findsOneWidget);
+      expect(
+        find.text(
+          "Couldn't load the message history. Showing what's on this device.",
+        ),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'an empty chat whose history failed still shows its empty state',
+    (tester) async {
+      final repository = FakeChatRepository()
+        ..messages = {'c-1': const []}
+        ..historyFailures['c-1'] = const RelayFailure(RelayErrorCode.network);
+      await pumpChat(tester, repository);
+
+      expect(find.text('Say hi to @alice'), findsOneWidget);
+      expect(
+        find.text(
+          "Couldn't load the message history. Showing what's on this device.",
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('a new outgoing bubble rises in', (tester) async {
     final repository = FakeChatRepository()..sendGate = Completer<void>();
     await pumpChat(tester, repository);
@@ -712,13 +770,13 @@ void main() {
 /// Holds the message stream open so the loading state stays on screen.
 class _PendingChatRepository extends FakeChatRepository {
   @override
-  Stream<List<ChatMessage>> watchMessages(String conversationId) =>
-      Completer<List<ChatMessage>>().future.asStream();
+  Stream<MessageWindow> watchMessages(String conversationId) =>
+      Completer<MessageWindow>().future.asStream();
 }
 
 class _FailingChatRepository extends FakeChatRepository {
   @override
-  Stream<List<ChatMessage>> watchMessages(String conversationId) async* {
+  Stream<MessageWindow> watchMessages(String conversationId) async* {
     throw const RelayFailure(RelayErrorCode.network);
   }
 }

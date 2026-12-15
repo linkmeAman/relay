@@ -12,7 +12,17 @@ final chatRepositoryProvider = Provider<ChatRepository>(
 
 /// What the engine can do right now (UID-018, UID-022): `updateRequired` is the
 /// server's close 4003, which blocks the app on the update screen.
-enum ConnectionPhase { live, connecting, updating, offline, updateRequired }
+/// `serverUpdateNeeded` is the engine's `reset_required`: the server can't
+/// name the head a resync needs, so syncing waits for a server update while
+/// local data stays as it is (ADR-029).
+enum ConnectionPhase {
+  live,
+  connecting,
+  updating,
+  offline,
+  updateRequired,
+  serverUpdateNeeded,
+}
 
 abstract class ChatRepository {
   /// Conversations ordered by last activity, newest first.
@@ -29,8 +39,10 @@ abstract class ChatRepository {
   /// backwards and tells nothing to the server (ADR-032 §3).
   Future<void> markRead(String conversationId, int upToSequence);
 
-  /// The newest page of messages, newest first.
-  Stream<List<ChatMessage>> watchMessages(String conversationId);
+  /// The loaded window of messages, newest first, with pending sends on top.
+  /// A failed history read keeps what is already loaded and reports the
+  /// failure in [MessageWindow.historyFailure] (UID-017, ADR-010).
+  Stream<MessageWindow> watchMessages(String conversationId);
 
   /// Fetches one page older than the oldest message shown (UIA-029).
   Future<void> loadOlder(String conversationId);
@@ -44,8 +56,8 @@ abstract class ChatRepository {
   /// (ADR-032 §3).
   Future<void> discard(String conversationId, String clientMessageId);
 
-  /// What the engine can do now: `live`, `connecting`, `updating`, `offline`
-  /// or `updateRequired` (UID-018, UID-022).
+  /// What the engine can do now: `live`, `connecting`, `updating`, `offline`,
+  /// `updateRequired` or `serverUpdateNeeded` (UID-018, UID-022, ADR-029).
   Stream<ConnectionPhase> watchConnection();
 
   /// Whether [handle] belongs to the signed-in account, so the new chat form can
@@ -87,8 +99,7 @@ class UnimplementedChatRepository implements ChatRepository {
       _unavailable();
 
   @override
-  Stream<List<ChatMessage>> watchMessages(String conversationId) =>
-      _unavailable();
+  Stream<MessageWindow> watchMessages(String conversationId) => _unavailable();
 
   @override
   Future<void> loadOlder(String conversationId) => _unavailable();

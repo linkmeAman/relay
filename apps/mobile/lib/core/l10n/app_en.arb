@@ -386,6 +386,10 @@
   "@connectionOffline": {
     "description": "Connection banner while offline (design/12 §5)."
   },
+  "connectionServerUpdateNeeded": "This server needs an update to finish syncing. Ask its owner to update it.",
+  "@connectionServerUpdateNeeded": {
+    "description": "Connection banner while the engine waits on a server that can't finish a resync until it is updated (ADR-029)."
+  },
   "newChatSearchHint": "friend_username",
   "@newChatSearchHint": {
     "description": "Hint of the New chat search field, after the @ prefix (design/14 §2)."
@@ -437,6 +441,10 @@
   "conversationLoading": "Loading messages",
   "@conversationLoading": {
     "description": "Loading state of a chat (design/14 §3.2)."
+  },
+  "conversationHistoryUnavailable": "Couldn't load the message history. Showing what's on this device.",
+  "@conversationHistoryUnavailable": {
+    "description": "Non-blocking notice above a chat whose history read failed; cached and pending messages still show (UID-017, ADR-010)."
   },
   "conversationEmptyTitle": "Say hi to @{handle}",
   "@conversationEmptyTitle": {

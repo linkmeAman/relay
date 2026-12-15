@@ -564,6 +564,12 @@ abstract class AppLocalizations {
   /// **'Waiting for network…'**
   String get connectionOffline;
 
+  /// Connection banner while the engine waits on a server that can't finish a resync until it is updated (ADR-029).
+  ///
+  /// In en, this message translates to:
+  /// **'This server needs an update to finish syncing. Ask its owner to update it.'**
+  String get connectionServerUpdateNeeded;
+
   /// Hint of the New chat search field, after the @ prefix (design/14 §2).
   ///
   /// In en, this message translates to:
@@ -623,6 +629,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Loading messages'**
   String get conversationLoading;
+
+  /// Non-blocking notice above a chat whose history read failed; cached and pending messages still show (UID-017, ADR-010).
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t load the message history. Showing what\'s on this device.'**
+  String get conversationHistoryUnavailable;
 
   /// Empty chat title (design/14 §3.2).
   ///

@@ -1,3 +1,4 @@
+import '../../../core/errors/relay_failure.dart';
 import '../data/chat_models.dart';
 
 /// Who sent the newest item a chat row previews (`design/14` §1, ADR-032 §2).
@@ -150,4 +151,14 @@ class MessageItem {
     parked,
     sequence,
   );
+}
+
+/// One emission of a chat's timeline as the screen needs it: [items] newest
+/// first, and [historyFailure] when the last history read failed while the
+/// loaded messages and pending sends still show (UID-017, ADR-010).
+class MessageWindowItems {
+  const MessageWindowItems({required this.items, this.historyFailure});
+
+  final List<MessageItem> items;
+  final RelayFailure? historyFailure;
 }

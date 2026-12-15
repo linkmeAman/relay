@@ -18,13 +18,37 @@ final conversationsProvider =
       );
     });
 
-/// Messages of one conversation, newest first (the list is reversed, UID-027).
-final messagesProvider = StreamProvider.autoDispose
-    .family<List<MessageItem>, String>((ref, conversationId) {
+/// The loaded window of one conversation: its messages and whether the last
+/// history read failed (UID-017, ADR-010). Invalidating it reads again.
+final messageWindowProvider = StreamProvider.autoDispose
+    .family<MessageWindowItems, String>((ref, conversationId) {
       final repository = ref.watch(chatRepositoryProvider);
       return repository
           .watchMessages(conversationId)
-          .map((items) => items.map(MessageItem.fromData).toList());
+          .map(
+            (window) => MessageWindowItems(
+              items: window.messages.map(MessageItem.fromData).toList(),
+              historyFailure: window.historyFailure,
+            ),
+          );
+    });
+
+/// Messages of one conversation, newest first (the list is reversed, UID-027).
+final messagesProvider = Provider.autoDispose
+    .family<AsyncValue<List<MessageItem>>, String>((ref, conversationId) {
+      return ref
+          .watch(messageWindowProvider(conversationId))
+          .whenData((window) => window.items);
+    });
+
+/// Why the last history read of a chat failed, or null; the chat keeps
+/// showing what it has and offers a retry (UID-017).
+final historyFailureProvider = Provider.autoDispose
+    .family<RelayFailure?, String>((ref, conversationId) {
+      return ref.watch(
+        messageWindowProvider(conversationId)
+            .select((window) => window.value?.historyFailure),
+      );
     });
 
 /// The signed-in account's own handle from the engine cache; null until it
@@ -34,8 +58,9 @@ final myHandleProvider = StreamProvider.autoDispose<String?>((ref) {
 });
 
 /// The connection phases the banner shows; `updateRequired` drives the router
-/// instead and never reaches the banner (`design/14` §0).
-enum ChatConnection { live, connecting, updating, offline }
+/// instead and never reaches the banner (`design/14` §0). `serverUpdateNeeded`
+/// is a resync only a server update can finish (ADR-029).
+enum ChatConnection { live, connecting, updating, offline, serverUpdateNeeded }
 
 /// Connection state for the banner (UID-018): the phase, and how long it has
 /// not been live, which only ever reads zero or [bannerThreshold].
@@ -93,6 +118,7 @@ class ConnectionStatusController extends Notifier<ConnectionStatus> {
       ConnectionPhase.connecting => ChatConnection.connecting,
       ConnectionPhase.updating => ChatConnection.updating,
       ConnectionPhase.offline => ChatConnection.offline,
+      ConnectionPhase.serverUpdateNeeded => ChatConnection.serverUpdateNeeded,
       // The router blocks on the update screen; the banner ignores it.
       ConnectionPhase.updateRequired => null,
     };

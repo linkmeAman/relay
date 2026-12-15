@@ -284,6 +284,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get connectionOffline => 'Waiting for network…';
 
   @override
+  String get connectionServerUpdateNeeded =>
+      'This server needs an update to finish syncing. Ask its owner to update it.';
+
+  @override
   String get newChatSearchHint => 'friend_username';
 
   @override
@@ -318,6 +322,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get conversationLoading => 'Loading messages';
+
+  @override
+  String get conversationHistoryUnavailable =>
+      'Couldn\'t load the message history. Showing what\'s on this device.';
 
   @override
   String conversationEmptyTitle(String handle) {
