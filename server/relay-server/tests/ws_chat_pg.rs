@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-//! End-to-end WebSocket chat integration checks against PostgreSQL and `http::router_with_chat`.
+//! REL-016 server integration test: two authenticated clients use a Bearer-header
+//! upgrade, in-band `auth.refresh`, and message exchange on real PostgreSQL via
+//! testcontainers (TST-009). The server has no Redis code yet to cover.
 
 use std::{sync::Arc, time::Duration};
 
@@ -171,7 +173,7 @@ async fn recv_of_type(
 }
 
 #[tokio::test]
-async fn ws_chat_end_to_end_live_wake_reconnect_backlog_and_auth() {
+async fn server_integration_ws_chat_end_to_end_live_wake_reconnect_backlog_and_auth() {
     let container = Postgres::default()
         .with_tag("17-alpine")
         .start()
