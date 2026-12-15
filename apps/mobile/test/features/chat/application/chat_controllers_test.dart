@@ -416,6 +416,25 @@ void main() {
         );
       });
     });
+
+    test('keeps a server-update resync apart from updating (ADR-029)', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository()
+          ..phase = ConnectionPhase.serverUpdateNeeded;
+        final providers = container(repository);
+        final subscription = providers.listen(
+          connectionStatusProvider,
+          (_, _) {},
+        );
+        addTearDown(subscription.close);
+        async.flushMicrotasks();
+
+        expect(
+          providers.read(connectionStatusProvider).phase,
+          ChatConnection.serverUpdateNeeded,
+        );
+      });
+    });
   });
 
   test('my handle comes from the repository and follows changes', () async {

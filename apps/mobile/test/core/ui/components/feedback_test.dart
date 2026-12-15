@@ -173,6 +173,7 @@ void main() {
         connectingLabel: 'Connecting…',
         updatingLabel: 'Updating…',
         offlineLabel: 'Offline',
+        serverUpdateLabel: 'Server update needed',
         threshold: threshold,
       );
     }
@@ -194,6 +195,7 @@ void main() {
         RelayConnectionPhase.connecting,
         RelayConnectionPhase.updating,
         RelayConnectionPhase.offline,
+        RelayConnectionPhase.serverUpdateNeeded,
       ]) {
         await tester.pumpWidget(
           harness(banner(phase, const Duration(milliseconds: 1999))),
@@ -221,6 +223,10 @@ void main() {
         RelayConnectionPhase.connecting: ('Connecting…', Icons.sync_rounded),
         RelayConnectionPhase.updating: ('Updating…', Icons.sync_rounded),
         RelayConnectionPhase.offline: ('Offline', Icons.cloud_off_rounded),
+        RelayConnectionPhase.serverUpdateNeeded: (
+          'Server update needed',
+          Icons.dns_rounded,
+        ),
       };
       for (final MapEntry(key: phase, value: (label, icon))
           in expected.entries) {

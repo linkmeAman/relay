@@ -233,6 +233,30 @@ void main() {
     expect(find.text('Updating…'), findsOneWidget);
   });
 
+  // A resync only a server update can finish is named as such, never as
+  // "Updating…" (ADR-029, F12).
+  testWidgets('the banner asks for a server update on reset_required', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()
+      ..phase = ConnectionPhase.serverUpdateNeeded;
+    await tester.pumpWidget(
+      relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+
+    expect(
+      find.text(
+        'This server needs an update to finish syncing. '
+        'Ask its owner to update it.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Updating…'), findsNothing);
+    expect(find.byIcon(Icons.dns_rounded), findsOneWidget);
+  });
+
   // Ported unchanged.
   testWidgets('chat transport errors offer a retry', (tester) async {
     await pumpChats(tester, _FailingChatRepository(), onSignOut: () {});

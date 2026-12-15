@@ -21,12 +21,15 @@ class ChatConnectionBanner extends ConsumerWidget {
         ChatConnection.connecting => RelayConnectionPhase.connecting,
         ChatConnection.updating => RelayConnectionPhase.updating,
         ChatConnection.offline => RelayConnectionPhase.offline,
+        ChatConnection.serverUpdateNeeded =>
+          RelayConnectionPhase.serverUpdateNeeded,
       },
       notLiveFor: status.notLiveFor,
       threshold: ConnectionStatus.bannerThreshold,
       connectingLabel: l10n.connectionBanner,
       updatingLabel: l10n.connectionUpdating,
       offlineLabel: l10n.connectionOffline,
+      serverUpdateLabel: l10n.connectionServerUpdateNeeded,
     );
   }
 }
