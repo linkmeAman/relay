@@ -26,7 +26,11 @@ Server and CLI used debug builds at commit `bdbcea25fac0b6551b27250f21af336a0672
 
 At the run commit, a second socket for the same device replaced the first. `server/relay-server/src/transport/ws/registry.rs:69` cancels the same revocation signal used for real revocation, and `server/relay-server/src/transport/ws/connection.rs:124` sends `4002 SessionRevoked`. The old CLI listener treated that as revocation and cleared valid credentials; the device remained active on the server. Overlapping mobile reconnects may be affected, but were not tested on the phone.
 
-[ADR-040](../adr/ADR-040-replaced-connection-close-code.md) proposes a distinct close code; it is **Proposed**, pending owner acceptance. The interim mitigation is to confirm `4002` using `GET /v1/me` under ADR-031 before clearing credentials. The CLI implements this in `apps/cli/src/live.rs`, and the client core implements it in `crates/relay-core/src/chat/sync_driver.rs`: when `GET /v1/me` succeeds, the replaced connection goes offline with the session and pending rows kept. Neither mitigation was part of this run; a rerun on the fixed commit is still needed.
+This close already conflicts with `PRO-019`, which reserves `4002` for a revoked session or device. [ADR-040](../adr/ADR-040-replaced-connection-close-code.md) proposes a distinct close code; it is **Proposed**, pending owner acceptance, so the server is unchanged.
+
+An interim mitigation that confirmed `4002` with `GET /v1/me` (ADR-031) before clearing credentials was withdrawn from the CLI and the client core: it conflicts with the MUST rules `CE-043` and `PRO-020`, which require a `4002` to clear the local session, stop reconnecting and signal sign-out. It is parked for the owner as ADR-040 option C. Both clients again sign out on every `4002`.
+
+The CLI now avoids F1 by refusing a concurrent connection: `relay listen` holds an exclusive lock in its config directory, and `relay send` on the same config directory fails at once without opening a socket, asking the user to send from a second device profile (another `RELAY_CONFIG_DIR`). Row 4a therefore no longer reproduces as written; the supported flow is row 4b. Overlapping mobile reconnects are not covered by this guard and remain unverified. None of these changes were part of this run; a rerun on the fixed commit is still needed.
 
 ## Blocks and verdict
 
@@ -41,4 +45,4 @@ The CLI-to-CLI account and messaging journey passed with the separate-device wor
 2. Follow [phone-test sections 3 and 4](phone-test.md#3-sign-up-with-an-email-code-account-a) for signup, verification and sign-in. Record each expected and actual result.
 3. Use a second phone as required by [section 6](phone-test.md#6-chat-between-two-devices), or a separate CLI account as peer for a partial one-phone run. Open a chat, send and receive live, restart the app and verify history. Do not count the CLI substitution as the two-phone release check.
 4. Follow [section 8](phone-test.md#8-offline-and-reconnect): send offline, reconnect, restart with a pending send, and receive missed messages once in order. Follow [section 7 step 8](phone-test.md#7-devices-list-and-sign-out) to sign out.
-5. Record pass, fail or blocked for P0–P8, including F1 regression and real revocation where feasible. Repeat the full phone-test on two physical phones for release evidence; delivered/read receipts wait for Increment 4.
+5. Record pass, fail or blocked for P0–P8, real revocation where feasible, and the CLI F1 guard: `relay send` must refuse while `relay listen` runs on the same config directory, and the listener must keep its session. Repeat the full phone-test on two physical phones for release evidence; delivered/read receipts wait for Increment 4.
