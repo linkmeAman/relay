@@ -5,7 +5,7 @@ use relay_network::{
     ApiClient,
     ws::{MAX_BODY_BYTES, ServerFrame, WsClient, WsError},
 };
-use relay_protocol::{ErrorCode, ErrorFrame, MessageAccepted, MessageSend};
+use relay_protocol::{ErrorCode, ErrorFrame, MessageAccepted, MessageSend, http::HttpErrorCode};
 use time::OffsetDateTime;
 use tokio::time::Instant;
 
@@ -71,8 +71,8 @@ async fn send_with_timeout(
                 continue;
             }
             Ok(Err(WsError::SessionRevoked)) => {
-                clear_session(store, state).await?;
-                return Err(Error::Ws(WsError::SessionRevoked));
+                confirm_revocation(api, store, state).await?;
+                return Err(Error::ConnectionReplaced);
             }
             Ok(Err(err)) => return Err(Error::Ws(err)),
         };
@@ -146,8 +146,8 @@ async fn send_with_timeout(
                 refreshed_for_4001 = true;
             }
             SendReply::Ws(WsError::SessionRevoked) => {
-                clear_session(store, state).await?;
-                return Err(Error::Ws(WsError::SessionRevoked));
+                confirm_revocation(api, store, state).await?;
+                return Err(Error::ConnectionReplaced);
             }
             SendReply::Ws(err) => return Err(Error::Ws(err)),
         }
@@ -159,6 +159,51 @@ enum SendReply {
     ServerError(ErrorFrame),
     Timeout,
     Ws(WsError),
+}
+
+/// Decides what a `4002` close means before touching the saved credentials (`SEC-011`).
+///
+/// The server also closes a socket with `4002` when a newer socket of the same device
+/// replaces it (for example `relay send` while `relay listen` runs on the same login), so
+/// the close alone does not prove revocation. An authenticated, non-rotating `GET /v1/me`
+/// (`ADR-031`) settles it:
+/// - credentials rejected: the session really ended, so it is cleared and
+///   `SessionRevoked` is returned;
+/// - success: the session is valid and was kept; `Ok(())` means "replaced";
+/// - any other failure: the session is kept and `RevocationUnconfirmed` is returned.
+pub(crate) async fn confirm_revocation(
+    api: &ApiClient,
+    store: &Store,
+    state: &mut State,
+) -> Result<(), Error> {
+    // An expired access token would be rejected even for a live session, so renew first.
+    let checked = match ensure_fresh_session(api, store, state).await {
+        Ok(()) => api
+            .me(&access_token(state)?)
+            .await
+            .map(drop)
+            .map_err(Error::from),
+        Err(error) => Err(error),
+    };
+    match checked {
+        Ok(()) => Ok(()),
+        Err(Error::Network(relay_network::Error::Api(rejected)))
+            if credentials_rejected(rejected) =>
+        {
+            clear_session(store, state).await?;
+            Err(Error::Ws(WsError::SessionRevoked))
+        }
+        Err(Error::Network(_)) => Err(Error::RevocationUnconfirmed),
+        Err(error) => Err(error),
+    }
+}
+
+fn credentials_rejected(error: relay_network::ApiError) -> bool {
+    error.status == 401
+        || matches!(
+            error.code,
+            HttpErrorCode::Unauthorized | HttpErrorCode::InvalidToken | HttpErrorCode::TokenReused
+        )
 }
 
 pub(crate) async fn ensure_fresh_session(

@@ -52,6 +52,19 @@ impl WsConn {
         send_ws_frame(&mut self.stream, 0x88, &code.to_be_bytes());
     }
 
+    /// A second handle on the same socket, so another server thread can close it the way
+    /// the server's connection registry closes a replaced socket.
+    pub fn try_clone(&self) -> WsConn {
+        WsConn {
+            stream: self.stream.try_clone().unwrap(),
+        }
+    }
+
+    /// Like [`WsConn::send_close`], but ignores a socket the client already closed.
+    pub fn try_send_close(&mut self, code: u16) {
+        let _ = send_ws_frame_res(&mut self.stream, 0x88, &code.to_be_bytes());
+    }
+
     pub fn recv(&mut self) -> Option<WsMsg> {
         loop {
             let mut header = [0u8; 2];

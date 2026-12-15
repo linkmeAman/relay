@@ -335,15 +335,97 @@ fn listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor
     thread2.join().unwrap();
 }
 
+/// `GET /v1/me` reply used to confirm or refute a `4002` close (`ADR-031`, `SEC-011`).
+fn me_reply(info: &ws_support::RequestInfo, status: u16, code: &str) -> ServerAction {
+    assert!(!info.is_ws_upgrade);
+    assert_eq!(info.method, "GET");
+    assert_eq!(info.path_and_query, "/v1/me");
+    assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
+    let body = if status == 200 {
+        json!({"user_id": USER, "handle": "alice", "email": "alice@example.test", "created_at": "2026-12-08T09:58:00Z"})
+    } else {
+        json!({"code": code, "message": "secret-server-message"})
+    };
+    ServerAction::Http {
+        status,
+        body: body.to_string(),
+    }
+}
+
+/// A `send` whose socket the server closes with `4002` right after `message.send`.
+fn send_closed_with_4002(
+    me_status: u16,
+    me_code: &'static str,
+) -> (String, thread::JoinHandle<()>) {
+    start_server(2, move |idx, info| match idx {
+        0 => {
+            assert!(info.is_ws_upgrade);
+            ServerAction::Ws(Box::new(|mut conn| {
+                let _ = conn.recv();
+                conn.send_close(4002);
+                let _ = conn.recv();
+            }))
+        }
+        1 => me_reply(&info, me_status, me_code),
+        _ => panic!("unexpected connection {idx}"),
+    })
+}
+
+#[test]
+fn send_keeps_session_when_4002_was_a_replacement() {
+    let (url, thread) = send_closed_with_4002(200, "");
+    let cli = Cli::new("send-4002-replaced");
+    cli.configure(&url, Some(15));
+    let before = cli.state();
+    let output = cli.run(&["send", CONVERSATION, "hello"], None);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("replaced this one"), "{stderr}");
+    assert!(!stderr.contains("revoked"), "{stderr}");
+    assert_eq!(cli.state(), before);
+    thread.join().unwrap();
+}
+
+#[test]
+fn send_keeps_session_when_4002_cannot_be_confirmed() {
+    let (url, thread) = send_closed_with_4002(503, "internal");
+    let cli = Cli::new("send-4002-unconfirmed");
+    cli.configure(&url, Some(15));
+    let before = cli.state();
+    let output = cli.run(&["send", CONVERSATION, "hello"], None);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("could not be checked"), "{stderr}");
+    assert_eq!(cli.state(), before);
+    thread.join().unwrap();
+}
+
+#[test]
+fn send_clears_session_on_4002_when_me_rejects_the_token() {
+    let (url, thread) = send_closed_with_4002(401, "token_reused");
+    let cli = Cli::new("send-4002-revoked");
+    cli.configure(&url, Some(15));
+    let output = cli.run(&["send", CONVERSATION, "hello"], None);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("revoked"));
+    assert!(cli.state()["session"].is_null());
+    assert!(cli.state()["event_cursor"].is_null());
+    thread.join().unwrap();
+}
+
 #[test]
 fn listen_clears_session_on_4002_and_exits_nonzero() {
-    let (url, thread) = start_server(1, |_idx, info| {
-        assert!(info.is_ws_upgrade);
-        ServerAction::Ws(Box::new(|mut conn| {
-            let _ = conn.recv();
-            conn.send_close(4002);
-            let _ = conn.recv();
-        }))
+    let (url, thread) = start_server(2, |idx, info| match idx {
+        0 => {
+            assert!(info.is_ws_upgrade);
+            ServerAction::Ws(Box::new(|mut conn| {
+                let _ = conn.recv();
+                conn.send_close(4002);
+                let _ = conn.recv();
+            }))
+        }
+        1 => me_reply(&info, 401, "unauthorized"),
+        _ => panic!("unexpected connection {idx}"),
     });
 
     let cli = Cli::new("listen-4002");
