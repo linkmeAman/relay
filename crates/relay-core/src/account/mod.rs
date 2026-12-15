@@ -249,13 +249,6 @@ impl<A: AccountApi> AccountService<A> {
             .refresh_at)
     }
 
-    /// Checks the current access token with `GET /v1/me` (ADR-031) without
-    /// refreshing, so a sibling holder of the same credentials is never invalidated.
-    pub(crate) async fn confirm_session(&self, identity: SessionIdentity) -> Result<(), CoreError> {
-        let access = self.access_token(identity).await?;
-        self.api.me(access).await.map(drop)
-    }
-
     pub(crate) async fn force_refresh(&self, identity: SessionIdentity) -> Result<(), CoreError> {
         let mut session = self.session.lock().await;
         if !session

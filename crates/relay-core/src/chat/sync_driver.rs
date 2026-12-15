@@ -257,47 +257,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             };
             let retry_after = match result {
                 Disconnect::Stop => return,
-                Disconnect::Revoked => {
+                Disconnect::Revoked | Disconnect::Socket(WsError::SessionRevoked) => {
+                    // 4002 clears the local session, stops reconnecting and signals
+                    // sign-out, with no further check (`CE-043`, `PRO-020`).
                     self.account.clear_if(self.identity).await;
                     self.state.send_replace(SyncState::SignedOut);
                     return;
-                }
-                Disconnect::Socket(WsError::SessionRevoked) => {
-                    // 4002 also means another socket of this device replaced this one
-                    // (one connection per user/device); confirm before clearing (SEC-011).
-                    loop {
-                        let check = tokio::select! {
-                            _ = cancel.cancelled() => return,
-                            result = self.account.confirm_session(self.identity) => result,
-                        };
-                        match check {
-                            Ok(()) => {
-                                // Replaced, not revoked: keep the session and pending rows
-                                // and stop this driver; 0 means no retry is scheduled.
-                                self.state
-                                    .send_replace(SyncState::Offline { retry_in_ms: 0 });
-                                return;
-                            }
-                            Err(error) if is_credential_rejection(error) => {
-                                self.account.clear_if(self.identity).await;
-                                self.state.send_replace(SyncState::SignedOut);
-                                return;
-                            }
-                            Err(_) => {
-                                let delay = reconnect.next_delay(|max| {
-                                    sample = sample.wrapping_add(1);
-                                    random.hash_one(sample) % (max + 1)
-                                });
-                                self.state.send_replace(SyncState::Offline {
-                                    retry_in_ms: delay.as_millis() as u64,
-                                });
-                                tokio::select! {
-                                    _ = cancel.cancelled() => return,
-                                    _ = tokio::time::sleep(delay) => {},
-                                }
-                            }
-                        }
-                    }
                 }
                 Disconnect::Socket(WsError::Unauthorized) => {
                     // A token rotated during this connection (in-band refresh) is

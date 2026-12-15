@@ -587,8 +587,6 @@ async fn close_codes_refresh_once_or_sign_out() {
         if fail_refresh {
             api.refresh_error(CoreError::Api(HttpErrorCode::InvalidToken));
         }
-        // 4002 signs out only once GET /v1/me confirms the revocation.
-        api.me_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
         let (first_tx, first) = mpsc::channel(4);
         let (second_tx, second) = mpsc::channel(4);
         let (hello, mut hellos) = mpsc::unbounded_channel();
@@ -1429,92 +1427,73 @@ async fn transient_in_band_refresh_failure_keeps_the_live_socket() {
     assert!(account.whoami().await.is_ok());
 }
 
+/// `CE-043`, `PRO-020`: a 4002 close clears the local session, stops reconnecting and
+/// signals sign-out at once. `GET /v1/me` would still accept the session here (as it does
+/// when the server closed a replaced socket), so any confirmation step before clearing
+/// makes this test fail. Pending sends stay on disk (`CE-025`).
 #[tokio::test]
-async fn close_4002_confirms_revocation_before_clearing_credentials() {
-    for (me_errors, revoked) in [
-        (vec![], false),
-        (vec![CoreError::Api(HttpErrorCode::Unauthorized)], true),
-        (vec![CoreError::Api(HttpErrorCode::InvalidToken)], true),
-        (
-            vec![CoreError::Network, CoreError::Api(HttpErrorCode::Internal)],
-            false,
-        ),
-    ] {
-        let transient = me_errors.len();
-        let dir = tempfile::tempdir().unwrap();
-        let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
-            .await
-            .unwrap();
-        let api = support::Fake::default();
-        let account = Arc::new(AccountService::new(api.clone()));
-        account.restore(support::stored("saved")).await.unwrap();
-        let chat = ChatService::new(FakeChat, account.clone(), identity().user_id, store.clone());
-        let pending = chat
-            .send(
-                "00000000-0000-0000-0000-000000000010".parse().unwrap(),
-                "queued".into(),
-            )
-            .await
-            .unwrap();
-        api.me_errors(me_errors);
-        let (first_tx, first) = mpsc::channel(4);
-        let (_second_tx, second) = mpsc::channel(4);
-        let (hello, mut hellos) = mpsc::unbounded_channel();
-        let mut handle = SyncDriver::spawn(
-            ReconnectingTransport {
-                connections: Mutex::new([first, second].into()),
-                hello,
-            },
-            FakeChat,
-            account.clone(),
-            store,
-            identity(),
-            chat.outbound_signal(),
-            CancellationToken::new(),
-        );
-        assert_eq!(hellos.recv().await, Some(EventSeq(0)));
-        first_tx.send(Err(WsError::SessionRevoked)).await.unwrap();
-        let expected = if revoked {
-            SyncState::SignedOut
-        } else {
-            SyncState::Offline { retry_in_ms: 0 }
-        };
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while *handle.state.borrow_and_update() != expected {
-                handle.state.changed().await.unwrap();
-            }
-        })
+async fn close_4002_signs_out_without_checking_me() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
         .await
         .unwrap();
-        assert!(
-            handle.state.changed().await.is_err(),
-            "the replaced or revoked driver stops"
-        );
-        assert_eq!(hellos.recv().await, None, "no reconnect after 4002");
-        let calls = api.calls();
-        if revoked {
-            assert_eq!(account.whoami().await, Err(CoreError::NotSignedIn));
-            assert_eq!(calls.iter().filter(|c| c.starts_with("me:")).count(), 1);
-        } else {
-            assert!(
-                account.whoami().await.is_ok(),
-                "a replaced connection must keep valid credentials"
-            );
-            assert!(matches!(
-                *account.session_stream().borrow(),
-                relay_core::SessionEvent::Rotated(_)
-            ));
-            assert_eq!(
-                calls.iter().filter(|c| c.starts_with("me:")).count(),
-                transient + 1,
-                "transient checks retry until confirmed"
-            );
+    let api = support::Fake::default();
+    let account = Arc::new(AccountService::new(api.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let mut sessions = account.session_stream();
+    sessions.borrow_and_update();
+    let chat = ChatService::new(FakeChat, account.clone(), identity().user_id, store.clone());
+    let pending = chat
+        .send(
+            "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+            "queued".into(),
+        )
+        .await
+        .unwrap();
+    let (first_tx, first) = mpsc::channel(4);
+    let (_second_tx, second) = mpsc::channel(4);
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let mut handle = SyncDriver::spawn(
+        ReconnectingTransport {
+            connections: Mutex::new([first, second].into()),
+            hello,
+        },
+        FakeChat,
+        account.clone(),
+        store,
+        identity(),
+        chat.outbound_signal(),
+        CancellationToken::new(),
+    );
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+    first_tx.send(Err(WsError::SessionRevoked)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while *handle.state.borrow_and_update() != SyncState::SignedOut {
+            handle.state.changed().await.unwrap();
         }
-        assert_eq!(
-            calls.iter().filter(|c| c.starts_with("refresh:")).count(),
-            1,
-            "the check never rotates credentials"
-        );
-        assert_eq!(chat.pending().await.unwrap()[0].client_message_id, pending);
-    }
+    })
+    .await
+    .unwrap();
+    assert!(
+        handle.state.changed().await.is_err(),
+        "the driver stops after 4002"
+    );
+    assert_eq!(hellos.recv().await, None, "no reconnect after 4002");
+    assert_eq!(account.whoami().await, Err(CoreError::NotSignedIn));
+    assert_eq!(
+        *sessions.borrow_and_update(),
+        relay_core::SessionEvent::SignedOut,
+        "sign-out is signalled to the platform"
+    );
+    let calls = api.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("me:")),
+        "4002 must not be confirmed with GET /v1/me: {calls:?}"
+    );
+    assert_eq!(
+        calls.iter().filter(|c| c.starts_with("refresh:")).count(),
+        1,
+        "only the restore refresh; 4002 rotates nothing"
+    );
+    assert_eq!(chat.pending().await.unwrap()[0].client_message_id, pending);
 }
