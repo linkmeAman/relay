@@ -20,7 +20,10 @@ and the version shown in Settings.
   whether it is signed in or out. Put both phones into that state before the
   first step. Where a section needs a different state, its text says which
   phone to switch and the section switches it back.
-- The release APK and `SHA256SUMS.txt` from the private **Releases** page.
+- The release APK and `SHA256SUMS.txt` from the public GitHub **Releases**
+  page (ADR-038). The build has no default server; get the server address
+  and the expected signer fingerprint from the owner over a separate trusted
+  channel.
 - The server address, for example `https://<server address>`. Release builds
   accept `https://` only.
 - Access to the inboxes used at sign-up, `<email A>` and `<email B>`. For a
@@ -246,9 +249,12 @@ phone 2.
      its row shows the unread badge and opening the chat clears it.
    - **Result:** [ ] Pass [ ] Fail
 9. **Delivery states:** let phone 2 open the chat.
-   - **Expected:** phone 1's sent messages move from one check to two checks
-     (delivered), then to two checks in a filled circle (read). Failed sends
-     show the error mark and "Not sent · Tap for options".
+   - **Expected:** phone 1's sent messages show one check (sent). Failed
+     sends show the error mark and "Not sent · Tap for options".
+   - **Not available until Increment 4 (ADR-016/ADR-032):** the move to two
+     checks (delivered) and two checks in a filled circle (read). Delivered
+     and read receipts are not implemented yet, so do not fail this step
+     because they never appear.
    - **Result:** [ ] Pass [ ] Fail
 10. **Jump to latest:** on phone 1, scroll up through older messages, then
     have phone 2 send two messages.
@@ -430,7 +436,8 @@ signed in as `<account A>` for the chat and device steps.
    then have phone 2 send one message so the "Jump to latest" badge appears.
    - **Expected:** a chat row reads the handle, unread count, time and
      preview; a bubble reads its own text, sender and status ("Sending",
-     "Sent", "Delivered", "Read", "Not sent"). The "Jump to latest" badge is
+     "Sent", "Not sent"; "Delivered" and "Read" are not available until
+     Increment 4, ADR-016/ADR-032). The "Jump to latest" badge is
      announced as "1 new message" — the visible count alone (section 6, step
      10) is not enough. Tokens and session ids are never announced.
    - **Result:** [ ] Pass [ ] Fail

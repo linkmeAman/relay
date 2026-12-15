@@ -1,0 +1,202 @@
+# 14 — Chat screens (feature `chat`)
+
+## 0. Data and application changes this feature needs (after P0)
+
+- **`ChatRepository` additions** (data layer, behind the `ChatBridgeApi` seam):
+  - `Future<ConversationSummary?> conversation(String id)`, from bridge `chat_conversation`
+  - `Future<void> markRead(String conversationId, int upToSequence)`, from bridge `chat_mark_read`
+  - `Stream<String?> watchMyHandle()`. It emits `account_me_cached()` first, then calls `account_me()` to refresh, and re-reads the cache on each `me` change event (ADR-031 engine persistence). There's no Dart-side cache (UIA-028). Exposed through `myHandleProvider` (a `StreamProvider.autoDispose`).
+  - `Future<void> discard(String conversationId, String clientMessageId)`, from bridge `chat_discard` (failed sends only)
+  - `Future<UserLookupResult> lookup(String handle)`, returning `found(handle)`, `self`, `notFound` or a failure. It wraps `account_lookup` plus the existing `isSelf`.
+  - `Stream<ConnectionPhase> watchConnection()`, replacing `watchConnected()`. Map the `ChatSyncState.state` values: `live` → live, `connecting` → connecting, `catching_up` / `reset_required` → updating, `offline` / `signed_out` → offline, `update_required` → updateRequired (P0 §F; it drives the router flag, and the banner ignores it). Keep `watchConnected()` as a deprecated wrapper (`phase == live`) until P8, then remove it if unused.
+- **`ConversationSummary` / `ConversationItem` gain:**
+  - `lastMessagePreview` (now actually mapped)
+  - `previewKind` (`none | self | peer | parked`)
+  - `previewState` (`none | pending | failed | sent`)
+  - `unreadCount` (now real)
+  - `lastReadSequence` (int, from the ADR-032 summary). Map it in `bridge_chat_repository.dart` and add it to the test fakes and builders.
+- **`MessageItem` gains `sequence`** (nullable for pending messages). Pending timestamps parse correctly once P0 is in.
+- **Pending events (ADR-032):** a `pending` change for conversation X refreshes the chat list **and** X's message stream. A `pending` change with no id refreshes all of them. Today's code ignores pending events for the list and requires an id for messages; fix both, with stream tests.
+- **`timeline_builder.dart`** (application layer, a pure function with unit tests) turns `List<MessageItem>` (newest first) plus `lastReadAtOpen` (the summary's `last_read_sequence`, **captured once when the screen opens**) into `List<TimelineEntry>`, where `TimelineEntry` is `bubble(item, position) | dateChip(day) | unreadDivider`.
+  - **Group rule:** consecutive messages from the same sender, under 5 minutes apart, on the same local day. Date chips and the unread divider always break a group.
+  - It runs in the provider, never in `build()` (UID-029).
+- **Narrow rebuilds:** rows and bubbles use `ref.watch(provider.select(...))` (UID-030, UIA-023).
+
+## 1. ChatsScreen (`/chats`): home
+
+```
+┌──────────────────────────────┐
+│ relay                   (AS) │  RelayAppBar: title RelayWordmark(h 22); action RelayAvatarButton(me) → You
+├──────────────────────────────┤
+│ ⟳ Connecting…                │  RelayConnectionBanner (only when not live > 2 s)
+├──────────────────────────────┤
+│ (AS) @asha            14:02  │  RelayChatRow (unread: bold + ember time + badge)
+│      You: see you there ✓  ② │
+│ (RK) @rohan        Yesterday │
+│      Haha that's perfect     │
+│ (MI) @mira               Mon │
+│      ⚠ Not sent              │
+│                              │
+│                [✎ New chat ] │  RelayFab extended; collapses to icon on scroll down
+└──────────────────────────────┘
+```
+
+- **Rows:** `RelayChatRow` in a `ListView.builder` with `lg` side padding and `xs` vertical gaps, in engine order (latest activity first).
+  - Tap → `pushNamed(conversation, {conversationId})`.
+  - Long-press → selection haptic, then a `RelaySheet` titled "@handle" with one row, "Copy username" (snackbar "Username copied."). Nothing else in v2.
+- **Preview text by kind:**
+
+  | Kind | Shown |
+  |---|---|
+  | `self` | "You: " + preview, plus a status icon (pending / sent / failed) |
+  | `peer` | the preview |
+  | `parked` | italic `messageRemoved` "Message removed" |
+  | `none` | `chatRowNoMessages` "No messages yet" |
+  | failed | `chatRowNotSent` "Not sent" with an error icon (replaces the preview) |
+
+- **Time:** `relayTimestampLabel(lastActivityAt)`.
+- **Semantics:** `chatRowSemantics` (ICU):
+  ```
+  "{handle}, {unread, plural, =0{} =1{1 unread message, } other{{unread} unread messages, }}{time}, {preview}"
+  ```
+- **States (UID-017):**
+  - **loading:** `RelayLoadingView(label: chatsLoading "Loading your chats")`, matching the existing test label.
+  - **empty:** `RelayEmptyView(illustration: emptyChats)`. The FAB is **hidden** in this state, so there is one hero.
+    - Title: `chatsEmptyTitleNamed` "Welcome, @{handle}!" when `myHandle` is known, otherwise `chatsEmptyTitle` "No chats yet".
+    - Body: `chatsEmptyBody` "Start a chat with a friend's username. Your messages reach them even when they're offline."
+    - Action: `RelayButton(primary, large, icon: add_comment_rounded, label: actionStartChat "Start a chat")`.
+  - **error:** `RelayErrorView(message: mapped)`, with retry only when retryable. A `storage` error adds `RelayButton.text` "Sign out" (via the injected `onSignOut`).
+  - **data:** the list.
+- **FAB:** `RelayFab(label: actionNewChat "New chat", icon: add_comment_rounded)`. Listen to the scroll direction: down collapses it, up extends it.
+- **Back:** Android back exits the app; this is the root.
+- **Tests:**
+  - All four states.
+  - Preview kinds, including failed and parked.
+  - Unread styling plus the badge and its semantics.
+  - The connection banner threshold.
+  - The avatar opens You.
+  - The FAB is hidden when empty, then collapses and extends on scroll.
+  - The long-press copy sheet.
+  - 200% text.
+
+## 2. NewChatScreen (`/chats/new`)
+
+```
+┌──────────────────────────────┐
+│ ←  New chat                  │
+│ ( 🔍 @ friend_username   ✕ ) │  RelaySearchField, autofocus, prefix "@"
+│ Relay finds people by their  │  helper (idle only)
+│ exact username.              │
+│ ┌──────────────────────────┐ │
+│ │ (AS) @asha               │ │  result row (RelayChatRow, preview "Tap to start chatting")
+│ │      Tap to start chatting│ │
+│ └──────────────────────────┘ │
+└──────────────────────────────┘
+```
+
+| State | Trigger | UI |
+|---|---|---|
+| idle | the field is empty | `newChatHelp` "Relay finds people by their exact username. Ask your friend for theirs." |
+| invalid | the text is not empty and fails the handle regex (after 400 ms with no typing) | inline field error `validationHandleInvalid` |
+| searching | valid input, 400 ms debounce, lookup in flight | `RelayLoadingView.compact(label: newChatSearching "Looking for @{handle}…")` |
+| found | lookup ok and not self | one result row (avatar, "@handle", `newChatTapToStart` "Tap to start chatting"). Tap or keyboard submit → `openDirect`. The row shows busy, then `pushReplacementNamed(conversation)`. |
+| self | your own handle | `RelayEmptyView(noResult, 96)`: `newChatSelfTitle` "That's you!" / `newChatSelfBody` "Try a friend's username instead." |
+| not found | 404 | `RelayEmptyView(noResult)`: `newChatNotFoundTitle` "No one's using @{handle}" / `newChatNotFoundBody` "Check the spelling, or ask your friend to sign up first." |
+| error | network / internal | `RelayBanner(error, mapped, actionLabel "Retry")` |
+
+- Each keystroke cancels the in-flight lookup by ignoring stale results (track the latest query id in the controller).
+- `openDirect` errors: `invalid_request` (self) → the self state; `not_found` → the not-found state; others → banner.
+- **Tests:**
+  - The debounce (fake async).
+  - Each state.
+  - Stale results are ignored.
+  - Open success replaces the route.
+  - The self state uses the ported old lookup tests (ground rules §5).
+
+## 3. ConversationScreen (`/conversations/:conversationId`)
+
+```
+┌──────────────────────────────┐
+│ ← (AS) @asha                 │  RelayAppBar: leading back; title Row(avatar 40, "@asha")
+├──────────────────────────────┤
+│ ⟳ Waiting for network…       │  RelayConnectionBanner (>2 s)
+├──────────────────────────────┤
+│          ( Today )           │  RelayDateChip
+│ ╭────────────╮               │
+│ │ hey! you   │               │  incoming first   (baton corner bottom-left on last)
+│ │ around?    │               │
+│ ╰────────────╯ 14:01         │
+│ ─────── New messages ─────── │  RelayUnreadDivider (only at open)
+│               ╭───────────╮  │
+│               │ yes! 5 min│  │  outgoing (ember) last → baton corner bottom-right
+│               │   14:02 ✓ │  │
+│               ╰──────────╯   │
+│                          (↓2)│  jump-to-latest (when scrolled up), badge = new while away
+├──────────────────────────────┤
+│ ( Message…            ) (➤)  │  composer: RelayTextField multiline 1–6 lines + RelayIconButton.filled
+└──────────────────────────────┘
+```
+
+### 3.1 Header
+- `ChatRepository.conversation(id)` provides `peerHandle`. This fixes the "@Chats" bug, and the router no longer needs to pass the handle.
+- While it loads, the title is empty. If it is not found, the title is "Chat" (`conversationFallbackTitle`).
+- Back uses `canPop ? pop : goNamed(chats)` (`design/12` §4).
+
+### 3.2 Timeline
+- A `ListView.builder(reverse: true)` (UID-027) over `TimelineEntry`.
+- Bubbles use `RelayMessageBubble(position: …)`, aligned right for self and left for the peer, with `lg` side padding. Incoming bubbles show **no** sender label, since it's 1:1 and the header says who.
+- Time label: `relayClockLabel(sentAt)`, using the server time for confirmed messages (UID-015).
+- **Unread divider:** anchored to a **sequence boundary**, not a count. When the screen opens, capture `lastReadAtOpen = summary.lastReadSequence`. The divider is shown **only once the loaded history reaches the boundary**, meaning at least one loaded message has `sequence ≤ lastReadAtOpen`. It then sits directly above the peer message with the smallest `sequence > lastReadAtOpen`. Because the boundary is already loaded, later pages and new messages can't move it. If `lastReadAtOpen == 0` (everything is new) or the boundary isn't loaded yet, show no divider. It disappears when the screen is reopened. Unit-test incoming messages after open, and pagination after open.
+- **Load older:**
+  - When the list is within 600 px of its top (`extentAfter`, since the list is reversed), call `chatActions.loadOlder(id)` once per in-flight request.
+  - Show a compact 24 dp spinner as the last list item while loading.
+  - The reverse list keeps the scroll position when items are added.
+- **Mark read (ADR-032):** while the newest entry is within the viewport (scroll offset under 48 px), call `markRead(id, newestConfirmedSequence)`. Debounce it by 300 ms. Call again when new peer messages arrive while at the bottom, and when the app resumes.
+- **Jump to latest:**
+  - Shown when the scroll offset exceeds one viewport height.
+  - A 48 dp `RelayIconButton(tonal, arrow_downward_rounded, tooltip "Jump to latest")` with a `RelayBadge` counting peer messages that arrived while scrolled up.
+  - Tap → animate to 0 over `medium`, or jump instantly when farther than 3 viewports or under reduced motion.
+- **New outgoing bubble:** wrapped in `RelayEnter` (rise and fade, `short`). Sending while scrolled up jumps to the bottom.
+- **Long-press on a bubble** (selection haptic) opens a `RelaySheet` with these rows:
+  - "Copy text" (`actionCopyText`, absent for parked messages) → clipboard, then snackbar "Copied."
+  - For own failed messages: "Try again" (`actionRetry`) → `composer.retry(clientMessageId)`, and "Delete" (`actionDeleteMessage`, error color) → `RelayDialog.confirm(title: deleteFailedTitle "Delete this message?", body: deleteFailedBody "It was never sent, so only you can see it.", confirm "Delete", destructive)` → `discard(...)` (UID-020).
+  - Tapping a failed bubble opens the same sheet.
+- **States:**
+  - **loading:** `RelayLoadingView.compact` centered.
+  - **empty:** `RelayEmptyView(handoff, 96)`. Title `conversationEmptyTitle` "Say hi to @{handle}". Body `conversationEmptyBody` "Messages are delivered even if they're offline right now." The composer stays visible and focusable.
+  - **error:** `RelayErrorView` with retry when retryable.
+  - **data.**
+
+### 3.3 Composer (`chat/presentation/widgets/composer.dart`)
+- **Bar:** `surfaceContainer` background, `sm` vertical / `md` horizontal padding, `SafeArea(top: false)`.
+- **Field:** `RelayTextField(hint: composerHint "Message", minLines: 1, maxLines: 6, keyboard: multiline, textCapitalization: sentences, textInputAction: newline)`. The field label is visually hidden but present for semantics: "Message".
+- **Send:** `RelayIconButton(filled, send_rounded, tooltip: actionSend "Send")`. Enabled only when `text.trim().isNotEmpty` and the UTF-8 length is at most 8192 bytes.
+- **Over 7,000 bytes:** show the helper `composerBytesLeft` "{count, plural, =1{1 byte left} other{{count} bytes left}}". Over 8192: an error "That message is too long." with Send disabled.
+- **On send:**
+  1. Light haptic.
+  2. Take `submitted = controller.text`, then call `composer.send(submitted)`. Change `ComposerController.send` to **return a result** (`Future<bool>`, or a sealed `SendResult`). Today it catches errors and resolves normally, so awaiting it proves nothing.
+  3. On success, clear the field **only if `controller.text == submitted`** (the user may have kept typing). If they did keep typing, remove only the submitted prefix when the text still starts with it; otherwise leave it.
+  4. On failure, keep the text and show a snackbar with the mapped error.
+  5. Tests: a repository failure keeps the text; an edit while sending survives; success clears it.
+- The draft lives in the screen `State` controller and survives rebuilds, but not leaving the screen. Persistent drafts are out of scope.
+
+### 3.4 Status display (UID-019/020)
+- Own confirmed messages show `sent` (one check). `pending` shows a clock. Non-retryable failures show `failed`, with the failed bubble style and the "Not sent · Tap for options" line.
+- `delivered` and `read` are never produced in v2 (`01-decisions` O6), but the components support them.
+- The semantics labels use the existing ARB keys "Sending", "Sent", "Delivered", "Read" and "Not sent".
+
+### 3.5 Tests
+- The header uses the looked-up handle.
+- Grouping and positions (unit-test `timeline_builder`: same sender within 5 min, a day break, the divider break).
+- Date chips and the unread divider placement.
+- Load-older triggers once and shows the spinner.
+- markRead is called with the newest sequence, debounced, and not called when scrolled up.
+- Jump-to-latest visibility and badge.
+- Send clears the field only after a successful result, and only the submitted text. Failure keeps the text; an edit during a send survives.
+- Failed-message Delete shows a confirmation and calls `discard`.
+- The byte limit.
+- Long-press: copy, and retry on failed.
+- The connection banner.
+- Bubble semantics.
+- 200% text with no overflow.
+- Reduced motion: no enter animation.

@@ -1,6 +1,8 @@
 # Relay mobile app (`apps/mobile`)
 
-Flutter Android/iOS client for Relay Increment 2a (account flows against repository interfaces; `APP3` wires `lib/bridge/generated/` into the `data/` repositories and drops the compiled `relay_bridge` shared library into `android/app/src/main/jniLibs/`).
+Flutter Android/iOS client for Relay. Every feature's `data/` repository is bridge-backed: `lib/app/bootstrap.dart` overrides the auth, chat, devices, profile and settings repository providers with the `Bridge*Repository` implementations over `lib/bridge/generated/`, which call the compiled `relay_bridge` shared library in `android/app/src/main/jniLibs/`.
+
+Navigation is a single stack with chats as home (ADR-030 §5): no bottom navigation bar; the Chats app bar opens the "You" hub (profile, devices, settings, sign out) and an extended FAB starts a new chat. The approved v2 design specs the code cites as `design/10`–`design/16` are in [`docs/design/v2/`](../../docs/design/v2/).
 
 Canonical `flutter_rust_bridge` codegen configuration lives in `crates/relay-bridge/flutter_rust_bridge.yaml`.
 
@@ -9,16 +11,18 @@ Canonical `flutter_rust_bridge` codegen configuration lives in `crates/relay-bri
 | Path | Responsibility |
 |---|---|
 | `lib/main.dart` | Bootstrap only (`EngineService` startup, `ProviderScope` overrides, `runApp`, `UIA-001`, `UIA-025`). |
-| `lib/app/` | App composition (`app.dart`, `frb_engine_bridge.dart`, lifecycle observer) and single `go_router` instance with named route constants and session redirect guard (`router/`, `UIA-030`–`UIA-033`, `UIA-037`). |
+| `lib/app/` | App composition (`app.dart`, `bootstrap.dart` provider overrides, `frb_engine_bridge.dart`, lifecycle observer) and the single `go_router` instance with named route constants and session redirect guard (`router/`, `UIA-030`–`UIA-033`, `UIA-037`). |
 | `lib/core/errors/` | Typed `RelayFailure` / `RelayErrorCode`, bridge error mapper, and user-facing error text mapping (`UID-041`). |
 | `lib/core/l10n/` | English ARB template and generated `AppLocalizations` (`gen-l10n`; `UID-014`, `UID-015`). Every user-visible string lives here. |
 | `lib/core/ui/` | Design tokens (`tokens/`), Material 3 light/dark `ThemeData` (`theme/`), localized timestamp formatting (`formatting/`), and shared `Relay*` widgets (`components/`, `UID-001`–`UID-006`). |
 | `lib/bridge/generated/` | Generated `flutter_rust_bridge` Dart bindings (owned by `APP1`; never hand-edited, `UIA-016`). |
 | `lib/services/engine/` | `EngineService` lifecycle, server-URL switching (`shutdown` + `start`), and `sessionStream` persistence (`UIA-036`, `CE-042`). |
-| `lib/services/secure_storage/` | `flutter_secure_storage` wrapper for `StoredSession` and `serverUrl` (`UIA-036`, `UID-044`). |
+| `lib/services/secure_storage/` | `flutter_secure_storage` wrapper for `StoredSession`, `serverUrl` and the database key (`UIA-036`, `UID-044`). App state holds only the credential-free `SessionIdentity`. |
 | `lib/features/auth/` | Server URL, login, registration, email verification, forgot/reset password (`data/`, `application/`, `presentation/`). |
-| `lib/features/settings/` | Signed-in settings tab: account card, `whoami`, active device list + revoke, handle lookup, sign out (`data/`, `application/`, `presentation/`). |
-| `lib/features/chat/` | Chats list, new chat and conversation timeline on `ChatRepository`; the default repository throws `UnimplementedError` until the engine is wired (`data/`, `application/`, `presentation/`). |
+| `lib/features/profile/` | The "You" hub opened from the Chats app bar: account card and links to devices, settings and sign out. |
+| `lib/features/devices/` | Active device list and revoke. |
+| `lib/features/settings/` | Settings: the read-only server address, app version, licenses and technical ids. |
+| `lib/features/chat/` | Chats list (home), new chat and conversation timeline on `ChatRepository`; `bootstrap.dart` binds `BridgeChatRepository` over the Rust engine (the provider's default placeholder only serves tests that override it) (`data/`, `application/`, `presentation/`). |
 | `lib/core/validation/` | Server-matched field rules shared by the auth forms (`APP3` §4). |
 | `test/` | Unit, secure-storage, router, and widget tests mirroring `lib/` (`UIA-042`). |
 | `android/`, `ios/` | Platform shells (`dev.relay.app`, label `Relay`; cleartext HTTP enabled only in `android/app/src/debug/AndroidManifest.xml`, `CE-048`). |

@@ -1,0 +1,273 @@
+# 11 — Components (`apps/mobile/lib/core/ui/components/`, `Relay*`)
+
+Rules:
+- Every component here lives in `core/ui/components/`. Exceptions: brand painters go in `core/ui/brand/`, motion in `core/ui/motion/`, haptics in `core/ui/feedback/`.
+- Every component has a light and a dark **golden** plus a 200% text-scale golden where it holds text (UIA-040, UID-040).
+- Every component has widget tests for its 48 dp targets, semantics, states and reduced motion.
+- Feature code uses these components, never raw `FilledButton`, `TextField`, `AlertDialog` and the like. The only exceptions are layout primitives: `Column`, `Row`, `Padding` with token insets, `SizedBox` with token sizes, `ListView`, `CustomScrollView`, `Semantics`, `Expanded`/`Flexible`, `Align`/`Center`, `SafeArea`.
+- Widget-only ephemeral state stays in a `StatefulWidget` (UID-034).
+
+Legend: **Upd** = existing component restyled or extended (keep its public API source-compatible unless this spec says otherwise). **New** = add it.
+
+## 1. Actions
+
+### RelayButton (Upd)
+- **API:** `RelayButton({required String label, VoidCallback? onPressed, bool loading = false, RelayButtonVariant variant = primary, RelayButtonSize size = regular, IconData? icon, bool expand = false})`
+- **Variants:**
+  - `primary`: filled, `primary` / `onPrimary`.
+  - `tonal`: `primaryContainer` / `onPrimaryContainer`.
+  - `outlined`: 1 dp `outline` border, `onSurface` text.
+  - `text`: no container, `primary` text.
+  - `destructive`: filled `error` / `onError`.
+  - Keep `secondary` as a deprecated alias of `outlined` so the old call sites compile.
+- **Sizes:** `regular` is 48 dp tall with labelLarge text. `large` is 56 dp tall with labelLarge at 16 sp, used for the auth hero CTA. Both are pill shaped (`RelayRadius.pill`) with horizontal padding of `xl`.
+- **`expand: true`** makes the button full width.
+- **Loading:**
+  - Shows an 18 dp spinner in place of the icon or label. The width is frozen to the pre-loading width, so it doesn't jump.
+  - `onPressed` is ignored while loading.
+  - Semantics keep the label and add "busy" (`Semantics(liveRegion)`).
+- **Disabled:** M3 default disabled colors. A disabled primary must still be visibly a button, at 38% on-surface (M3).
+- **Press feedback:** ink ripple only. No scale animation.
+- **Goldens:** `button_primary`, `button_variants` (all 5), `button_large`, `button_loading`, `button_icon`, `button_disabled`.
+
+### RelayFab (New)
+- **API:** `RelayFab({required String label, required IconData icon, required VoidCallback onPressed, bool extended = true})`
+- An M3 extended FAB in ember (`primary`/`onPrimary`), pill shaped, elevation 3, 56 dp tall.
+- When `extended` changes, the label animates out over `RelayMotion.short`. The tooltip is always set to `label`.
+- **Goldens:** `fab_extended`, `fab_collapsed`.
+
+### RelayIconButton (New)
+- **API:** `RelayIconButton({required IconData icon, required String tooltip, required VoidCallback? onPressed, RelayIconButtonStyle style = standard})`
+- **Styles:**
+  - `standard` (onSurfaceVariant).
+  - `filled` (primary/onPrimary, used by composer Send).
+  - `tonal`.
+- Always 48×48 dp. The tooltip is also the semantics label (UID-009).
+
+### RelayAvatarButton (New)
+- **API:** `RelayAvatarButton({required String? handle, required String tooltip, required VoidCallback onPressed})`
+- A 40 dp `RelayAvatar` inside a 48 dp target. If `handle` is null (still loading), it shows a neutral person glyph.
+
+## 2. Inputs
+
+### RelayTextField (Upd)
+- **Added params:** `String? hint`, `int minLines = 1`, `int? maxLines = 1`, `Widget? suffix` (for example a paste button), `bool autofocus = false`, `TextCapitalization textCapitalization = none`, `int? maxLength` (no visible counter unless `showCounter`), `bool showCounter = false`.
+- **Look:**
+  - Filled with `surfaceContainerLowest`, 1 dp `outline` border at radius `md` (16), 56 dp minimum height.
+  - The label floats.
+  - Focused: 2 dp `primary` border.
+  - Error: 2 dp `error` border, plus an error row under the field with a 16 dp `error_rounded` icon and the text (never color alone).
+- The password toggle stays (eye icon shows the action). Its tooltips are "Show password" / "Hide password".
+- **Goldens:** `text_field`, `text_field_focused`, `text_field_error`, `text_field_password`, `text_field_multiline`.
+
+### RelayCodeField (New)
+- **API:** `RelayCodeField({required TextEditingController controller, required ValueChanged<String> onCompleted, int length = 6, String? error, bool enabled = true, bool autofocus = true, required String semanticsLabel})`
+- **Build:**
+  - **One** real `TextField`, kept invisible but focusable. It has `keyboardType: number`, `autofillHints: [oneTimeCode]`, a digits-only formatter and a length limit.
+  - Six visible boxes are painted from the controller text.
+  - Do **not** build 6 separate fields.
+- **Boxes:**
+  - 48 dp wide, 56 dp tall, radius `md`, `sm` gap. They shrink the gap to `xs` when the width is tight. At 200% text the digits can scale down to fit, but the boxes must stay visible.
+  - Filled boxes have an `outline` border. The active (next) box has a 2 dp `primary` border and a blinking caret; the caret is static under reduced motion.
+  - Error: every box gets an `error` border, the error row shows below, and the shake animation plays (§design 10/9).
+- **Behaviour:**
+  - Pasting or autofilling any string pulls out its first 6 digits.
+  - Backspace on an empty position deletes the previous digit.
+  - When the 6th digit arrives, call `onCompleted` once.
+  - The field stays editable while the parent shows loading (the parent disables it through `enabled`).
+- **Semantics:** one node. The label is `semanticsLabel` ("6-digit code") and the value is "3 of 6 digits entered". The digits are not read aloud individually.
+- **Goldens:** `code_empty`, `code_partial`, `code_full`, `code_error`.
+
+### RelaySearchField (New)
+- **API:** `RelaySearchField({required TextEditingController controller, required String hint, String? prefixText, ValueChanged<String>? onChanged, ValueChanged<String>? onSubmitted, bool autofocus = true})`
+- Pill shaped, 48 dp, `surfaceContainerHigh` fill, a leading `search_rounded` icon, an optional `@` prefix, and a clear button (tooltip "Clear") when the field isn't empty.
+- **Goldens:** `search_empty`, `search_filled`.
+
+## 3. Feedback and status
+
+### RelayBanner (Upd)
+- **API:** `RelayBanner({required String message, required RelayBannerKind kind, String? actionLabel, VoidCallback? onAction})`
+- Kinds:
+  - `info`: secondaryContainer + `info_rounded`.
+  - `success`: success container + `check_circle_rounded`.
+  - `warning`: tertiaryContainer + `warning_rounded`.
+  - `error`: errorContainer + `error_rounded`.
+- Radius `md`, padding `md`/`lg`, a live region. The optional action is a `RelayButton.text` on the right, or below the text at 200% scale.
+- **Goldens:** `banners` (all 4), `banner_action`.
+
+### RelayConnectionBanner (Upd)
+- **API:** `RelayConnectionBanner({required RelayConnectionPhase phase, required Duration notLiveFor, required String connectingLabel, required String updatingLabel, required String offlineLabel, Duration threshold = const Duration(seconds: 2)})`, with `enum RelayConnectionPhase { live, connecting, updating, offline }`.
+- Hidden when `live` or when `notLiveFor < threshold` (UID-018).
+- A slim full-width strip under the app bar: 32 dp minimum height, `secondaryContainer`, a 16 dp `sync_rounded` icon (`cloud_off_rounded` when offline), and the label (labelMedium).
+- It slides down over `short`, or appears instantly under reduced motion. It is a polite live region.
+- **Goldens:** `connection_connecting`, `connection_offline`.
+
+### RelayStatusIcon (New, extracted from the bubble)
+- **API:** `RelayStatusIcon({required RelayMessageStatus status, required String semanticsLabel, required Color color, double size = 16})`
+- Icons (UID-019):
+  - pending: `schedule_rounded`
+  - sent: `check_rounded`
+  - delivered: `done_all_rounded`
+  - read: `done_all_rounded` inside a filled 16 dp circle (shape difference, not only color)
+  - failed: `error_rounded`
+- Status changes cross-fade over `short`.
+- **Goldens:** `status_icons` (all 5, on both bubble colors).
+
+### RelayBadge (New)
+- **API:** `RelayBadge({required int count, required String semanticsLabel})`
+- A pill: `BoxConstraints(minHeight: 20, minWidth: 20)` (size tokens `RelaySize.badge = 20`), horizontal padding `sm`, no vertical padding (the min height centers the text), labelMedium tabular text, `unreadBadge` colors.
+- Shows `99+` above 99. Hidden when `count == 0`.
+- **Goldens:** `badge` (1, 12, 99+).
+
+### RelayLoadingView (Upd)
+- **API:** `RelayLoadingView({required String label, bool compact = false})`
+- A centered `RelayMark` pulse: opacity 0.4↔1 over 900 ms, static under reduced motion. Then a `CircularProgressIndicator` (primary, 24 dp) and the label in bodyMedium. `compact` shows only the 20 dp spinner and label in a row, for inline use.
+- A live region.
+- **Goldens:** `loading_view`, `loading_compact`.
+
+### RelayEmptyView (Upd)
+- **API:** `RelayEmptyView({required RelayIllustrationKind illustration, required String title, String? message, Widget? action})`. Also keep the old `IconData icon` constructor as `RelayEmptyView.icon(...)` for compatibility.
+- The illustration is 160 dp, or 96 dp when height < 560 dp or text scale > 1.5. Title in headlineMedium, centered. Message in bodyLarge `onSurfaceVariant`, at most 2–3 lines. The action is underneath with `xl` spacing.
+- **Goldens:** `empty_view`, `empty_view_action`.
+
+### RelayErrorView (Upd)
+- **API:** `RelayErrorView({required String message, String? title, VoidCallback? onRetry, String? retryLabel})`
+- Uses the `offline` illustration. The retry button (`RelayButton.tonal`) shows only when `onRetry` is set (UID-017).
+- **Goldens:** `error_view`, `error_view_permanent`.
+
+### RelaySnackbar (New, a helper not a widget)
+- **API:** `RelaySnackbar.show(BuildContext context, {required String message, String? actionLabel, VoidCallback? onAction})`
+- A floating `SnackBar` with radius `sm`, inverse colors, and the action in `inversePrimary`. It lasts 4 s, or 8 s when it has an action.
+
+## 4. Structure
+
+### RelayScaffold (Upd)
+- **API:** `RelayScaffold({String? title, required Widget child, List<Widget>? actions, Widget? floatingActionButton, Widget? bottomBar, bool scroll = true, bool showAppBar = true, RelayContentWidth width = form, Widget? leading, Widget? topBanner})`
+- `bottomBar` is a pinned bottom area for auth CTAs. It lifts above the keyboard with `lg` padding.
+- `topBanner` sits under the app bar (used for the connection banner).
+- `width` is `form` (440) or `list` (640).
+- The child is centered with the gutter for its width.
+
+### RelayAppBar (New)
+- **API:** `RelayAppBar({Widget? title, String? subtitle, Widget? leading, List<Widget>? actions, bool large = false})`
+- `surface` background. On scroll it turns `surfaceContainer` with no shadow (scrolledUnderElevation 0, color change only).
+- The title is titleLarge in Sora. The subtitle (labelMedium, `onSurfaceVariant`) is used for "@handle" or the connection phase.
+- The leading back button uses `arrow_back_rounded` with the tooltip "Back".
+- **Goldens:** `app_bar`, `app_bar_subtitle`.
+
+### RelayStepHeader (New, replaces RelayHeader on auth screens; keep RelayHeader compiling until P8, then remove it if unused)
+- **API:** `RelayStepHeader({required String title, String? body, int? step, int? stepCount, String? stepLabel})`
+- An optional `RelayStepProgress` (below), then the title in headlineLarge (`xl` top spacing), then the body in bodyLarge `onSurfaceVariant` (`sm` spacing).
+- **Goldens:** `step_header`, `step_header_progress`.
+
+### RelayStepProgress (New)
+- **API:** `RelayStepProgress({required int step, required int count, required String semanticsLabel})`
+- `count` segments, each 4 dp tall with `xs` gaps and pill ends. Completed and current segments are `primary`, the rest `surfaceContainerHighest`.
+- The segment width animates over `medium` (instant under reduced motion).
+- Semantics: "Step 2 of 3".
+
+### RelaySection (New)
+- **API:** `RelaySection({String? title, required List<Widget> children})`
+- An optional titleSmall header in `onSurfaceVariant` with `lg` padding, then a `surfaceContainerLow` card (radius `md`) containing the children. The children are separated by `outlineVariant` dividers inset by `lg`.
+
+### RelaySettingsRow (New; replaces RelayListTile for non-chat rows)
+- **API:** `RelaySettingsRow({required String title, String? subtitle, IconData? icon, Widget? trailing, VoidCallback? onTap, bool destructive = false, bool chevron = false})`
+- At least 56 dp tall (72 with a subtitle). A 24 dp leading icon in `onSurfaceVariant` (`error` when destructive). Title in bodyLarge, subtitle in bodyMedium `onSurfaceVariant`. Trailing is a widget or `chevron_right_rounded`.
+
+### RelaySheet (New)
+- **API:** `RelaySheet.show<T>(BuildContext context, {required String title, required Widget child, bool scrollControlled = true})`
+- A modal bottom sheet in `surfaceContainerHigh` with `lg` top radius, a drag handle (32×4 dp, `outline`), the title in headlineSmall, and `xl` padding. It respects the keyboard (padding by `viewInsets`). A close button is optional.
+
+### RelayDialog (New)
+- **API:** `RelayDialog.confirm(BuildContext context, {required String title, required String body, required String confirmLabel, required String cancelLabel, bool destructive = false}) → Future<bool>`
+- Radius `lg`, title in headlineSmall. The actions are right-aligned `RelayButton.text`. A destructive confirm uses `error` text color plus an icon-free label that says the action ("Sign out", "Remove device").
+
+## 5. Chat building blocks
+
+### RelayAvatar (Upd)
+- **API:** `RelayAvatar({required String handle, double size = 48})`. The allowed sizes are tokens: `RelayAvatarSize.sm 32, md 40, lg 48, xl 56, hero 96`.
+- A circle colored from the `avatarPalette` by FNV-1a(handle) % 6. The initials are 1–2 characters (the existing `initialsOf`) in Sora 600 at 40% of the size.
+- Semantics: "@handle" (key `a11yAvatarOf`).
+- **Goldens:** `avatar` (all sizes, 6 palette entries).
+
+### RelayChatRow (New; replaces RelayListTile for chats)
+- **API:**
+  ```
+  RelayChatRow({required String handle, required String title, String? preview,
+    RelayPreviewKind previewKind = none, RelayMessageStatus? previewStatus, String? time,
+    int unreadCount = 0, required String semanticsLabel, VoidCallback? onTap, VoidCallback? onLongPress})
+  ```
+  with `enum RelayPreviewKind { none, self, peer, parked, failed }`.
+- **Layout:**
+  - 76 dp minimum height, `lg` horizontal padding.
+  - A 56 dp avatar on the left.
+  - Middle column:
+    - Line 1: the title in titleMedium (`@asha`).
+    - Line 2: the preview in bodyMedium `onSurfaceVariant`, 1 line, ellipsized.
+      - `self` preview: prefix "You: " and show a 16 dp status icon before the text when the status is pending, sent or failed.
+      - `parked`: italic "Message removed".
+      - `failed`: an `error_rounded` icon plus "Not sent" in `error`.
+  - Right column, top-aligned: the time (labelMedium tabular).
+  - Below the time: a `RelayBadge` when `unreadCount > 0`.
+- **Unread:** the title and preview switch to `onSurface` at weight 600, and the time turns `primary`. Paired with the badge, so it is not color alone.
+- **Semantics:** one merged node with `semanticsLabel` (built by the screen from ARB plurals), plus button semantics.
+- **Goldens:** `chat_row` (read), `chat_row_unread`, `chat_row_self_pending`, `chat_row_failed`, `chat_row_parked`.
+
+### RelayMessageBubble (Upd)
+- **Added params:** `RelayBubblePosition position = single` (`single | first | middle | last`), `VoidCallback? onLongPress`. Removed: the internal "Tap to retry" row moves into a status line (see below). `retryLabel` stays as the text of that line.
+- **Layout:**
+  - Max width is 78% of the available width, or the `maxBubbleWidth` token of 480 on wide screens.
+  - Padding is `md` horizontal and `sm` vertical.
+  - Body in bodyLarge. Time and status sit at the bottom right inside the bubble (labelSmall tabular + `RelayStatusIcon` 16 dp), in the bubble's meta color. At 200% text they wrap onto their own line.
+- **Colors:**
+  - Outgoing uses `bubbleOutgoing` (ember).
+  - Incoming uses `bubbleIncoming`.
+  - Failed outgoing uses `bubbleFailed`, with a status line under the text: `error_rounded` + "Not sent · Tap for options".
+- **Shape:** the baton corners from `design/10` §5, chosen by `position` and direction.
+- **Parked:** italic "Message removed" with `block_rounded`, `onSurfaceVariant`, no status icon.
+- **Spacing:** `xs` (4) between bubbles in a group and `md` (12) between groups. Only the UID-004 scale is allowed; there are no 2 dp gaps.
+- **Semantics:** see `design/10` §12. Exclude the inner icons from semantics.
+- **Goldens:**
+  - `bubbles`: incoming single, outgoing sent, outgoing pending, outgoing failed, parked.
+  - `bubble_group`: first, middle and last for both directions.
+  - Both at 200% text.
+
+### RelayDateChip (New; replaces RelayDateSeparator, which becomes a deprecated alias)
+- **API:** `RelayDateChip({required String label})`
+- A centered pill with `surfaceContainerHighest` fill and labelSmall text in `onSurfaceVariant`, padding `xs`/`md`, and `md` vertical margin. No lines.
+
+### RelayUnreadDivider (New)
+- **API:** `RelayUnreadDivider({required String label})` ("New messages")
+- A 1 dp `primary` line with the label chip (primaryContainer) in the middle. Shown above the first unread message when a chat opens.
+
+## 6. Brand (`core/ui/brand/`)
+
+- **`RelayMark({required double size, Color? color, bool animate = false})`.** `CustomPainter` geometry is in `design/16` §1. With `animate: true` it plays the hero draw-in once (§design 10/9).
+- **`RelayWordmark({required double height, bool withMark = true})`.**
+- **`RelayIllustration({required RelayIllustrationKind kind, double size = 160})`.** Kinds: `handoff, emptyChats, inbox, noResult, offline, success`.
+- **Goldens:** `brand_mark` (sizes 24/48/96, light and dark), `wordmark`, and `illustrations` (all 6 in one grid, light and dark).
+
+## 7. Motion (`core/ui/motion/`)
+
+- `RelayMotion`: duration and easing tokens, plus `static bool reduced(BuildContext)` and `static Duration of(BuildContext, Duration)`. The latter returns zero (or `short` for fades) when reduced.
+- `RelaySharedAxisPage<T>` (a `CustomTransitionPage`) and `RelayFadeThroughPage<T>`, used by the router.
+- `RelayShake`, a widget wrapper with an imperative `shake()` through a `GlobalKey<RelayShakeState>` or a controller.
+- `RelayEnter`, a one-shot fade-and-rise for new list items, used by sent bubbles.
+
+## 8. Formatting (`core/ui/formatting/`, Upd)
+
+- `relayTimestampLabel` (chat-row time):
+  - today: `jm`
+  - yesterday: "Yesterday" (ARB)
+  - within the last 6 days: `EEE`
+  - same year: `MMMd`
+  - otherwise: `yMMMd`
+- `relayDayLabel` (date chip): "Today" / "Yesterday" (ARB), within 6 days `EEEE`, same year `MMMMd`, otherwise `yMMMMd`.
+- `relayClockLabel`: `jm`.
+- All use the device locale and time zone (UID-015). Confirmed messages use the server timestamps.
+
+## 9. Golden pipeline
+
+- **Location:** `test/core/ui/goldens/`. Files are named `{light|dark|text200}_<name>.png`.
+- **Fonts in goldens:** `setUpAll` loads the bundled TTFs with `FontLoader` from `assets/fonts/`, so the goldens show real Sora and Inter, not Ahem boxes. Assert that this happens once, in the helper.
+- **Linux-owned:** never update on macOS. Regenerate in a Linux container (P1 §Goldens) and verify in CI.

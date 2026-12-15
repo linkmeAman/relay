@@ -1,4 +1,4 @@
-# Relay app icon masters (ADR-030, `design/16`)
+# Relay app icon masters (ADR-030, [`design/16`](../../../docs/design/v2/16-icon-and-splash.md))
 
 These SVGs are the source of truth for the launcher icons and the splash glyph. They are
 **not** bundled into the app.
