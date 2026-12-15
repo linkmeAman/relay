@@ -58,6 +58,11 @@ pub trait SyncSender: Send + Sync {
         &self,
         ack: relay_protocol::SyncAck,
     ) -> impl Future<Output = Result<(), relay_network::ws::WsError>> + Send;
+    /// Reauthorizes the live socket after HTTPS token rotation.
+    fn send_auth_refresh(
+        &self,
+        refresh: relay_protocol::AuthRefresh,
+    ) -> impl Future<Output = Result<(), relay_network::ws::WsError>> + Send;
     /// Closes the socket; safe to call once per connection.
     fn close(&self) -> impl Future<Output = Result<(), relay_network::ws::WsError>> + Send;
 }

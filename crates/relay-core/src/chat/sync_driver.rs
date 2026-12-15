@@ -61,7 +61,7 @@ pub enum SyncState {
     /// driver stops and the app blocks on the update screen (`CE-043`,
     /// `PRO-020`, `UID-022`).
     UpdateRequired,
-    /// Signed out; no sync runs and local chat data is cleared.
+    /// Signed out; no sync runs and credentials are cleared. Pending rows remain.
     SignedOut,
 }
 
@@ -117,7 +117,24 @@ impl SyncDriver {
                 changes,
                 state,
             };
-            driver.run(transport, outbound, cancel).await;
+            let mut sessions = driver.account.session_stream();
+            let state = driver.state.clone();
+            let run = driver.run(transport, outbound, cancel);
+            tokio::pin!(run);
+            loop {
+                tokio::select! {
+                    biased;
+                    result = sessions.changed() => {
+                        let same = matches!(&*sessions.borrow_and_update(),
+                            crate::SessionEvent::Rotated(session) if session.identity() == identity);
+                        if result.is_err() || !same {
+                            state.send_replace(SyncState::SignedOut);
+                            return;
+                        }
+                    }
+                    _ = &mut run => return,
+                }
+            }
         });
         SyncHandle {
             changes: changes_rx,
@@ -127,7 +144,30 @@ impl SyncDriver {
     }
 }
 
+/// Waits for a scheduled access rotation; no deadline waits forever.
+async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Errors proving the stored credentials are no longer accepted.
+fn is_credential_rejection(error: CoreError) -> bool {
+    matches!(
+        error,
+        CoreError::NotSignedIn
+            | CoreError::Api(
+                relay_protocol::http::HttpErrorCode::Unauthorized
+                    | relay_protocol::http::HttpErrorCode::InvalidToken
+                    | relay_protocol::http::HttpErrorCode::TokenReused
+            )
+    )
+}
+
 enum Disconnect {
+    /// Local credentials are gone or were rejected over HTTPS.
+    Revoked,
     Retry(Option<u64>),
     Socket(WsError),
     Stop,
@@ -164,7 +204,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut reconnect = Reconnector::default();
         let clock = tokio::time::Instant::now();
         let random = RandomState::new();
-        let mut refreshed = false;
+        let mut refresh_required = false;
+        let mut used_access = None;
         let mut sample = 0_u64;
         loop {
             self.state.send_replace(SyncState::Connecting);
@@ -173,6 +214,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 let mut machine = SyncMachine::new(cursor);
                 let mut conversations = HashMap::new();
                 self.load_pending(&mut machine, &mut conversations).await?;
+                if refresh_required {
+                    self.account.force_refresh(self.identity).await?;
+                    refresh_required = false;
+                }
                 let access = self.account.access_token(self.identity).await?;
                 Ok::<_, CoreError>((machine, conversations, access))
             };
@@ -182,9 +227,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             };
             let result = match setup {
                 Ok((mut machine, mut conversations, access)) => {
+                    used_access = Some(access.clone());
                     let connection = tokio::select! {
                         _ = cancel.cancelled() => return,
-                        result = transport.connect(access) => result,
+                        result = transport.connect(access.clone()) => result,
                     };
                     match connection {
                         Ok((sender, mut receiver)) => {
@@ -192,11 +238,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             self.state.send_replace(SyncState::CatchingUp);
                             let result = tokio::select! {
                                 _ = cancel.cancelled() => Disconnect::Stop,
-                                result = self.connected(&mut machine, &mut conversations, &sender, &mut receiver, &outbound) => result,
+                                result = self.connected(&mut machine, &mut conversations, &sender, &mut receiver, &outbound, &access) => result,
                             };
-                            if *self.state.borrow() == SyncState::Live {
-                                refreshed = false;
-                            }
                             reconnect.maybe_reset_if_healthy(clock.elapsed());
                             reconnect.on_disconnected(clock.elapsed());
                             let _ = tokio::time::timeout(Duration::from_millis(500), async {
@@ -209,33 +252,59 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         Err(error) => Disconnect::Socket(error),
                     }
                 }
-                Err(CoreError::NotSignedIn) => Disconnect::Socket(WsError::SessionRevoked),
+                Err(error) if is_credential_rejection(error) => Disconnect::Revoked,
                 Err(_) => Disconnect::Retry(None),
             };
             let retry_after = match result {
                 Disconnect::Stop => return,
-                Disconnect::Socket(WsError::SessionRevoked) => {
+                Disconnect::Revoked => {
                     self.account.clear_if(self.identity).await;
                     self.state.send_replace(SyncState::SignedOut);
                     return;
                 }
-                Disconnect::Socket(WsError::Unauthorized) if !refreshed => {
-                    let refresh_result = tokio::select! {
-                        _ = cancel.cancelled() => return,
-                        result = self.account.force_refresh(self.identity) => result,
-                    };
-                    if refresh_result.is_err() {
-                        self.account.clear_if(self.identity).await;
-                        self.state.send_replace(SyncState::SignedOut);
-                        return;
+                Disconnect::Socket(WsError::SessionRevoked) => {
+                    // 4002 also means another socket of this device replaced this one
+                    // (one connection per user/device); confirm before clearing (SEC-011).
+                    loop {
+                        let check = tokio::select! {
+                            _ = cancel.cancelled() => return,
+                            result = self.account.confirm_session(self.identity) => result,
+                        };
+                        match check {
+                            Ok(()) => {
+                                // Replaced, not revoked: keep the session and pending rows
+                                // and stop this driver; 0 means no retry is scheduled.
+                                self.state
+                                    .send_replace(SyncState::Offline { retry_in_ms: 0 });
+                                return;
+                            }
+                            Err(error) if is_credential_rejection(error) => {
+                                self.account.clear_if(self.identity).await;
+                                self.state.send_replace(SyncState::SignedOut);
+                                return;
+                            }
+                            Err(_) => {
+                                let delay = reconnect.next_delay(|max| {
+                                    sample = sample.wrapping_add(1);
+                                    random.hash_one(sample) % (max + 1)
+                                });
+                                self.state.send_replace(SyncState::Offline {
+                                    retry_in_ms: delay.as_millis() as u64,
+                                });
+                                tokio::select! {
+                                    _ = cancel.cancelled() => return,
+                                    _ = tokio::time::sleep(delay) => {},
+                                }
+                            }
+                        }
                     }
-                    refreshed = true;
-                    continue;
                 }
                 Disconnect::Socket(WsError::Unauthorized) => {
-                    self.account.clear_if(self.identity).await;
-                    self.state.send_replace(SyncState::SignedOut);
-                    return;
+                    // A token rotated during this connection (in-band refresh) is
+                    // tried on reconnect before spending another single-use refresh.
+                    let current = self.account.access_token(self.identity).await.ok();
+                    refresh_required = current.is_none() || current == used_access;
+                    None
                 }
                 Disconnect::Socket(WsError::UnsupportedVersion) => {
                     // An app update, not a sign-out: keep the stored session and
@@ -269,9 +338,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         sender: &S,
         receiver: &mut R,
         outbound: &Notify,
+        access: &str,
     ) -> Disconnect {
         match self
-            .connected_inner(machine, conversations, sender, receiver, outbound)
+            .connected_inner(machine, conversations, sender, receiver, outbound, access)
             .await
         {
             Ok(result) => result,
@@ -286,7 +356,19 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         sender: &S,
         receiver: &mut R,
         outbound: &Notify,
+        access: &str,
     ) -> Result<Disconnect, Disconnect> {
+        let mut sessions = self.account.session_stream();
+        sessions.borrow_and_update();
+        let current = self.account.access_token(self.identity).await?;
+        if current != access {
+            sender
+                .send_auth_refresh(relay_protocol::AuthRefresh {
+                    access_token: current,
+                })
+                .await?;
+        }
+        let mut refresh_at = self.account.refresh_at(self.identity).await?;
         let mut cache = HashMap::new();
         let mut requests = HashMap::new();
         let mut actions: VecDeque<_> = machine.handle(Input::Connected).into();
@@ -298,6 +380,16 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     Action::SendHello { cursor } => sender.send_hello(SyncHello { cursor }).await?,
                     Action::SendAck { cursor } => sender.send_ack(SyncAck { cursor }).await?,
                     Action::ApplyBatch { events, new_cursor } => {
+                        let required: Vec<_> = events
+                            .iter()
+                            .filter(|e| {
+                                matches!(
+                                    e.event_type,
+                                    EventType::MessageNew | EventType::ConversationCreated
+                                )
+                            })
+                            .map(|e| e.conversation_id)
+                            .collect();
                         let mut messages = Vec::new();
                         for event in events {
                             if event.event_type == EventType::MessageNew {
@@ -310,15 +402,18 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             .iter()
                             .map(|m: &ConfirmedMessage| m.conversation_id)
                             .collect();
-                        let applied = self.ensure_conversations(&conversations).await;
-                        let applied = if applied.is_ok() {
+                        let applied = async {
+                            let rows = self.ensure_conversations(&required, &conversations).await?;
                             let own = self.identity.user_id;
                             self.store
-                                .run(move |s| s.apply_batch(&messages, new_cursor, own))
+                                .run(move |s| {
+                                    s.apply_batch_with_conversations(
+                                        &rows, &messages, new_cursor, own,
+                                    )
+                                })
                                 .await
-                        } else {
-                            applied
-                        };
+                        }
+                        .await;
                         let follow = match applied {
                             Ok(()) => {
                                 for id in conversations {
@@ -416,6 +511,29 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 publish_live = false;
             }
             let frame = tokio::select! {
+                _ = sleep_until_deadline(refresh_at) => {
+                    if self.account.force_refresh(self.identity).await.is_err() {
+                        // Credential rejection already signed out; a transient failure
+                        // keeps this socket and falls back to the 4001 refresh path.
+                        refresh_at = None;
+                        continue;
+                    }
+                    sessions.borrow_and_update();
+                    sender.send_auth_refresh(relay_protocol::AuthRefresh {
+                        access_token: self.account.access_token(self.identity).await?,
+                    }).await?;
+                    refresh_at = self.account.refresh_at(self.identity).await?;
+                    continue;
+                }
+                changed = sessions.changed() => {
+                    changed.map_err(|_| CoreError::NotSignedIn)?;
+                    sessions.borrow_and_update();
+                    sender.send_auth_refresh(relay_protocol::AuthRefresh {
+                        access_token: self.account.access_token(self.identity).await?,
+                    }).await?;
+                    refresh_at = self.account.refresh_at(self.identity).await?;
+                    continue;
+                }
                 result = receiver.recv() => result?,
                 _ = outbound.notified() => {
                     actions.extend(self.load_pending(machine, conversations).await?);
@@ -496,6 +614,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         {
             conversations.insert(row.client_message_id, row.conversation_id);
             let body = String::from_utf8(row.body).map_err(|_| CoreError::Storage)?;
+            // Only an explicit persisted requeue makes a failed row pending again.
+            actions.extend(machine.handle(Input::UserRetry {
+                client_message_id: row.client_message_id,
+            }));
             actions.extend(machine.handle(Input::LocalSend {
                 client_message_id: row.client_message_id,
                 conversation_id: row.conversation_id,
@@ -547,14 +669,27 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         })
     }
 
-    async fn ensure_conversations(&self, ids: &[ConversationId]) -> Result<(), CoreError> {
+    /// Fetches summaries missing locally for `ids`. Message conversations must
+    /// exist (messages reference them); a `conversation.created` ID absent from
+    /// the server list is skipped rather than stalling the event stream.
+    async fn ensure_conversations(
+        &self,
+        ids: &[ConversationId],
+        with_messages: &[ConversationId],
+    ) -> Result<Vec<ConversationRow>, CoreError> {
         if ids.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let local = self.store.run(|s| s.conversations()).await?;
-        if ids.iter().all(|id| local.iter().any(|c| c.id == *id)) {
-            return Ok(());
+        let missing: Vec<_> = ids
+            .iter()
+            .filter(|id| !local.iter().any(|c| c.id == **id))
+            .copied()
+            .collect();
+        if missing.is_empty() {
+            return Ok(Vec::new());
         }
+        let mut rows: Vec<ConversationRow> = Vec::new();
         let mut cursor = None;
         loop {
             let page = self
@@ -571,11 +706,21 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     last_sequence: summary.last_sequence,
                     last_activity: summary.created_at,
                 };
-                self.store.run(move |s| s.upsert_conversation(&row)).await?;
+                if missing.contains(&row.id) && !rows.iter().any(|r| r.id == row.id) {
+                    rows.push(row);
+                }
             }
             match page.next_cursor {
                 Some(next) => cursor = Some(next),
-                None => return Ok(()),
+                None => {
+                    let found = |id: &ConversationId| {
+                        local.iter().any(|c| c.id == *id) || rows.iter().any(|r| r.id == *id)
+                    };
+                    if !with_messages.iter().all(found) {
+                        return Err(CoreError::Internal);
+                    }
+                    return Ok(rows);
+                }
             }
         }
     }

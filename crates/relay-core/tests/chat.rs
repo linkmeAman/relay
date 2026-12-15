@@ -152,6 +152,7 @@ async fn local_chat_backfill_and_pending_send() {
 struct HistoryFake {
     calls: Arc<std::sync::Mutex<Vec<Option<SequenceNumber>>>>,
     available: bool,
+    error: Arc<std::sync::Mutex<Option<CoreError>>>,
 }
 
 fn history_message(n: u64) -> MessageSummary {
@@ -183,6 +184,9 @@ impl ChatApi for HistoryFake {
         query: HistoryQuery,
     ) -> Result<ConversationMessagesResponse, CoreError> {
         self.calls.lock().unwrap().push(query.before);
+        if let Some(error) = *self.error.lock().unwrap() {
+            return Err(error);
+        }
         let end = query.before.map_or(61, |n| n.0).min(61);
         let messages = if self.available {
             (1..end)
@@ -246,6 +250,7 @@ async fn history_service(
     let api = HistoryFake {
         calls: Default::default(),
         available,
+        error: Default::default(),
     };
     let service = ChatService::new(api.clone(), account, support::stored("").user_id, store);
     (dir, service, api)
@@ -355,6 +360,10 @@ async fn overview_and_mark_read_emit_only_on_a_real_change() {
     let id = conversation().id;
     assert_eq!(service.overview(id).await.unwrap(), None);
     service.refresh_conversations().await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
     // The fake's two history messages come from another user, so both are unread.
     service.messages(id, None, 50).await.unwrap();
     let row = service.overview(id).await.unwrap().unwrap();
@@ -459,4 +468,74 @@ async fn discard_never_touches_a_confirmed_message() {
         );
     }
     assert_eq!(service.messages(id, None, 50).await.unwrap(), confirmed);
+}
+
+#[tokio::test]
+async fn conversation_upserts_publish_invalidation() {
+    use relay_core::chat::sync_driver::ChatChange;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let service = ChatService::new(
+        FakeChat::default(),
+        account,
+        support::stored("").user_id,
+        store,
+    );
+    let mut changes = service.subscribe_changes();
+    service.refresh_conversations().await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    service.open_direct("bob".into()).await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+}
+
+#[tokio::test]
+async fn offline_backfill_returns_empty_or_sparse_cache_and_pending() {
+    for sequences in [vec![], vec![1, 5]] {
+        for error in [CoreError::Network, CoreError::Api(HttpErrorCode::Internal)] {
+            let (dir, service, api) = history_service(&sequences, true).await;
+            *api.error.lock().unwrap() = Some(error);
+            let pending = service
+                .send(conversation().id, "offline pending".into())
+                .await
+                .unwrap();
+            let rows = service.messages(conversation().id, None, 50).await;
+            assert!(
+                rows.is_ok(),
+                "backfill failure must not hide local chat rows: {error:?}"
+            );
+            assert_eq!(
+                rows.unwrap()
+                    .iter()
+                    .map(|m| m.sequence_number.0)
+                    .collect::<Vec<_>>(),
+                sequences.iter().rev().copied().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                service.pending().await.unwrap()[0].client_message_id,
+                pending
+            );
+            assert_eq!(api.calls.lock().unwrap().len(), 1);
+            drop(service);
+            let reopened =
+                relay_storage::Store::open(dir.path().join("store.db"), &[3; 32]).unwrap();
+            assert_eq!(
+                reopened.list_in_creation_order().unwrap()[0].client_message_id,
+                pending
+            );
+            assert_eq!(
+                reopened.page(conversation().id, None, 50).unwrap().len(),
+                sequences.len()
+            );
+        }
+    }
 }

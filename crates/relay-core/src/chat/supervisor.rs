@@ -79,10 +79,12 @@ impl DriverSupervisor {
         track: impl FnOnce(Forwarder) -> JoinHandle<()>,
     ) -> Option<Arc<DriverControl>> {
         let mut current = self.current();
-        if *self.state.borrow() == SyncState::UpdateRequired
-            || current
-                .as_ref()
-                .is_some_and(|current| !current.control.is_cancelled())
+        if matches!(
+            *self.state.borrow(),
+            SyncState::UpdateRequired | SyncState::ResetRequired
+        ) || current
+            .as_ref()
+            .is_some_and(|current| !current.control.is_cancelled())
         {
             return None;
         }
@@ -105,19 +107,22 @@ impl DriverSupervisor {
     }
 
     /// Cancel before reading the driver's latest state; forwarding may still be pending.
-    /// Update-required stays terminal, otherwise subscribers see offline with no retry.
+    /// Update-required and headless reset stay terminal; other states become offline.
     pub(crate) fn pause(&self) {
         let current = self.current();
-        let update_required = current.as_ref().is_some_and(|current| {
+        let terminal = current.as_ref().and_then(|current| {
             current.control.cancel();
-            *current.state.borrow() == SyncState::UpdateRequired
+            match current.state.borrow().clone() {
+                state @ (SyncState::UpdateRequired | SyncState::ResetRequired) => Some(state),
+                _ => None,
+            }
         });
         self.state.send_if_modified(|state| {
-            if update_required {
-                *state = SyncState::UpdateRequired;
+            if let Some(terminal) = terminal {
+                *state = terminal;
                 return true;
             }
-            if *state == SyncState::UpdateRequired {
+            if matches!(*state, SyncState::UpdateRequired | SyncState::ResetRequired) {
                 return false;
             }
             *state = SyncState::Offline { retry_in_ms: 0 };
@@ -366,5 +371,30 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+    #[tokio::test]
+    async fn headless_reset_survives_pause_and_blocks_restart() {
+        for forward_first in [false, true] {
+            let sup = supervisor();
+            let drivers = Drivers::default();
+            let mut state = sup.subscribe_state();
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .unwrap();
+            drivers.set_state(0, SyncState::ResetRequired);
+            if forward_first {
+                wait_for_state(&mut state, SyncState::ResetRequired).await;
+            }
+            sup.pause();
+            assert_eq!(
+                *state.borrow(),
+                SyncState::ResetRequired,
+                "headless reset must remain distinct across pause"
+            );
+            assert!(
+                sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                    .is_none()
+            );
+            assert_eq!(drivers.len(), 1);
+        }
     }
 }

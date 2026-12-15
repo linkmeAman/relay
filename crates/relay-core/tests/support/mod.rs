@@ -25,7 +25,7 @@ pub fn login_response() -> LoginResponse {
         session_id: session.session_id,
         access_token: "access-secret".into(),
         refresh_token: session.refresh_token,
-        access_expires_at: "2026-12-08T00:15:00Z".into(),
+        access_expires_at: "2099-01-01T00:00:00Z".into(),
     }
 }
 
@@ -38,6 +38,8 @@ struct State {
     devices: VecDeque<CoreError>,
     revoke: Option<CoreError>,
     refresh: Option<CoreError>,
+    refresh_response: Option<RefreshResponse>,
+    me: VecDeque<CoreError>,
 }
 
 impl Fake {
@@ -52,6 +54,12 @@ impl Fake {
     }
     pub fn refresh_error(&self, error: CoreError) {
         self.0.lock().unwrap().refresh = Some(error);
+    }
+    pub fn me_errors(&self, errors: impl IntoIterator<Item = CoreError>) {
+        self.0.lock().unwrap().me = errors.into_iter().collect();
+    }
+    pub fn refresh_response(&self, response: RefreshResponse) {
+        self.0.lock().unwrap().refresh_response = Some(response);
     }
     fn record(&self, call: impl Into<String>) {
         self.0.lock().unwrap().calls.push(call.into());
@@ -79,6 +87,9 @@ impl AccountApi for Fake {
     }
     async fn me(&self, access: String) -> Result<MeResponse, CoreError> {
         self.record(format!("me:{access}"));
+        if let Some(error) = self.0.lock().unwrap().me.pop_front() {
+            return Err(error);
+        }
         Ok(MeResponse {
             user_id: stored("").user_id,
             handle: "alice".into(),
@@ -101,10 +112,13 @@ impl AccountApi for Fake {
         if let Some(error) = self.0.lock().unwrap().refresh.take() {
             return Err(error);
         }
+        if let Some(response) = self.0.lock().unwrap().refresh_response.clone() {
+            return Ok(response);
+        }
         Ok(RefreshResponse {
             access_token: "rotated-access".into(),
             refresh_token: "rotated-refresh".into(),
-            access_expires_at: "2026-12-08T00:15:00Z".into(),
+            access_expires_at: "2099-01-01T00:00:00Z".into(),
         })
     }
     async fn list_devices(&self, access: String) -> Result<DeviceListResponse, CoreError> {

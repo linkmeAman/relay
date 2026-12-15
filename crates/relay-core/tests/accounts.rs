@@ -134,13 +134,15 @@ async fn logout_unauthorized_or_not_found_still_signs_out() {
 }
 
 #[tokio::test]
-async fn revoking_current_device_signs_out_but_network_logout_failure_keeps_session() {
+async fn failed_logout_clears_session_and_current_device_revoke_still_signs_out() {
     let api = Fake::default();
     let service = AccountService::new(api.clone());
     service.restore(stored("saved-refresh")).await.unwrap();
     api.revoke_error(CoreError::Network);
     assert_eq!(service.logout().await, Err(CoreError::Network));
-    assert!(service.whoami().await.is_ok());
+    assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
+    assert_eq!(*service.session_stream().borrow(), SessionEvent::SignedOut);
+    service.restore(stored("saved-refresh")).await.unwrap();
     service.revoke_device(stored("").device_id).await.unwrap();
     assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
 }
@@ -313,4 +315,67 @@ async fn authenticated_refresh_invalid_token_signs_out() {
     assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
     assert!(events.has_changed().unwrap());
     assert_eq!(*events.borrow_and_update(), SessionEvent::SignedOut);
+}
+
+#[tokio::test]
+async fn malformed_refresh_expiry_still_publishes_rotated_credentials() {
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    api.refresh_response(relay_core::http::RefreshResponse {
+        access_token: "new-access".into(),
+        refresh_token: "new-refresh".into(),
+        access_expires_at: "invalid-expiry".into(),
+    });
+    assert!(
+        service.restore(stored("saved")).await.is_ok(),
+        "an unparsable expiry must not block sign-in"
+    );
+    assert!(service.whoami().await.is_ok());
+    assert!(
+        matches!(&*service.session_stream().borrow(), SessionEvent::Rotated(s) if s.refresh_token == "new-refresh")
+    );
+}
+
+#[tokio::test]
+async fn logout_with_expired_access_revokes_after_private_refresh() {
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    service.restore(stored("saved-refresh")).await.unwrap();
+    api.refresh_response(relay_core::http::RefreshResponse {
+        access_token: "private-access".into(),
+        refresh_token: "private-refresh".into(),
+        access_expires_at: "2099-01-01T00:00:00Z".into(),
+    });
+    api.revoke_error(CoreError::Api(HttpErrorCode::Unauthorized));
+    service.logout().await.unwrap();
+    let calls = api.calls();
+    assert_eq!(
+        calls[calls.len() - 3..],
+        [
+            "revoke:rotated-access:current",
+            "refresh:rotated-refresh",
+            "revoke:private-access:current",
+        ],
+        "expired access must not skip remote revocation"
+    );
+    assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
+    assert_eq!(*service.session_stream().borrow(), SessionEvent::SignedOut);
+}
+
+#[tokio::test]
+async fn me_refreshes_once_after_unauthorized() {
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    service.restore(stored("saved-refresh")).await.unwrap();
+    api.me_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+    assert_eq!(service.me().await.unwrap().handle, "alice");
+    let calls = api.calls();
+    assert_eq!(
+        calls[calls.len() - 3..],
+        [
+            "me:rotated-access",
+            "refresh:rotated-refresh",
+            "me:rotated-access"
+        ]
+    );
 }

@@ -109,6 +109,10 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             changes: broadcast::channel(sync_driver::CHAT_CHANGE_CAPACITY).0,
         }
     }
+    /// Opening/recovery result, including pending rows requiring salvage from `.corrupt`.
+    pub fn open_outcome(&self) -> &relay_storage::OpenOutcome {
+        self.store.open_outcome()
+    }
     /// Publish local invalidations on `changes` (the runtime's chat stream).
     pub fn with_changes(mut self, changes: broadcast::Sender<ChatChange>) -> Self {
         self.changes = changes;
@@ -207,8 +211,13 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
                 .account
                 .with_access(|access| self.api.list_conversations(access, cursor.clone()))
                 .await?;
+            let upserted = !page.conversations.is_empty();
             for summary in page.conversations {
                 self.save_conversation(summary).await?;
+            }
+            // One invalidation per committed page keeps the bounded stream from lagging.
+            if upserted {
+                let _ = self.changes.send(ChatChange::ConversationsChanged);
             }
             match page.next_cursor {
                 Some(next) => cursor = Some(next),
@@ -224,9 +233,10 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             .await?;
         let id = summary.id;
         self.save_conversation(summary).await?;
+        let _ = self.changes.send(ChatChange::ConversationsChanged);
         Ok(id)
     }
-    /// One page of history, completing from the server first when local rows are short.
+    /// One page of local history, with best-effort HTTP backfill when rows are short.
     pub async fn messages(
         &self,
         id: ConversationId,
@@ -261,10 +271,13 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
                 },
                 limit: Some(limit),
             };
-            let page = self
+            let Ok(page) = self
                 .account
                 .with_access(|access| self.api.history(access, id, query.clone()))
-                .await?;
+                .await
+            else {
+                break;
+            };
             let own = self.self_user_id;
             for message in page.messages {
                 let body = if message.parked {

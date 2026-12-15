@@ -1,6 +1,10 @@
 use relay_domain::{DeviceId, SessionId, UserId};
 use relay_protocol::http::LoginResponse;
-use std::fmt;
+use std::{
+    fmt,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::time::Instant;
 
 /// The only credential DTO handed to the platform secure-storage service.
 /// Never place this value in UI state or logs; access tokens are deliberately absent.
@@ -61,20 +65,110 @@ pub enum SessionEvent {
 pub(super) struct Session {
     /// Short-lived bearer token for HTTP and WebSocket calls.
     pub access_token: String,
+    /// Server-issued UTC access expiry, kept only in memory.
+    pub access_expires_at: String,
+    /// Monotonic rotation deadline; `None` when the expiry is absent or unparsable,
+    /// leaving rotation to the socket's 4001 path.
+    pub refresh_at: Option<Instant>,
     /// Durable half of the same credentials.
     pub stored: StoredSession,
 }
 
-impl From<LoginResponse> for Session {
-    fn from(value: LoginResponse) -> Self {
+impl Session {
+    pub fn new(value: LoginResponse, now: SystemTime) -> Self {
+        let refresh_at = refresh_deadline(&value.access_expires_at, now);
         Self {
             access_token: value.access_token,
+            access_expires_at: value.access_expires_at,
+            refresh_at,
             stored: StoredSession {
                 user_id: value.user_id,
                 device_id: value.device_id,
                 session_id: value.session_id,
                 refresh_token: value.refresh_token,
             },
+        }
+    }
+}
+
+/// Rotate 30 s before expiry (half the remaining lifetime for short tokens).
+/// An unparsable expiry never blocks sign-in; the 4001 refresh path still applies.
+pub(super) fn refresh_deadline(expires: &str, now: SystemTime) -> Option<Instant> {
+    let expiry = UNIX_EPOCH.checked_add(utc_since_epoch(expires)?)?;
+    let remaining = expiry.duration_since(now).unwrap_or_default();
+    let lead = Duration::from_secs(30).min(remaining / 2);
+    Instant::now().checked_add(remaining.saturating_sub(lead))
+}
+
+// shortcut: accepts the server's UTC Z timestamps, use a shared RFC3339 parser if wire offsets are introduced.
+fn utc_since_epoch(value: &str) -> Option<Duration> {
+    let utc = value.strip_suffix('Z')?;
+    let (whole, fraction) = utc.split_once('.').unwrap_or((utc, ""));
+    if utc.ends_with('.')
+        || whole.len() != 19
+        || fraction.len() > 9
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| whole.get(range)?.parse::<i64>().ok();
+    let year = number(0..4)?;
+    let month = number(5..7)?;
+    let day = number(8..10)?;
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = year - i64::from(month <= 2);
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let days =
+        era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + day - 1 - 719468;
+    let secs = u64::try_from(
+        days * 86400 + number(11..13)? * 3600 + number(14..16)? * 60 + number(17..19)?,
+    )
+    .ok()?;
+    let nanos = format!("{fraction:0<9}").parse::<u32>().ok()?;
+    let duration = Duration::new(secs, nanos);
+    if crate::chat::timestamp::rfc3339_millis(duration).get(..19)? != whole {
+        return None;
+    }
+    Some(duration)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn expiry_parser_validates_dates_and_fractional_utc() {
+        for secs in [0, 951_782_400, 1_798_761_599, 4_070_908_800] {
+            let duration = Duration::new(secs, 123_000_000);
+            assert_eq!(
+                utc_since_epoch(&crate::chat::timestamp::rfc3339_millis(duration)),
+                Some(duration)
+            );
+        }
+        assert_eq!(
+            utc_since_epoch("1970-01-01T00:00:00Z"),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            utc_since_epoch("1970-01-01T00:00:00.123456789Z"),
+            Some(Duration::new(0, 123456789))
+        );
+        for bad in [
+            "",
+            "2026-02-29T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T00:60:00Z",
+            "2026-01-01T00:00:60Z",
+            "2026-01-01T00:00:00.xZ",
+            "2026-01-01T00:00:00.Z",
+            "2026/01/01T00:00:00Z",
+            "2026-01-01T00:00:00+01:00",
+            "🦄-01-01T00:00:00Z",
+        ] {
+            assert_eq!(utc_since_epoch(bad), None, "{bad}");
         }
     }
 }

@@ -176,25 +176,21 @@ impl<B: AccountApi> ChatRuntime<B> {
         self.stop_driver();
         let config = self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
         self.service = None;
-        let path = config
+        let recovery_path = config
             .data_dir
             .join(format!("relay-{}.db", identity.user_id));
-        let recovery_path = path.clone();
         let key = config.key;
         let exclusive = self.recovery.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || {
+        let (store, outcome) = tokio::task::spawn_blocking(move || {
             // Recovery cannot be aborted; retain serialization after caller cancellation.
             let _exclusive = exclusive;
             std::fs::create_dir_all(recovery_path.parent().ok_or(CoreError::InvalidInput)?)
                 .map_err(|_| CoreError::Storage)?;
-            // shortcut: recovery reopens the DB; use StoreHandle::open_or_recover once its owner exposes it.
-            relay_storage::open_or_recover(&recovery_path, &key)
-                .map(drop)
-                .map_err(CoreError::from)
+            relay_storage::open_or_recover(&recovery_path, &key).map_err(CoreError::from)
         })
         .await
         .map_err(|_| CoreError::Internal)??;
-        let store = StoreHandle::open(path, key).await?;
+        let store = StoreHandle::from_opened(store, outcome);
         if account.whoami().await? != identity {
             return Err(CoreError::NotSignedIn);
         }
@@ -621,6 +617,7 @@ mod tests {
         ));
         let first = account.restore(stored("refresh")).await.unwrap();
         let service = chat.get(account.clone(), api()).await.unwrap();
+        assert_eq!(service.open_outcome(), &relay_storage::OpenOutcome::Opened);
         assert!(
             dir.path()
                 .join(format!("relay-{}.db", first.user_id))

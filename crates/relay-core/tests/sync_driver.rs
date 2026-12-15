@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, dead_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 #[path = "support/snapshot.rs"]
 mod snapshot;
@@ -65,6 +65,9 @@ impl SyncSender for FakeSender {
     async fn send_ack(&self, ack: SyncAck) -> Result<(), WsError> {
         self.0.send(ack.cursor).unwrap();
         Ok(())
+    }
+    async fn send_auth_refresh(&self, _: relay_protocol::AuthRefresh) -> Result<(), WsError> {
+        unreachable!("long-lived fixture must not refresh during this test")
     }
     async fn close(&self) -> Result<(), WsError> {
         Ok(())
@@ -338,6 +341,9 @@ impl SyncSender for OutboundSender {
     async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
         Ok(())
     }
+    async fn send_auth_refresh(&self, _: relay_protocol::AuthRefresh) -> Result<(), WsError> {
+        unreachable!("long-lived fixture must not refresh during this test")
+    }
     async fn close(&self) -> Result<(), WsError> {
         Ok(())
     }
@@ -451,6 +457,17 @@ async fn outbound_waits_for_catchup_and_confirms() {
         chat.pending().await.unwrap()[0].status,
         relay_storage::PendingStatus::Failed
     );
+    chat.retry(second).await.unwrap();
+    let retried = tokio::time::timeout(Duration::from_secs(2), sends.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        retried.client_message_id, second,
+        "manual retry must resend the same ID on the live socket"
+    );
+    assert_eq!(retried.body, "second");
+    assert_eq!(*handle.state.borrow(), SyncState::Live);
     let third = chat.send(conversation, "third".into()).await.unwrap();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), sends.recv())
@@ -568,8 +585,10 @@ async fn close_codes_refresh_once_or_sign_out() {
         let account = Arc::new(AccountService::new(api.clone()));
         account.restore(support::stored("saved")).await.unwrap();
         if fail_refresh {
-            api.refresh_error(CoreError::Network);
+            api.refresh_error(CoreError::Api(HttpErrorCode::InvalidToken));
         }
+        // 4002 signs out only once GET /v1/me confirms the revocation.
+        api.me_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
         let (first_tx, first) = mpsc::channel(4);
         let (second_tx, second) = mpsc::channel(4);
         let (hello, mut hellos) = mpsc::unbounded_channel();
@@ -596,8 +615,9 @@ async fn close_codes_refresh_once_or_sign_out() {
                     .unwrap(),
                 Some(EventSeq(0))
             );
+            api.refresh_error(CoreError::Api(HttpErrorCode::Unauthorized));
             second_tx.send(Err(WsError::Unauthorized)).await.unwrap();
-            tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::time::timeout(Duration::from_secs(5), async {
                 while *handle.state.borrow_and_update() != SyncState::SignedOut {
                     handle.state.changed().await.unwrap();
                 }
@@ -605,7 +625,7 @@ async fn close_codes_refresh_once_or_sign_out() {
             .await
             .unwrap();
         } else {
-            tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::time::timeout(Duration::from_secs(5), async {
                 while *handle.state.borrow_and_update() != SyncState::SignedOut {
                     handle.state.changed().await.unwrap();
                 }
@@ -619,7 +639,13 @@ async fn close_codes_refresh_once_or_sign_out() {
                 .iter()
                 .filter(|c| c.starts_with("refresh:"))
                 .count(),
-            if revoked { 1 } else { 2 }
+            if revoked {
+                1
+            } else if expect_reconnect {
+                3
+            } else {
+                2
+            }
         );
         cancel.cancel();
     }
@@ -769,5 +795,726 @@ fn identity() -> relay_core::SessionIdentity {
         user_id: session.user_id,
         device_id: session.device_id,
         session_id: session.session_id,
+    }
+}
+
+struct UpgradeTransport {
+    inner: ReconnectingTransport,
+    reject: std::sync::atomic::AtomicBool,
+}
+impl SyncTransport for UpgradeTransport {
+    type Sender = FakeSender;
+    type Receiver = ReconnectingReceiver;
+    async fn connect(&self, access: String) -> Result<(FakeSender, ReconnectingReceiver), WsError> {
+        if self.reject.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(WsError::Unauthorized);
+        }
+        self.inner.connect(access).await
+    }
+}
+
+#[tokio::test]
+async fn auth_refresh_transient_retries_but_rejection_signs_out() {
+    for upgrade in [false, true] {
+        for error in [
+            CoreError::Network,
+            CoreError::Api(HttpErrorCode::Internal),
+            CoreError::Api(HttpErrorCode::InvalidToken),
+            CoreError::Api(HttpErrorCode::TokenReused),
+            CoreError::Api(HttpErrorCode::Unauthorized),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.db");
+            let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+            let api = support::Fake::default();
+            let account = Arc::new(AccountService::new(api.clone()));
+            account.restore(support::stored("saved")).await.unwrap();
+            let chat =
+                ChatService::new(FakeChat, account.clone(), identity().user_id, store.clone());
+            let pending = chat
+                .send(
+                    "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+                    "queued".into(),
+                )
+                .await
+                .unwrap();
+            let (first_tx, first) = mpsc::channel(4);
+            let (_second_tx, second) = mpsc::channel(4);
+            let (hello, mut hellos) = mpsc::unbounded_channel();
+            api.refresh_error(error);
+            let cancel = CancellationToken::new();
+            let mut handle = SyncDriver::spawn(
+                UpgradeTransport {
+                    inner: ReconnectingTransport {
+                        connections: Mutex::new(if upgrade {
+                            [second].into()
+                        } else {
+                            [first, second].into()
+                        }),
+                        hello,
+                    },
+                    reject: std::sync::atomic::AtomicBool::new(upgrade),
+                },
+                FakeChat,
+                account.clone(),
+                store,
+                identity(),
+                chat.outbound_signal(),
+                cancel.clone(),
+            );
+            if !upgrade {
+                assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+                first_tx.send(Err(WsError::Unauthorized)).await.unwrap();
+            }
+            let rejected = matches!(
+                error,
+                CoreError::Api(
+                    HttpErrorCode::InvalidToken
+                        | HttpErrorCode::TokenReused
+                        | HttpErrorCode::Unauthorized
+                )
+            );
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    let state = handle.state.borrow_and_update().clone();
+                    if rejected && state == SyncState::SignedOut {
+                        break;
+                    }
+                    if !rejected
+                        && api
+                            .calls()
+                            .iter()
+                            .filter(|c| c.starts_with("refresh:"))
+                            .count()
+                            >= 2
+                    {
+                        assert!(
+                            account.whoami().await.is_ok(),
+                            "transient refresh must retain session"
+                        );
+                        assert!(matches!(
+                            *account.session_stream().borrow(),
+                            relay_core::SessionEvent::Rotated(_)
+                        ));
+                        assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+                        break;
+                    }
+                    handle.state.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            if rejected {
+                assert_eq!(account.whoami().await, Err(CoreError::NotSignedIn));
+                assert_eq!(hellos.recv().await, None);
+            }
+            assert_eq!(chat.pending().await.unwrap()[0].client_message_id, pending);
+            cancel.cancel();
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_revoke_stops_live_driver_without_losing_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let api = support::Fake::default();
+    let account = Arc::new(AccountService::new(api.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let chat = ChatService::new(FakeChat, account.clone(), identity().user_id, store.clone());
+    let conversation = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+    let (tx, incoming) = mpsc::channel(4);
+    let (sent, mut sends) = mpsc::unbounded_channel();
+    let mut handle = SyncDriver::spawn(
+        OutboundTransport {
+            incoming: Mutex::new(Some(incoming)),
+            sent,
+        },
+        FakeChat,
+        account.clone(),
+        store,
+        identity(),
+        chat.outbound_signal(),
+        CancellationToken::new(),
+    );
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: relay_protocol::SyncCaughtUp { head: EventSeq(0) },
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while *handle.state.borrow_and_update() != SyncState::Live {
+            handle.state.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    api.revoke_error(CoreError::Network);
+    assert_eq!(account.logout().await, Err(CoreError::Network));
+    assert_eq!(account.whoami().await, Err(CoreError::NotSignedIn));
+    assert_eq!(
+        *account.session_stream().borrow(),
+        relay_core::SessionEvent::SignedOut
+    );
+    let queued = chat
+        .send(conversation, "keep locally".into())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while *handle.state.borrow_and_update() != SyncState::SignedOut {
+            handle.state.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        handle.state.changed().await.is_err(),
+        "signed-out driver must stop"
+    );
+    assert!(
+        tx.send(ServerFrame::Unknown {
+            frame_type: relay_protocol::FrameType::Unknown
+        })
+        .await
+        .is_err(),
+        "no live receiver after sign-out"
+    );
+    assert_eq!(
+        sends.recv().await,
+        None,
+        "no outbound send after failed remote revoke"
+    );
+    assert_eq!(chat.pending().await.unwrap()[0].client_message_id, queued);
+    assert_eq!(
+        api.calls()
+            .iter()
+            .filter(|c| c.starts_with("refresh:"))
+            .count(),
+        1
+    );
+}
+
+struct EmptyConversation;
+impl ChatApi for EmptyConversation {
+    async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
+        unreachable!()
+    }
+    async fn list_conversations(
+        &self,
+        _: String,
+        _: Option<String>,
+    ) -> Result<ConversationListResponse, CoreError> {
+        Ok(ConversationListResponse {
+            conversations: vec![ConversationSummary {
+                id: "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+                kind: ConversationKind::Direct,
+                peer: ConversationPeer {
+                    user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+                    handle: "peer".into(),
+                },
+                last_sequence: relay_domain::SequenceNumber(0),
+                created_at: "2026-12-09T00:00:00Z".into(),
+            }],
+            next_cursor: None,
+        })
+    }
+    async fn history(
+        &self,
+        _: String,
+        _: ConversationId,
+        _: HistoryQuery,
+    ) -> Result<ConversationMessagesResponse, CoreError> {
+        unreachable!("empty conversation needs no history")
+    }
+}
+
+#[tokio::test]
+async fn empty_conversation_event_is_committed_before_ack() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (tx, incoming) = mpsc::channel(4);
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let mut handle = SyncDriver::spawn(
+        FakeTransport {
+            incoming: Mutex::new(Some(incoming)),
+            hello,
+        },
+        EmptyConversation,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        CancellationToken::new(),
+    );
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+    let id = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+    tx.send(ServerFrame::Event(relay_protocol::Event {
+        event_seq: EventSeq(1),
+        event_type: relay_protocol::EventType::ConversationCreated,
+        conversation_id: id,
+        message_id: None,
+        sequence_number: None,
+    }))
+    .await
+    .unwrap();
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: relay_protocol::SyncCaughtUp { head: EventSeq(1) },
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), hellos.recv())
+            .await
+            .unwrap(),
+        Some(EventSeq(1))
+    );
+    let stored = relay_storage::Store::open(path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(1));
+    assert_eq!(
+        stored.conversations().unwrap().len(),
+        1,
+        "conversation.created must materialize the empty chat before ack"
+    );
+    assert_eq!(stored.conversations().unwrap()[0].id, id);
+    assert!(stored.page(id, None, 50).unwrap().is_empty());
+    assert_eq!(
+        handle.changes.recv().await.unwrap(),
+        relay_core::chat::sync_driver::ChatChange::ConversationsChanged
+    );
+}
+
+struct AuthTransport {
+    during_connect: Option<Arc<AccountService<support::Fake>>>,
+    incoming: Mutex<Option<mpsc::Receiver<ServerFrame>>>,
+    auth: mpsc::UnboundedSender<relay_protocol::AuthRefresh>,
+    hello: mpsc::UnboundedSender<EventSeq>,
+    connects: Arc<std::sync::atomic::AtomicUsize>,
+}
+struct AuthSender {
+    auth: mpsc::UnboundedSender<relay_protocol::AuthRefresh>,
+    hello: mpsc::UnboundedSender<EventSeq>,
+}
+impl SyncTransport for AuthTransport {
+    type Sender = AuthSender;
+    type Receiver = FakeReceiver;
+    async fn connect(&self, _: String) -> Result<(AuthSender, FakeReceiver), WsError> {
+        self.connects
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(account) = &self.during_connect {
+            account.list_devices().await.unwrap();
+        }
+        Ok((
+            AuthSender {
+                auth: self.auth.clone(),
+                hello: self.hello.clone(),
+            },
+            FakeReceiver(self.incoming.lock().await.take().unwrap()),
+        ))
+    }
+}
+impl SyncSender for AuthSender {
+    async fn send_message(&self, _: MessageSend) -> Result<String, WsError> {
+        unreachable!()
+    }
+    async fn send_hello(&self, hello: SyncHello) -> Result<(), WsError> {
+        self.hello.send(hello.cursor).unwrap();
+        Ok(())
+    }
+    async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
+        Ok(())
+    }
+    async fn send_auth_refresh(&self, refresh: relay_protocol::AuthRefresh) -> Result<(), WsError> {
+        self.auth.send(refresh).unwrap();
+        Ok(())
+    }
+    async fn close(&self) -> Result<(), WsError> {
+        Ok(())
+    }
+}
+struct EpochClock;
+impl relay_domain::Clock for EpochClock {
+    fn now(&self) -> relay_domain::Timestamp {
+        relay_domain::Timestamp(std::time::UNIX_EPOCH)
+    }
+}
+
+#[tokio::test]
+async fn short_expiry_rotates_in_band_and_publishes_credentials_without_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let api = support::Fake::default();
+    api.refresh_response(RefreshResponse {
+        access_token: "initial-access".into(),
+        refresh_token: "initial-refresh".into(),
+        access_expires_at: "1970-01-01T00:00:04Z".into(),
+    });
+    let account = Arc::new(AccountService::with_clock(api.clone(), EpochClock));
+    account.restore(support::stored("saved")).await.unwrap();
+    let mut sessions = account.session_stream();
+    sessions.borrow_and_update();
+    api.refresh_response(RefreshResponse {
+        access_token: "live-access".into(),
+        refresh_token: "live-refresh".into(),
+        access_expires_at: "1970-01-01T00:15:00Z".into(),
+    });
+    let (tx, incoming) = mpsc::channel(4);
+    let (auth, mut refreshes) = mpsc::unbounded_channel();
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut handle = SyncDriver::spawn(
+        AuthTransport {
+            during_connect: None,
+            incoming: Mutex::new(Some(incoming)),
+            auth,
+            hello,
+            connects: connects.clone(),
+        },
+        FakeChat,
+        account.clone(),
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        CancellationToken::new(),
+    );
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: relay_protocol::SyncCaughtUp { head: EventSeq(0) },
+    })
+    .await
+    .unwrap();
+    while *handle.state.borrow_and_update() != SyncState::Live {
+        handle.state.changed().await.unwrap();
+    }
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(
+        refreshes.try_recv().is_err(),
+        "must schedule refresh, not rotate immediately"
+    );
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    let refresh = tokio::time::timeout(Duration::from_secs(1), refreshes.recv())
+        .await
+        .expect("auth.refresh must be emitted before access expiry")
+        .unwrap();
+    assert_eq!(refresh.access_token, "live-access");
+    assert!(start.elapsed() < Duration::from_secs(4));
+    assert!(
+        matches!(&*sessions.borrow_and_update(), relay_core::SessionEvent::Rotated(s) if s.refresh_token == "live-refresh")
+    );
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(*handle.state.borrow(), SyncState::Live);
+    assert_eq!(connects.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(refreshes.try_recv().is_err());
+    // An HTTP command may rotate the same session while the socket stays live.
+    api.refresh_response(RefreshResponse {
+        access_token: "http-access".into(),
+        refresh_token: "http-refresh".into(),
+        access_expires_at: "1970-01-01T00:15:00Z".into(),
+    });
+    api.device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+    account.list_devices().await.unwrap();
+    let refresh = tokio::time::timeout(Duration::from_secs(1), refreshes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refresh.access_token, "http-access");
+    assert!(
+        matches!(&*sessions.borrow_and_update(), relay_core::SessionEvent::Rotated(s) if s.refresh_token == "http-refresh")
+    );
+    assert_eq!(connects.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn rotation_during_upgrade_reauthorizes_the_live_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let api = support::Fake::default();
+    let account = Arc::new(AccountService::new(api.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+    api.refresh_response(RefreshResponse {
+        access_token: "during-upgrade-access".into(),
+        refresh_token: "during-upgrade-refresh".into(),
+        access_expires_at: "2099-01-01T00:00:00Z".into(),
+    });
+    api.device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+    let (_tx, incoming) = mpsc::channel(4);
+    let (auth, mut refreshes) = mpsc::unbounded_channel();
+    let (hello, _hellos) = mpsc::unbounded_channel();
+    let _handle = SyncDriver::spawn(
+        AuthTransport {
+            during_connect: Some(account.clone()),
+            incoming: Mutex::new(Some(incoming)),
+            auth,
+            hello,
+            connects: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        },
+        FakeChat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        CancellationToken::new(),
+    );
+    let refresh = tokio::time::timeout(Duration::from_secs(1), refreshes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refresh.access_token, "during-upgrade-access");
+}
+
+struct RecordingTransport {
+    connections: Mutex<std::collections::VecDeque<mpsc::Receiver<Result<ServerFrame, WsError>>>>,
+    accesses: mpsc::UnboundedSender<String>,
+    auth: mpsc::UnboundedSender<relay_protocol::AuthRefresh>,
+    hello: mpsc::UnboundedSender<EventSeq>,
+}
+impl SyncTransport for RecordingTransport {
+    type Sender = AuthSender;
+    type Receiver = ReconnectingReceiver;
+    async fn connect(&self, access: String) -> Result<(AuthSender, ReconnectingReceiver), WsError> {
+        self.accesses.send(access).unwrap();
+        match self.connections.lock().await.pop_front() {
+            Some(receiver) => Ok((
+                AuthSender {
+                    auth: self.auth.clone(),
+                    hello: self.hello.clone(),
+                },
+                ReconnectingReceiver(receiver),
+            )),
+            None => Err(WsError::Transport),
+        }
+    }
+}
+
+#[tokio::test]
+async fn close_after_in_band_rotation_reconnects_without_another_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let api = support::Fake::default();
+    let account = Arc::new(AccountService::new(api.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (first_tx, first) = mpsc::channel(4);
+    let (_second_tx, second) = mpsc::channel(4);
+    let (accesses_tx, mut accesses) = mpsc::unbounded_channel();
+    let (auth, mut refreshes) = mpsc::unbounded_channel();
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let _handle = SyncDriver::spawn(
+        RecordingTransport {
+            connections: Mutex::new([first, second].into()),
+            accesses: accesses_tx,
+            auth,
+            hello,
+        },
+        FakeChat,
+        account.clone(),
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    assert_eq!(accesses.recv().await.unwrap(), "rotated-access");
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+    api.refresh_response(RefreshResponse {
+        access_token: "http-access".into(),
+        refresh_token: "http-refresh".into(),
+        access_expires_at: "2099-01-01T00:00:00Z".into(),
+    });
+    api.device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+    account.list_devices().await.unwrap();
+    let refresh = tokio::time::timeout(Duration::from_secs(2), refreshes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refresh.access_token, "http-access");
+    // A server that rejects the reauthorization closes with 4001.
+    first_tx.send(Err(WsError::Unauthorized)).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), accesses.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        "http-access"
+    );
+    assert_eq!(
+        api.calls()
+            .iter()
+            .filter(|c| c.starts_with("refresh:"))
+            .count(),
+        2,
+        "the already-rotated token is tried before spending another refresh"
+    );
+    cancel.cancel();
+}
+
+#[tokio::test]
+async fn transient_in_band_refresh_failure_keeps_the_live_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let api = support::Fake::default();
+    api.refresh_response(RefreshResponse {
+        access_token: "initial-access".into(),
+        refresh_token: "initial-refresh".into(),
+        access_expires_at: "1970-01-01T00:00:04Z".into(),
+    });
+    let account = Arc::new(AccountService::with_clock(api.clone(), EpochClock));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (tx, incoming) = mpsc::channel(4);
+    let (auth, mut refreshes) = mpsc::unbounded_channel();
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut handle = SyncDriver::spawn(
+        AuthTransport {
+            during_connect: None,
+            incoming: Mutex::new(Some(incoming)),
+            auth,
+            hello,
+            connects: connects.clone(),
+        },
+        FakeChat,
+        account.clone(),
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        CancellationToken::new(),
+    );
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: relay_protocol::SyncCaughtUp { head: EventSeq(0) },
+    })
+    .await
+    .unwrap();
+    while *handle.state.borrow_and_update() != SyncState::Live {
+        handle.state.changed().await.unwrap();
+    }
+    api.refresh_error(CoreError::Network);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    for _ in 0..10_000 {
+        if api.calls().iter().any(|c| c == "refresh:initial-refresh") {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        api.calls().iter().any(|c| c == "refresh:initial-refresh"),
+        "scheduled rotation must be attempted"
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(*handle.state.borrow(), SyncState::Live);
+    assert_eq!(
+        connects.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a transient rotation failure must not drop a working socket"
+    );
+    assert!(refreshes.try_recv().is_err());
+    assert!(account.whoami().await.is_ok());
+}
+
+#[tokio::test]
+async fn close_4002_confirms_revocation_before_clearing_credentials() {
+    for (me_errors, revoked) in [
+        (vec![], false),
+        (vec![CoreError::Api(HttpErrorCode::Unauthorized)], true),
+        (vec![CoreError::Api(HttpErrorCode::InvalidToken)], true),
+        (
+            vec![CoreError::Network, CoreError::Api(HttpErrorCode::Internal)],
+            false,
+        ),
+    ] {
+        let transient = me_errors.len();
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+            .await
+            .unwrap();
+        let api = support::Fake::default();
+        let account = Arc::new(AccountService::new(api.clone()));
+        account.restore(support::stored("saved")).await.unwrap();
+        let chat = ChatService::new(FakeChat, account.clone(), identity().user_id, store.clone());
+        let pending = chat
+            .send(
+                "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+                "queued".into(),
+            )
+            .await
+            .unwrap();
+        api.me_errors(me_errors);
+        let (first_tx, first) = mpsc::channel(4);
+        let (_second_tx, second) = mpsc::channel(4);
+        let (hello, mut hellos) = mpsc::unbounded_channel();
+        let mut handle = SyncDriver::spawn(
+            ReconnectingTransport {
+                connections: Mutex::new([first, second].into()),
+                hello,
+            },
+            FakeChat,
+            account.clone(),
+            store,
+            identity(),
+            chat.outbound_signal(),
+            CancellationToken::new(),
+        );
+        assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+        first_tx.send(Err(WsError::SessionRevoked)).await.unwrap();
+        let expected = if revoked {
+            SyncState::SignedOut
+        } else {
+            SyncState::Offline { retry_in_ms: 0 }
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while *handle.state.borrow_and_update() != expected {
+                handle.state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            handle.state.changed().await.is_err(),
+            "the replaced or revoked driver stops"
+        );
+        assert_eq!(hellos.recv().await, None, "no reconnect after 4002");
+        let calls = api.calls();
+        if revoked {
+            assert_eq!(account.whoami().await, Err(CoreError::NotSignedIn));
+            assert_eq!(calls.iter().filter(|c| c.starts_with("me:")).count(), 1);
+        } else {
+            assert!(
+                account.whoami().await.is_ok(),
+                "a replaced connection must keep valid credentials"
+            );
+            assert!(matches!(
+                *account.session_stream().borrow(),
+                relay_core::SessionEvent::Rotated(_)
+            ));
+            assert_eq!(
+                calls.iter().filter(|c| c.starts_with("me:")).count(),
+                transient + 1,
+                "transient checks retry until confirmed"
+            );
+        }
+        assert_eq!(
+            calls.iter().filter(|c| c.starts_with("refresh:")).count(),
+            1,
+            "the check never rotates credentials"
+        );
+        assert_eq!(chat.pending().await.unwrap()[0].client_message_id, pending);
     }
 }
