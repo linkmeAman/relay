@@ -88,6 +88,22 @@ class _ShutdownGatedBridge extends FakeEngineBridge {
   }
 }
 
+/// A store whose session writes fail while [failWrites] is set, as a locked
+/// keystore can.
+class _FailingWriteStore extends FakeSessionStore {
+  bool failWrites = false;
+  int failedWrites = 0;
+
+  @override
+  Future<void> writeSession(StoredSession value) async {
+    if (failWrites) {
+      failedWrites += 1;
+      throw StateError('keystore write failed');
+    }
+    await super.writeSession(value);
+  }
+}
+
 void main() {
   test(
     'server switch stops engine before waiting for stream cancellation',
@@ -326,5 +342,120 @@ void main() {
       'pause',
       'resume',
     ]);
+  });
+
+  group('a rotated session secure storage refuses is not swallowed (F8)', () {
+    late FakeEngineBridge bridge;
+    late _FailingWriteStore store;
+    late EngineService service;
+    late List<Duration> waits;
+    late List<bool> reports;
+
+    Future<void> rotate(StoredSession session) async {
+      bridge.emit(EngineSessionEvent.rotated(session));
+      await Future<void>.delayed(Duration.zero);
+      await service.flushEvents();
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    setUp(() async {
+      bridge = FakeEngineBridge();
+      store = _FailingWriteStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = sampleSession(refreshToken: 'stored-refresh');
+      waits = [];
+      reports = [];
+      service = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+        retryDelay: (delay) async => waits.add(delay),
+      );
+      addTearDown(service.dispose);
+      final sub = service.credentialsUnsavedStream.listen(reports.add);
+      addTearDown(sub.cancel);
+      await service.ensureStarted();
+    });
+
+    test('retries, drops the stale copy and reports the failure', () async {
+      store.failWrites = true;
+
+      await rotate(sampleSession(refreshToken: 'rotated-1'));
+
+      expect(store.failedWrites, EngineService.persistRetryDelays.length + 1);
+      expect(waits, EngineService.persistRetryDelays);
+      // The used token must not be replayed on the next start.
+      expect(store.session, isNull);
+      expect(service.credentialsUnsaved, isTrue);
+      expect(reports, [true]);
+    });
+
+    test('keeps the newest session and writes it once storage works', () async {
+      store.failWrites = true;
+      await rotate(sampleSession(refreshToken: 'rotated-1'));
+      await rotate(sampleSession(refreshToken: 'rotated-2'));
+      expect(service.credentialsUnsaved, isTrue);
+
+      store.failWrites = false;
+      service.pause();
+      service.resume();
+      await service.flushEvents();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(store.session?.refreshToken, 'rotated-2');
+      expect(store.session?.serverUrl, 'http://127.0.0.1:8080');
+      expect(service.credentialsUnsaved, isFalse);
+      expect(reports, [true, false]);
+    });
+
+    test('the next rotation clears the warning when its write works', () async {
+      store.failWrites = true;
+      await rotate(sampleSession(refreshToken: 'rotated-1'));
+
+      store.failWrites = false;
+      await rotate(sampleSession(refreshToken: 'rotated-2'));
+
+      expect(store.session?.refreshToken, 'rotated-2');
+      expect(service.credentialsUnsaved, isFalse);
+    });
+  });
+
+  group('ending the local session when the server is unreachable (F4)', () {
+    test('restarts the engine and ignores queued rotations', () async {
+      final bridge = FakeEngineBridge();
+      final gate = Completer<void>();
+      final store = _GatedSessionStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..gate = gate;
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+      await service.ensureStarted();
+      bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+      await Future<void>.delayed(Duration.zero);
+      // A second rotation waits behind the first, still-running write.
+      bridge.emit(
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'late')),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      final ending = service.endLocalSession();
+      await Future<void>.delayed(Duration.zero);
+      gate.complete();
+      await ending;
+      await store.clearSession();
+      await service.flushEvents();
+
+      expect(store.session, isNull);
+      expect(bridge.calls.skip(3), [
+        'shutdown',
+        'start:http://127.0.0.1:8080',
+        'sessionStream',
+      ]);
+      expect(service.currentServerUrl, 'http://127.0.0.1:8080');
+    });
   });
 }

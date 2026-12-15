@@ -5,8 +5,47 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'secure_key_value_store.dart';
 
+/// Who is signed in, on which device and server, with no credential in it:
+/// the only session data app and UI state may hold (UID-044, CE-042,
+/// SEC-027). The refresh token stays in [StoredSession], which only the
+/// secure-storage service and the engine boundary handle.
+@immutable
+class SessionIdentity {
+  const SessionIdentity({
+    required this.userId,
+    required this.deviceId,
+    required this.sessionId,
+    this.serverUrl,
+  });
+
+  final String userId;
+  final String deviceId;
+  final String sessionId;
+
+  /// The origin that issued the session (`ADR-033` §2).
+  final String? serverUrl;
+
+  @override
+  String toString() =>
+      'SessionIdentity(userId: $userId, deviceId: $deviceId, '
+      'sessionId: $sessionId, serverUrl: $serverUrl)';
+
+  @override
+  bool operator ==(Object other) =>
+      other is SessionIdentity &&
+      other.userId == userId &&
+      other.deviceId == deviceId &&
+      other.sessionId == sessionId &&
+      other.serverUrl == serverUrl;
+
+  @override
+  int get hashCode => Object.hash(userId, deviceId, sessionId, serverUrl);
+}
+
 /// Session material handed to Dart only so it can be written to secure storage.
-/// Access tokens stay in the Rust engine (CE-042, UID-044).
+/// Access tokens stay in the Rust engine (CE-042, UID-044). Only the
+/// secure-storage service and the engine boundary hold it; app state keeps
+/// its credential-free [identity].
 class StoredSession {
   const StoredSession({
     required this.userId,
@@ -34,6 +73,14 @@ class StoredSession {
   /// The origin that issued this session; null until the engine attributes it,
   /// which a session stored before ADR-033 never carries (`ADR-033` §2).
   final String? serverUrl;
+
+  /// The credential-free part app state may keep (UID-044).
+  SessionIdentity get identity => SessionIdentity(
+    userId: userId,
+    deviceId: deviceId,
+    sessionId: sessionId,
+    serverUrl: serverUrl,
+  );
 
   /// The same session, attributed to the server that issued it.
   StoredSession issuedBy(String serverUrl) => StoredSession(

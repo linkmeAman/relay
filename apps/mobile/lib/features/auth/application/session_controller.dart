@@ -63,10 +63,18 @@ class SessionController extends Notifier<SessionState> {
         }
       });
       ref.onDispose(sub.cancel);
+      // A rotated session that secure storage refused is reported, never
+      // swallowed (CE-042, SEC-027).
+      final unsaved = engine.credentialsUnsavedStream.listen((unsaved) {
+        if (state.credentialsUnsaved == unsaved) return;
+        state = state.copyWith(credentialsUnsaved: unsaved);
+      });
+      ref.onDispose(unsaved.cancel);
     }
     return SessionState(
       status: SessionStatus.unknown,
       serverConfigured: engine?.serverConfigured ?? true,
+      credentialsUnsaved: engine?.credentialsUnsaved ?? false,
     );
   }
 
@@ -170,7 +178,7 @@ class SessionController extends Notifier<SessionState> {
       emit(
         SessionState(
           status: SessionStatus.signedIn,
-          session: rotated,
+          identity: rotated.identity,
           serverConfigured: true,
         ),
       );
@@ -196,12 +204,22 @@ class SessionController extends Notifier<SessionState> {
           );
         }
       } else {
+        final offline = _isTransient(failure.code)
+            ? await _offlineIdentity(stored)
+            : null;
+        if (run != _restoreRun) return;
         emit(
-          SessionState(
-            status: SessionStatus.restoreFailed,
-            failure: failure,
-            serverConfigured: state.serverConfigured,
-          ),
+          offline == null
+              ? SessionState(
+                  status: SessionStatus.restoreFailed,
+                  failure: failure,
+                  serverConfigured: state.serverConfigured,
+                )
+              : SessionState(
+                  status: SessionStatus.signedIn,
+                  identity: offline,
+                  serverConfigured: true,
+                ),
         );
       }
     } on Object {
@@ -213,6 +231,39 @@ class SessionController extends Notifier<SessionState> {
         ),
       );
     }
+  }
+
+  /// A failure the server or the network may get over: the restore is
+  /// retried by the engine later, and the stored credential stays.
+  static bool _isTransient(RelayErrorCode code) => switch (code) {
+    RelayErrorCode.network ||
+    RelayErrorCode.internal ||
+    RelayErrorCode.unknown => true,
+    _ => false,
+  };
+
+  /// The session the engine kept after a transient restore failure, when it
+  /// is the stored one: the app opens on local chats offline, and the engine
+  /// authenticates once the server is reachable (ADR-010, CE-043). Null when
+  /// the engine holds no session or another one.
+  Future<SessionIdentity?> _offlineIdentity(StoredSession stored) async {
+    final SessionIdentity? held;
+    try {
+      held = await ref.read(authRepositoryProvider).signedInIdentity();
+    } on Object {
+      return null;
+    }
+    if (held == null ||
+        held.userId != stored.userId ||
+        held.deviceId != stored.deviceId) {
+      return null;
+    }
+    return SessionIdentity(
+      userId: held.userId,
+      deviceId: held.deviceId,
+      sessionId: held.sessionId,
+      serverUrl: stored.serverUrl,
+    );
   }
 
   static bool _isRejectedCredentials(RelayErrorCode code) => switch (code) {
@@ -250,7 +301,7 @@ class SessionController extends Notifier<SessionState> {
       });
       state = SessionState(
         status: SessionStatus.signedIn,
-        session: session,
+        identity: session.identity,
         serverConfigured: true,
       );
       return true;
@@ -271,24 +322,31 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
-  /// Revokes this device on the server, then always clears local storage.
+  /// Revokes this device on the server, then always ends the session on this
+  /// device: secure storage is cleared and the app leaves the signed-in UI
+  /// even when the revoke fails. The engine signs itself out before it
+  /// revokes; if it still holds a session after a failed revoke, it is
+  /// restarted so its in-memory credentials and sync driver are gone too
+  /// (ADR-017, CE-043, UIA-033).
   Future<void> logout() async {
     _restoreRun += 1;
     _loggingOut = true;
     try {
       final store = ref.read(sessionStoreProvider);
-      // Best-effort lookups: a secure-store read failure must not abort
+      // Best-effort lookup: a secure-store read failure must not abort
       // local clearing, leaving the stored session untouched.
-      StoredSession? session;
-      try {
-        session = state.session ?? await store.readSession();
-      } on Object catch (error) {
-        session = null;
-        debugPrint(
-          'SessionController.logout: readSession failed (${error.runtimeType})',
-        );
+      var hasSession = state.identity != null;
+      if (!hasSession) {
+        try {
+          hasSession = await store.readSession() != null;
+        } on Object catch (error) {
+          debugPrint(
+            'SessionController.logout: readSession failed (${error.runtimeType})',
+          );
+        }
       }
-      if (session != null) {
+      var revoked = !hasSession;
+      if (hasSession) {
         String? serverUrl;
         try {
           serverUrl =
@@ -302,12 +360,20 @@ class SessionController extends Notifier<SessionState> {
         }
         if (serverUrl != null && serverUrl.isNotEmpty) {
           try {
-            await ref
-                .read(authRepositoryProvider)
-                .logout(serverUrl: serverUrl, session: session);
+            await ref.read(authRepositoryProvider).logout(serverUrl: serverUrl);
+            revoked = true;
           } on Object {
             // Local sign-out proceeds even when the server is unreachable.
           }
+        }
+      }
+      if (!revoked && await _engineHoldsSession()) {
+        try {
+          await ref.read(engineServiceProvider)?.endLocalSession();
+        } on Object catch (error) {
+          debugPrint(
+            'SessionController.logout: endLocalSession failed (${error.runtimeType})',
+          );
         }
       }
       try {
@@ -323,6 +389,17 @@ class SessionController extends Notifier<SessionState> {
       );
     } finally {
       _loggingOut = false;
+    }
+  }
+
+  /// Whether the engine still holds a session after a failed revoke. The
+  /// engine signs out locally before it revokes, so this is normally false;
+  /// when it can't be read, the engine is treated as still signed in.
+  Future<bool> _engineHoldsSession() async {
+    try {
+      return await ref.read(authRepositoryProvider).signedInIdentity() != null;
+    } on Object {
+      return true;
     }
   }
 

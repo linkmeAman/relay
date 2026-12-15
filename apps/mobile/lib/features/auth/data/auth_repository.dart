@@ -52,10 +52,13 @@ abstract class AuthRepository {
     required String newPassword,
   });
 
-  Future<void> logout({
-    required String serverUrl,
-    required StoredSession session,
-  });
+  /// The session the engine holds right now, without a network call; null
+  /// when it holds none. Credential-free (UID-044).
+  Future<SessionIdentity?> signedInIdentity();
+
+  /// Revokes this device's session on the server. The engine holds the
+  /// credentials, so none pass through here (UID-044).
+  Future<void> logout({required String serverUrl});
 }
 
 final authRepositoryProvider = Provider<AuthRepository>(

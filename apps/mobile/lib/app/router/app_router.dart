@@ -251,7 +251,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               SettingsScreen(
                 serverUrl: ref
                     .read(sessionControllerProvider)
-                    .session
+                    .identity
                     ?.serverUrl,
               ),
             ),

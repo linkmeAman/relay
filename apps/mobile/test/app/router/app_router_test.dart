@@ -471,6 +471,28 @@ void main() {
       },
     );
 
+    testWidgets(
+      'an offline restore the engine kept opens local chats, not restore',
+      (tester) async {
+        final stored = sampleSession();
+        final auth = FakeAuthRepository()
+          ..failures['restore'] = failure(RelayErrorCode.network)
+          ..engineIdentity = SessionIdentity(
+            userId: stored.userId,
+            deviceId: stored.deviceId,
+            sessionId: stored.sessionId,
+          );
+        final app = _App(
+          auth: auth,
+          store: FakeSessionStore()..session = stored,
+        );
+        await app.pump(tester);
+
+        expect(app.location, AppRoutes.chats);
+        expect(app.store.session, stored);
+      },
+    );
+
     testWidgets('sign-in replaces the stack with chats', (tester) async {
       final app = _App();
       await app.pump(tester);

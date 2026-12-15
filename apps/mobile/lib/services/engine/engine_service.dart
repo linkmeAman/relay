@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/errors/relay_failure.dart';
@@ -39,29 +40,59 @@ abstract class EngineBridge {
   Stream<EngineSessionEvent> sessionStream();
 }
 
+/// Waits between attempts to write a rotated session; tests replace it to
+/// stay off real timers.
+typedef PersistRetryDelay = Future<void> Function(Duration delay);
+
+Future<void> _wait(Duration delay) => Future<void>.delayed(delay);
+
 /// Coordinates Rust engine startup, server URL switching, lifecycle hooks, and
 /// `sessionStream` persistence (CONTEXT §13b, §20).
+///
+/// It is the only place a rotated session crosses from the engine into
+/// secure storage. A write that keeps failing is never swallowed: the newest
+/// session stays in memory and is written again on the next rotation and on
+/// resume, the stale stored copy is dropped so the next start asks to sign in
+/// instead of replaying a used refresh token, and [credentialsUnsaved]
+/// reports it (CE-042, ADR-017, SEC-027).
 class EngineService {
   EngineService({
     required EngineBridge bridge,
     required SessionStore sessionStore,
     required String platform,
     String? deviceName,
-  }) : this._(bridge, sessionStore, platform, deviceName);
+    PersistRetryDelay retryDelay = _wait,
+  }) : this._(bridge, sessionStore, platform, deviceName, retryDelay);
 
   EngineService._(
     this._bridge,
     this._sessionStore,
     this._platform,
     this._deviceName,
+    this._retryDelay,
   );
+
+  /// Waits before each further write of a rotated session; after the last
+  /// one the write is reported as failed.
+  static const List<Duration> persistRetryDelays = <Duration>[
+    Duration(milliseconds: 250),
+    Duration(seconds: 1),
+    Duration(seconds: 3),
+  ];
 
   final EngineBridge _bridge;
   final SessionStore _sessionStore;
   final String _platform;
   final String? _deviceName;
+  final PersistRetryDelay _retryDelay;
   final StreamController<void> _signedOutController =
       StreamController<void>.broadcast();
+  final StreamController<bool> _unsavedController =
+      StreamController<bool>.broadcast();
+
+  /// The newest rotated session secure storage has not accepted yet.
+  StoredSession? _unpersisted;
+  bool _credentialsUnsaved = false;
 
   bool _initialized = false;
   bool _paused = false;
@@ -75,6 +106,13 @@ class EngineService {
 
   /// Emits when an active session is signed out or revoked by the engine.
   Stream<void> get signedOutStream => _signedOutController.stream;
+
+  /// Whether the newest rotated session is still unwritten after every retry
+  /// (CE-042).
+  bool get credentialsUnsaved => _credentialsUnsaved;
+
+  /// Every change of [credentialsUnsaved].
+  Stream<bool> get credentialsUnsavedStream => _unsavedController.stream;
 
   String? get currentServerUrl => _startedServerUrl;
 
@@ -189,7 +227,8 @@ class EngineService {
     if (event.kind == EngineSessionEventKind.rotated && event.session != null) {
       if (serverUrl == null) return;
       _hasActiveSession = true;
-      await _sessionStore.writeSession(event.session!.issuedBy(serverUrl));
+      _unpersisted = event.session!.issuedBy(serverUrl);
+      await _persistNewest(generation);
       return;
     }
     if (event.kind == EngineSessionEventKind.signedOut) {
@@ -197,11 +236,108 @@ class EngineService {
       // or restore; do not wipe stored credentials before restore runs.
       if (!_hasActiveSession) return;
       _hasActiveSession = false;
+      _unpersisted = null;
+      _setCredentialsUnsaved(false);
       await _sessionStore.clearSession();
       if (!_signedOutController.isClosed) {
         _signedOutController.add(null);
       }
     }
+  }
+
+  /// Writes the newest rotated session, retrying after each
+  /// [persistRetryDelays] entry. When every attempt fails, the stored session
+  /// is older than the one the server now expects; replaying it on the next
+  /// start would trip refresh-token reuse detection, so it is dropped and the
+  /// failure reported, while the newest session stays in memory for the next
+  /// try (CE-042, SEC-027).
+  Future<void> _persistNewest(int generation) async {
+    for (var attempt = 0; ; attempt++) {
+      final session = _unpersisted;
+      if (session == null || generation != _sessionGeneration) return;
+      try {
+        await _sessionStore.writeSession(session);
+        if (identical(_unpersisted, session)) _unpersisted = null;
+        _setCredentialsUnsaved(false);
+        return;
+      } on Object catch (error) {
+        // The type only: the session itself is never logged (SEC-001).
+        debugPrint(
+          'EngineService: writing the rotated session failed '
+          '(${error.runtimeType})',
+        );
+        if (attempt >= persistRetryDelays.length) break;
+        await _retryDelay(persistRetryDelays[attempt]);
+      }
+    }
+    if (generation != _sessionGeneration || _unpersisted == null) return;
+    try {
+      await _sessionStore.clearSession();
+    } on Object {
+      // Storage refuses everything; the warning below still stands.
+    }
+    _setCredentialsUnsaved(true);
+  }
+
+  /// Writes a session that secure storage refused earlier again, in order
+  /// with the session events (CE-042).
+  Future<void> retryUnsavedCredentials() {
+    final generation = _sessionGeneration;
+    _eventQueue = _eventQueue
+        .then((_) => _persistNewest(generation))
+        .catchError((Object _) {});
+    return _eventQueue;
+  }
+
+  void _setCredentialsUnsaved(bool unsaved) {
+    if (_credentialsUnsaved == unsaved) return;
+    _credentialsUnsaved = unsaved;
+    if (!_unsavedController.isClosed) _unsavedController.add(unsaved);
+  }
+
+  /// Ends this device's session in the engine when the server could not be
+  /// told (ADR-017, CE-043): the engine is shut down, which drops its
+  /// in-memory credentials and stops the sync driver, and started again on
+  /// the same server signed out. Events still queued from the old session are
+  /// ignored, so a late rotation can't put credentials back into storage.
+  /// Pending sends stay in the local database.
+  Future<void> endLocalSession() {
+    final next = _startQueue.then((_) => _endLocalSessionImpl());
+    _startQueue = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> _endLocalSessionImpl() async {
+    _sessionGeneration += 1;
+    _hasActiveSession = false;
+    _unpersisted = null;
+    _setCredentialsUnsaved(false);
+    final serverUrl = _startedServerUrl;
+    if (serverUrl == null) {
+      await _eventQueue;
+      return;
+    }
+    _restarting = true;
+    final cancellation = _sessionSub?.cancel();
+    _sessionSub = null;
+    _startedServerUrl = null;
+    _paused = false;
+    try {
+      _bridge.shutdown();
+    } finally {
+      _restarting = false;
+    }
+    await cancellation;
+    // A write that was already running finishes before the caller clears
+    // storage.
+    await _eventQueue;
+    _bridge.start(
+      serverUrl: serverUrl,
+      platform: _platform,
+      deviceName: _deviceName,
+    );
+    _startedServerUrl = serverUrl;
+    _attachSessionStream();
   }
 
   void pause() {
@@ -223,6 +359,7 @@ class EngineService {
       if (failure.code != RelayErrorCode.invalidInput) rethrow;
       _paused = false;
     }
+    if (_unpersisted != null) unawaited(retryUnsavedCredentials());
   }
 
   Future<void> flushEvents() => _eventQueue;
@@ -231,6 +368,7 @@ class EngineService {
     await _sessionSub?.cancel();
     _sessionSub = null;
     await _signedOutController.close();
+    await _unsavedController.close();
   }
 }
 

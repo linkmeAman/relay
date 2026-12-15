@@ -46,8 +46,8 @@ void main() {
 
     final state = container.read(sessionControllerProvider);
     expect(state.status, SessionStatus.signedIn);
-    expect(state.session?.refreshToken, 'rotated-token');
-    expect(state.session?.serverUrl, 'http://10.0.2.2:8080');
+    expect(state.identity?.userId, 'user-1');
+    expect(state.identity?.serverUrl, 'http://10.0.2.2:8080');
     expect(store.session?.refreshToken, 'rotated-token');
     expect(auth.restoreCalls, 1);
   });
@@ -206,7 +206,7 @@ void main() {
     expect(ok, isTrue);
     final state = container.read(sessionControllerProvider);
     expect(state.status, SessionStatus.signedIn);
-    expect(state.session?.userId, 'user-1');
+    expect(state.identity?.userId, 'user-1');
     expect(store.serverUrl, 'http://10.0.2.2:8080');
     expect(store.session, isNotNull);
     expect(auth.lastServerUrl, 'http://10.0.2.2:8080');
@@ -469,7 +469,7 @@ void main() {
     final container = _container(auth, store);
     final controller = container.read(sessionControllerProvider.notifier);
     await controller.restore();
-    expect(container.read(sessionControllerProvider).session, isNull);
+    expect(container.read(sessionControllerProvider).identity, isNull);
     await controller.logout();
     expect(auth.logoutCalls, 1);
     expect(store.session, isNull);
@@ -493,6 +493,257 @@ void main() {
       SessionStatus.signedIn,
     );
   });
+
+  group('credentials stay out of session state (F7)', () {
+    test('a signed-in state names the session without its tokens', () async {
+      final auth = FakeAuthRepository()
+        ..loginResult = sampleSession(refreshToken: 'secret-refresh-token');
+      final store = FakeSessionStore();
+      final container = _container(auth, store);
+
+      await container
+          .read(sessionControllerProvider.notifier)
+          .login(
+            serverUrl: 'http://127.0.0.1:8080',
+            handle: 'alice',
+            password: 'password123',
+          );
+
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedIn);
+      // Typed as the credential-free identity, which has no token field.
+      final SessionIdentity? identity = state.identity;
+      expect(identity, isNot(isA<StoredSession>()));
+      expect(identity?.userId, 'user-1');
+      expect(identity?.serverUrl, 'http://127.0.0.1:8080');
+      expect(() => (state as dynamic).session, throwsNoSuchMethodError);
+      expect(() => (identity as dynamic).refreshToken, throwsNoSuchMethodError);
+      expect(identity.toString(), isNot(contains('secret-refresh-token')));
+      // Secure storage still holds it, for the engine on the next start.
+      expect(store.session?.refreshToken, 'secret-refresh-token');
+    });
+  });
+
+  group('sign-out while the server is unreachable (F4)', () {
+    test('ends the session in the app, the engine and storage', () async {
+      final bridge = FakeEngineBridge();
+      final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      // This engine still holds the session after the failed revoke.
+      final auth = FakeAuthRepository()
+        ..failures['logout'] = failure(RelayErrorCode.network)
+        ..engineIdentity = sampleSession().identity;
+      final container = _container(auth, store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+      await controller.login(
+        serverUrl: 'http://127.0.0.1:8080',
+        handle: 'alice',
+        password: 'password123',
+      );
+      bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+      await Future<void>.delayed(Duration.zero);
+      await engine.flushEvents();
+      // The engine rotates once more just before sign-out; that write is
+      // still running when the revoke fails.
+      final writing = Completer<void>();
+      store.writeSessionGate = writing;
+      bridge.emit(
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'late-token')),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      final signingOut = controller.logout();
+      await Future<void>.delayed(Duration.zero);
+      writing.complete();
+      await signingOut;
+      await engine.flushEvents();
+
+      expect(auth.logoutCalls, 1);
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedOut);
+      expect(state.identity, isNull);
+      expect(store.session, isNull);
+      // The engine was restarted, which drops its in-memory credentials and
+      // stops the sync driver.
+      expect(bridge.calls.skip(3), [
+        'shutdown',
+        'start:http://127.0.0.1:8080',
+        'sessionStream',
+      ]);
+    });
+
+    test(
+      'a native sign-out before a failed revoke still leaves the app',
+      () async {
+        final bridge = FakeEngineBridge();
+        final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+        final auth = FakeAuthRepository();
+        final container = _container(auth, store, engine: engine);
+        final controller = container.read(sessionControllerProvider.notifier);
+        await controller.login(
+          serverUrl: 'http://127.0.0.1:8080',
+          handle: 'alice',
+          password: 'password123',
+        );
+        bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+        await Future<void>.delayed(Duration.zero);
+        await engine.flushEvents();
+        // The engine signs out locally first, then the revoke can't reach the
+        // server.
+        auth.failures['logout'] = failure(RelayErrorCode.network);
+        auth.onLogout = () {
+          auth.engineIdentity = null;
+          bridge.emit(const EngineSessionEvent.signedOut());
+        };
+
+        await controller.logout();
+        await Future<void>.delayed(Duration.zero);
+        await engine.flushEvents();
+
+        final state = container.read(sessionControllerProvider);
+        expect(state.status, SessionStatus.signedOut);
+        expect(state.identity, isNull);
+        expect(store.session, isNull);
+        expect(bridge.calls, isNot(contains('shutdown')));
+      },
+    );
+
+    test('a revoked session does not restart the engine', () async {
+      final bridge = FakeEngineBridge();
+      final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final auth = FakeAuthRepository();
+      final container = _container(auth, store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+      await controller.login(
+        serverUrl: 'http://127.0.0.1:8080',
+        handle: 'alice',
+        password: 'password123',
+      );
+
+      await controller.logout();
+
+      expect(auth.logoutCalls, 1);
+      expect(store.session, isNull);
+      expect(bridge.calls, isNot(contains('shutdown')));
+    });
+  });
+
+  group('an offline cold start keeps the session the engine held (F2)', () {
+    test('a network restore failure opens signed in', () async {
+      final stored = sampleSession(serverUrl: 'http://127.0.0.1:8080');
+      final auth = FakeAuthRepository()
+        ..failures['restore'] = failure(RelayErrorCode.network)
+        ..engineIdentity = stored.identity;
+      final store = FakeSessionStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = stored;
+      final container = _container(auth, store);
+
+      await container.read(sessionControllerProvider.notifier).restore();
+
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedIn);
+      expect(state.identity?.userId, stored.userId);
+      expect(state.identity?.serverUrl, 'http://127.0.0.1:8080');
+      expect(store.session, stored);
+    });
+
+    test('a server error with no engine session still offers retry', () async {
+      final auth = FakeAuthRepository()
+        ..failures['restore'] = failure(RelayErrorCode.internal);
+      final store = FakeSessionStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = sampleSession();
+      final container = _container(auth, store);
+
+      await container.read(sessionControllerProvider.notifier).restore();
+
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.restoreFailed,
+      );
+    });
+
+    test('an engine holding another account is not trusted', () async {
+      final auth = FakeAuthRepository()
+        ..failures['restore'] = failure(RelayErrorCode.network)
+        ..engineIdentity = const SessionIdentity(
+          userId: 'user-2',
+          deviceId: 'device-1',
+          sessionId: 'session-1',
+        );
+      final store = FakeSessionStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = sampleSession();
+      final container = _container(auth, store);
+
+      await container.read(sessionControllerProvider.notifier).restore();
+
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.restoreFailed,
+      );
+    });
+  });
+
+  test(
+    'a rotated session storage refuses shows in session state (F8)',
+    () async {
+      final bridge = FakeEngineBridge();
+      final store = _ThrowingWriteStore()..serverUrl = 'http://127.0.0.1:8080';
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+        retryDelay: (_) async {},
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final container = _container(FakeAuthRepository(), store, engine: engine);
+      await container
+          .read(sessionControllerProvider.notifier)
+          .login(
+            serverUrl: 'http://127.0.0.1:8080',
+            handle: 'alice',
+            password: 'password123',
+          );
+      expect(
+        container.read(sessionControllerProvider).credentialsUnsaved,
+        false,
+      );
+
+      store.throwOnWriteSession = true;
+      bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+      await Future<void>.delayed(Duration.zero);
+      await engine.flushEvents();
+      await Future<void>.delayed(Duration.zero);
+
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedIn);
+      expect(state.credentialsUnsaved, isTrue);
+      expect(store.session, isNull);
+    },
+  );
 }
 
 void _sessionStorageRegressions() {
@@ -573,7 +824,7 @@ void _sessionStorageRegressions() {
     expect(ok, isFalse);
     final failedState = container.read(sessionControllerProvider);
     expect(failedState.status, SessionStatus.signedOut);
-    expect(failedState.session, isNull);
+    expect(failedState.identity, isNull);
     expect(failedState.failure?.code, RelayErrorCode.internal);
     expect(store.session, isNull);
 
@@ -662,7 +913,7 @@ void _sessionStorageRegressions() {
       expect(store.clearCalls, greaterThan(0));
       final state = container.read(sessionControllerProvider);
       expect(state.status, SessionStatus.signedOut);
-      expect(state.session, isNull);
+      expect(state.identity, isNull);
       expect(logs.any((line) => line.contains('StateError')), isTrue);
       for (final line in logs) {
         expect(line, isNot(contains('custom.example.com')));
