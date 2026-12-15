@@ -47,9 +47,16 @@ Sessions live at `$RELAY_CONFIG_DIR/session.json` when overridden, otherwise
 `$HOME/.config/relay/session.json`. Unix directories are 0700 and files are 0600;
 insecure existing files/directories and session-file symlinks are rejected.
 Writes replace the file atomically. Changing servers clears saved credentials.
-Use one command at a time: refresh tokens rotate, and concurrent invocations
-are not coordinated. A crash or disk failure after server-side rotation but
-before persistence can require another login.
+Commands that may race a running `listen` (token refresh, cursor saves, clearing
+the session) hold an advisory OS lock on `session.lock` in the same directory,
+re-read `session.json`, and write only if its refresh token is still the one this
+process last saw. Otherwise they adopt the newer on-disk tokens first, so a
+running `listen` never puts back a rotated refresh token (reusing one revokes the
+whole token family, `ADR-017`). If another command replaced or removed the
+session (`login`, `logout`, `server`), `listen` stops instead of overwriting it.
+`listen` can therefore run in one terminal while `send`, `history` or `refresh`
+run in another. A crash or disk failure after server-side rotation but before
+persistence can require another login.
 
 Authenticated commands refresh access within 60 seconds of expiry and save the
 new tokens before proceeding. Explicit `refresh` always rotates once. `whoami`
@@ -69,13 +76,40 @@ remaining arguments with spaces (or reads one line from stdin when text is
 `-`), rejects empty/whitespace input with zero connections, waits up to 10 s for
 `message.accepted`, and retries once on timeout reusing the same
 `client_message_id`. `listen` sends `sync.hello` from `[cursor]` or the saved
-`event_cursor` (defaulting to `0`), prints each event (and for `message.new`
-events with a sequence number, fetches `#seq` via `history` and prints an extra
-`  <me|them>: <body>` line or `  (message #seq unavailable)` on error/missing),
-persists `event_cursor` before sending `sync.ack`, handles `sync.reset_required`
-by resetting the cursor to `0` and reconnecting once, refreshes once on close
-`4001`, clears the session on close `4002`, reconnects with `Reconnector`
-backoff (max 5 attempts), and exits cleanly on Ctrl-C.
+`event_cursor` (defaulting to `0`) and prints each event. For `message.new`
+events with a sequence number it first fetches `#seq` via `history`, then prints
+the event line and an extra `  <me|them>: <body>` line, or
+`  (message #seq unavailable)` when the server's page does not contain it. Only
+then does it save `event_cursor` and send `sync.ack`, so an event is never
+acknowledged before its body was shown:
+
+- Transient history failures (no response, `429`, `5xx`) are retried up to 4
+  attempts with `Reconnector` backoff; if all fail, the event stays
+  unacknowledged and `listen` reconnects so the server replays it.
+- `401` takes the refresh path (refresh once, reconnect, replay).
+- Any other rejection (for example `404`) stops `listen` with the error code
+  and without saving or acknowledging the event; the next `listen` replays it.
+
+`sync.reset_required` follows `ADR-029`. When the server sends its event `head`,
+`listen` fetches a snapshot (every page of `chats` and the latest 50 messages of
+each chat), prints it, saves exactly that head as `event_cursor` (even if it is
+below the old cursor) and reconnects with `sync.hello` from the head, so later
+events replay through normal catch-up. If the snapshot fetch fails, nothing is
+saved and the next connection gets a fresh reset. If the server asks for a third
+reset after two snapshots with no event or `sync.caught_up` in between, `listen`
+stops. A reset without a `head` (an older server)
+leaves the saved cursor and session untouched and exits with a message that
+the server needs an upgrade.
+
+`listen` renews its access token in-band (`ADR-017`): 60 s before access expiry
+(or halfway through a lifetime shorter than 2 minutes) it rotates the tokens via
+`POST /v1/auth/refresh` under the session lock and sends `auth.refresh` with the
+new access token on the open socket, so the server does not close it with
+`4001`. If another command already saved newer tokens, it sends those instead.
+A renewal that fails transiently (no response, `429`, `5xx`) is retried after 5 s. `listen` still
+refreshes once on close `4001`, clears the session on close `4002` (unless
+another command already saved a different session), reconnects with
+`Reconnector` backoff (max 5 attempts), and exits cleanly on Ctrl-C.
 
 Example `listen` output:
 
@@ -128,6 +162,4 @@ changed lines because it includes two new consumers, secure file persistence,
 and request/CLI contract tests. The sequential account tests exceed 60 lines
 to verify each complete lifecycle without duplicating setup or weakening
 assertions. Production functions and handwritten files remain within the
-60/400-line guidelines. WebSockets, chat and mobile secure storage are deferred
-to their approved increments; `tokio-tungstenite` is only the mandated workspace
-dependency, so Cargo reports it unused until Increment 1b.
+60/400-line guidelines. Mobile secure storage is deferred to its approved increment.
