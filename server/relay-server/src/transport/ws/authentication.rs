@@ -3,7 +3,7 @@
 use std::{io, sync::Arc, time::Duration};
 
 use relay_protocol::{
-    AuthRefresh, CloseCode, Envelope, ErrorCode, FrameType, PROTOCOL_VERSION,
+    AuthRefresh, CloseCode, Envelope, ErrorCode, FrameType, is_supported_version,
     limits::MAX_FRAME_BYTES,
 };
 use time::OffsetDateTime;
@@ -51,7 +51,7 @@ impl<H: InboundHandler, P: AuthPorts> InboundHandler for AuthenticatedHandler<H,
         // Preserve the dispatcher's size/version validation for all other frames.
         if text.len() <= MAX_FRAME_BYTES
             && let Ok(envelope) = serde_json::from_str::<Envelope<serde_json::Value>>(&text)
-            && envelope.version == PROTOCOL_VERSION
+            && is_supported_version(envelope.version)
             && envelope.frame_type == FrameType::AuthRefresh
         {
             // `PRO-007`: an in-band refresh carries `request_id` and a JSON object payload.

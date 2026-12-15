@@ -11,6 +11,27 @@ pub mod http;
 /// Version sent in every envelope; peers support `N` and `N-1` (`PRO-015`).
 pub const PROTOCOL_VERSION: u16 = 1;
 
+/// Accept the current and previous nonzero versions (PRO-015, PRO-016).
+pub fn is_supported_version(version: u16) -> bool {
+    supported_by(PROTOCOL_VERSION, version)
+}
+
+fn supported_by(current: u16, version: u16) -> bool {
+    version > 0 && version <= current && current - version <= 1
+}
+
+#[cfg(test)]
+#[test]
+fn protocol_version_negotiation_window() {
+    assert!(is_supported_version(PROTOCOL_VERSION));
+    assert!(!is_supported_version(0));
+    assert!(!is_supported_version(PROTOCOL_VERSION + 1));
+    assert!(supported_by(3, 3));
+    assert!(supported_by(3, 2));
+    assert!(!supported_by(3, 1));
+    assert!(!supported_by(1, 0));
+}
+
 /// Every WebSocket frame: version, type, optional correlation and payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope<P> {

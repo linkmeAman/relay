@@ -399,7 +399,7 @@ where
             }
         };
 
-        if envelope.version != PROTOCOL_VERSION {
+        if !relay_protocol::is_supported_version(envelope.version) {
             let err = error_frame(
                 envelope.request_id,
                 ErrorCode::UnsupportedVersion,
@@ -1250,6 +1250,35 @@ mod tests {
             .unwrap();
         let fresh_rx = h.wake_bus.subscribe(h.identity.user_id).await.unwrap();
         assert_eq!(*fresh_rx.borrow(), None);
+    }
+
+    #[tokio::test]
+    async fn protocol_version_negotiation_accepts_current_and_rejects_future() {
+        let mut h = Harness::start();
+        h.send_json(json!({
+            "version": PROTOCOL_VERSION,
+            "type": "sync.hello",
+            "request_id": Uuid::now_v7(),
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+        assert_eq!(h.recv_json().await["type"], "sync.caught_up");
+        let request = Uuid::now_v7();
+        h.send_json(json!({
+            "version": PROTOCOL_VERSION + 1,
+            "type": "sync.hello",
+            "request_id": request,
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+        let error = h.recv_json().await;
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["request_id"], request.to_string());
+        assert_eq!(error["payload"]["code"], "unsupported_version");
+        assert_eq!(h.recv_close().await, Some(4003));
+        while let Some(result) = h.tasks.join_next().await {
+            result.unwrap().unwrap();
+        }
     }
 
     #[tokio::test]
