@@ -21,38 +21,58 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Capacity of the bridge's change channel, so a slow UI thread coalesces instead of
+/// queueing every invalidation (CE-016).
+pub const CHAT_CHANGE_CAPACITY: usize = 64;
+
+/// Coarse invalidation published to the bridge; listeners reload from local state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatChange {
+    /// Chat-list order, previews or unread counts changed.
     ConversationsChanged,
+    /// One conversation's confirmed messages changed.
     MessagesChanged(ConversationId),
     /// Pending sends of one conversation changed; `None` means any of them
     /// (ADR-032 §3 scoped pending changes).
     PendingChanged(Option<ConversationId>),
     /// The cached `/me` value changed (ADR-031).
     MeChanged,
+    /// A listener lagged; reload all chat data instead of diffing events.
     ResyncAll,
 }
 
+/// Current sync state, surfaced so the UI can explain delivery instead of hiding it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncState {
+    /// Opening a connection or authenticating.
     Connecting,
+    /// Connected and replaying the backlog up to the server head.
     CatchingUp,
+    /// Caught up; new events arrive live.
     Live,
+    /// Disconnected; reconnects after the given delay.
     Offline {
+        /// Delay before the next attempt, in milliseconds.
         retry_in_ms: u64,
     },
+    /// The cursor is too old; the snapshot must be replaced before sync resumes.
     ResetRequired,
     /// The server closed with `4003`: this build is too old to talk to it, so the
     /// driver stops and the app blocks on the update screen (`CE-043`,
     /// `PRO-020`, `UID-022`).
     UpdateRequired,
+    /// Signed out; no sync runs and local chat data is cleared.
     SignedOut,
 }
 
-/// A lagged changes receiver must refresh all chat data (CE-016).
+/// Live handles to a running driver. A lagged changes receiver must refresh all
+/// chat data (CE-016).
 pub struct SyncHandle {
+    /// Bounded change stream; lags collapse into [`ChatChange::ResyncAll`].
     pub changes: broadcast::Receiver<ChatChange>,
+    /// State stream; each value supersedes the previous one.
     pub state: watch::Receiver<SyncState>,
+    /// Owns the driver tasks so dropping the handle stops them.
     _tasks: JoinSet<()>,
 }
 
@@ -71,8 +91,11 @@ impl SyncHandle {
     }
 }
 
+/// Owns the sync state machine task for one signed-in session.
 pub struct SyncDriver;
 impl SyncDriver {
+    /// Starts the driver on the engine runtime; dropping the returned handle
+    /// cancels the owned tasks.
     pub fn spawn<T: SyncTransport, A: ChatApi, B: AccountApi>(
         transport: T,
         api: A,
@@ -82,7 +105,7 @@ impl SyncDriver {
         outbound: Arc<Notify>,
         cancel: CancellationToken,
     ) -> SyncHandle {
-        let (changes, changes_rx) = broadcast::channel(64);
+        let (changes, changes_rx) = broadcast::channel(CHAT_CHANGE_CAPACITY);
         let (state, state_rx) = watch::channel(SyncState::Connecting);
         let mut tasks = JoinSet::new();
         tasks.spawn(async move {

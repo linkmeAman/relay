@@ -13,10 +13,15 @@ use relay_core::{
 
 /// Local conversation summary, ordered by the core's last-activity query (ADR-032 §2).
 pub struct ChatSummary {
+    /// Conversation UUID.
     pub id: String,
+    /// The other participant's user UUID.
     pub peer_user_id: String,
+    /// The other participant's verified handle.
     pub peer_handle: String,
+    /// Server sequence number of the newest confirmed message.
     pub last_sequence: u64,
+    /// Sort key for the chat list: local time of the newest activity.
     pub last_activity: String,
     /// Newest pending send, else newest confirmed message; `None` when empty or parked.
     pub last_message_preview: Option<String>,
@@ -62,11 +67,17 @@ impl From<ConversationOverview> for ChatSummary {
 
 /// Confirmed message; parked bodies are empty and never exposed to Dart.
 pub struct ChatMessage {
+    /// Server message UUID; stable across devices.
     pub id: String,
+    /// Per-conversation sequence number assigned by the server.
     pub sequence: u64,
+    /// Whether the signed-in user sent this message.
     pub sender_is_self: bool,
+    /// Message text; empty for parked messages.
     pub body: String,
+    /// Local time the server accepted the message.
     pub created_at: String,
+    /// Whether the peer's account was parked, so the body is withheld (ADR-022).
     pub parked: bool,
 }
 
@@ -90,11 +101,17 @@ impl ChatMessage {
 
 /// Durable outbound row; status is exactly `pending` or `failed`.
 pub struct PendingMessage {
+    /// Client-generated idempotency key chosen when the send was queued.
     pub client_message_id: String,
+    /// Conversation the message belongs to.
     pub conversation_id: String,
+    /// Message text, lossily decoded from the stored bytes.
     pub body: String,
+    /// Local time the send was queued.
     pub created_at: String,
+    /// Terminal or current state: `pending` or `failed`.
     pub status: String,
+    /// Machine-readable failure reason while `failed`.
     pub last_error: Option<String>,
 }
 
@@ -102,7 +119,9 @@ pub struct PendingMessage {
 /// `pending` event names its conversation; without one it means every
 /// conversation (ADR-032 §3).
 pub struct ChatChangeEvent {
+    /// `conversations`, `messages`, `pending`, `me` or `resync_all`.
     pub kind: String,
+    /// Conversation named by a `messages` event; absent means all conversations.
     pub conversation_id: Option<String>,
 }
 
@@ -124,7 +143,10 @@ impl From<ChatChange> for ChatChangeEvent {
 
 /// Current sync state and, when offline, its next retry delay.
 pub struct ChatSyncState {
+    /// `connecting`, `catching_up`, `live`, `offline`, `reset_required`,
+    /// `update_required` or `signed_out`.
     pub state: String,
+    /// Delay until the next reconnect attempt while `offline`.
     pub retry_in_ms: Option<u64>,
 }
 
@@ -446,6 +468,29 @@ mod tests {
         tx.send(C::ConversationsChanged).unwrap();
         assert_eq!(next_change(&mut rx).await.unwrap().kind, "resync_all");
         assert_eq!(next_change(&mut rx).await.unwrap().kind, "conversations");
+    }
+
+    #[tokio::test]
+    async fn bridge_stream_backpressure_is_bounded_and_coalesces_lagging_listeners() {
+        use relay_core::chat::sync_driver::ChatChange as C;
+        let capacity = relay_core::chat::sync_driver::CHAT_CHANGE_CAPACITY;
+        // CE-016 bounds every bridge notification stream at 64 buffered changes.
+        assert!(capacity <= 64);
+
+        let (tx, mut rx) = tokio::sync::broadcast::channel(capacity);
+        // A UI thread that ignores invalidations while sync catches up must not
+        // queue them: the overflow is dropped and reported once as a resync.
+        for _ in 0..=capacity {
+            let _ = tx.send(C::ConversationsChanged);
+        }
+        drop(tx);
+
+        let mut kinds = Vec::new();
+        while let Some(event) = next_change(&mut rx).await {
+            kinds.push(event.kind);
+        }
+        assert_eq!(kinds.first().map(String::as_str), Some("resync_all"));
+        assert!(kinds.len() <= capacity + 1);
     }
 
     #[tokio::test]

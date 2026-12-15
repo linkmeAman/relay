@@ -104,25 +104,39 @@ pub enum WsError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ServerFrame {
+    /// The server accepted a pending send.
     MessageAccepted {
+        /// Request the acknowledgement answers, when the client sent one.
         request_id: Option<Uuid>,
+        /// Server-assigned id and sequence for the send.
         payload: MessageAccepted,
     },
+    /// The backlog finished and the server reported its current head.
     SyncCaughtUp {
+        /// Request the caught-up answers, when the client sent one.
         request_id: Option<Uuid>,
+        /// Confirmation carrying the server's head position.
         payload: SyncCaughtUp,
     },
+    /// The cursor predates retention, so the client must replace its snapshot.
     SyncResetRequired {
+        /// Request that triggered the reset, when the client sent one.
         request_id: Option<Uuid>,
+        /// Reset notice carrying the head the new snapshot must start from.
         payload: SyncResetRequired,
     },
+    /// A committed event for this user's cursor stream.
     Event(Event),
+    /// The server rejected a frame or a send.
     Error {
+        /// Request the error answers, when the client sent one.
         request_id: Option<Uuid>,
+        /// Catalogued code, retryability and message.
         payload: ErrorFrame,
     },
     /// Unknown or unhandled frame type tolerated for forward compatibility (`CE-038`).
     Unknown {
+        /// Wire frame type the client does not model yet.
         frame_type: FrameType,
     },
 }

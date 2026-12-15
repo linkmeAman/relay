@@ -2,7 +2,10 @@
 use crate::{
     AccountApi, AccountService, ChatService, CoreError, EngineRuntime, NetworkAccountApi,
     NetworkChatApi, SessionEvent, SessionIdentity, StoreHandle,
-    chat::{Me, sync_driver::ChatChange},
+    chat::{
+        Me,
+        sync_driver::{CHAT_CHANGE_CAPACITY, ChatChange},
+    },
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -60,7 +63,7 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
 
 impl<B: AccountApi> Default for ChatRuntime<B> {
     fn default() -> Self {
-        Self::with_changes(tokio::sync::broadcast::channel(64).0)
+        Self::with_changes(tokio::sync::broadcast::channel(CHAT_CHANGE_CAPACITY).0)
     }
 }
 
@@ -261,12 +264,14 @@ impl EngineRuntime {
         }
     }
 
+    /// Subscribe to bounded chat invalidations instead of polling local state (CE-016).
     pub fn chat_changes(
         &self,
     ) -> tokio::sync::broadcast::Receiver<crate::chat::sync_driver::ChatChange> {
         self.chat_supervisor.subscribe_changes()
     }
 
+    /// Subscribe to the current sync state; each value supersedes the previous one.
     pub fn chat_state(&self) -> tokio::sync::watch::Receiver<crate::chat::sync_driver::SyncState> {
         self.chat_supervisor.subscribe_state()
     }
@@ -432,6 +437,23 @@ mod tests {
         chat.session_changed(&SessionEvent::SignedOut);
         assert!(token.is_cancelled());
         assert!(chat.service.is_none());
+    }
+
+    /// CE-016: the engine stream the bridge forwards to Dart holds at most
+    /// `CHAT_CHANGE_CAPACITY` changes; a listener that falls further behind lags (and
+    /// the bridge turns that into one resync) instead of queueing every invalidation.
+    #[test]
+    fn bridge_stream_backpressure_engine_chat_changes_are_bounded() {
+        let engine = EngineRuntime::global().unwrap();
+        let mut changes = engine.chat_changes();
+        let publisher = engine.chat.blocking_lock().changes.clone();
+        for _ in 0..=CHAT_CHANGE_CAPACITY {
+            publisher.send(ChatChange::ConversationsChanged).unwrap();
+        }
+        assert_eq!(
+            changes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(1))
+        );
     }
 
     #[tokio::test]

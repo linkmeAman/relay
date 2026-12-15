@@ -1,4 +1,5 @@
 //! Shared client HTTP and WebSocket transport (ADR-025).
+#![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
 pub mod ws;
@@ -18,7 +19,9 @@ use serde::{Serialize, de::DeserializeOwned};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("HTTP {status}: {}", code.as_str())]
 pub struct ApiError {
+    /// HTTP status code the server returned.
     pub status: u16,
+    /// Catalogued client-visible code from the error body.
     pub code: HttpErrorCode,
 }
 
@@ -26,10 +29,13 @@ pub struct ApiError {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// The server answered with a catalogued error status.
     #[error(transparent)]
     Api(#[from] ApiError),
+    /// No HTTP response: DNS, TLS, timeout or connection failure.
     #[error("could not contact the server; check the server URL and connection")]
     Transport,
+    /// A response did not match the expected wire shape.
     #[error("the server returned an invalid response")]
     Decode,
 }

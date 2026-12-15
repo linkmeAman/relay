@@ -1,5 +1,6 @@
 //! Deterministic client synchronization; the caller executes actions in order (CE-028).
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber};
 use relay_protocol::{ErrorCode, ErrorFrame, Event};

@@ -1,4 +1,5 @@
 //! Client account orchestration and the process runtime.
+#![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
 #[cfg(test)]

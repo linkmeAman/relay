@@ -10,9 +10,13 @@ use std::{fmt, sync::Arc};
 /// Persistent credential DTO. Never include it in UI providers or diagnostics.
 #[derive(Clone, PartialEq, Eq)]
 pub struct StoredSession {
+    /// Owning user, as a UUID string.
     pub user_id: String,
+    /// Device this session belongs to.
     pub device_id: String,
+    /// Session the refresh token was issued for.
     pub session_id: String,
+    /// Opaque refresh token; store only in platform secure storage (SEC-001).
     pub refresh_token: String,
 }
 
@@ -46,27 +50,39 @@ impl TryFrom<StoredSession> for relay_core::StoredSession {
 /// Credential-free identity returned by whoami.
 #[derive(Debug, Clone)]
 pub struct Identity {
+    /// Owning user, as a UUID string.
     pub user_id: String,
+    /// Device the caller authenticated as.
     pub device_id: String,
+    /// Session the caller authenticated as.
     pub session_id: String,
 }
 
 /// Active-device information returned by the server.
 #[derive(Debug, Clone)]
 pub struct Device {
+    /// Device UUID; stable across logins of the same device.
     pub id: String,
+    /// `android` or `ios`.
     pub platform: String,
+    /// Operator-visible label, when the client supplied one.
     pub name: Option<String>,
+    /// Server timestamp of device registration.
     pub created_at: String,
+    /// Server timestamp of the newest authenticated call from the device.
     pub last_seen_at: Option<String>,
+    /// Whether this device is the caller.
     pub current: bool,
 }
 
 /// The signed-in user's own identity from `GET /v1/me` (ADR-031).
 #[derive(Clone)]
 pub struct Me {
+    /// User UUID.
     pub user_id: String,
+    /// Verified, lowercased handle without the leading `@`.
     pub handle: String,
+    /// Verified email address; excluded from `Debug` output (SEC-001).
     pub email: String,
 }
 
@@ -79,21 +95,27 @@ impl fmt::Debug for Me {
 /// Verified handle lookup; email is deliberately absent.
 #[derive(Debug, Clone)]
 pub struct User {
+    /// User UUID of the matched account.
     pub user_id: String,
+    /// Verified handle the lookup matched.
     pub handle: String,
 }
 
 /// Latest secure-storage state; the stream coalesces to one pending value.
 #[derive(Debug, Clone)]
 pub struct SessionEvent {
+    /// Which transition produced this event.
     pub kind: SessionEventKind,
+    /// Current credentials; absent after sign-out.
     pub session: Option<StoredSession>,
 }
 
 /// Discriminant for the flat DTO; avoids an additional Dart codegen dependency.
 #[derive(Debug, Clone, Copy)]
 pub enum SessionEventKind {
+    /// The refresh token family rotated; replace stored credentials.
     Rotated,
+    /// The session ended; clear stored credentials.
     SignedOut,
 }
 

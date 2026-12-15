@@ -15,7 +15,9 @@ pub enum OpenOutcome {
     /// `pending_lost` counts undecodable rows skipped during export; the caller
     /// can report this count through structured observability.
     Recovered {
+        /// Pending sends carried over from the damaged database.
         pending_restored: usize,
+        /// Rows skipped because they could not be decoded.
         pending_lost: usize,
     },
 }

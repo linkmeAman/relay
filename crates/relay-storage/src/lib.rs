@@ -1,3 +1,5 @@
+//! Encrypted local SQLite store for the client: chat history, pending sends and cursors.
+#![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
 mod recovery;
@@ -16,17 +18,22 @@ use std::{
 };
 use thiserror::Error;
 
+/// Local storage failures, all redacted to messages with no SQL or key material.
 #[derive(Debug, Error)]
 pub enum StorageError {
-    /// wrong key or damaged header; indistinguishable
+    /// Wrong key or damaged header; indistinguishable by design.
     #[error("database is unreadable")]
     Unreadable,
+    /// The file was written by a newer build.
     #[error("database schema is newer than supported")]
     NewerSchema,
+    /// An integrity check failed.
     #[error("database is corrupt")]
     Corrupt,
+    /// A schema migration failed.
     #[error("database migration failed")]
     Migration,
+    /// Another SQLite operation failed.
     #[error("storage operation failed")]
     Database,
     /// Returned by `mark_failed` for retryable codes so the caller keeps the row pending (CE-037).
@@ -67,42 +74,63 @@ const MIGRATIONS: [&str; 2] = [
 /// The newest `user_version` this build can open (CE-024).
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
+/// One SQLCipher connection; callers serialize access through a mutex.
 pub struct Store {
     conn: Connection,
 }
 
+/// Local conversation summary row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationRow {
+    /// Conversation UUID.
     pub id: ConversationId,
+    /// The other participant's user UUID.
     pub peer_user_id: UserId,
+    /// The other participant's verified handle.
     pub peer_handle: String,
+    /// Highest confirmed sequence number seen locally.
     pub last_sequence: SequenceNumber,
+    /// Local activity time used to order the chat list.
     pub last_activity: String,
 }
 /// Who wrote the newest item of a conversation (ADR-032 §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
+    /// No message yet.
     None,
+    /// The signed-in user sent the newest item.
     Own,
+    /// The other participant sent the newest item.
     Peer,
+    /// The newest item is parked, so its body is withheld.
     Parked,
 }
 /// Delivery state of the newest item of a conversation (ADR-032 §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewState {
+    /// No message yet.
     None,
+    /// The newest send is still queued.
     Pending,
+    /// The newest send failed and can be retried or discarded.
     Failed,
+    /// The newest item is confirmed by the server.
     Sent,
 }
 /// A conversation as the chat list shows it: preview, read cursor and unread count.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationOverview {
+    /// The underlying conversation row.
     pub conversation: ConversationRow,
+    /// Local read cursor of this device.
     pub last_read_sequence: SequenceNumber,
+    /// Collapsed text of the newest item, before it is cut for display.
     pub preview: Option<String>,
+    /// Who wrote the newest item.
     pub kind: PreviewKind,
+    /// Delivery state of the newest item.
     pub state: PreviewState,
+    /// Peer messages after the read cursor, capped at [`UNREAD_CAP`].
     pub unread_count: u32,
 }
 /// Unread counts stop here (ADR-032 §2).
@@ -122,30 +150,50 @@ pub fn preview_text(body: &[u8]) -> String {
     }
 }
 
+/// A message the server has accepted and sequenced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfirmedMessage {
+    /// Server message UUID, stable across devices.
     pub id: MessageId,
+    /// Conversation the message belongs to.
     pub conversation_id: ConversationId,
+    /// Author's user UUID.
     pub sender_id: UserId,
+    /// Idempotency key the author generated for the send.
     pub client_message_id: ClientMessageId,
+    /// Per-conversation sequence number assigned by the server.
     pub sequence_number: SequenceNumber,
+    /// Opaque message bytes; never interpreted as text by storage.
     pub body: Vec<u8>,
+    /// Local time the server accepted the message.
     pub created_at: String,
+    /// Whether the author's account is parked, so the body is withheld (ADR-022).
     pub parked: bool,
 }
+/// A send queued locally until the server acknowledges it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingSend {
+    /// Idempotency key chosen when the send was queued.
     pub client_message_id: ClientMessageId,
+    /// Conversation the send belongs to.
     pub conversation_id: ConversationId,
+    /// Opaque message bytes to transmit.
     pub body: Vec<u8>,
+    /// Local queue time, formatted as RFC 3339.
     pub created_at: String,
+    /// Number of transmission attempts so far.
     pub attempts: i64,
+    /// Catalogued code of the last failure, when it failed.
     pub last_error: Option<String>,
+    /// Whether the send is still queued or has failed.
     pub status: PendingStatus,
 }
+/// Whether a queued send is still waiting or has failed terminally.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingStatus {
+    /// Queued for the sender loop.
     Pending,
+    /// Terminal failure the user can retry or discard.
     Failed,
 }
 
@@ -181,9 +229,12 @@ fn encode_sequence(value: u64) -> Result<i64, StorageError> {
     i64::try_from(value).map_err(|_| StorageError::Database)
 }
 
+/// Replacement state supplied by the server after `sync.reset_required`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
+    /// Conversations the server included.
     pub conversations: Vec<ConversationRow>,
+    /// Confirmed messages the server included.
     pub messages: Vec<ConfirmedMessage>,
 }
 
@@ -236,6 +287,8 @@ pub(crate) fn open_keyed_connection(
 }
 
 impl Store {
+    /// Opens or creates the encrypted database at `path` and applies any pending
+    /// migrations (CE-019, CE-024).
     pub fn open(path: impl AsRef<Path>, key: &[u8; 32]) -> Result<Self, StorageError> {
         let mut conn = open_keyed_connection(path.as_ref(), None, key)?;
         conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
@@ -262,9 +315,11 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         Ok(Self { conn })
     }
+    /// Inserts or updates one conversation row.
     pub fn upsert_conversation(&self, c: &ConversationRow) -> Result<(), StorageError> {
         upsert_conversation(&self.conn, c)
     }
+    /// All conversation rows, newest activity first.
     pub fn conversations(&self) -> Result<Vec<ConversationRow>, StorageError> {
         let mut s = self.conn.prepare("SELECT id, peer_user_id, peer_handle, last_sequence, last_activity FROM conversations ORDER BY last_activity DESC, id")?;
         let rows = s.query_map([], |r| {
@@ -365,6 +420,7 @@ impl Store {
         let up_to = i64::try_from(up_to.0).unwrap_or(i64::MAX);
         Ok(self.conn.execute("UPDATE conversations SET last_read_sequence = min(?2, last_sequence) WHERE id = ?1 AND last_read_sequence < min(?2, last_sequence)", params![id.to_string(), up_to])? > 0)
     }
+    /// Inserts or updates one confirmed message in its own transaction.
     pub fn upsert_confirmed(
         &mut self,
         m: &ConfirmedMessage,
@@ -375,6 +431,7 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// One page of confirmed messages, newest first, before `before_seq` when given.
     pub fn page(
         &self,
         conversation_id: ConversationId,
@@ -403,6 +460,7 @@ impl Store {
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+    /// Queues one send; the idempotency key makes duplicates harmless.
     pub fn enqueue(&self, p: &PendingSend) -> Result<(), StorageError> {
         self.conn.execute("INSERT INTO pending_sends (client_message_id, conversation_id, body, created_at, attempts, last_error, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![p.client_message_id.to_string(), p.conversation_id.to_string(), p.body, p.created_at, p.attempts, p.last_error, match p.status { PendingStatus::Pending => "pending", PendingStatus::Failed => "failed" }])?;
         Ok(())
@@ -437,6 +495,8 @@ impl Store {
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+    /// Records a terminal failure; retryable codes are refused with
+    /// [`StorageError::Retryable`] so the row stays queued (CE-037).
     pub fn mark_failed(&self, id: ClientMessageId, error: &str) -> Result<(), StorageError> {
         if !matches!(
             error,
@@ -467,6 +527,7 @@ impl Store {
             params![id.to_string(), conversation_id.to_string()],
         )? > 0)
     }
+    /// Counts one transmission attempt for a queued send.
     pub fn bump_attempt(&self, id: ClientMessageId) -> Result<(), StorageError> {
         self.conn.execute(
             "UPDATE pending_sends SET attempts = attempts + 1 WHERE client_message_id = ?1",
@@ -496,6 +557,7 @@ impl Store {
             .execute("DELETE FROM settings WHERE key = ?1", [key])?
             > 0)
     }
+    /// The durable event cursor of this device.
     pub fn cursor(&self) -> Result<EventSeq, StorageError> {
         Ok(self.conn.query_row(
             "SELECT event_cursor FROM sync_state WHERE id = 1",
@@ -503,6 +565,7 @@ impl Store {
             |r| decode_sequence(r, 0).map(EventSeq),
         )?)
     }
+    /// Applies a batch of events and the new cursor in ONE transaction (CE-025).
     pub fn apply_batch(
         &mut self,
         batch: &[ConfirmedMessage],
@@ -521,6 +584,7 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// Replaces conversations and messages with a snapshot, keeping pending sends.
     pub fn reset_snapshot(
         &mut self,
         snapshot: &Snapshot,

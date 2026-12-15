@@ -18,8 +18,11 @@ use tokio_util::sync::CancellationToken;
 /// Account/network configuration; chat storage is configured separately.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EngineConfig {
+    /// Base URL of the Relay server, including the scheme.
     pub server_url: String,
+    /// `android` or `ios`.
     pub platform: String,
+    /// Human-readable device name shown in the device list.
     pub device_name: Option<String>,
 }
 
@@ -27,11 +30,17 @@ pub struct EngineConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EngineState {
+    /// No work running; the engine can start.
     Stopped,
+    /// Starting up, before credentials or the socket exist.
     Starting,
+    /// Account signed in, chat configured and sync live.
     Online,
+    /// Signed in with durable storage ready; the socket is reconnecting.
     Offline,
+    /// Account work paused; chat and sockets are stopped.
     Paused,
+    /// Shutting down, draining owned tasks.
     Stopping,
 }
 
@@ -73,7 +82,8 @@ impl EngineRuntime {
                     .enable_all()
                     .build()
                     .map_err(|_| CoreError::Internal)?;
-                let chat_changes = broadcast::channel(64).0;
+                let chat_changes =
+                    broadcast::channel(crate::chat::sync_driver::CHAT_CHANGE_CAPACITY).0;
                 let chat_state = watch::channel(crate::chat::sync_driver::SyncState::SignedOut).0;
                 Ok(Arc::new(Self {
                     runtime,

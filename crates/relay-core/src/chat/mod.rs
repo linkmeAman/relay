@@ -1,7 +1,10 @@
 //! Local-first chat use cases.
+/// HTTP and sync transport adapters for chat.
 pub mod network;
+/// Chat ports the use cases depend on.
 pub mod ports;
 mod snapshot;
+/// Local SQLite access used by the use cases.
 pub mod store;
 pub(crate) mod supervisor;
 pub mod sync_driver;
@@ -34,8 +37,11 @@ pub(crate) const ME_KEY: &str = "me";
 /// The signed-in user's own identity, as last read from `GET /v1/me` (ADR-031).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Me {
+    /// Account UUID from `GET /v1/me`.
     pub user_id: UserId,
+    /// Verified handle.
     pub handle: String,
+    /// Verified email; excluded from `Debug` output (SEC-001).
     pub email: String,
 }
 
@@ -86,6 +92,8 @@ pub struct ChatService<A: ChatApi, B: AccountApi> {
 }
 
 impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
+    /// Binds the transports, the account service owning credentials, the local store
+    /// and the signed-in user the service reads as.
     pub fn new(
         api: A,
         account: Arc<AccountService<B>>,
@@ -98,7 +106,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             self_user_id,
             store,
             outbound: Arc::new(Notify::new()),
-            changes: broadcast::channel(64).0,
+            changes: broadcast::channel(sync_driver::CHAT_CHANGE_CAPACITY).0,
         }
     }
     /// Publish local invalidations on `changes` (the runtime's chat stream).
@@ -149,9 +157,11 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         }
         Ok(())
     }
+    /// Signal the sender loop must observe before it looks for queued sends.
     pub fn outbound_signal(&self) -> Arc<Notify> {
         self.outbound.clone()
     }
+    /// Local conversation rows without previews or unread counts.
     pub async fn conversations(&self) -> Result<Vec<ConversationRow>, CoreError> {
         self.store.run(|s| s.conversations()).await
     }
@@ -189,6 +199,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         };
         self.store.run(move |s| s.upsert_conversation(&row)).await
     }
+    /// Replaces local summaries with the server's pages, following every cursor.
     pub async fn refresh_conversations(&self) -> Result<(), CoreError> {
         let mut cursor = None;
         loop {
@@ -205,6 +216,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             }
         }
     }
+    /// Opens or reuses the direct conversation with a verified handle and caches it.
     pub async fn open_direct(&self, handle: String) -> Result<ConversationId, CoreError> {
         let summary = self
             .account
@@ -214,6 +226,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         self.save_conversation(summary).await?;
         Ok(id)
     }
+    /// One page of history, completing from the server first when local rows are short.
     pub async fn messages(
         &self,
         id: ConversationId,
@@ -277,6 +290,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         }
         Ok(local)
     }
+    /// Queues a send locally, returning its idempotency key, and signals the sender.
     pub async fn send(
         &self,
         conversation_id: ConversationId,
@@ -309,6 +323,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         self.outbound.notify_one();
         Ok(id)
     }
+    /// Requeues a failed send and signals the sender; a confirmed send is unchanged.
     pub async fn retry(&self, id: ClientMessageId) -> Result<(), CoreError> {
         if let Some(conversation) = self.store.run(move |s| s.requeue(id)).await? {
             let _ = self
@@ -337,6 +352,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             .send(ChatChange::PendingChanged(Some(conversation_id)));
         Ok(())
     }
+    /// Queued and failed sends, in creation order, as the outbox drawer lists them.
     pub async fn pending(&self) -> Result<Vec<PendingSend>, CoreError> {
         self.store.run(|s| s.list_in_creation_order()).await
     }

@@ -14,9 +14,13 @@ pub const RECONNECT_HEALTHY_RESET: Duration = Duration::from_secs(30);
 /// Pure backoff schedule configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconnectSchedule {
+    /// First retry delay before jitter.
     pub base: Duration,
+    /// Exponential multiplier applied per consecutive failure.
     pub factor: u32,
+    /// Ceiling for the computed delay (`PRO-029`).
     pub max_delay: Duration,
+    /// Uptime after which the failure count resets (`CE-044`).
     pub healthy_reset: Duration,
 }
 

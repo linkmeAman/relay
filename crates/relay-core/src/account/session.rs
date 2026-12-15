@@ -6,9 +6,13 @@ use std::fmt;
 /// Never place this value in UI state or logs; access tokens are deliberately absent.
 #[derive(Clone, PartialEq, Eq)]
 pub struct StoredSession {
+    /// Account the credentials belong to.
     pub user_id: UserId,
+    /// Device this session was issued for.
     pub device_id: DeviceId,
+    /// Session the refresh token is bound to.
     pub session_id: SessionId,
+    /// Opaque rotating token; only the secure-storage service may persist it.
     pub refresh_token: String,
 }
 
@@ -22,6 +26,7 @@ impl fmt::Debug for StoredSession {
 }
 
 impl StoredSession {
+    /// The credential-free identity derived from these credentials.
     pub(crate) fn identity(&self) -> SessionIdentity {
         SessionIdentity {
             user_id: self.user_id,
@@ -34,8 +39,11 @@ impl StoredSession {
 /// Safe account identity for UI use; carries no credentials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionIdentity {
+    /// Account signed in on this device.
     pub user_id: UserId,
+    /// Device the session belongs to.
     pub device_id: DeviceId,
+    /// Session being shown to the UI.
     pub session_id: SessionId,
 }
 
@@ -43,12 +51,17 @@ pub struct SessionIdentity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SessionEvent {
+    /// The refresh family rotated; replace the stored credentials.
     Rotated(StoredSession),
+    /// The session ended; clear stored credentials.
     SignedOut,
 }
 
+/// In-memory credentials of the active session; never persisted as a whole.
 pub(super) struct Session {
+    /// Short-lived bearer token for HTTP and WebSocket calls.
     pub access_token: String,
+    /// Durable half of the same credentials.
     pub stored: StoredSession,
 }
 

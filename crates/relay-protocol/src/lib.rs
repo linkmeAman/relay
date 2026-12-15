@@ -1,74 +1,112 @@
+//! Wire contract shared by the Relay server and clients: frames, events and limits.
+#![warn(missing_docs)]
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
 
+/// HTTP endpoints of the REST surface (`ADR-027`).
 pub mod http;
 
+/// Version sent in every envelope; peers support `N` and `N-1` (`PRO-015`).
 pub const PROTOCOL_VERSION: u16 = 1;
 
+/// Every WebSocket frame: version, type, optional correlation and payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope<P> {
+    /// Contract version of the sender ([`PROTOCOL_VERSION`]).
     pub version: u16,
+    /// Wire frame type, serialized as `type`.
     #[serde(rename = "type")]
     pub frame_type: FrameType,
+    /// Correlates a response with the client request that caused it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<Uuid>,
+    /// Frame-specific payload; opaque to the envelope (`PRO-009`).
     pub payload: P,
 }
 
+/// Wire frame types; unknown values decode as [`FrameType::Unknown`] (`CE-038`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum FrameType {
+    /// Client renews the access token in band (`SEC-010`).
     #[serde(rename = "auth.refresh")]
     AuthRefresh,
+    /// Client starts catch-up from a cursor (`ADR-015`).
     #[serde(rename = "sync.hello")]
     SyncHello,
+    /// Server reports the head after the backlog.
     #[serde(rename = "sync.caught_up")]
     SyncCaughtUp,
+    /// Server says the cursor is too old for retention.
     #[serde(rename = "sync.reset_required")]
     SyncResetRequired,
+    /// Client confirms a durably applied cursor.
     #[serde(rename = "sync.ack")]
     SyncAck,
+    /// Client sends one message.
     #[serde(rename = "message.send")]
     MessageSend,
+    /// Server accepts one message.
     #[serde(rename = "message.accepted")]
     MessageAccepted,
+    /// Client advances a read marker.
     #[serde(rename = "conversation.read")]
     ConversationRead,
+    /// Server delivers one committed event.
     #[serde(rename = "event")]
     Event,
+    /// Reserved presence frame; not implemented in the MVP.
     #[serde(rename = "presence.update")]
     PresenceUpdate,
+    /// Server rejects a frame or send, or signals a close reason.
     #[serde(rename = "error")]
     Error,
+    /// Frame type this version does not model, tolerated for compatibility.
     #[serde(other)]
     Unknown,
 }
 
+/// Client `message.send` payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageSend {
+    /// Idempotency key chosen by the sender; retries reuse it.
     pub client_message_id: ClientMessageId,
+    /// Conversation the message belongs to.
     pub conversation_id: ConversationId,
+    /// Media type of the body, initially `text/plain`.
     pub content_type: String,
+    /// Message text, opaque to routing (`SEC-034`).
     pub body: String,
 }
 
+/// Server `message.accepted` payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageAccepted {
+    /// Server message UUID, stable across devices.
     pub message_id: MessageId,
+    /// Conversation the message was stored in.
     pub conversation_id: ConversationId,
+    /// Per-conversation sequence number assigned by the server.
     pub sequence_number: SequenceNumber,
+    /// Server time of acceptance, as RFC 3339.
     pub created_at: String,
 }
 
+/// One committed event in a user's cursor stream (`ADR-015`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
+    /// Per-user event sequence; the sync cursor points at the last applied value.
     pub event_seq: EventSeq,
+    /// What happened; unknown values stay readable for compatibility.
     pub event_type: EventType,
+    /// Conversation the event belongs to.
     pub conversation_id: ConversationId,
+    /// Message the event refers to, when it refers to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<MessageId>,
+    /// Per-conversation sequence of that message, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence_number: Option<SequenceNumber>,
 }
@@ -76,6 +114,7 @@ pub struct Event {
 /// Payload for client `auth.refresh` frames (`ADR-017`, `PRO-032`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthRefresh {
+    /// Freshly issued access token; excluded from `Debug` output (`SEC-001`).
     pub access_token: String,
 }
 
@@ -90,18 +129,21 @@ impl fmt::Debug for AuthRefresh {
 /// Payload for client `sync.hello` frames (`ADR-015`, `PRO-034`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncHello {
+    /// Last event sequence this device applied; `0` replays from the start.
     pub cursor: EventSeq,
 }
 
 /// Payload for server `sync.caught_up` frames (`ADR-015`, `PRO-035`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncCaughtUp {
+    /// Current head of the user's event log after the backlog.
     pub head: EventSeq,
 }
 
 /// Payload for server `sync.reset_required` frames (`ADR-015`, `ADR-029`, `PRO-038`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SyncResetRequired {
+    /// Head the replacement snapshot must start from; absent from `4011` closes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<EventSeq>,
 }
@@ -109,22 +151,29 @@ pub struct SyncResetRequired {
 /// Payload for client `sync.ack` frames (`ADR-015`, `ADR-016`, `PRO-036`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncAck {
+    /// Cursor now durably applied on this device.
     pub cursor: EventSeq,
 }
 
 /// Payload for client `conversation.read` frames (`ADR-016`, `PRO-040`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationRead {
+    /// Conversation whose read marker moved.
     pub conversation_id: ConversationId,
+    /// Highest sequence number this device has read.
     pub last_read_sequence: SequenceNumber,
 }
 
 /// Payload for server `error` frames (`PRO-017`, `BE-046`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorFrame {
+    /// Catalogued code the client maps to localized text.
     pub code: ErrorCode,
+    /// Diagnostic text; never contains message bodies or secrets (`SEC-001`).
     pub message: String,
+    /// Whether the client may retry the same operation unchanged.
     pub retryable: bool,
+    /// Required for `rate_limited`; a hint for other retryable codes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
 }
@@ -151,22 +200,30 @@ impl ErrorFrame {
     }
 }
 
+/// Event kinds delivered on the cursor stream; unknown values stay readable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum EventType {
+    /// A message was committed to a conversation.
     #[serde(rename = "message.new")]
     MessageNew,
+    /// A message reached the peer's devices (ADR-016).
     #[serde(rename = "message.delivered")]
     MessageDelivered,
+    /// The peer read up to a sequence number (ADR-016).
     #[serde(rename = "message.read")]
     MessageRead,
+    /// A direct conversation now exists.
     #[serde(rename = "conversation.created")]
     ConversationCreated,
     // ADR-022: parked deletion replaces message.deleted.
+    /// The author's account parked, so bodies are withheld.
     #[serde(rename = "message.parked")]
     MessageParked,
+    /// A parked message became readable again.
     #[serde(rename = "message.restored")]
     MessageRestored,
+    /// Event type this version does not model, tolerated for compatibility.
     #[serde(other)]
     Unknown,
 }
@@ -174,48 +231,74 @@ pub enum EventType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
+/// Catalogued failure codes shared by WebSocket errors and HTTP error bodies.
 pub enum ErrorCode {
+    /// The frame or payload failed validation.
     InvalidFrame,
+    /// The peer speaks a protocol version this build does not support.
     UnsupportedVersion,
+    /// The presented credential is missing, expired or revoked.
     Unauthorized,
+    /// The caller is authenticated but not allowed to act.
     Forbidden,
+    /// The idempotency key was reused with a different payload.
     IdempotencyConflict,
+    /// Too many frames or requests; `retry_after_ms` says when to retry.
     RateLimited,
+    /// A dependency is temporarily unavailable (Redis, PostgreSQL, push).
     Unavailable,
+    /// An unexpected server failure; details stay in server logs.
     Internal,
 }
 
 impl ErrorCode {
+    /// Whether the same operation may be retried unchanged (`BE-046`).
     pub fn retryable(self) -> bool {
         matches!(self, Self::RateLimited | Self::Unavailable | Self::Internal)
     }
 }
 
+/// Application close codes; the client distinguishes them from transport errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
 #[non_exhaustive]
 pub enum CloseCode {
+    /// The access token expired beyond the in-band refresh grace (`SEC-010`).
     Unauthorized = 4001,
+    /// The session or device was revoked (`SEC-011`).
     SessionRevoked = 4002,
+    /// This build is too old to talk to the server (`CE-043`).
     ProtocolViolation = 4003,
+    /// The outbound buffer overflowed; reconnect and catch up by cursor (`BE-033`).
     SlowConsumer = 4008,
+    /// The client exceeded the frame rate (`FRAMES_PER_SEC`).
     RateLimited = 4009,
+    /// The server is draining; reconnect after reconnecting to another instance (`BE-034`).
     ServerDraining = 4010,
 }
 
 impl CloseCode {
+    /// The numeric code sent in the WebSocket close frame.
     pub fn as_u16(self) -> u16 {
         self as u16
     }
 }
 
+/// Protocol limits both peers enforce; each is a `MUST` in docs 05 and 06.
 pub mod limits {
+    /// Largest accepted WebSocket frame, checked before parsing (`SEC-031`).
     pub const MAX_FRAME_BYTES: usize = 65_536;
+    /// Largest accepted message body.
     pub const MAX_BODY_BYTES: usize = 8_192;
+    /// Events per catch-up page.
     pub const SYNC_PAGE_SIZE: usize = 500;
+    /// Outbound frames buffered per connection before it closes with `4008` (`BE-033`).
     pub const OUTBOUND_BUFFER_FRAMES: usize = 256;
+    /// Active devices allowed per user.
     pub const MAX_ACTIVE_DEVICES: usize = 5;
+    /// Sustained inbound frame rate per connection.
     pub const FRAMES_PER_SEC: usize = 50;
+    /// Burst allowance above [`FRAMES_PER_SEC`].
     pub const FRAME_BURST: usize = 100;
 }
 

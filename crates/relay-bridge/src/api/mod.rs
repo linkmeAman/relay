@@ -19,7 +19,9 @@ use std::{
 /// Flat, sanitized failure; machine codes match the shared server catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeError {
+    /// Stable machine code from the shared error catalog.
     pub code: String,
+    /// User-safe message; never a stack trace or secret (SEC-001).
     pub message: String,
 }
 
@@ -66,17 +68,61 @@ pub(crate) async fn guard_async<T>(
 mod tests {
     use super::*;
     #[test]
-    fn sync_panic_becomes_flat_internal_error() {
+    fn bridge_panic_guard_turns_a_sync_panic_into_a_flat_error() {
         let result = guard::<()>(|| panic!("test panic"));
         assert_eq!(result.unwrap_err(), BridgeError::from(CoreError::Internal));
     }
     #[tokio::test]
-    async fn async_panic_after_yield_becomes_internal_error() {
+    async fn bridge_panic_guard_turns_an_async_panic_into_a_flat_error() {
         let result = guard_async::<()>(async {
             tokio::task::yield_now().await;
             panic!("test panic")
         })
         .await;
         assert_eq!(result.unwrap_err(), BridgeError::from(CoreError::Internal));
+    }
+
+    /// CE-014: every exported FFI entrypoint must run inside `guard` or `guard_async`,
+    /// so a new function cannot reach Dart without a panic guard.
+    #[test]
+    fn bridge_panic_guard_wraps_every_exported_entrypoint() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let source = std::fs::read_to_string(&path).unwrap();
+            let exported = source.split("#[cfg(test)]").next().unwrap_or_default();
+            let starts: Vec<usize> = exported
+                .match_indices("\npub fn ")
+                .chain(exported.match_indices("\npub async fn "))
+                .map(|(at, _)| at)
+                .collect();
+            for start in starts {
+                let rest = &exported[start..];
+                let open = rest.find('{').unwrap();
+                let mut depth = 0usize;
+                let mut end = open;
+                for (offset, ch) in rest[open..].char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        end = open + offset;
+                        break;
+                    }
+                }
+                let body = &rest[open..=end];
+                assert!(
+                    body.contains("guard(") || body.contains("guard_async("),
+                    "unguarded bridge entrypoint in {}: {}",
+                    path.display(),
+                    rest.lines().nth(1).unwrap_or_default()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 30, "scanned only {checked} entrypoints");
     }
 }

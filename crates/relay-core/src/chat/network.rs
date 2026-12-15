@@ -48,6 +48,7 @@ impl ChatApi for NetworkChatApi {
 pub struct NetworkSyncTransport(String);
 
 impl NetworkSyncTransport {
+    /// Targets `base_url`; each connect performs its own upgrade handshake.
     pub fn new(base_url: String) -> Self {
         Self(base_url)
     }

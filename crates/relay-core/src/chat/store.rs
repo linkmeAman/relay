@@ -22,6 +22,7 @@ impl From<StorageError> for CoreError {
 pub struct StoreHandle(Arc<Mutex<Store>>);
 
 impl StoreHandle {
+    /// Opens the encrypted database, running blocking SQLite work off the async pool.
     pub async fn open(path: PathBuf, key: [u8; 32]) -> Result<Self, CoreError> {
         let store = tokio::task::spawn_blocking(move || Store::open(path, &key))
             .await
