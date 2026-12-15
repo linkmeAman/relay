@@ -107,9 +107,26 @@ the server needs an upgrade.
 new access token on the open socket, so the server does not close it with
 `4001`. If another command already saved newer tokens, it sends those instead.
 A renewal that fails transiently (no response, `429`, `5xx`) is retried after 5 s. `listen` still
-refreshes once on close `4001`, clears the session on close `4002` (unless
-another command already saved a different session), reconnects with
-`Reconnector` backoff (max 5 attempts), and exits cleanly on Ctrl-C.
+refreshes once on close `4001`, reconnects with `Reconnector` backoff (max 5
+attempts), and exits cleanly on Ctrl-C.
+
+The server keeps one WebSocket per device and closes the older one with `4002`
+when a newer one connects, so `send` while `listen` runs on the same login
+closes the listener's socket with the same code as a real revocation. On `4002`,
+`send` and `listen` therefore check the session with `GET /v1/me` (`ADR-031`;
+it does not rotate tokens) before touching the saved session (`SEC-011`):
+
+- Token rejected (`401`, `unauthorized`, `invalid_token`, `token_reused`): the
+  session was revoked. It is cleared (unless another command already saved a
+  different session) and the command exits with `session_revoked`.
+- Success: another connection of this device replaced the socket and the
+  session is kept. `listen` reconnects after at least 2 s, so a running `send`
+  can finish first. After 3 replacements within 60 s, `listen` stops with
+  "another connection for this device took over; stop the other `relay listen`
+  or use a separate login". `send` exits non-zero and says the message may not
+  have been confirmed; check `history` before sending it again.
+- Any other failure (no response, `5xx`, an unreadable reply): the session is
+  kept and the command exits non-zero, asking you to try again.
 
 Example `listen` output:
 
@@ -152,6 +169,7 @@ features, CLI commands/platform, configuration paths and refresh window.
 | WS listen backlog, `caught_up`, live event, `sync.ack`, persisted cursor | `relay-cli/tests/live.rs::listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor` |
 | WS listen `message.new` body lookup, `me`/`them`/unavailable formatting | `live::tests::formats_message_body_lines_for_me_them_and_unavailable`, `relay-cli/tests/live.rs::listen_fetches_and_prints_message_body_and_handles_unavailable` |
 | WS listen `4002` session clear, `4001` refresh, `sync.reset_required`, 5-attempt cap | `listen_clears_session_on_4002_and_exits_nonzero`, `listen_refreshes_once_on_4001_and_reconnects`, `listen_handles_sync_reset_required_and_reconnects_at_zero`, `live::tests::listen_transient_drops_exhaust_five_reconnect_attempts` |
+| `4002` checked with `GET /v1/me`: revoked clears, replaced or unconfirmed keeps the session; listener reconnects, gives up after repeated replacement; `send` racing `listen` on one login | `relay-cli/tests/live.rs::send_keeps_session_when_4002_was_a_replacement`, `send_keeps_session_when_4002_cannot_be_confirmed`, `send_clears_session_on_4002_when_me_rejects_the_token`, `relay-cli/tests/listen_recovery.rs::listen_keeps_session_and_reconnects_when_4002_was_a_replacement`, `listen_stops_with_session_kept_when_repeatedly_replaced`, `send_while_listening_on_the_same_login_keeps_the_listener_session` |
 
 The initial parser, origin-validation and file-permission tests were run red
 before implementation. Socket-backed tests use only a tiny standard-library
