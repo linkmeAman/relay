@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 use crate::{
     Error,
     args::{Command, EMPTY_BODY_USAGE, SendBody},
-    live,
+    listen, live,
     session::{State, Store, needs_refresh},
 };
 
@@ -36,7 +36,8 @@ Login uses platform android and device name relay-cli (server accepts android|io
 Passwords are read as one stdin line; input from an interactive terminal may echo.
 Dev-only credentials: RELAY_CONFIG_DIR/session.json, otherwise
 $XDG_CONFIG_HOME/relay/session.json or $HOME/.config/relay/session.json.
-The directory is 0700 and the file is 0600 on Unix. Use one CLI command at a time.
+The directory is 0700 and the file is 0600 on Unix. Session updates take a lock
+(session.lock), so listen can keep running while you send from another terminal.
 Plain HTTP is for local development on a trusted LAN; use HTTPS when deployed.";
 
 pub(crate) async fn execute(
@@ -137,18 +138,62 @@ pub(crate) fn render_message_sender_and_body(
     (sender, text)
 }
 
-pub(crate) fn clear_session(store: &Store, state: &mut State) -> Result<(), Error> {
+/// Clears the saved session after this process's session ended (revoked, logged out).
+///
+/// Holds the session lock and leaves a different session saved by another command (for
+/// example a fresh `relay login`) untouched (`ADR-025`, `REL-015`).
+pub(crate) async fn clear_session(store: &Store, state: &mut State) -> Result<(), Error> {
+    let lock = store.lock().await?;
+    let replaced = match store.adopt_newer(&lock, state) {
+        Ok(_) => false,
+        Err(Error::SessionChanged) => store.load()?.session.is_some(),
+        Err(error) => return Err(error),
+    };
     state.session = None;
     state.event_cursor = None;
+    if replaced {
+        return Ok(());
+    }
     store.persist(state)
 }
 
+/// Rotates the session tokens over HTTP and saves them (`ADR-017`, `REL-015`).
 pub(crate) async fn refresh(
     api: &ApiClient,
     store: &Store,
     state: &mut State,
 ) -> Result<(), Error> {
+    renew(api, store, state, Renewal::Always).await
+}
+
+/// When [`renew`] performs the HTTP rotation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Renewal {
+    /// Rotate even if another command already saved a newer session (`relay refresh`).
+    Always,
+    /// Reuse a newer session another command saved if its access token is still fresh;
+    /// rotate only when it is not (`listen` renewals and `4001` recovery).
+    UnlessNewerOnDisk,
+}
+
+/// Rotates the session under the cross-process lock: re-reads the saved session first and
+/// rotates whichever refresh token is newest, so two commands never present the same refresh
+/// token twice (`ADR-017` family revocation) and the newest pair always survives on disk.
+pub(crate) async fn renew(
+    api: &ApiClient,
+    store: &Store,
+    state: &mut State,
+    mode: Renewal,
+) -> Result<(), Error> {
+    let lock = store.lock().await?;
+    let adopted = store.adopt_newer(&lock, state)?;
     let session = state.session.as_mut().ok_or(Error::SessionRequired)?;
+    if adopted
+        && mode == Renewal::UnlessNewerOnDisk
+        && !needs_refresh(session, OffsetDateTime::now_utc())?
+    {
+        return Ok(());
+    }
     let response = api
         .refresh(&RefreshRequest {
             refresh_token: session.refresh_token.clone(),
@@ -201,7 +246,7 @@ async fn execute_authenticated(
         Command::RevokeDevice(id) => {
             api.revoke_device(&session.access_token, id).await?;
             if id == session.device_id {
-                clear_session(store, state)?;
+                clear_session(store, state).await?;
             }
             println!("Device revoked.");
         }
@@ -282,7 +327,7 @@ async fn execute_authenticated(
             live::send(&api, store, state, conversation_id, body).await?;
         }
         Command::Listen(cursor) => {
-            live::listen(&api, store, state, cursor).await?;
+            listen::listen(&api, store, state, cursor).await?;
         }
         Command::Logout => {
             match api
@@ -290,7 +335,7 @@ async fn execute_authenticated(
                 .await
             {
                 Ok(()) => {
-                    clear_session(store, state)?;
+                    clear_session(store, state).await?;
                     println!("Logged out.");
                 }
                 Err(relay_network::Error::Api(api))
@@ -299,7 +344,7 @@ async fn execute_authenticated(
                         HttpErrorCode::Unauthorized | HttpErrorCode::NotFound
                     ) =>
                 {
-                    clear_session(store, state)?;
+                    clear_session(store, state).await?;
                     println!("Logged out (the server had already ended this session).");
                 }
                 Err(error) => return Err(error.into()),

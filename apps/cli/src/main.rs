@@ -1,7 +1,13 @@
 mod args;
 mod commands;
+mod listen;
 mod live;
 mod session;
+mod snapshot;
+/// Fake HTTP/WebSocket server shared by the unit tests of `live` and `listen`.
+#[cfg(test)]
+#[path = "../tests/support/ws.rs"]
+mod ws_support;
 
 use std::{
     io::{self, Write},
@@ -31,6 +37,12 @@ pub(crate) enum Error {
     ReconnectExhausted,
     #[error("server repeatedly requested a history reset; run relay chats and relay history")]
     ResetLoop,
+    #[error(
+        "the server asked for a history reset without an event head; upgrade the server, then run relay listen again (the saved cursor is unchanged)"
+    )]
+    ResetNeedsServerUpgrade,
+    #[error("another relay command replaced or removed the saved session; run relay listen again")]
+    SessionChanged,
     #[error("could not read message from stdin")]
     BodyInput,
     #[error(

@@ -1,8 +1,9 @@
 use std::{
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::Write,
     path::PathBuf,
+    time::Duration,
 };
 
 #[cfg(unix)]
@@ -16,6 +17,14 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use crate::Error;
 
 pub(crate) const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
+/// Longest wait for another command's session update; covers one 10 s refresh request.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+const LOCK_POLL: Duration = Duration::from_millis(20);
+
+/// Held advisory lock on `session.lock`; dropping it releases the lock.
+pub(crate) struct SessionLock {
+    _file: File,
+}
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct State {
@@ -108,8 +117,73 @@ impl Store {
         self.save(&contents)
     }
 
-    pub(crate) fn save(&self, contents: &str) -> Result<(), Error> {
-        // shortcut: commands run one at a time, add process locking before concurrent CLI use.
+    /// Takes the cross-process session lock (`ADR-025`, `REL-015`).
+    ///
+    /// Every read-compare-write of the saved session (token rotation, cursor commits, clearing)
+    /// holds this advisory OS lock on `session.lock`, so a long-running `listen` and a one-shot
+    /// command never rotate the same refresh token or overwrite each other's newer session
+    /// (`ADR-017`: reusing a rotated refresh token revokes the whole family). The lock is
+    /// released when the returned guard drops.
+    pub(crate) async fn lock(&self) -> Result<SessionLock, Error> {
+        self.ensure_dir()?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let file = options
+            .open(self.dir.join("session.lock"))
+            .map_err(|_| Error::Storage)?;
+        let deadline = tokio::time::Instant::now() + LOCK_TIMEOUT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(SessionLock { _file: file }),
+                Err(TryLockError::WouldBlock) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(LOCK_POLL).await;
+                }
+                Err(_) => return Err(Error::Storage),
+            }
+        }
+    }
+
+    /// Re-reads the saved session while the caller holds [`Store::lock`] and reconciles it
+    /// with this process's copy: a newer rotation of the same session is adopted (returns
+    /// `true`), an unchanged one is kept (`false`), and a session replaced or removed by
+    /// another command is reported as [`Error::SessionChanged`] without writing anything.
+    pub(crate) fn adopt_newer(
+        &self,
+        _lock: &SessionLock,
+        state: &mut State,
+    ) -> Result<bool, Error> {
+        let disk = self.load()?;
+        let (Some(saved), Some(mine)) = (disk.session, state.session.as_mut()) else {
+            return Err(Error::SessionChanged);
+        };
+        if disk.server_url != state.server_url || saved.session_id != mine.session_id {
+            return Err(Error::SessionChanged);
+        }
+        if saved.refresh_token == mine.refresh_token {
+            return Ok(false);
+        }
+        *mine = saved;
+        Ok(true)
+    }
+
+    /// Saves `cursor` without overwriting a newer session saved by another command
+    /// (compare-and-swap on the refresh token under [`Store::lock`]). Returns `true` when a
+    /// newer on-disk rotation was adopted, so the caller can renew its live socket.
+    pub(crate) async fn commit_cursor(
+        &self,
+        state: &mut State,
+        cursor: EventSeq,
+    ) -> Result<bool, Error> {
+        let lock = self.lock().await?;
+        let adopted = self.adopt_newer(&lock, state)?;
+        state.event_cursor = Some(cursor);
+        self.persist(state)?;
+        Ok(adopted)
+    }
+
+    fn ensure_dir(&self) -> Result<(), Error> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
@@ -124,6 +198,13 @@ impl Store {
         #[cfg(unix)]
         fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))
             .map_err(|_| Error::Storage)?;
+        Ok(())
+    }
+
+    /// Atomically replaces `session.json`; callers that may race another command hold
+    /// [`Store::lock`] and reconcile first.
+    pub(crate) fn save(&self, contents: &str) -> Result<(), Error> {
+        self.ensure_dir()?;
         let temp = self.dir.join(format!("session-{}.tmp", std::process::id()));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);

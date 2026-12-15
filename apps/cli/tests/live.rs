@@ -1,130 +1,24 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/cli.rs"]
+mod cli_support;
 #[path = "support/ws.rs"]
 mod ws_support;
 
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read},
     net::TcpListener,
-    path::PathBuf,
-    process::{Child, Command, Output, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
 };
 
+use cli_support::{
+    CONVERSATION, Cli, DEVICE, MESSAGE, SESSION, USER, assert_no_secrets, send_sigint,
+};
 use serde_json::{Value, json};
 use ws_support::{ServerAction, WsMsg, start_server};
-
-const USER: &str = "019b0000-0000-7000-8000-000000000010";
-const DEVICE: &str = "019b0000-0000-7000-8000-000000000020";
-const SESSION: &str = "019b0000-0000-7000-8000-000000000030";
-const CONVERSATION: &str = "019b0000-0000-7000-8000-000000000100";
-const MESSAGE: &str = "019b0000-0000-7000-8000-000000000200";
-
-struct Cli {
-    dir: PathBuf,
-}
-
-impl Cli {
-    fn new(name: &str) -> Self {
-        Self {
-            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-                "../../.scratch/cl3-cli-{name}-{}",
-                std::process::id()
-            )),
-        }
-    }
-
-    fn spawn(&self, args: &[&str], stdin_text: Option<&str>) -> Child {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_relay"))
-            .args(args)
-            .env("RELAY_CONFIG_DIR", &self.dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if let Some(input) = stdin_text {
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(input.as_bytes())
-                .unwrap();
-        }
-        child
-    }
-
-    fn run(&self, args: &[&str], stdin_text: Option<&str>) -> Output {
-        let output = self.spawn(args, stdin_text).wait_with_output().unwrap();
-        assert_no_secrets(&output.stdout, &output.stderr);
-        output
-    }
-
-    fn ok(&self, args: &[&str], stdin_text: Option<&str>) -> String {
-        let output = self.run(args, stdin_text);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
-    }
-
-    fn configure(&self, server_url: &str, event_cursor: Option<u64>) {
-        self.ok(&["server", server_url], None);
-        let mut state = self.state();
-        state["session"] = json!({
-            "access_token": "test-access",
-            "refresh_token": "test-refresh",
-            "user_id": USER,
-            "device_id": DEVICE,
-            "session_id": SESSION,
-            "access_expires_at": "2099-12-08T00:00:00Z",
-        });
-        if let Some(cursor) = event_cursor {
-            state["event_cursor"] = json!(cursor);
-        }
-        fs::write(self.dir.join("session.json"), state.to_string()).unwrap();
-    }
-
-    fn state(&self) -> Value {
-        serde_json::from_slice(&fs::read(self.dir.join("session.json")).unwrap()).unwrap()
-    }
-}
-
-impl Drop for Cli {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn assert_no_secrets(stdout: &[u8], stderr: &[u8]) {
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(stdout),
-        String::from_utf8_lossy(stderr)
-    );
-    for secret in [
-        "test-access",
-        "test-refresh",
-        "rotated-access",
-        "rotated-refresh",
-        "secret-server-message",
-    ] {
-        assert!(!combined.contains(secret), "CLI leaked a test secret");
-    }
-}
-
-fn send_sigint(child: &Child) {
-    let status = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
 
 #[test]
 fn send_prints_accepted_sequence_and_message_id() {
@@ -528,65 +422,10 @@ fn listen_refreshes_once_on_4001_and_reconnects() {
 }
 
 #[test]
-fn listen_handles_sync_reset_required_and_reconnects_at_zero() {
-    let (url, thread) = start_server(2, |idx, info| {
-        assert!(info.is_ws_upgrade);
-        ServerAction::Ws(Box::new(move |mut conn| {
-            let Some(WsMsg::Text(hello_raw)) = conn.recv() else {
-                panic!("expected sync.hello");
-            };
-            let hello: Value = serde_json::from_str(&hello_raw).unwrap();
-            if idx == 0 {
-                assert_eq!(hello["payload"]["cursor"], 99);
-                conn.send_json(&json!({
-                    "version": 1,
-                    "type": "sync.reset_required",
-                    "payload": {}
-                }));
-            } else {
-                assert_eq!(hello["payload"]["cursor"], 0);
-                conn.send_json(&json!({
-                    "version": 1,
-                    "type": "sync.caught_up",
-                    "payload": { "head": 5 }
-                }));
-            }
-            let _ = conn.recv();
-        }))
-    });
-
-    let cli = Cli::new("listen-reset");
-    cli.configure(&url, Some(99));
-    let mut child = cli.spawn(&["listen"], None);
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    let mut out = String::new();
-    reader.read_line(&mut out).unwrap();
-    reader.read_line(&mut out).unwrap();
-    assert_eq!(
-        out,
-        "History reset required: run `relay chats` and `relay history`; cursor reset to head.\n\
-         caught up at 5\n"
-    );
-    send_sigint(&child);
-    let status = child.wait().unwrap();
-    assert!(status.success());
-    let mut stderr = Vec::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_end(&mut stderr)
-        .unwrap();
-    assert_no_secrets(out.as_bytes(), &stderr);
-    assert_eq!(cli.state()["event_cursor"], 0);
-    thread.join().unwrap();
-}
-
-#[test]
 fn listen_fetches_and_prints_message_body_and_handles_unavailable() {
     let (done_tx, done_rx) = mpsc::channel();
     let peer = "019b0000-0000-7000-8000-000000000011";
-    let (url, server) = start_server(3, move |idx, info| match idx {
+    let (url, server) = start_server(4, move |idx, info| match idx {
         0 => {
             assert!(info.is_ws_upgrade);
             assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
@@ -706,6 +545,10 @@ fn listen_fetches_and_prints_message_body_and_handles_unavailable() {
                 .to_string(),
             }
         }
+        3 => ServerAction::Http {
+            status: 200,
+            body: json!({"messages": []}).to_string(),
+        },
         _ => panic!("unexpected connection {idx}"),
     });
 

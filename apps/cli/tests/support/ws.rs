@@ -43,6 +43,11 @@ impl WsConn {
         self.send_text(&value.to_string());
     }
 
+    /// Bounds how long [`WsConn::recv`] waits for the client before returning `None`.
+    pub fn set_read_timeout(&self, timeout: Duration) {
+        self.stream.set_read_timeout(Some(timeout)).unwrap();
+    }
+
     pub fn send_close(&mut self, code: u16) {
         send_ws_frame(&mut self.stream, 0x88, &code.to_be_bytes());
     }
