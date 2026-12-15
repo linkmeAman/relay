@@ -1,0 +1,452 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! Revocation delivery evidence (SEC-011, SEC-012). PG-backed; needs Docker.
+//!
+//! SEC-011: revoking a device sets `revoked_at` and closes its live connections with
+//! `4002` through the session kicker. SEC-012: when that control message never
+//! arrives, revocation still holds at the next token refresh, so a live socket
+//! survives no longer than one 15-minute access token (ADR-017).
+
+use std::{net::SocketAddr, sync::Arc};
+
+use futures_util::{SinkExt, StreamExt};
+use pasetors::{
+    keys::{AsymmetricKeyPair, Generate},
+    version4::V4,
+};
+use relay_domain::{DeviceId, SessionId, UserId, UuidV7Generator};
+use relay_server::{
+    config::DatabaseConfig,
+    infrastructure::{
+        outbox::InProcessWakeBus,
+        postgres::{
+            self, PgUnitOfWork,
+            conversations::PgConversationRepository,
+            messaging::PgMessageRepository,
+            outbox::PgOutboxWriter,
+            ports::{PgAuthPorts, PgMessagingPorts},
+            sync::PgSyncRepository,
+            users::PgUserRepository,
+        },
+    },
+    modules::{
+        auth::{
+            ACCESS_TOKEN_LIFETIME, AccessClaims, AuthService, AuthenticatedCaller, OpaqueToken,
+            PasswordHasherPool, SessionKicker, TokenKeyring,
+            email::{EmailError, EmailSender, OutgoingEmail},
+        },
+        conversations::{ConversationHttpService, ConversationsService},
+        messaging::MessagingService,
+        sync::SyncService,
+        users::UserService,
+    },
+    transport::{
+        http::{self, state::AppState},
+        ws::{ConnectionRegistry, WsState, kicker::RegistryKicker},
+    },
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use testcontainers_modules::{
+    postgres::Postgres,
+    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
+};
+use time::OffsetDateTime;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error as WsError, Message, client::IntoClientRequest, http::HeaderValue},
+};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct UnusedEmail;
+
+impl EmailSender for UnusedEmail {
+    async fn send(&self, _: OutgoingEmail) -> Result<(), EmailError> {
+        Err(EmailError::Delivery)
+    }
+}
+
+/// Stands in for a control message that Redis would have carried while it is down.
+#[derive(Clone)]
+struct DroppingKicker;
+
+impl SessionKicker for DroppingKicker {
+    fn kick_session(&self, _: SessionId) {}
+
+    fn kick_device(&self, _: DeviceId) {}
+
+    fn kick_user(&self, _: UserId) {}
+}
+
+async fn insert_user(pool: &PgPool, handle: &str) -> UserId {
+    let id = UserId(Uuid::now_v7());
+    sqlx::query(
+        "INSERT INTO users (id, handle, email, password_hash, email_verified_at) VALUES ($1, $2, $3, 'hash', now())",
+    )
+    .bind(id.0)
+    .bind(handle)
+    .bind(format!("{handle}@example.com"))
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+struct Credentials {
+    access_token: String,
+    refresh_token: String,
+    device_id: DeviceId,
+    session_id: SessionId,
+}
+
+/// Inserts one active device with one active session the caller can revoke.
+async fn issue_credentials(pool: &PgPool, keys: &TokenKeyring, user: UserId) -> Credentials {
+    let device = DeviceId(Uuid::now_v7());
+    let session = SessionId(Uuid::now_v7());
+    let now = OffsetDateTime::now_utc();
+    let (refresh_token, refresh_token_hash) = OpaqueToken::generate().unwrap();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")
+        .bind(device.0)
+        .bind(user.0)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (id, device_id, family_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(session.0)
+    .bind(device.0)
+    .bind(Uuid::now_v7())
+    .bind(refresh_token_hash.as_slice())
+    .bind(now + time::Duration::days(1))
+    .execute(pool)
+    .await
+    .unwrap();
+    let access_token = keys
+        .issue(&AccessClaims {
+            user_id: user,
+            device_id: device,
+            session_id: session,
+            issued_at: now,
+            expires_at: now + ACCESS_TOKEN_LIFETIME,
+        })
+        .unwrap();
+    Credentials {
+        access_token,
+        refresh_token,
+        device_id: device,
+        session_id: session,
+    }
+}
+
+async fn http_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let credential = bearer.map_or(String::new(), |token| {
+        format!("Authorization: Bearer {token}\r\n")
+    });
+    let payload = body.unwrap_or("");
+    let content_type = if body.is_some() {
+        "Content-Type: application/json\r\n"
+    } else {
+        ""
+    };
+    let wire = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{credential}{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    stream.write_all(wire.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        stream.read_to_string(&mut response),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    (
+        headers.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        body.to_owned(),
+    )
+}
+
+async fn connect(url: &str, bearer: &str) -> Socket {
+    let mut request = url.into_client_request().unwrap();
+    request.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {bearer}")).unwrap(),
+    );
+    let (socket, _) = connect_async(request).await.unwrap();
+    socket
+}
+
+async fn upgrade_status(url: &str, bearer: &str) -> u16 {
+    let mut request = url.into_client_request().unwrap();
+    request.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {bearer}")).unwrap(),
+    );
+    let error = connect_async(request)
+        .await
+        .expect_err("upgrade with a revoked session must not connect");
+    assert!(
+        matches!(error, WsError::Http(_)),
+        "expected an HTTP rejection, got {error:?}"
+    );
+    match error {
+        WsError::Http(response) => response.status().as_u16(),
+        _ => 0,
+    }
+}
+
+async fn send_frame(socket: &mut Socket, frame: Value) {
+    socket
+        .send(Message::Text(frame.to_string().into()))
+        .await
+        .unwrap();
+}
+
+async fn recv_json(socket: &mut Socket) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+/// Completes a `sync.hello` round trip, proving the connection is registered and live.
+async fn hello(socket: &mut Socket) {
+    send_frame(
+        socket,
+        json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": Uuid::now_v7(),
+            "payload": { "cursor": 0 }
+        }),
+    )
+    .await;
+    while recv_json(socket).await["type"] != "sync.caught_up" {}
+}
+
+/// Waits for the server's close frame and returns its code.
+async fn close_code(socket: &mut Socket) -> Option<u16> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => break Some(u16::from(frame.code)),
+                Some(Ok(_)) => continue,
+                _ => break None,
+            }
+        }
+    })
+    .await
+    .expect("the server never closed the revoked connection")
+}
+
+/// Returns true while the server keeps the connection open for the whole window.
+async fn stays_open(socket: &mut Socket, window: std::time::Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + window;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        match tokio::time::timeout(left, socket.next()).await {
+            Err(_) => return true,
+            Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => return false,
+            Ok(Some(Ok(_))) => continue,
+        }
+    }
+}
+
+struct Harness<K: SessionKicker + 'static> {
+    pool: PgPool,
+    addr: SocketAddr,
+    ws_url: String,
+    auth: Arc<AuthService<PgAuthPorts<UnusedEmail, K>>>,
+    alice: UserId,
+    caller: Credentials,
+    target: Credentials,
+    #[allow(dead_code)]
+    shutdown: CancellationToken,
+    #[allow(dead_code)]
+    container: ContainerAsync<Postgres>,
+}
+
+/// Builds the server; `kicker` receives the registry the WebSocket layer registers
+/// live connections in, so revocation control reaches the real sockets.
+async fn harness<K: SessionKicker + Clone + 'static>(
+    kicker: impl FnOnce(ConnectionRegistry) -> K,
+) -> Harness<K> {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let db_url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let db_config =
+        DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
+    let pool = postgres::connect_pool(&db_config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+
+    let alice = insert_user(&pool, "revocation_alice").await;
+    let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+    let keys = TokenKeyring::new(
+        "revocation".into(),
+        vec![("revocation".into(), pair.secret)],
+    )
+    .unwrap();
+    let caller = issue_credentials(&pool, &keys, alice).await;
+    let target = issue_credentials(&pool, &keys, alice).await;
+
+    let registry = ConnectionRegistry::default();
+    let auth = Arc::new(AuthService::new(
+        PgAuthPorts::new(pool.clone(), UnusedEmail, kicker(registry.clone())),
+        PasswordHasherPool::new(2),
+        keys,
+        "http://127.0.0.1".into(),
+    ));
+    let uow = PgUnitOfWork::new(pool.clone());
+    let conversations = Arc::new(ConversationHttpService::new(
+        ConversationsService::new(uow.clone(), PgConversationRepository, UuidV7Generator),
+        UserService::new(PgUserRepository::new(pool.clone())),
+        SyncService::new(uow.clone(), PgSyncRepository),
+        PgOutboxWriter,
+        PgMessageRepository,
+    ));
+    let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
+    let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
+    let shutdown = CancellationToken::new();
+    let ws_state = WsState::new(
+        messaging,
+        sync,
+        Arc::new(InProcessWakeBus::default()),
+        registry,
+        shutdown.clone(),
+    );
+    let router = http::router_with_chat(
+        AppState {
+            auth: Arc::clone(&auth),
+        },
+        conversations,
+        ws_state,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(http::serve(listener, router, shutdown.clone()));
+
+    Harness {
+        pool,
+        addr,
+        ws_url: format!("ws://{addr}/v1/ws"),
+        auth,
+        alice,
+        caller,
+        target,
+        shutdown,
+        container,
+    }
+}
+
+#[tokio::test]
+async fn session_revocation_control_closes_live_connections_and_blocks_tokens() {
+    let h = harness(RegistryKicker::new).await;
+
+    let mut socket = connect(&h.ws_url, &h.target.access_token).await;
+    hello(&mut socket).await;
+
+    let path = format!("/v1/devices/{}", h.target.device_id);
+    let (status, _) =
+        http_request(h.addr, "DELETE", &path, Some(&h.caller.access_token), None).await;
+    assert_eq!(status, 204);
+
+    // SEC-011: the live connection for the revoked device closes immediately with 4002.
+    assert_eq!(close_code(&mut socket).await, Some(4002));
+
+    let revoked_session: bool =
+        sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM sessions WHERE id = $1")
+            .bind(h.target.session_id.0)
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    assert!(revoked_session);
+    let revoked_device: bool =
+        sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM devices WHERE id = $1")
+            .bind(h.target.device_id.0)
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+    assert!(revoked_device);
+
+    // The revoked device cannot present its access token again; the caller still can.
+    assert_eq!(upgrade_status(&h.ws_url, &h.target.access_token).await, 401);
+    let (status, _) =
+        http_request(h.addr, "GET", "/v1/me", Some(&h.target.access_token), None).await;
+    assert_eq!(status, 401);
+    let (status, _) =
+        http_request(h.addr, "GET", "/v1/me", Some(&h.caller.access_token), None).await;
+    assert_eq!(status, 200);
+
+    h.shutdown.cancel();
+    let _: UserId = h.alice;
+}
+
+#[tokio::test]
+async fn revocation_during_redis_outage_takes_effect_at_the_next_refresh() {
+    let h = harness(|_| DroppingKicker).await;
+
+    let mut socket = connect(&h.ws_url, &h.target.access_token).await;
+    hello(&mut socket).await;
+
+    // The revocation is recorded, but its control message is lost, as with Redis down.
+    h.auth
+        .logout(AuthenticatedCaller {
+            user_id: h.alice,
+            device_id: h.target.device_id,
+            session_id: h.target.session_id,
+        })
+        .await
+        .unwrap();
+
+    // The already-open socket keeps working until the access token itself expires.
+    assert!(stays_open(&mut socket, std::time::Duration::from_secs(2)).await);
+    assert_eq!(ACCESS_TOKEN_LIFETIME, time::Duration::minutes(15));
+
+    // The next refresh is refused, so the client cannot obtain a newer token.
+    let body = json!({ "refresh_token": h.target.refresh_token }).to_string();
+    let (status, _) = http_request(h.addr, "POST", "/v1/auth/refresh", None, Some(&body)).await;
+    assert_eq!(status, 401);
+
+    // Any new connection is refused too, because the session is no longer active.
+    assert_eq!(upgrade_status(&h.ws_url, &h.target.access_token).await, 401);
+
+    // Control: the same request for a session that was not revoked still refreshes.
+    let body = json!({ "refresh_token": h.caller.refresh_token }).to_string();
+    let (status, _) = http_request(h.addr, "POST", "/v1/auth/refresh", None, Some(&body)).await;
+    assert_eq!(status, 200);
+
+    socket.close(None).await.unwrap();
+    h.shutdown.cancel();
+}
