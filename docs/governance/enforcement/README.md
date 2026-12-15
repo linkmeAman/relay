@@ -27,6 +27,8 @@ This directory holds the mechanical enforcement scripts, mirrored repository con
 
 Run commands from the repository root.
 
+Branch protection gate manifest (`WF-002`, `WF-003`, `WF-011`): `python3 docs/governance/enforcement/scripts/check_branch_protection.py`; see [branch-protection.md](branch-protection.md) for live JSON checks and owner setup.
+
 ### Always runnable (before Rust or Flutter code exists)
 
 1. **Governance checker self-tests:**

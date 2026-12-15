@@ -5,6 +5,8 @@
 name: Governance
 
 on:
+  schedule:
+    - cron: '0 7 * * 1'
   pull_request:
     types: [opened, edited, synchronize, reopened]
   workflow_call:
@@ -178,3 +180,36 @@ jobs:
         with:
           name: governance-conformance-report
           path: docs/governance/CONFORMANCE.md
+
+  branch-protection:
+    name: Branch protection
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check branch-protection gate manifest (WF-011)
+        run: python3 docs/governance/enforcement/scripts/check_branch_protection.py
+
+      - name: Check live branch-protection settings (WF-002, WF-003, WF-011)
+        env:
+          GH_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::BRANCH_PROTECTION_TOKEN is unset; live branch protection skipped. Static gate manifest check still ran."
+            exit 0
+          fi
+          if ! gh api "repos/$REPO/branches/main/protection" > "$RUNNER_TEMP/protection.json"; then
+            echo "::error::WF-002: main branch protection is missing or unreadable"
+            exit 1
+          fi
+          if ! gh api "repos/$REPO" > "$RUNNER_TEMP/repository.json"; then
+            echo "::error::WF-003: repository merge settings are unreadable"
+            exit 1
+          fi
+          python3 docs/governance/enforcement/scripts/check_branch_protection.py --live \
+            --protection "$RUNNER_TEMP/protection.json" --repository "$RUNNER_TEMP/repository.json"
