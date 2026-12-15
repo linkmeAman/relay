@@ -16,6 +16,7 @@ This directory holds the mechanical enforcement scripts, mirrored repository con
 | `docs/governance/enforcement/scripts/check_commit_messages.py` (+ `test_check_commit_messages.py`) | Stays in place | Active at `G0` (stays in place) | `13_workflow.md` (`WF`), `AGENTS.md` hard rule 3 |
 | `docs/governance/enforcement/scripts/check_todos.py` (+ `test_check_todos.py`) | Stays in place | Active at `G0` (stays in place) | `13_workflow.md` (`WF-029`) |
 | `docs/governance/enforcement/scripts/check_secrets.py` (+ `test_check_secrets.py`) | Stays in place | Active at `G0` (stays in place) | `09_security_privacy.md` (`SEC-032`) |
+| `docs/governance/enforcement/scripts/check_pr_labels.py` (+ `test_check_pr_labels.py`) | Stays in place; run by `.github/workflows/pr-labels.yml` (job `pr-label-check`) | Active at `G0` (stays in place) | `13_workflow.md` (`WF-010`), `05_protocol.md` (`PRO-005`) |
 | `docs/governance/enforcement/scripts/check_protocol_fixtures.py` (+ `test_check_protocol_fixtures.py`) | Stays in place | Active at `G2` (stays in place) | `05_protocol.md` (`PRO`), `10_testing_quality.md` (`TST`) |
 | `docs/governance/enforcement/scripts/check_sqlx_offline.py` (+ `test_check_sqlx_offline.py`) | Stays in place | Active at `G2` (stays in place) | `04_backend.md` (`BE`), `10_testing_quality.md` (`TST`), `12_release_gates.md` (`REL`), `13_workflow.md` (`WF`) |
 | `docs/governance/enforcement/scripts/check_architecture.py` (+ `test_check_architecture.py`, `fixtures/`) | Stays in place | Active when `Cargo.toml` exists (`G0`, stays in place) | `02_architecture.md` (`ARC`), `06_client_engine.md` (`CE`), `10_testing_quality.md` (`TST`) |
@@ -57,22 +58,26 @@ Run commands from the repository root.
    ```sh
    python3 docs/governance/enforcement/scripts/conformance_report.py
    ```
+8. **PR label check** (`WF-010`: `compat` for `crates/relay-protocol/` or `docs/protocol/fixtures/`, `migration` for PostgreSQL/SQLite migrations, `security` for auth/`relay-crypto`/secrets/security configs; `PRO-005`: editing, renaming, or removing an existing `docs/protocol/fixtures/` file also needs a `Compatibility: <impact>` line or `## Compatibility` section in the PR body; path table in the script docstring; labels via `--label`/`PR_LABELS` JSON, body via `--body-file`/`PR_BODY`):
+   ```sh
+   python3 docs/governance/enforcement/scripts/check_pr_labels.py --base-ref origin/main --label compat --body-file pr-body.md
+   ```
 
 ### Once the Rust workspace (`Cargo.toml`) exists (`G0`+)
 
-8. **Rust crate dependency-direction check:**
+9. **Rust crate dependency-direction check:**
    ```sh
    cargo metadata --format-version 1 | python3 docs/governance/enforcement/scripts/check_architecture.py
    ```
-9. **Rust dependency policy check** (requires `deny.toml` at repo root and `cargo-deny` installed):
+10. **Rust dependency policy check** (requires `deny.toml` at repo root and `cargo-deny` installed):
    ```sh
    cargo deny check
    ```
-10. **Protocol golden fixtures check** (valid JSON, test references under `crates/`, and `include_str!` path existence):
+11. **Protocol golden fixtures check** (valid JSON, test references under `crates/`, and `include_str!` path existence):
     ```sh
     python3 docs/governance/enforcement/scripts/check_protocol_fixtures.py
     ```
-11. **SQLx offline metadata heuristic check** (run-free heuristic: `sqlx::query*!` macro count <= `.sqlx/query-*.json` count, and every `.sqlx` table reference exists in `server/relay-server/migrations/*.sql`):
+12. **SQLx offline metadata heuristic check** (run-free heuristic: `sqlx::query*!` macro count <= `.sqlx/query-*.json` count, and every `.sqlx` table reference exists in `server/relay-server/migrations/*.sql`):
     ```sh
     python3 docs/governance/enforcement/scripts/check_sqlx_offline.py
     ```
@@ -88,18 +93,18 @@ Run commands from the repository root.
     cargo sqlx prepare --workspace --check -- --all-targets
     ```
 
-12. **`deny_unknown_fields` guard** (`PRO-014`: protocol wire types must ignore unknown JSON fields; CI step `grep-no-deny-unknown-fields`):
+13. **`deny_unknown_fields` guard** (`PRO-014`: protocol wire types must ignore unknown JSON fields; CI step `grep-no-deny-unknown-fields`):
     ```sh
     ! grep -rn deny_unknown_fields crates/relay-protocol
     ```
 
 ### Once the Flutter app (`apps/mobile/lib`) exists (`G1` spike / Week 12+)
 
-13. **Dart layer, import, banned-package, and token check:**
+14. **Dart layer, import, banned-package, and token check:**
     ```sh
     python3 docs/governance/enforcement/scripts/check_dart_architecture.py apps/mobile/lib
     ```
-14. **Flutter analyzer and lints** (requires `apps/mobile/analysis_options.yaml` installed and `flutter pub get` run):
+15. **Flutter analyzer and lints** (requires `apps/mobile/analysis_options.yaml` installed and `flutter pub get` run):
     ```sh
     (cd apps/mobile && flutter analyze)
     ```

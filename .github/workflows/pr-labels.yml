@@ -1,0 +1,44 @@
+# Relay PR label checks (WF-010, PRO-005).
+# Separate from governance.yml so label edits re-run only this cheap job.
+# Labels, body and base ref reach the script through env vars, never shell interpolation.
+# The diff is origin/<base>...HEAD (merge-base), so base commits merged after the PR
+# branched are not counted as PR changes.
+name: PR labels
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, labeled, unlabeled, reopened]
+
+concurrency:
+  group: pr-labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pr-label-check:
+    name: pr-label-check (WF-010) and pr-label-compat (PRO-005)
+    runs-on: ubuntu-latest
+    env:
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+      PR_BODY: ${{ github.event.pull_request.body }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: pr-label-check (WF-010 compat, migration, security labels)
+        run: python3 docs/governance/enforcement/scripts/check_pr_labels.py --base-ref "origin/$BASE_REF" --rule WF-010
+
+      - name: pr-label-compat (PRO-005 fixture edits need compat label and Compatibility notes)
+        if: ${{ !cancelled() }}
+        run: python3 docs/governance/enforcement/scripts/check_pr_labels.py --base-ref "origin/$BASE_REF" --rule PRO-005
