@@ -21,6 +21,7 @@ pub struct SyncMachine {
     pending: Vec<PendingSend>,
     // shortcut: completed IDs live until drop; use durable lookups if long sessions need bounded caches.
     completed_clients: Vec<ClientMessageId>,
+    failed_clients: Vec<ClientMessageId>,
     confirmed_messages: Vec<MessageId>,
 }
 
@@ -54,6 +55,7 @@ impl SyncMachine {
             applying: Vec::new(),
             pending: Vec::new(),
             completed_clients: Vec::new(),
+            failed_clients: Vec::new(),
             confirmed_messages: Vec::new(),
         }
     }
@@ -69,12 +71,17 @@ impl SyncMachine {
                 self.hello()
             }
             Input::Disconnected => self.reconnect(None),
+            Input::UserRetry { client_message_id } => {
+                self.failed_clients.retain(|id| *id != client_message_id);
+                Vec::new()
+            }
             Input::LocalSend {
                 client_message_id,
                 conversation_id,
                 body,
             } => {
                 if self.completed_clients.contains(&client_message_id)
+                    || self.failed_clients.contains(&client_message_id)
                     || self
                         .pending
                         .iter()
@@ -296,7 +303,7 @@ impl SyncMachine {
             .position(|p| Some(p.client_message_id) == id)
         {
             let pending = self.pending.remove(index);
-            self.completed_clients.push(pending.client_message_id);
+            self.failed_clients.push(pending.client_message_id);
             return vec![Action::MarkFailed {
                 client_message_id: pending.client_message_id,
                 code: error.code,

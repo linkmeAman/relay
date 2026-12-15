@@ -53,6 +53,11 @@ pub enum Input {
         /// Message text to transmit.
         body: String,
     },
+    /// The user requeued this failed ID in durable storage; confirmed IDs stay final.
+    UserRetry {
+        /// Idempotency key of the failed send to allow through the next LocalSend.
+        client_message_id: ClientMessageId,
+    },
     /// Exactly one completion for the outstanding ApplyBatch, even after disconnect.
     BatchApplied {
         /// Durable cursor after the relocated batch committed.
