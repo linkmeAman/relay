@@ -463,181 +463,92 @@ fn listen_renews_access_in_band_before_expiry() {
     server.join().unwrap();
 }
 
-/// `GET /v1/me` answering that the session is still valid (`ADR-031`).
-fn me_ok(info: &RequestInfo) -> ServerAction {
-    assert!(!info.is_ws_upgrade);
-    assert_eq!(info.method, "GET");
-    assert_eq!(info.path_and_query, "/v1/me");
-    assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
-    http(
-        200,
-        json!({"user_id": USER, "handle": "alice", "email": "alice@example.test", "created_at": "2026-12-08T09:58:00Z"}),
-    )
+/// Kills a spawned listener even when an assertion fails first, so no process outlives
+/// the test.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
-/// F1: a `4002` close whose session `GET /v1/me` still accepts is a replaced socket, not a
-/// revocation: the session stays saved and the listener reconnects for the next message.
+/// F1, conforming fix (`CE-043`, `PRO-020`): the server keeps one socket per device and
+/// closes the older one with `4002`, which signs the client out. So while `relay listen`
+/// runs, `relay send` (and a second `relay listen`) on the same config directory refuse
+/// before opening a socket, and the listener's session and socket stay intact. A listener
+/// that crashes leaves no stale lock: `send` works again right after it dies.
 #[test]
-fn listen_keeps_session_and_reconnects_when_4002_was_a_replacement() {
-    let (ack_tx, ack_rx) = mpsc::channel();
-    let (url, server) = start_server(4, move |idx, info| match idx {
-        0 => ServerAction::Ws(Box::new(|mut conn| {
-            assert_eq!(recv_json(&mut conn)["payload"]["cursor"], 0);
-            conn.send_close(4002);
-            let _ = conn.recv();
-        })),
-        1 => me_ok(&info),
-        2 => {
-            assert!(info.is_ws_upgrade);
-            assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
-            let ack_tx = ack_tx.clone();
-            ServerAction::Ws(Box::new(move |mut conn| {
-                assert_eq!(recv_json(&mut conn)["payload"]["cursor"], 0);
-                conn.send_json(&event(1, "message.new", 10));
-                ack_tx.send(recv_json(&mut conn)).unwrap();
-                assert!(drain_text(&mut conn).is_empty());
-            }))
+fn send_refuses_while_listen_runs_and_works_after_the_listener_dies() {
+    let upgrades = Arc::new(Mutex::new(0usize));
+    let seen = Arc::clone(&upgrades);
+    let (url, server) = start_server(2, move |idx, info| {
+        assert!(
+            info.is_ws_upgrade,
+            "unexpected HTTP request {}",
+            info.path_and_query
+        );
+        *seen.lock().unwrap() += 1;
+        match idx {
+            0 => ServerAction::Ws(Box::new(|mut conn| {
+                assert_eq!(recv_json(&mut conn)["type"], "sync.hello");
+                conn.send_json(
+                    &json!({"version": 1, "type": "sync.caught_up", "payload": {"head": 0}}),
+                );
+                let _ = drain_text(&mut conn);
+            })),
+            1 => ServerAction::Ws(Box::new(|mut conn| {
+                let frame = recv_json(&mut conn);
+                assert_eq!(frame["type"], "message.send");
+                conn.send_json(&json!({
+                    "version": 1, "type": "message.accepted",
+                    "request_id": frame["request_id"],
+                    "payload": {
+                        "message_id": MESSAGE, "conversation_id": CONVERSATION,
+                        "sequence_number": 10, "created_at": "2026-12-09T00:00:00Z"
+                    }
+                }));
+                let _ = conn.recv();
+            })),
+            _ => panic!("unexpected connection {idx}"),
         }
-        3 => http(
-            200,
-            json!({"messages": [message(10, PEER, "after replace", "2026-12-09T00:00:00Z")]}),
-        ),
-        _ => panic!("unexpected connection {idx}"),
     });
-    let cli = Cli::new("listen-4002-replaced");
+    let cli = Cli::new("send-while-listening");
     cli.configure(&url, None);
     let before = cli.state();
-    let mut child = cli.spawn(&["listen"], None);
-    let lines = stdout_lines(&mut child);
-    let out = lines_until(&lines, "  them: after replace");
-    assert_eq!(
-        out,
-        [
-            format!("event\t1\tmessage.new\t{CONVERSATION}\t#10"),
-            "  them: after replace".into()
-        ]
-    );
-    let ack = ack_rx.recv_timeout(WAIT).unwrap();
-    assert_eq!(ack["type"], "sync.ack");
-    assert_eq!(ack["payload"]["cursor"], 1);
-    assert_eq!(cli.state()["session"], before["session"]);
-    assert_eq!(cli.state()["event_cursor"], 1);
-    stop(child);
-    server.join().unwrap();
-}
-
-/// F1: when another long-running connection of this device keeps replacing the socket, the
-/// listener stops with a clear message instead of fighting it, and keeps the session.
-#[test]
-fn listen_stops_with_session_kept_when_repeatedly_replaced() {
-    let (url, server) = start_server(6, move |idx, info| {
-        if idx % 2 == 1 {
-            return me_ok(&info);
-        }
-        assert!(info.is_ws_upgrade);
-        ServerAction::Ws(Box::new(|mut conn| {
-            let _ = conn.recv();
-            conn.send_close(4002);
-            let _ = conn.recv();
-        }))
-    });
-    let cli = Cli::new("listen-4002-taken-over");
-    cli.configure(&url, Some(4));
-    let before = cli.state();
-    let output = cli.run(&["listen"], None);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(
-            "another connection for this device took over; stop the other `relay listen` or use a separate login"
-        ),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("revoked"), "{stderr}");
-    assert_eq!(cli.state(), before);
-    server.join().unwrap();
-}
-
-/// F1 end to end: like the server's connection registry, the fake server keeps one socket
-/// per device and closes the older one with `4002` when `relay send` connects from the same
-/// login. The send succeeds, and the listener keeps its session, reconnects and shows the
-/// message it missed.
-#[test]
-fn send_while_listening_on_the_same_login_keeps_the_listener_session() {
-    let current: Arc<Mutex<Option<WsConn>>> = Arc::new(Mutex::new(None));
-    let accepted = Arc::new(Mutex::new(false));
-    let (url, server) = start_server(5, move |_idx, info| {
-        if !info.is_ws_upgrade {
-            if info.path_and_query == "/v1/me" {
-                return me_ok(&info);
-            }
-            assert!(info.path_and_query.starts_with("/v1/conversations/"));
-            return http(
-                200,
-                json!({"messages": [message(10, USER, "raced", "2026-12-09T00:00:00Z")]}),
-            );
-        }
-        assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
-        let current = Arc::clone(&current);
-        let accepted = Arc::clone(&accepted);
-        ServerAction::Ws(Box::new(move |mut conn| {
-            // registry.rs: a new socket for the same (user, device) replaces the old one.
-            if let Some(mut previous) = current.lock().unwrap().replace(conn.try_clone()) {
-                previous.try_send_close(4002);
-            }
-            let first = recv_json(&mut conn);
-            match first["type"].as_str() {
-                Some("sync.hello") => {
-                    let head = if *accepted.lock().unwrap() {
-                        if first["payload"]["cursor"] == 0 {
-                            conn.send_json(&event(1, "message.new", 10));
-                        }
-                        1
-                    } else {
-                        0
-                    };
-                    conn.send_json(
-                        &json!({"version": 1, "type": "sync.caught_up", "payload": {"head": head}}),
-                    );
-                    let _ = drain_text(&mut conn);
-                }
-                Some("message.send") => {
-                    *accepted.lock().unwrap() = true;
-                    conn.send_json(&json!({
-                        "version": 1, "type": "message.accepted",
-                        "request_id": first["request_id"],
-                        "payload": {
-                            "message_id": MESSAGE, "conversation_id": CONVERSATION,
-                            "sequence_number": 10, "created_at": "2026-12-09T00:00:00Z"
-                        }
-                    }));
-                    let _ = conn.recv();
-                }
-                other => panic!("unexpected first frame {other:?}"),
-            }
-        }))
-    });
-    let cli = Cli::new("listen-send-race");
-    cli.configure(&url, None);
-    let before = cli.state();
-    let mut child = cli.spawn(&["listen"], None);
-    let lines = stdout_lines(&mut child);
+    let mut listener = KillOnDrop(cli.spawn(&["listen"], None));
+    let lines = stdout_lines(&mut listener.0);
     assert_eq!(lines_until(&lines, "caught up at 0"), ["caught up at 0"]);
 
-    let sent = cli.ok(&["send", CONVERSATION, "raced"], None);
-    assert_eq!(sent, format!("sent\t#10\t{MESSAGE}\n"));
+    let refused = cli.run(&["send", CONVERSATION, "hello"], None);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("nothing was sent"), "{stderr}");
+    assert!(stderr.contains("RELAY_CONFIG_DIR"), "{stderr}");
+    assert!(refused.stdout.is_empty());
 
-    let out = lines_until(&lines, "caught up at 1");
+    let second = cli.run(&["listen"], None);
+    assert!(!second.status.success());
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(stderr.contains("another relay listen or send"), "{stderr}");
+
     assert_eq!(
-        out,
-        [
-            format!("event\t1\tmessage.new\t{CONVERSATION}\t#10"),
-            "  me: raced".into(),
-            "caught up at 1".into()
-        ]
+        *upgrades.lock().unwrap(),
+        1,
+        "a refused command opened a socket"
     );
+    assert_eq!(cli.state(), before);
+    assert!(
+        lines.try_recv().is_err(),
+        "the listener printed more output"
+    );
+
+    // A crash (SIGKILL) releases the OS lock with the process.
+    listener.0.kill().unwrap();
+    listener.0.wait().unwrap();
+    let sent = cli.ok(&["send", CONVERSATION, "hello"], None);
+    assert_eq!(sent, format!("sent\t#10\t{MESSAGE}\n"));
     assert_eq!(cli.state()["session"], before["session"]);
-    assert_eq!(cli.state()["event_cursor"], 1);
-    stop(child);
     server.join().unwrap();
 }

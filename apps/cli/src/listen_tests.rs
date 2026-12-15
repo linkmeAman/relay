@@ -169,17 +169,8 @@ async fn listen_leaves_event_unacked_after_bounded_history_retries() {
         Arc::clone(&resumed_cursor),
     );
     let last = HISTORY_MAX_ATTEMPTS as usize + 1;
-    // WS, HISTORY_MAX_ATTEMPTS failing history reads, the reconnect, then the `GET /v1/me`
-    // that confirms the final `4002` is a real revocation.
-    let (url, thread) = start_server(last + 2, move |idx, info| {
-        if idx == last + 1 {
-            assert!(!info.is_ws_upgrade);
-            assert_eq!(info.path_and_query, "/v1/me");
-            return ServerAction::Http {
-                status: 401,
-                body: json!({"code": "unauthorized", "message": "revoked"}).to_string(),
-            };
-        }
+    // WS, HISTORY_MAX_ATTEMPTS failing history reads, then the reconnect.
+    let (url, thread) = start_server(last + 1, move |idx, info| {
         if idx == 0 {
             let frames_srv = Arc::clone(&frames_srv);
             return ServerAction::Ws(Box::new(move |mut conn| {

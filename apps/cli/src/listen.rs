@@ -1,7 +1,7 @@
 //! `relay listen`: cursor sync, live events, snapshot reset and in-band access renewal
 //! (`ADR-015`, `ADR-017`, `ADR-025`, `ADR-029`, `PRO-035`–`PRO-038`).
 
-use std::{collections::VecDeque, time::Duration};
+use std::time::Duration;
 
 use relay_domain::{EventSeq, SequenceNumber, UserId};
 use relay_network::{
@@ -17,8 +17,8 @@ use tokio::time::Instant;
 
 use crate::{
     Error,
-    commands::{Renewal, render_message_sender_and_body, renew},
-    live::{access_token, confirm_revocation, ensure_fresh_session, random_jitter_ms},
+    commands::{Renewal, clear_session, render_message_sender_and_body, renew},
+    live::{access_token, ensure_fresh_session, random_jitter_ms},
     session::{State, Store},
     snapshot,
 };
@@ -33,13 +33,6 @@ const RESET_MAX_ATTEMPTS: u32 = 2;
 const RENEW_LEAD: Duration = Duration::from_secs(60);
 /// Pause after a renewal (or a transient renewal failure) before the next attempt.
 const RENEW_RETRY: Duration = Duration::from_secs(5);
-/// Shortest wait before reconnecting after another connection of this device replaced the
-/// socket: long enough for a one-shot `relay send` to finish first.
-const REPLACED_MIN_DELAY: Duration = Duration::from_secs(2);
-/// Replacements within [`REPLACED_WINDOW`] after which the listener gives up: another
-/// long-running connection (a second `relay listen`) owns this device's socket.
-const REPLACED_MAX: usize = 3;
-const REPLACED_WINDOW: Duration = Duration::from_secs(60);
 
 /// Compatibility bridge until CH10 changes `Event.sequence_number` to `Option<SequenceNumber>`.
 trait OptSequence {
@@ -101,8 +94,6 @@ pub(crate) async fn listen(
 struct Flags {
     refreshed_for_4001: bool,
     resets_applied: u32,
-    /// When recent `4002` closes turned out to be replacements, oldest first.
-    replaced_at: VecDeque<Instant>,
 }
 
 enum ListenStep {
@@ -127,7 +118,6 @@ async fn listen_with_schedule(
     let mut flags = Flags {
         refreshed_for_4001: false,
         resets_applied: 0,
-        replaced_at: VecDeque::new(),
     };
     let started = Instant::now();
 
@@ -149,10 +139,8 @@ async fn listen_with_schedule(
                         continue;
                     }
                     Ok(Err(WsError::SessionRevoked)) => {
-                        if !recover_replaced(api, store, state, &mut flags, &mut reconnector).await? {
-                            return Ok(());
-                        }
-                        continue;
+                        clear_session(store, state).await?;
+                        return Err(Error::Ws(WsError::SessionRevoked));
                     }
                     Ok(Err(WsError::InvalidUrl)) => return Err(Error::Ws(WsError::InvalidUrl)),
                     Ok(Err(_)) | Err(_) => {
@@ -223,10 +211,8 @@ async fn listen_with_schedule(
                 recover_unauthorized(api, store, state, &mut flags).await?;
             }
             ListenStep::SessionRevoked => {
-                reconnector.on_disconnected(started.elapsed());
-                if !recover_replaced(api, store, state, &mut flags, &mut reconnector).await? {
-                    return Ok(());
-                }
+                clear_session(store, state).await?;
+                return Err(Error::Ws(WsError::SessionRevoked));
             }
             ListenStep::TransientDrop => {
                 reconnector.on_disconnected(started.elapsed());
@@ -252,51 +238,6 @@ async fn recover_unauthorized(
     renew(api, store, state, Renewal::UnlessNewerOnDisk).await?;
     flags.refreshed_for_4001 = true;
     Ok(())
-}
-
-/// Handles a `4002` close. A revoked session is cleared and ends the listener; a socket
-/// replaced by another connection of this device keeps the session and reconnects after a
-/// short backoff, unless replacements keep coming (`SEC-011`, `PRO-029`). Returns `false`
-/// on Ctrl-C.
-async fn recover_replaced(
-    api: &ApiClient,
-    store: &Store,
-    state: &mut State,
-    flags: &mut Flags,
-    reconnector: &mut Reconnector,
-) -> Result<bool, Error> {
-    tokio::select! {
-        biased;
-        sig = tokio::signal::ctrl_c() => {
-            let _ = sig;
-            return Ok(false);
-        }
-        confirmed = confirm_revocation(api, store, state) => confirmed?,
-    }
-    let now = Instant::now();
-    while flags
-        .replaced_at
-        .front()
-        .is_some_and(|at| now.duration_since(*at) >= REPLACED_WINDOW)
-    {
-        flags.replaced_at.pop_front();
-    }
-    flags.replaced_at.push_back(now);
-    if flags.replaced_at.len() >= REPLACED_MAX {
-        return Err(Error::ListenerTakenOver);
-    }
-    eprintln!("another connection for this device replaced this one; reconnecting");
-    let delay = reconnector
-        .next_delay(random_jitter_ms)
-        .max(REPLACED_MIN_DELAY);
-    tokio::select! {
-        biased;
-        sig = tokio::signal::ctrl_c() => {
-            let _ = sig;
-            Ok(false)
-        }
-        _ = tokio::time::sleep(delay) => Ok(true),
-    }
 }
 
 struct Connection<'a> {

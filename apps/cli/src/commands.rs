@@ -37,7 +37,10 @@ Passwords are read as one stdin line; input from an interactive terminal may ech
 Dev-only credentials: RELAY_CONFIG_DIR/session.json, otherwise
 $XDG_CONFIG_HOME/relay/session.json or $HOME/.config/relay/session.json.
 The directory is 0700 and the file is 0600 on Unix. Session updates take a lock
-(session.lock), so listen can keep running while you send from another terminal.
+(session.lock), so commands such as history can run while listen runs.
+The server keeps one WebSocket per device, so send refuses to run while listen
+(connection.lock) runs with the same config directory: send from a second device
+profile instead (another RELAY_CONFIG_DIR, logged in there).
 Plain HTTP is for local development on a trusted LAN; use HTTPS when deployed.";
 
 pub(crate) async fn execute(
@@ -213,6 +216,13 @@ async fn execute_authenticated(
     state: &mut State,
 ) -> Result<(), Error> {
     let session = state.session.as_ref().ok_or(Error::SessionRequired)?;
+    // Claimed before any request, so a refused command opens no socket (see
+    // `Store::try_lock_connection`); held until the command returns.
+    let _connection = match command {
+        Command::Send(..) => Some(store.try_lock_connection()?.ok_or(Error::ListenerRunning)?),
+        Command::Listen(_) => Some(store.try_lock_connection()?.ok_or(Error::ConnectionInUse)?),
+        _ => None,
+    };
     let api = ApiClient::new(state.server_url.clone())?;
     if command == Command::Refresh || needs_refresh(session, OffsetDateTime::now_utc())? {
         refresh(&api, store, state).await?;

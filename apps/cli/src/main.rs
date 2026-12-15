@@ -44,17 +44,13 @@ pub(crate) enum Error {
     #[error("another relay command replaced or removed the saved session; run relay listen again")]
     SessionChanged,
     #[error(
-        "the server closed the connection as revoked, but the session could not be checked; the saved session was kept; try again"
+        "relay listen (or another relay send) is connected with this config directory, and the server allows one connection per device; nothing was sent; send from a second device profile: set RELAY_CONFIG_DIR to another directory and log in there"
     )]
-    RevocationUnconfirmed,
+    ListenerRunning,
     #[error(
-        "another connection for this device replaced this one before the server confirmed the message; the session was kept; check relay history before sending again"
+        "another relay listen or send is connected with this config directory, and the server allows one connection per device; stop it first, or listen from a second device profile (another RELAY_CONFIG_DIR)"
     )]
-    ConnectionReplaced,
-    #[error(
-        "another connection for this device took over; stop the other `relay listen` or use a separate login"
-    )]
-    ListenerTakenOver,
+    ConnectionInUse,
     #[error("could not read message from stdin")]
     BodyInput,
     #[error(

@@ -26,6 +26,12 @@ pub(crate) struct SessionLock {
     _file: File,
 }
 
+/// Held advisory lock on `connection.lock`: this process owns the login's one WebSocket.
+/// Dropping it (or the process exiting, even by a crash) releases the lock.
+pub(crate) struct ConnectionLock {
+    _file: File,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct State {
     pub(crate) server_url: String,
@@ -125,14 +131,7 @@ impl Store {
     /// (`ADR-017`: reusing a rotated refresh token revokes the whole family). The lock is
     /// released when the returned guard drops.
     pub(crate) async fn lock(&self) -> Result<SessionLock, Error> {
-        self.ensure_dir()?;
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let file = options
-            .open(self.dir.join("session.lock"))
-            .map_err(|_| Error::Storage)?;
+        let file = self.open_lock_file("session.lock")?;
         let deadline = tokio::time::Instant::now() + LOCK_TIMEOUT;
         loop {
             match file.try_lock() {
@@ -143,6 +142,34 @@ impl Store {
                 Err(_) => return Err(Error::Storage),
             }
         }
+    }
+
+    /// Claims this login's one WebSocket connection without waiting (`CE-043`, `PRO-020`).
+    ///
+    /// The server keeps one WebSocket per user and device and closes the older socket with
+    /// `4002` when a newer one connects. `4002` signs the client out, so two commands of one
+    /// login must never be connected at once: `listen` holds this advisory OS lock on
+    /// `connection.lock` for as long as it runs and `send` for its one exchange. Returns
+    /// `None` when another process holds it. The OS releases the lock when the holder exits,
+    /// so a crashed listener never leaves a stale lock behind.
+    pub(crate) fn try_lock_connection(&self) -> Result<Option<ConnectionLock>, Error> {
+        let file = self.open_lock_file("connection.lock")?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(ConnectionLock { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(_) => Err(Error::Storage),
+        }
+    }
+
+    fn open_lock_file(&self, name: &str) -> Result<File, Error> {
+        self.ensure_dir()?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        options
+            .open(self.dir.join(name))
+            .map_err(|_| Error::Storage)
     }
 
     /// Re-reads the saved session while the caller holds [`Store::lock`] and reconciles it
@@ -255,6 +282,28 @@ mod tests {
             0o600
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "rotated-test-session");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn connection_lock_is_exclusive_and_released_on_drop() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../.scratch/n1-connection-lock-{}",
+            std::process::id()
+        ));
+        let store = Store { dir: dir.clone() };
+        let held = store.try_lock_connection().unwrap().unwrap();
+        assert!(store.try_lock_connection().unwrap().is_none());
+        assert_eq!(
+            fs::metadata(dir.join("connection.lock"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        drop(held);
+        assert!(store.try_lock_connection().unwrap().is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 
