@@ -7,7 +7,7 @@ use relay_domain::{DeviceId, SessionId, UserId};
 use sqlx::types::Uuid;
 use time::{Duration, OffsetDateTime};
 
-use super::AuthError;
+use super::{AuthError, SessionFamily};
 
 /// The two purposes a six-digit code is issued for (ADR-031).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +135,10 @@ pub enum RotateOutcome {
         device_id: DeviceId,
         session_id: SessionId,
     },
-    TokenReused,
+    /// A rotated token was presented again; the whole `family` is now revoked.
+    TokenReused {
+        family: SessionFamily,
+    },
     Invalid,
 }
 
@@ -172,6 +175,12 @@ pub trait SessionRepository<Tx: Send>: Send + Sync {
         session_id: SessionId,
         now: OffsetDateTime,
     ) -> impl Future<Output = Result<bool, AuthError>> + Send;
+
+    /// The refresh-token family of `session_id`, or `None` for an unknown session.
+    fn family_of(
+        &self,
+        session_id: SessionId,
+    ) -> impl Future<Output = Result<Option<SessionFamily>, AuthError>> + Send;
 }
 
 /// Persistence port for the `email_codes` table (ADR-031 "Atomicity").

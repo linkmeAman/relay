@@ -9,7 +9,7 @@ use relay_protocol::{
 use time::OffsetDateTime;
 use tokio::time::Instant;
 
-use crate::modules::auth::{AccessClaims, AuthPorts, AuthService};
+use crate::modules::auth::{AccessClaims, AuthPorts, AuthService, SessionFamily};
 
 use super::{InboundHandler, WsFrame, handler::error_frame};
 
@@ -19,6 +19,7 @@ pub(super) struct AuthenticatedHandler<H, P: AuthPorts> {
     inner: H,
     auth: Arc<AuthService<P>>,
     claims: AccessClaims,
+    family: SessionFamily,
     grace: Duration,
     deadline: Instant,
 }
@@ -28,6 +29,7 @@ impl<H, P: AuthPorts> AuthenticatedHandler<H, P> {
         inner: H,
         auth: Arc<AuthService<P>>,
         claims: AccessClaims,
+        family: SessionFamily,
         grace: Duration,
     ) -> Self {
         let deadline = deadline(claims.expires_at, grace);
@@ -35,6 +37,7 @@ impl<H, P: AuthPorts> AuthenticatedHandler<H, P> {
             inner,
             auth,
             claims,
+            family,
             grace,
             deadline,
         }
@@ -66,15 +69,15 @@ impl<H: InboundHandler, P: AuthPorts> InboundHandler for AuthenticatedHandler<H,
             let Ok(refresh) = serde_json::from_value::<AuthRefresh>(envelope.payload) else {
                 return Ok(unauthorized);
             };
-            let Ok(claims) = self.auth.authenticate_access(&refresh.access_token).await else {
+            // A rotated refresh names a new session of the same family (ADR-017); the
+            // service checks user, device and family from the signed token alone.
+            let Ok(claims) = self
+                .auth
+                .authenticate_in_band(&refresh.access_token, &self.claims, self.family)
+                .await
+            else {
                 return Ok(unauthorized);
             };
-            if claims.user_id != self.claims.user_id
-                || claims.device_id != self.claims.device_id
-                || claims.session_id != self.claims.session_id
-            {
-                return Ok(unauthorized);
-            }
             self.deadline = deadline(claims.expires_at, self.grace);
             self.claims = claims;
             return Ok(None);

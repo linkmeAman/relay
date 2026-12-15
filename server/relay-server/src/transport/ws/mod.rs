@@ -73,6 +73,7 @@ mod tests {
             user_id: "00000000-0000-7000-8000-000000000001".parse().unwrap(),
             device_id: format!("00000000-0000-7000-8000-{n:012x}").parse().unwrap(),
             session_id: format!("00000000-0000-7000-8000-{n:012x}").parse().unwrap(),
+            family: None,
         }
     }
 

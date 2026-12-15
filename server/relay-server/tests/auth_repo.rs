@@ -7,9 +7,12 @@ use relay_server::{
         self, PgUnitOfWork, auth::PgSessionRepository, email_codes::PgEmailCodeRepository,
     },
     modules::{
-        auth::ports::{
-            EmailCodePurpose, EmailCodeRepository, NewEmailCode, NewSession, RotateOutcome,
-            RotatedSession, SessionRepository,
+        auth::{
+            SessionFamily,
+            ports::{
+                EmailCodePurpose, EmailCodeRepository, NewEmailCode, NewSession, RotateOutcome,
+                RotatedSession, SessionRepository,
+            },
         },
         uow::UnitOfWork,
     },
@@ -173,6 +176,19 @@ async fn refresh_family_reuse_session_rotation_replay_and_invalid_cases() {
         .unwrap();
     assert_eq!(s2_row.get::<Uuid, _>("device_id"), device_id.0);
     assert_eq!(s2_row.get::<Uuid, _>("family_id"), family_id);
+    // A rotated socket is bound to the family both sessions share (ADR-017).
+    assert_eq!(
+        repo.family_of(s1_id).await.unwrap(),
+        Some(SessionFamily(family_id))
+    );
+    assert_eq!(
+        repo.family_of(s2_id).await.unwrap(),
+        Some(SessionFamily(family_id))
+    );
+    assert_eq!(
+        repo.family_of(SessionId(Uuid::now_v7())).await.unwrap(),
+        None
+    );
     assert!(
         s2_row
             .get::<Option<OffsetDateTime>, _>("revoked_at")
@@ -198,7 +214,12 @@ async fn refresh_family_reuse_session_rotation_replay_and_invalid_cases() {
         .await
         .unwrap();
     uow.commit(tx).await.unwrap();
-    assert_eq!(replay, RotateOutcome::TokenReused);
+    assert_eq!(
+        replay,
+        RotateOutcome::TokenReused {
+            family: SessionFamily(family_id),
+        }
+    );
 
     let unrevoked_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sessions WHERE family_id = $1 AND revoked_at IS NULL",

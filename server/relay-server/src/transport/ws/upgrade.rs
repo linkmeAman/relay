@@ -11,7 +11,7 @@ use axum::{
         State, WebSocketUpgrade,
         ws::{CloseFrame, Message, Utf8Bytes, WebSocket},
     },
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use relay_protocol::{CloseCode, http::paths, limits::MAX_FRAME_BYTES};
@@ -23,8 +23,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     infrastructure::outbox::WakeBus,
-    modules::auth::{AccessClaims, AuthPorts, AuthService},
-    transport::http::state::AppState,
+    modules::auth::{AccessClaims, AuthPorts, AuthService, SessionFamily},
+    transport::http::{error::ApiError, state::AppState},
 };
 
 use super::{
@@ -104,6 +104,7 @@ where
     async fn serve_socket<P: AuthPorts>(
         &self,
         caller: AccessClaims,
+        family: SessionFamily,
         auth: Arc<AuthService<P>>,
         mut socket: WebSocket,
     ) {
@@ -111,6 +112,7 @@ where
             user_id: caller.user_id,
             device_id: caller.device_id,
             session_id: caller.session_id,
+            family: Some(family),
         };
         tracing::info!(
             user_id = %identity.user_id,
@@ -146,6 +148,7 @@ where
                         WsHandler::new(identity, messaging, sync, wake_bus, handle),
                         auth,
                         caller,
+                        family,
                         super::authentication::REFRESH_GRACE,
                     )
                 },
@@ -295,10 +298,18 @@ where
     S: EventSyncer,
     W: WakeBus + 'static,
 {
+    // Bind the socket to its refresh-token family so in-band refreshes from rotated
+    // sessions are accepted and family revocation still reaches it (ADR-017).
+    let family = match state.auth.session_family(caller.session_id).await {
+        Ok(family) => family,
+        Err(err) => return ApiError::from(err).into_response(),
+    };
     ws.max_frame_size(MAX_FRAME_BYTES)
         .max_message_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
-            ws_state.serve_socket(caller, state.auth, socket).await;
+            ws_state
+                .serve_socket(caller, family, state.auth, socket)
+                .await;
         })
 }
 
@@ -411,7 +422,17 @@ mod tests {
         async fn is_active(&self, _: SessionId, _: OffsetDateTime) -> Result<bool, AuthError> {
             Ok(self.0.load(std::sync::atomic::Ordering::SeqCst))
         }
+        /// Sessions 3 and 4 share [`FAMILY`] (4 is 3's rotation successor); 5 is another family.
+        async fn family_of(&self, id: SessionId) -> Result<Option<SessionFamily>, AuthError> {
+            Ok(match id.0.as_u128() {
+                3 | 4 => Some(FAMILY),
+                5 => Some(SessionFamily(Uuid::from_u128(200))),
+                _ => None,
+            })
+        }
     }
+
+    const FAMILY: SessionFamily = SessionFamily(Uuid::from_u128(100));
 
     struct Ports {
         fake: Fake,

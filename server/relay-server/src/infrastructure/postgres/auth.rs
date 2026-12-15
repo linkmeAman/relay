@@ -8,7 +8,7 @@ use crate::{
     infrastructure::postgres::PgTx,
     modules::{
         auth::{
-            AuthError,
+            AuthError, SessionFamily,
             ports::{NewSession, RotateOutcome, RotatedSession, SessionRepository},
         },
         devices::{DeviceSessionRevoker, DevicesError},
@@ -140,7 +140,9 @@ impl SessionRepository<PgTx> for PgSessionRepository {
             .execute(&mut **tx)
             .await
             .map_err(storage_err)?;
-            return Ok(RotateOutcome::TokenReused);
+            return Ok(RotateOutcome::TokenReused {
+                family: SessionFamily(row.family_id),
+            });
         }
 
         Ok(RotateOutcome::Invalid)
@@ -216,6 +218,15 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         .await
         .map_err(storage_err)?;
         Ok(active)
+    }
+
+    async fn family_of(&self, session_id: SessionId) -> Result<Option<SessionFamily>, AuthError> {
+        let family =
+            sqlx::query_scalar!("SELECT family_id FROM sessions WHERE id = $1", session_id.0,)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage_err)?;
+        Ok(family.map(SessionFamily))
     }
 }
 

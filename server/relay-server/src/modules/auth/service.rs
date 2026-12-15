@@ -5,7 +5,8 @@ use time::{Duration, OffsetDateTime};
 
 use super::{
     ACCESS_TOKEN_LIFETIME, AccessClaims, AuthServiceError as Error, AuthenticatedCaller, EmailCode,
-    LoginResult, OpaqueToken, PasswordHasherPool, RefreshResult, SessionKicker, TokenKeyring,
+    LoginResult, OpaqueToken, PasswordHasherPool, RefreshResult, SessionFamily, SessionKicker,
+    TokenKeyring,
     email::{EmailSender, OutgoingEmail, password_reset_email, verification_email},
     hash_token,
     ports::{
@@ -582,12 +583,14 @@ impl<P: AuthPorts> AuthService<P> {
             .map_err(|_| Error::Internal)?;
         match outcome {
             RotateOutcome::Invalid => Err(Error::Unauthorized),
-            RotateOutcome::TokenReused => {
+            RotateOutcome::TokenReused { family } => {
                 self.ports
                     .uow()
                     .commit(tx)
                     .await
                     .map_err(|_| Error::Internal)?;
+                // The family is revoked, so its live sockets close now (SEC-011, PRO-033).
+                self.ports.kicker().kick_family(family);
                 Err(Error::TokenReused)
             }
             RotateOutcome::Rotated {
@@ -617,12 +620,23 @@ impl<P: AuthPorts> AuthService<P> {
     }
 
     pub async fn logout(&self, caller: AuthenticatedCaller) -> Result<(), Error> {
+        let family = self
+            .ports
+            .sessions()
+            .family_of(caller.session_id)
+            .await
+            .map_err(|_| Error::Internal)?;
         self.ports
             .sessions()
             .revoke_session(caller.session_id, self.now())
             .await
             .map_err(|_| Error::Internal)?;
         self.ports.kicker().kick_session(caller.session_id);
+        // One revoked session makes the whole family inactive, so a socket that
+        // moved to a newer session of it by in-band refresh closes too (PRO-033).
+        if let Some(family) = family {
+            self.ports.kicker().kick_family(family);
+        }
         Ok(())
     }
 
@@ -804,6 +818,39 @@ impl<P: AuthPorts> AuthService<P> {
         }
         Ok(claims)
     }
+
+    /// The refresh-token family of a live session, which a WebSocket is bound to (ADR-017).
+    pub async fn session_family(&self, session_id: SessionId) -> Result<SessionFamily, Error> {
+        self.ports
+            .sessions()
+            .family_of(session_id)
+            .await
+            .map_err(|_| Error::Internal)?
+            .ok_or(Error::Unauthorized)
+    }
+
+    /// Verifies an in-band `auth.refresh` token for a socket bound to `family` (PRO-032, SEC-010).
+    ///
+    /// `POST /v1/auth/refresh` rotates into a new session of the same family, so the
+    /// token may name a different session; it must still be active and belong to the
+    /// socket's user, device and family. Only the signed token is trusted.
+    pub async fn authenticate_in_band(
+        &self,
+        token: &str,
+        current: &AccessClaims,
+        family: SessionFamily,
+    ) -> Result<AccessClaims, Error> {
+        let claims = self.authenticate_access(token).await?;
+        if claims.user_id != current.user_id || claims.device_id != current.device_id {
+            return Err(Error::Unauthorized);
+        }
+        if claims.session_id != current.session_id
+            && self.session_family(claims.session_id).await? != family
+        {
+            return Err(Error::Unauthorized);
+        }
+        Ok(claims)
+    }
 }
 
 fn parse_code(raw_email: &str, raw_code: &str) -> Result<(Email, EmailCode), Error> {
@@ -865,6 +912,7 @@ mod service_tests {
         codes: Vec<Code>,
         sessions: Vec<Session>,
         kicked_sessions: Vec<SessionId>,
+        kicked_families: Vec<SessionFamily>,
         kicked_users: Vec<UserId>,
         pause_begin: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     }
@@ -1202,7 +1250,9 @@ mod service_tests {
                         s.revoked = true;
                     }
                 }
-                return Ok(RotateOutcome::TokenReused);
+                return Ok(RotateOutcome::TokenReused {
+                    family: SessionFamily(old.session.family_id),
+                });
             }
             if old.revoked || old.session.expires_at <= now {
                 return Ok(RotateOutcome::Invalid);
@@ -1269,10 +1319,21 @@ mod service_tests {
                     })
             }))
         }
+        async fn family_of(&self, id: SessionId) -> Result<Option<SessionFamily>, AuthError> {
+            let state = self.0.lock().unwrap();
+            Ok(state
+                .sessions
+                .iter()
+                .find(|s| s.session.id == id)
+                .map(|s| SessionFamily(s.session.family_id)))
+        }
     }
     impl SessionKicker for Fake {
         fn kick_session(&self, id: SessionId) {
             self.0.lock().unwrap().kicked_sessions.push(id);
+        }
+        fn kick_family(&self, family: SessionFamily) {
+            self.0.lock().unwrap().kicked_families.push(family);
         }
         fn kick_device(&self, _: DeviceId) {}
         fn kick_user(&self, id: UserId) {
@@ -1515,11 +1576,15 @@ mod service_tests {
             .unwrap();
         let caller = s.authenticate_bearer(&login.access_token).await.unwrap();
         assert_eq!(caller.user_id, login.user_id);
+        let family = s.session_family(login.session_id).await.unwrap();
         let refresh = s.refresh(&login.refresh_token).await.unwrap();
+        assert!(s.ports.fake.0.lock().unwrap().kicked_families.is_empty());
         assert!(matches!(
             s.refresh(&login.refresh_token).await,
             Err(Error::TokenReused)
         ));
+        // Reuse revokes the family, so its live sockets are kicked (SEC-011).
+        assert_eq!(s.ports.fake.0.lock().unwrap().kicked_families, vec![family]);
         assert!(matches!(
             s.refresh(&refresh.refresh_token).await,
             Err(Error::Unauthorized)
@@ -1528,9 +1593,19 @@ mod service_tests {
             .login(handle("alice"), pass.clone(), Platform::Ios, None)
             .await
             .unwrap();
+        let family = s.session_family(login.session_id).await.unwrap();
         s.logout(s.authenticate_bearer(&login.access_token).await.unwrap())
             .await
             .unwrap();
+        assert!(
+            s.ports
+                .fake
+                .0
+                .lock()
+                .unwrap()
+                .kicked_families
+                .contains(&family)
+        );
         assert_eq!(
             s.authenticate_bearer(&login.access_token).await,
             Err(Error::Unauthorized)

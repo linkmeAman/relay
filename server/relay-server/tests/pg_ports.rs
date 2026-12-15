@@ -84,6 +84,8 @@ impl SessionKicker for RecordingKicker {
         self.sessions.lock().unwrap().push(session_id);
     }
 
+    fn kick_family(&self, _: relay_server::modules::auth::SessionFamily) {}
+
     fn kick_device(&self, _: DeviceId) {}
 
     fn kick_user(&self, user_id: UserId) {
@@ -314,6 +316,7 @@ async fn device_list_and_revoke() {
             user_id: target.user_id,
             device_id: target.device_id,
             session_id: target.session_id,
+            family: None,
         },
         Idle,
         Sink(frames),

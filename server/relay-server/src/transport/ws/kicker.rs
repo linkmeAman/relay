@@ -2,7 +2,7 @@
 
 use relay_domain::{DeviceId, SessionId, UserId};
 
-use crate::modules::auth::SessionKicker;
+use crate::modules::auth::{SessionFamily, SessionKicker};
 
 use super::ConnectionRegistry;
 
@@ -21,6 +21,10 @@ impl RegistryKicker {
 impl SessionKicker for RegistryKicker {
     fn kick_session(&self, session_id: SessionId) {
         self.registry.revoke_session(session_id);
+    }
+
+    fn kick_family(&self, family: SessionFamily) {
+        self.registry.revoke_family(family);
     }
 
     fn kick_device(&self, device_id: DeviceId) {

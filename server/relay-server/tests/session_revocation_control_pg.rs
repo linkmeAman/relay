@@ -5,6 +5,9 @@
 //! `4002` through the session kicker. SEC-012: when that control message never
 //! arrives, revocation still holds at the next token refresh, so a live socket
 //! survives no longer than one 15-minute access token (ADR-017).
+//!
+//! PRO-032, PRO-033: a socket is bound to its refresh-token family, so it accepts an
+//! in-band `auth.refresh` from the rotated session and still closes on revocation.
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -79,6 +82,8 @@ struct DroppingKicker;
 impl SessionKicker for DroppingKicker {
     fn kick_session(&self, _: SessionId) {}
 
+    fn kick_family(&self, _: relay_server::modules::auth::SessionFamily) {}
+
     fn kick_device(&self, _: DeviceId) {}
 
     fn kick_user(&self, _: UserId) {}
@@ -108,15 +113,25 @@ struct Credentials {
 /// Inserts one active device with one active session the caller can revoke.
 async fn issue_credentials(pool: &PgPool, keys: &TokenKeyring, user: UserId) -> Credentials {
     let device = DeviceId(Uuid::now_v7());
-    let session = SessionId(Uuid::now_v7());
-    let now = OffsetDateTime::now_utc();
-    let (refresh_token, refresh_token_hash) = OpaqueToken::generate().unwrap();
     sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")
         .bind(device.0)
         .bind(user.0)
         .execute(pool)
         .await
         .unwrap();
+    issue_session(pool, keys, user, device).await
+}
+
+/// Inserts an active session on `device` that starts its own refresh-token family.
+async fn issue_session(
+    pool: &PgPool,
+    keys: &TokenKeyring,
+    user: UserId,
+    device: DeviceId,
+) -> Credentials {
+    let session = SessionId(Uuid::now_v7());
+    let now = OffsetDateTime::now_utc();
+    let (refresh_token, refresh_token_hash) = OpaqueToken::generate().unwrap();
     sqlx::query(
         "INSERT INTO sessions (id, device_id, family_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, $4, $5)",
     )
@@ -277,11 +292,55 @@ async fn stays_open(socket: &mut Socket, window: std::time::Duration) -> bool {
     }
 }
 
+/// Rotates over `POST /v1/auth/refresh`; returns the new access and refresh tokens.
+async fn http_refresh(addr: SocketAddr, refresh_token: &str) -> (String, String) {
+    let body = json!({ "refresh_token": refresh_token }).to_string();
+    let (status, body) = http_request(addr, "POST", "/v1/auth/refresh", None, Some(&body)).await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    (
+        body["access_token"].as_str().unwrap().to_owned(),
+        body["refresh_token"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// Sends the in-band `auth.refresh` frame (PRO-032); success has no reply.
+async fn in_band_refresh(socket: &mut Socket, access_token: &str) {
+    send_frame(
+        socket,
+        json!({
+            "version": 1,
+            "type": "auth.refresh",
+            "request_id": Uuid::now_v7(),
+            "payload": { "access_token": access_token }
+        }),
+    )
+    .await;
+}
+
+/// Connects, rotates over HTTP, then refreshes in-band with the rotated session's
+/// access token. The `sync.hello` round trip after it proves the socket stayed open
+/// and still delivers frames. Returns the socket and the rotated tokens.
+async fn connect_and_rotate_in_band(
+    addr: SocketAddr,
+    ws_url: &str,
+    credentials: &Credentials,
+) -> (Socket, String, String) {
+    let mut socket = connect(ws_url, &credentials.access_token).await;
+    hello(&mut socket).await;
+    let (access_token, refresh_token) = http_refresh(addr, &credentials.refresh_token).await;
+    in_band_refresh(&mut socket, &access_token).await;
+    hello(&mut socket).await;
+    (socket, access_token, refresh_token)
+}
+
 struct Harness<K: SessionKicker + 'static> {
     pool: PgPool,
     addr: SocketAddr,
     ws_url: String,
     auth: Arc<AuthService<PgAuthPorts<UnusedEmail, K>>>,
+    /// Signs extra access tokens with the server's key.
+    issuer: TokenKeyring,
     alice: UserId,
     caller: Credentials,
     target: Credentials,
@@ -314,6 +373,11 @@ async fn harness<K: SessionKicker + Clone + 'static>(
     let alice = insert_user(&pool, "revocation_alice").await;
     let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
     let keys = TokenKeyring::new(
+        "revocation".into(),
+        vec![("revocation".into(), pair.secret.clone())],
+    )
+    .unwrap();
+    let issuer = TokenKeyring::new(
         "revocation".into(),
         vec![("revocation".into(), pair.secret)],
     )
@@ -362,6 +426,7 @@ async fn harness<K: SessionKicker + Clone + 'static>(
         addr,
         ws_url: format!("ws://{addr}/v1/ws"),
         auth,
+        issuer,
         alice,
         caller,
         target,
@@ -448,5 +513,89 @@ async fn revocation_during_redis_outage_takes_effect_at_the_next_refresh() {
     assert_eq!(status, 200);
 
     socket.close(None).await.unwrap();
+    h.shutdown.cancel();
+}
+
+/// ADR-017, PRO-032: a refresh over HTTP rotates into a new session of the same
+/// family; the live socket accepts that session's access token in-band and stays
+/// open. PRO-033, SEC-011: logging out with the new token still closes it with 4002.
+#[tokio::test]
+async fn in_band_refresh_after_rotation_keeps_socket_open_until_logout() {
+    let h = harness(RegistryKicker::new).await;
+
+    let (mut socket, access_token, _) =
+        connect_and_rotate_in_band(h.addr, &h.ws_url, &h.target).await;
+    assert!(stays_open(&mut socket, std::time::Duration::from_secs(2)).await);
+    hello(&mut socket).await;
+
+    let (status, _) =
+        http_request(h.addr, "POST", "/v1/auth/logout", Some(&access_token), None).await;
+    assert_eq!(status, 204);
+    assert_eq!(close_code(&mut socket).await, Some(4002));
+
+    h.shutdown.cancel();
+}
+
+/// SEC-011, PRO-033: after an in-band refresh, revoking the original session, the
+/// family (refresh-token reuse) or the device still closes the socket with 4002.
+#[tokio::test]
+async fn revocation_closes_socket_after_in_band_refresh() {
+    let h = harness(RegistryKicker::new).await;
+
+    // Logout with the original session's still-valid access token revokes the family.
+    let (mut socket, _, _) = connect_and_rotate_in_band(h.addr, &h.ws_url, &h.target).await;
+    let (status, _) = http_request(
+        h.addr,
+        "POST",
+        "/v1/auth/logout",
+        Some(&h.target.access_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert_eq!(close_code(&mut socket).await, Some(4002));
+
+    // Reusing the rotated refresh token revokes the whole family.
+    let reused = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+    let (mut socket, _, _) = connect_and_rotate_in_band(h.addr, &h.ws_url, &reused).await;
+    let body = json!({ "refresh_token": reused.refresh_token }).to_string();
+    let (status, body) = http_request(h.addr, "POST", "/v1/auth/refresh", None, Some(&body)).await;
+    assert_eq!(status, 401);
+    assert!(body.contains("token_reused"));
+    assert_eq!(close_code(&mut socket).await, Some(4002));
+
+    // Revoking the device closes it as well.
+    let removed = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+    let (mut socket, _, _) = connect_and_rotate_in_band(h.addr, &h.ws_url, &removed).await;
+    let path = format!("/v1/devices/{}", removed.device_id);
+    let (status, _) =
+        http_request(h.addr, "DELETE", &path, Some(&h.caller.access_token), None).await;
+    assert_eq!(status, 204);
+    assert_eq!(close_code(&mut socket).await, Some(4002));
+
+    h.shutdown.cancel();
+}
+
+/// PRO-032, SEC-010: an in-band token must belong to the socket's user, device and
+/// session family; anything else closes with 4001.
+#[tokio::test]
+async fn in_band_refresh_rejects_other_family_device_and_user_tokens() {
+    let h = harness(RegistryKicker::new).await;
+    let same_device_other_family =
+        issue_session(&h.pool, &h.issuer, h.alice, h.target.device_id).await;
+    let bob = insert_user(&h.pool, "revocation_bob").await;
+    let other_user = issue_credentials(&h.pool, &h.issuer, bob).await;
+
+    for (case, token) in [
+        ("other family", &same_device_other_family.access_token),
+        ("other device", &h.caller.access_token),
+        ("other user", &other_user.access_token),
+    ] {
+        let mut socket = connect(&h.ws_url, &h.target.access_token).await;
+        hello(&mut socket).await;
+        in_band_refresh(&mut socket, token).await;
+        assert_eq!(close_code(&mut socket).await, Some(4001), "{case}");
+    }
+
     h.shutdown.cancel();
 }

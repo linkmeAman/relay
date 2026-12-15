@@ -1,4 +1,5 @@
 use super::WsFrame;
+use crate::modules::auth::SessionFamily;
 use relay_domain::{DeviceId, SessionId, UserId};
 use relay_protocol::limits::OUTBOUND_BUFFER_FRAMES;
 use std::{
@@ -14,6 +15,9 @@ pub struct ConnectionIdentity {
     pub user_id: UserId,
     pub device_id: DeviceId,
     pub session_id: SessionId,
+    /// The refresh-token family the socket stays bound to across in-band refreshes
+    /// (ADR-017); `None` only for connections that are not token-authenticated.
+    pub family: Option<SessionFamily>,
 }
 
 /// Bounded outbound sender; clones share overflow and revocation signals.
@@ -47,7 +51,7 @@ impl ConnectionHandle {
     }
 }
 
-type Connections = HashMap<(UserId, DeviceId), (SessionId, ConnectionHandle)>;
+type Connections = HashMap<(UserId, DeviceId), (ConnectionIdentity, ConnectionHandle)>;
 
 /// One live connection per user/device pair; locks cover only synchronous operations.
 #[derive(Clone, Default)]
@@ -62,10 +66,9 @@ impl ConnectionRegistry {
             .connections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, previous)) = connections.insert(
-            (identity.user_id, identity.device_id),
-            (identity.session_id, handle),
-        ) {
+        if let Some((_, previous)) =
+            connections.insert((identity.user_id, identity.device_id), (identity, handle))
+        {
             previous.revoke.cancel();
         }
     }
@@ -105,8 +108,22 @@ impl ConnectionRegistry {
             .connections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (session, handle) in connections.values() {
-            if *session == session_id {
+        for (identity, handle) in connections.values() {
+            if identity.session_id == session_id {
+                handle.revoke.cancel();
+            }
+        }
+    }
+
+    /// Signals live connections bound to `family` to close with 4002, including
+    /// sockets that moved to a newer session of it by in-band refresh.
+    pub fn revoke_family(&self, family: SessionFamily) {
+        let connections = self
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (identity, handle) in connections.values() {
+            if identity.family == Some(family) {
                 handle.revoke.cancel();
             }
         }

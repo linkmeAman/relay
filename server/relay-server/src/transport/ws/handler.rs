@@ -714,6 +714,7 @@ mod tests {
                 user_id: UserId(Uuid::from_u128(1)),
                 device_id: DeviceId(Uuid::from_u128(2)),
                 session_id: SessionId(Uuid::from_u128(3)),
+                family: None,
             };
             let messaging = Arc::new(FakeMessaging::default());
             let sync = Arc::new(FakeSync::default());
@@ -1353,6 +1354,7 @@ mod tests {
             user_id: UserId(Uuid::from_u128(1)),
             device_id: DeviceId(Uuid::from_u128(2)),
             session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
         };
         let (in_tx, in_rx) = mpsc::channel(8);
         let (out_tx, mut out_rx) = mpsc::channel(16);
@@ -1495,6 +1497,7 @@ mod tests {
             user_id: caller,
             device_id: DeviceId(Uuid::from_u128(2)),
             session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
         };
         let (in_tx, in_rx) = mpsc::channel(16);
         let (out_tx, mut out_rx) = mpsc::channel(32);

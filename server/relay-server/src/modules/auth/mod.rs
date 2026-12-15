@@ -10,7 +10,7 @@ mod tokens;
 
 pub use codes::EmailCode;
 pub use error::{AuthError, AuthServiceError};
-pub use model::{AuthenticatedCaller, LoginResult, RefreshResult, SessionKicker};
+pub use model::{AuthenticatedCaller, LoginResult, RefreshResult, SessionFamily, SessionKicker};
 pub use password::PasswordHasherPool;
 pub use retention::{EMAIL_CODE_PRUNE_BATCH, EMAIL_CODE_RETENTION, EmailCodePruner};
 pub use secrets::{OpaqueToken, hash_token};
