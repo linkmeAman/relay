@@ -175,7 +175,8 @@ pub async fn run() -> anyhow::Result<()> {
     );
     let server = http::serve(
         listener,
-        http::router_with_chat(state, conversations, ws_state.clone()),
+        http::router_with_chat(state, conversations, ws_state.clone())
+            .merge(http::readiness_router(pool.clone())),
         token.clone(),
     );
     tokio::pin!(server);

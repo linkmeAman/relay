@@ -16,6 +16,24 @@ use state::AppState;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+/// PostgreSQL readiness probe for the production server.
+pub fn readiness_router(pool: sqlx::PgPool) -> Router {
+    Router::new()
+        .route("/readyz", get(readiness))
+        .layer(axum::middleware::from_fn(trace_route))
+        .with_state(pool)
+}
+
+async fn readiness(
+    axum::extract::State(pool): axum::extract::State<sqlx::PgPool>,
+) -> axum::http::StatusCode {
+    if sqlx::query("SELECT 1").execute(&pool).await.is_ok() {
+        axum::http::StatusCode::OK
+    } else {
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
 pub fn router<P: AuthPorts>(state: AppState<P>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -91,6 +109,18 @@ mod tests {
     };
     use relay_protocol::http::*;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn readiness_rejects_closed_pool() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/relay")
+            .unwrap();
+        pool.close().await;
+        assert_eq!(
+            readiness(State(pool)).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
 
     async fn reset(email: &crate::modules::auth::testing::TestEmail) -> String {
         email
