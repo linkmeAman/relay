@@ -8,7 +8,7 @@ from pathlib import Path
 
 from conformance_report import strip_yaml_comment
 
-WORKFLOWS = ('rust-ci.yml', 'governance.yml', 'mobile-ci.yml')
+WORKFLOWS = ('rust-ci.yml', 'governance.yml', 'mobile-ci.yml', 'pr-labels.yml')
 POLICY = Path('docs/governance/enforcement/branch-protection.json')
 PROTECTION_FLAGS = {
     'enforce_admins': 'WF-002', 'required_linear_history': 'WF-003',

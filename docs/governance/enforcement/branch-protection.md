@@ -9,7 +9,7 @@ The conformance detector recognizes the `branch-protection` job ID; its
 ENFORCED label proves CI wiring, not that the live settings currently comply.
 
 The tiny reader supports the block YAML used in `rust-ci.yml`, `governance.yml`,
-and `mobile-ci.yml`, with inline or block `needs` lists. Jobs referenced by a
+`mobile-ci.yml` and `pr-labels.yml` (the `WF-010`/`PRO-005` label gate), with inline or block `needs` lists. Jobs referenced by a
 downstream gate are covered by that gate, including Rust test shards, Flutter
 static/test shards, and the `changes` helper. Terminal matrix jobs must gain a
 stable aggregate gate. A new or renamed terminal job requires a manifest update;
@@ -22,7 +22,8 @@ migrations and conformance run on every PR; conformance currently has
 run real commands on mobile changes but skip other PRs via `changes`; they are
 still included. Requiring their contexts alone does not make skipped jobs run,
 nor make conformance failures blocking. Those existing limits need owner review.
-The new `Branch protection` gate is an additional context to require.
+The new `Branch protection` gate and the PR label gate
+(`pr-label-check (WF-010) and pr-label-compat (PRO-005)`) are additional contexts to require.
 
 Create a fine-grained PAT in GitHub Settings → Developer settings → Personal
 access tokens: select only `linkmeAman/relay`, grant repository **Administration:
@@ -56,7 +57,8 @@ gh api -X POST repos/linkmeAman/relay/branches/main/protection/required_status_c
   -f 'contexts[]=Rust mobile cross-compile' \
   -f 'contexts[]=Rust mobile cross-compile (macOS)' \
   -f 'contexts[]=Bridge codegen drift' \
-  -f 'contexts[]=Branch protection'
+  -f 'contexts[]=Branch protection' \
+  -f 'contexts[]=pr-label-check (WF-010) and pr-label-compat (PRO-005)'
 ```
 
 Re-fetch both JSON files and rerun live validation after the owner adds contexts.
