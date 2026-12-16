@@ -137,12 +137,12 @@ class SessionController extends Notifier<SessionState> {
   /// Rejected credentials clear storage and return to login; transient errors
   /// retain the stored session and expose retry UI.
   ///
-  /// After [restoreTimeout] the session becomes `restoreFailed` with
-  /// `network`; a stale result cannot change storage or state.
+  /// A refresh that exceeds [restoreTimeout] fails with `network`; a stale
+  /// result cannot change storage or state. Storage commits have no deadline.
   Future<void> restore() async {
     final run = ++_restoreRun;
     try {
-      await _restore(run).timeout(restoreTimeout);
+      await _restore(run);
     } on TimeoutException {
       if (run != _restoreRun) return;
       _restoreRun += 1;
@@ -211,7 +211,8 @@ class SessionController extends Notifier<SessionState> {
       final rotated =
           (await ref
                   .read(authRepositoryProvider)
-                  .restore(serverUrl: serverUrl, session: stored))
+                  .restore(serverUrl: serverUrl, session: stored)
+                  .timeout(restoreTimeout))
               .issuedBy(serverUrl);
       if (run != _restoreRun) return;
       await _commitStorage(run, () async {
@@ -285,6 +286,8 @@ class SessionController extends Notifier<SessionState> {
                 ),
         );
       }
+    } on TimeoutException {
+      rethrow;
     } on Object {
       emit(
         SessionState(

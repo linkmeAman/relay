@@ -19,6 +19,8 @@ class _NativeSessionAuth extends FakeAuthRepository {
   Future<void> Function()? beforeLoginReturns;
   Future<void> Function()? beforeRestoreReturns;
   String? validRefreshToken;
+  bool emitLoginRotation = true;
+  bool emitRestoreRotation = true;
 
   @override
   Future<StoredSession> login({
@@ -36,7 +38,7 @@ class _NativeSessionAuth extends FakeAuthRepository {
       deviceName: deviceName,
     );
     engineIdentity = session.identity;
-    bridge.emit(EngineSessionEvent.rotated(session));
+    if (emitLoginRotation) bridge.emit(EngineSessionEvent.rotated(session));
     await beforeLoginReturns?.call();
     return session;
   }
@@ -52,7 +54,7 @@ class _NativeSessionAuth extends FakeAuthRepository {
     }
     engineIdentity = session.identity;
     final rotated = await super.restore(serverUrl: serverUrl, session: session);
-    bridge.emit(EngineSessionEvent.rotated(rotated));
+    if (emitRestoreRotation) bridge.emit(EngineSessionEvent.rotated(rotated));
     await beforeRestoreReturns?.call();
     return rotated;
   }
@@ -311,6 +313,34 @@ void main() {
       });
     }
 
+    test('a slow successful login write completes before sign-in', () async {
+      await engine.ensureStarted();
+      final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
+      store.writeSessionGate = gate;
+      auth.emitLoginRotation = false;
+      var completed = false;
+      final signingIn = login().then((value) {
+        completed = true;
+        return value;
+      });
+      await _tick();
+      expect(store.writeAttempts, 1);
+      expect(completed, isFalse);
+      expect(store.session, isNull);
+      expect(container.read(sessionControllerProvider).failure, isNull);
+      gate.complete();
+      expect(await signingIn, isTrue);
+      await drain();
+      expect(store.session, auth.loginResult);
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedIn);
+      expect(state.failure, isNull);
+      expect(state.credentialsUnsaved, isFalse);
+    });
+
     test('a closed initial stream fails startup and can be retried', () async {
       final firstRead = Completer<void>();
       addTearDown(() {
@@ -333,6 +363,48 @@ void main() {
       await engine.ensureStarted();
       expect(await login(), isTrue);
     });
+  });
+
+  testWidgets('a slow restore write is not timed out', (tester) async {
+    final bridge = FakeEngineBridge();
+    final store = FakeSessionStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession();
+    final auth = _NativeSessionAuth(bridge)..emitRestoreRotation = false;
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+    );
+    final container = ProviderContainer(
+      overrides: [
+        authRepositoryProvider.overrideWithValue(auth),
+        sessionStoreProvider.overrideWithValue(store),
+        engineServiceProvider.overrideWithValue(engine),
+      ],
+    );
+    final gate = Completer<void>();
+    addTearDown(() async {
+      if (!gate.isCompleted) gate.complete();
+      container.dispose();
+      await engine.dispose();
+    });
+    store.writeSessionGate = gate;
+    final restoring = container
+        .read(sessionControllerProvider.notifier)
+        .restore();
+    await tester.pump();
+    expect(store.writeAttempts, 1);
+    await tester.pump(SessionController.restoreTimeout);
+    expect(container.read(sessionControllerProvider).failure, isNull);
+    gate.complete();
+    await tester.pump();
+    await restoring;
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedIn,
+    );
+    expect(store.session, auth.restoreResult ?? sampleSession());
   });
 
   for (final successor in [false, true]) {
@@ -364,7 +436,6 @@ void main() {
         password: 'password123',
       );
 
-      // Fake time advances the platform-call deadline without a wall-clock wait.
       final signingIn = login();
       await tester.pump();
       expect(await signingIn, isTrue);
@@ -394,21 +465,20 @@ void main() {
       );
       expect(write.isCompleted, isFalse);
 
-      await tester.pump(const Duration(seconds: 2));
-      await engine.flushEvents();
-      expect(store.session, isNull);
-
       final next = sampleSession(refreshToken: 'successor');
+      Future<bool>? relogin;
       if (successor) {
         auth.loginResult = next;
-        final relogin = login();
+        relogin = login();
         await tester.pump();
-        expect(await relogin, isTrue);
-        expect(store.session, next);
       }
+      expect(store.session, isNotNull);
+      final clears = store.clearCalls;
       write.complete();
       await tester.pump();
       await engine.flushEvents();
+      if (relogin != null) expect(await relogin, isTrue);
+      expect(store.clearCalls, clears + 1);
       expect(store.session, successor ? next : isNull);
       expect(
         container.read(sessionControllerProvider).status,

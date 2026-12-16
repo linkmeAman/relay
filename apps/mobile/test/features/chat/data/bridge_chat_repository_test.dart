@@ -1491,6 +1491,27 @@ void main() {
       },
     );
 
+    test('a different account can see its recovery after dismissal', () async {
+      api.openOutcomeResult = bridge_chat.ChatOpenOutcome(
+        recovered: true,
+        pendingRestored: BigInt.zero,
+        pendingLost: BigInt.one,
+      );
+      expect((await repository.openOutcome()).recovered, isTrue);
+      repository.dismissRecoveryNotice();
+      expect((await repository.openOutcome()).recovered, isFalse);
+
+      // Bootstrap creates a new repository when the account changes.
+      final nextAccount = BridgeChatRepository(
+        api: api,
+        keyStore: keyStore,
+        dataDirectory: () async => '/tmp/relay-chat-test',
+      );
+      final outcome = await nextAccount.openOutcome();
+      expect(outcome.recovered, isTrue);
+      expect(outcome.pendingLost, 1);
+    });
+
     test('maps bridge errors to RelayFailure', () async {
       api.openOutcomeError = const bridge.BridgeError(
         code: 'storage',

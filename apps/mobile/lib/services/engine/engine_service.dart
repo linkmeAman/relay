@@ -71,7 +71,6 @@ class EngineService {
     String? deviceName,
     PersistRetryDelay retryDelay = _wait,
     Duration readinessTimeout = const Duration(seconds: 10),
-    Duration storageTimeout = const Duration(seconds: 2),
   }) : this._(
          bridge,
          sessionStore,
@@ -79,7 +78,6 @@ class EngineService {
          deviceName,
          retryDelay,
          readinessTimeout,
-         storageTimeout,
        );
 
   EngineService._(
@@ -89,7 +87,6 @@ class EngineService {
     this._deviceName,
     this._retryDelay,
     this._readinessTimeout,
-    this._storageTimeout,
   );
 
   /// Waits before each further write of a rotated session; after the last
@@ -106,7 +103,6 @@ class EngineService {
   final String? _deviceName;
   final PersistRetryDelay _retryDelay;
   final Duration _readinessTimeout;
-  final Duration _storageTimeout;
   final StreamController<int> _signedOutController =
       StreamController<int>.broadcast();
   final StreamController<bool> _unsavedController =
@@ -357,12 +353,11 @@ class EngineService {
     required bool snapshot,
     required int received,
   }) async {
-    if (_restarting ||
-        generation != _sessionGeneration ||
-        received != _receivedEvents) {
+    if (_restarting || generation != _sessionGeneration) {
       return;
     }
     if (event.kind == EngineSessionEventKind.rotated && event.session != null) {
+      if (received != _receivedEvents) return;
       await _persistNewest(generation);
       return;
     }
@@ -375,17 +370,18 @@ class EngineService {
   }
 
   /// Deletes the signed-out session from secure storage, retrying after each
-  /// [persistRetryDelays] entry. It stops when a newer session event has
-  /// arrived, so a login that followed cannot be wiped. When every attempt
-  /// fails, [credentialsNotCleared] reports it; the app stays signed out
+  /// [persistRetryDelays] entry. A successor write follows this clear in the
+  /// queue. Retries stop if a newer session event arrives. When every
+  /// attempt fails, [credentialsNotCleared] reports it
   /// (CE-043, SEC-027).
   Future<void> _clearSignedOut(int generation, int received) async {
     for (var attempt = 0; ; attempt++) {
-      if (generation != _sessionGeneration || received != _receivedEvents) {
+      if (generation != _sessionGeneration ||
+          (attempt > 0 && received != _receivedEvents)) {
         return;
       }
       try {
-        await _boundedStorage(_sessionStore.clearSession);
+        await _sessionStore.clearSession();
         _setCredentialsNotCleared(false);
         return;
       } on Object catch (error) {
@@ -394,6 +390,9 @@ class EngineService {
           'EngineService: clearing the signed-out session failed '
           '(${error.runtimeType})',
         );
+        if (received != _receivedEvents || generation != _sessionGeneration) {
+          return;
+        }
         if (attempt >= persistRetryDelays.length) break;
         await _retryDelay(persistRetryDelays[attempt]);
       }
@@ -412,10 +411,7 @@ class EngineService {
       final session = _unpersisted;
       if (session == null || generation != _sessionGeneration) return;
       try {
-        await _boundedStorage(
-          () => _sessionStore.writeSession(session),
-          writtenSession: session,
-        );
+        await _sessionStore.writeSession(session);
         if (generation != _sessionGeneration ||
             !identical(_unpersisted, session)) {
           return;
@@ -438,7 +434,7 @@ class EngineService {
     }
     if (generation != _sessionGeneration || _unpersisted == null) return;
     try {
-      await _boundedStorage(_sessionStore.clearSession);
+      await _sessionStore.clearSession();
     } on Object {
       // Storage refuses everything; the warning below still stands.
     }
@@ -479,10 +475,7 @@ class EngineService {
     }
     final revision = _receivedEvents;
     _unpersisted = session;
-    await _boundedStorage(
-      () => _sessionStore.writeSession(session),
-      writtenSession: session,
-    );
+    await _sessionStore.writeSession(session);
     if (_receivedEvents == revision) {
       _unpersisted = null;
       _setCredentialsUnsaved(false);
@@ -500,55 +493,10 @@ class EngineService {
     _latestSession = null;
     _unpersisted = null;
     _setCredentialsUnsaved(false);
-    await _boundedStorage(_sessionStore.clearSession);
+    await _sessionStore.clearSession();
     if (_latestSession == null && !_retainedSession) {
       _setCredentialsNotCleared(false);
     }
-  }
-
-  Future<void> _boundedStorage(
-    Future<void> Function() action, {
-    StoredSession? writtenSession,
-  }) async {
-    final operation = action();
-    var timedOut = false;
-    // Platform futures cannot be cancelled. Reconcile a late side effect with
-    // the current revision, including a successor login, rather than its caller.
-    unawaited(
-      operation.then((_) {
-        if (!timedOut) return;
-        unawaited(
-          coordinateSession(() async {
-            final current = _latestSession;
-            if (current == null && !_retainedSession) {
-              if (writtenSession != null) {
-                await _clearSignedOut(_sessionGeneration, _receivedEvents);
-              } else {
-                _setCredentialsNotCleared(false);
-              }
-              return;
-            }
-            if (current == null) return;
-            if (identical(current, writtenSession) &&
-                identical(_unpersisted, writtenSession)) {
-              _unpersisted = null;
-              _setCredentialsUnsaved(false);
-              _setCredentialsNotCleared(false);
-              return;
-            }
-            _unpersisted = current;
-            await _persistNewest(_sessionGeneration);
-          }),
-        );
-      }, onError: (Object _) {}),
-    );
-    await operation.timeout(
-      _storageTimeout,
-      onTimeout: () {
-        timedOut = true;
-        throw TimeoutException('Secure storage did not complete');
-      },
-    );
   }
 
   void _setCredentialsUnsaved(bool unsaved) {
