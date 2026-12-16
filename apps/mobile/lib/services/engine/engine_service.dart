@@ -55,6 +55,14 @@ Future<void> _wait(Duration delay) => Future<void>.delayed(delay);
 /// resume, the stale stored copy is dropped so the next start asks to sign in
 /// instead of replaying a used refresh token, and [credentialsUnsaved]
 /// reports it (CE-042, ADR-017, SEC-027).
+///
+/// The engine's session stream first replays its current state, then every
+/// change. That first event is a snapshot: a `signedOut` snapshot only means
+/// no session has been restored yet, so it never touches storage. Every later
+/// `signedOut` is a real sign-out or revocation (a rejected refresh, close
+/// code 4002): it always reaches [signedOutStream] and clears secure storage,
+/// whether the session came from a rotation or was kept offline and
+/// registered through [registerRetainedSession] (CE-043, ADR-017).
 class EngineService {
   EngineService({
     required EngineBridge bridge,
@@ -89,15 +97,29 @@ class EngineService {
       StreamController<void>.broadcast();
   final StreamController<bool> _unsavedController =
       StreamController<bool>.broadcast();
+  final StreamController<bool> _notClearedController =
+      StreamController<bool>.broadcast();
 
   /// The newest rotated session secure storage has not accepted yet.
   StoredSession? _unpersisted;
   bool _credentialsUnsaved = false;
+  bool _credentialsNotCleared = false;
+
+  /// Later `signedOut` events handled so far; see [signOutCount].
+  int _signOuts = 0;
+
+  /// Session events received so far, counted as they arrive and before they
+  /// wait in the queue, so a sign-out cleanup can tell that a newer event
+  /// (a login's rotation) is already on its way.
+  int _receivedEvents = 0;
+
+  /// Set by [registerRetainedSession]; cleared by the next rotation, sign-out
+  /// or restart.
+  bool _retainedSession = false;
 
   bool _initialized = false;
   bool _paused = false;
   bool _restarting = false;
-  bool _hasActiveSession = false;
   String? _startedServerUrl;
   int _sessionGeneration = 0;
   StreamSubscription<EngineSessionEvent>? _sessionSub;
@@ -113,6 +135,37 @@ class EngineService {
 
   /// Every change of [credentialsUnsaved].
   Stream<bool> get credentialsUnsavedStream => _unsavedController.stream;
+
+  /// Whether secure storage still holds a session the engine signed out,
+  /// because deleting it kept failing. The app is signed out regardless; the
+  /// stale copy is rejected by the server on the next start (CE-043).
+  bool get credentialsNotCleared => _credentialsNotCleared;
+
+  /// Every change of [credentialsNotCleared].
+  Stream<bool> get credentialsNotClearedStream => _notClearedController.stream;
+
+  /// How many sign-outs the engine has reported after its initial state.
+  /// Read it before a restore, and pass it to [registerRetainedSession].
+  int get signOutCount => _signOuts;
+
+  /// Registers the session the engine kept after a transient restore failure.
+  /// The engine fires no rotation for it, so this is how the app tells the
+  /// event coordination that a session is open (CE-043, ADR-010).
+  ///
+  /// Returns false when the engine signed out after [signOutsSeen] was read
+  /// from [signOutCount]: that session is gone, so the app must not open
+  /// signed in. A sign-out handled after a true result reaches
+  /// [signedOutStream] as usual.
+  bool registerRetainedSession({required int signOutsSeen}) {
+    if (signOutsSeen != _signOuts) return false;
+    _retainedSession = true;
+    return true;
+  }
+
+  /// Whether the open session is one the engine kept offline and has not
+  /// rotated yet.
+  @visibleForTesting
+  bool get hasRetainedSession => _retainedSession;
 
   String? get currentServerUrl => _startedServerUrl;
 
@@ -156,7 +209,7 @@ class EngineService {
       // credentials with another server's URL).
       _sessionGeneration += 1;
       _restarting = true;
-      _hasActiveSession = false;
+      _retainedSession = false;
       _paused = false;
       final cancellation = _sessionSub?.cancel();
       _sessionSub = null;
@@ -198,19 +251,31 @@ class EngineService {
   void _attachSessionStream() {
     final generation = ++_sessionGeneration;
     final serverUrl = _startedServerUrl;
+    var initial = true;
     _sessionSub = _bridge.sessionStream().listen(
       (event) {
         // Bind the event to this subscription's generation and server at
-        // receipt, before it joins the queue.
+        // receipt, before it joins the queue. The first event of a
+        // subscription is the engine's current state, not a change.
+        final snapshot = initial;
+        initial = false;
+        final received = ++_receivedEvents;
         _eventQueue = _eventQueue
             .then(
               (_) => _handleSessionEvent(
                 event,
                 generation: generation,
                 serverUrl: serverUrl,
+                snapshot: snapshot,
+                received: received,
               ),
             )
-            .catchError((Object _) {});
+            .catchError((Object error) {
+              // The type only; events carry credentials (SEC-001).
+              debugPrint(
+                'EngineService: a session event failed (${error.runtimeType})',
+              );
+            });
       },
       onError: (Object _) {
         // Stream shutdown or cancellation during restart is handled by lifecycle.
@@ -222,27 +287,59 @@ class EngineService {
     EngineSessionEvent event, {
     required int generation,
     required String? serverUrl,
+    required bool snapshot,
+    required int received,
   }) async {
     if (_restarting || generation != _sessionGeneration) return;
     if (event.kind == EngineSessionEventKind.rotated && event.session != null) {
       if (serverUrl == null) return;
-      _hasActiveSession = true;
+      _retainedSession = false;
       _unpersisted = event.session!.issuedBy(serverUrl);
       await _persistNewest(generation);
       return;
     }
     if (event.kind == EngineSessionEventKind.signedOut) {
-      // AccountService's watch channel initializes to SignedOut before any login
-      // or restore; do not wipe stored credentials before restore runs.
-      if (!_hasActiveSession) return;
-      _hasActiveSession = false;
+      // A fresh AccountService starts signed out before any login or
+      // restore: that snapshot must not wipe the credentials restore needs.
+      if (snapshot) return;
+      // Every later sign-out ends the session in the app first, so a storage
+      // failure can never keep a revoked session signed in (CE-043).
+      _signOuts += 1;
+      _retainedSession = false;
       _unpersisted = null;
       _setCredentialsUnsaved(false);
-      await _sessionStore.clearSession();
       if (!_signedOutController.isClosed) {
         _signedOutController.add(null);
       }
+      await _clearSignedOut(generation, received);
     }
+  }
+
+  /// Deletes the signed-out session from secure storage, retrying after each
+  /// [persistRetryDelays] entry. It stops when a newer session event has
+  /// arrived, so a login that followed cannot be wiped. When every attempt
+  /// fails, [credentialsNotCleared] reports it; the app stays signed out
+  /// (CE-043, SEC-027).
+  Future<void> _clearSignedOut(int generation, int received) async {
+    for (var attempt = 0; ; attempt++) {
+      if (generation != _sessionGeneration || received != _receivedEvents) {
+        return;
+      }
+      try {
+        await _sessionStore.clearSession();
+        _setCredentialsNotCleared(false);
+        return;
+      } on Object catch (error) {
+        // The type only: storage errors may echo stored values (SEC-001).
+        debugPrint(
+          'EngineService: clearing the signed-out session failed '
+          '(${error.runtimeType})',
+        );
+        if (attempt >= persistRetryDelays.length) break;
+        await _retryDelay(persistRetryDelays[attempt]);
+      }
+    }
+    _setCredentialsNotCleared(true);
   }
 
   /// Writes the newest rotated session, retrying after each
@@ -259,6 +356,8 @@ class EngineService {
         await _sessionStore.writeSession(session);
         if (identical(_unpersisted, session)) _unpersisted = null;
         _setCredentialsUnsaved(false);
+        // The write replaced any signed-out copy a failed delete left.
+        _setCredentialsNotCleared(false);
         return;
       } on Object catch (error) {
         // The type only: the session itself is never logged (SEC-001).
@@ -295,6 +394,14 @@ class EngineService {
     if (!_unsavedController.isClosed) _unsavedController.add(unsaved);
   }
 
+  void _setCredentialsNotCleared(bool notCleared) {
+    if (_credentialsNotCleared == notCleared) return;
+    _credentialsNotCleared = notCleared;
+    if (!_notClearedController.isClosed) {
+      _notClearedController.add(notCleared);
+    }
+  }
+
   /// Ends this device's session in the engine when the server could not be
   /// told (ADR-017, CE-043): the engine is shut down, which drops its
   /// in-memory credentials and stops the sync driver, and started again on
@@ -309,7 +416,7 @@ class EngineService {
 
   Future<void> _endLocalSessionImpl() async {
     _sessionGeneration += 1;
-    _hasActiveSession = false;
+    _retainedSession = false;
     _unpersisted = null;
     _setCredentialsUnsaved(false);
     final serverUrl = _startedServerUrl;
@@ -369,6 +476,7 @@ class EngineService {
     _sessionSub = null;
     await _signedOutController.close();
     await _unsavedController.close();
+    await _notClearedController.close();
   }
 }
 

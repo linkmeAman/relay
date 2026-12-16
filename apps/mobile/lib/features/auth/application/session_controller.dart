@@ -59,6 +59,7 @@ class SessionController extends Notifier<SessionState> {
             status: SessionStatus.signedOut,
             failure: const RelayFailure(RelayErrorCode.unauthorized),
             serverConfigured: state.serverConfigured,
+            credentialsNotCleared: engine.credentialsNotCleared,
           );
         }
       });
@@ -70,11 +71,19 @@ class SessionController extends Notifier<SessionState> {
         state = state.copyWith(credentialsUnsaved: unsaved);
       });
       ref.onDispose(unsaved.cancel);
+      // A signed-out session secure storage would not delete is reported
+      // too; the app stays signed out (CE-043).
+      final notCleared = engine.credentialsNotClearedStream.listen((value) {
+        if (state.credentialsNotCleared == value) return;
+        state = state.copyWith(credentialsNotCleared: value);
+      });
+      ref.onDispose(notCleared.cancel);
     }
     return SessionState(
       status: SessionStatus.unknown,
       serverConfigured: engine?.serverConfigured ?? true,
       credentialsUnsaved: engine?.credentialsUnsaved ?? false,
+      credentialsNotCleared: engine?.credentialsNotCleared ?? false,
     );
   }
 
@@ -139,6 +148,10 @@ class SessionController extends Notifier<SessionState> {
       return;
     }
     emit(state.copyWith(busy: true, clearFailure: true));
+    // Read before the engine sees the stored session, so a sign-out it
+    // reports during this restore is never missed (CE-043).
+    final engine = ref.read(engineServiceProvider);
+    final signOutsSeen = engine?.signOutCount ?? 0;
     try {
       final serverUrl =
           await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
@@ -208,6 +221,24 @@ class SessionController extends Notifier<SessionState> {
             ? await _offlineIdentity(stored)
             : null;
         if (run != _restoreRun) return;
+        // The engine fires no rotation for a session it kept offline, so it
+        // is registered here; a sign-out the engine reports from now on ends
+        // it like any other. If the engine already signed it out, the app
+        // opens signed out (CE-043, ADR-017). No await between registering
+        // and emitting, so a later sign-out always finds the app signed in.
+        if (offline != null &&
+            engine != null &&
+            !engine.registerRetainedSession(signOutsSeen: signOutsSeen)) {
+          emit(
+            SessionState(
+              status: SessionStatus.signedOut,
+              failure: const RelayFailure(RelayErrorCode.unauthorized),
+              serverConfigured: true,
+              credentialsNotCleared: engine.credentialsNotCleared,
+            ),
+          );
+          return;
+        }
         emit(
           offline == null
               ? SessionState(

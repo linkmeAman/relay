@@ -15,6 +15,7 @@ class SessionState {
     this.failure,
     this.serverConfigured = false,
     this.credentialsUnsaved = false,
+    this.credentialsNotCleared = false,
   });
 
   final SessionStatus status;
@@ -34,6 +35,11 @@ class SessionState {
   /// SEC-027).
   final bool credentialsUnsaved;
 
+  /// Secure storage would not delete a session the engine signed out. The app
+  /// is signed out anyway; the server rejects the stale copy on the next
+  /// start (CE-043, SEC-027).
+  final bool credentialsNotCleared;
+
   SessionState copyWith({
     SessionStatus? status,
     SessionIdentity? identity,
@@ -42,6 +48,7 @@ class SessionState {
     bool clearFailure = false,
     bool? serverConfigured,
     bool? credentialsUnsaved,
+    bool? credentialsNotCleared,
   }) {
     return SessionState(
       status: status ?? this.status,
@@ -50,6 +57,8 @@ class SessionState {
       failure: clearFailure ? null : (failure ?? this.failure),
       serverConfigured: serverConfigured ?? this.serverConfigured,
       credentialsUnsaved: credentialsUnsaved ?? this.credentialsUnsaved,
+      credentialsNotCleared:
+          credentialsNotCleared ?? this.credentialsNotCleared,
     );
   }
 }

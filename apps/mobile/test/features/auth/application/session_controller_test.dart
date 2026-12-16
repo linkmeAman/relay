@@ -706,6 +706,137 @@ void main() {
     });
   });
 
+  group('a session kept offline still ends when the engine revokes it '
+      '(CE-043)', () {
+    late FakeEngineBridge bridge;
+    late EngineService engine;
+    final stored = sampleSession(serverUrl: 'http://127.0.0.1:8080');
+
+    Future<void> deliver(EngineSessionEvent event) async {
+      bridge.emit(event);
+      await Future<void>.delayed(Duration.zero);
+      await engine.flushEvents();
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    Future<void> coldStart(FakeSessionStore store) async {
+      bridge = FakeEngineBridge();
+      engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+        retryDelay: (_) async {},
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      // The engine's session stream starts with its current state: signed
+      // out, since nothing has been restored yet.
+      await deliver(const EngineSessionEvent.signedOut());
+    }
+
+    for (final cause in ['a rejected refresh', 'close code 4002']) {
+      test('$cause after an offline cold start signs out for good', () async {
+        final store = FakeSessionStore()
+          ..serverUrl = 'http://127.0.0.1:8080'
+          ..session = stored;
+        await coldStart(store);
+        final auth = FakeAuthRepository()
+          ..failures['restore'] = failure(RelayErrorCode.network)
+          ..engineIdentity = stored.identity;
+        final container = _container(auth, store, engine: engine);
+        await container.read(sessionControllerProvider.notifier).restore();
+        expect(
+          container.read(sessionControllerProvider).status,
+          SessionStatus.signedIn,
+        );
+        expect(store.session, stored);
+
+        // Connectivity returns and the server refuses the credential; the
+        // engine drops it and reports the sign-out.
+        auth.engineIdentity = null;
+        await deliver(const EngineSessionEvent.signedOut());
+
+        final state = container.read(sessionControllerProvider);
+        expect(state.status, SessionStatus.signedOut);
+        expect(state.identity, isNull);
+        expect(state.failure?.code, RelayErrorCode.unauthorized);
+        expect(store.session, isNull);
+
+        // The revoked session does not come back on the next start.
+        final restarted = _container(auth, store, engine: engine);
+        await restarted.read(sessionControllerProvider.notifier).restore();
+        expect(
+          restarted.read(sessionControllerProvider).status,
+          SessionStatus.signedOut,
+        );
+        expect(auth.restoreCalls, 1);
+      });
+    }
+
+    test(
+      'a sign-out during the offline restore never opens signed in',
+      () async {
+        final store = FakeSessionStore()
+          ..serverUrl = 'http://127.0.0.1:8080'
+          ..session = stored;
+        await coldStart(store);
+        // The engine still held the session when asked, then signed it out
+        // before the app registered it.
+        final auth =
+            _SignOutAfterWhoami(
+                () => deliver(const EngineSessionEvent.signedOut()),
+              )
+              ..failures['restore'] = failure(RelayErrorCode.network)
+              ..engineIdentity = stored.identity;
+        final container = _container(auth, store, engine: engine);
+
+        await container.read(sessionControllerProvider.notifier).restore();
+
+        final state = container.read(sessionControllerProvider);
+        expect(state.status, SessionStatus.signedOut);
+        expect(state.failure?.code, RelayErrorCode.unauthorized);
+        expect(store.session, isNull);
+        expect(engine.hasRetainedSession, isFalse);
+      },
+    );
+
+    test('a sign-out reaches the app when storage will not delete', () async {
+      final store = _ThrowingClearStore()..serverUrl = 'http://127.0.0.1:8080';
+      bridge = FakeEngineBridge();
+      engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+        retryDelay: (_) async {},
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final container = _container(FakeAuthRepository(), store, engine: engine);
+      await container
+          .read(sessionControllerProvider.notifier)
+          .login(
+            serverUrl: 'http://127.0.0.1:8080',
+            handle: 'alice',
+            password: 'password123',
+          );
+      await deliver(EngineSessionEvent.rotated(sampleSession()));
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedIn,
+      );
+
+      store.throwOnClear = true;
+      await deliver(const EngineSessionEvent.signedOut());
+
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedOut);
+      expect(state.identity, isNull);
+      expect(state.failure?.code, RelayErrorCode.unauthorized);
+      expect(state.credentialsNotCleared, isTrue);
+      expect(store.session, isNotNull);
+    });
+  });
+
   test(
     'a rotated session storage refuses shows in session state (F8)',
     () async {
@@ -953,6 +1084,33 @@ void _sessionStorageRegressions() {
       expect(signedOut.serverConfigured, isTrue);
     },
   );
+}
+
+/// Reports the session the engine held, then lets the engine sign it out
+/// before the caller can act on the answer.
+class _SignOutAfterWhoami extends FakeAuthRepository {
+  _SignOutAfterWhoami(this._signOut);
+
+  final Future<void> Function() _signOut;
+
+  @override
+  Future<SessionIdentity?> signedInIdentity() async {
+    final held = engineIdentity;
+    engineIdentity = null;
+    await _signOut();
+    return held;
+  }
+}
+
+/// A store whose session deletes fail while [throwOnClear] is set.
+class _ThrowingClearStore extends FakeSessionStore {
+  bool throwOnClear = false;
+
+  @override
+  Future<void> clearSession() async {
+    if (throwOnClear) throw StateError('keystore delete failed');
+    await super.clearSession();
+  }
 }
 
 /// A store whose session read fails, as a locked keychain can.

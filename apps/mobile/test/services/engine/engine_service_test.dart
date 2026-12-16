@@ -104,6 +104,32 @@ class _FailingWriteStore extends FakeSessionStore {
   }
 }
 
+/// A store whose session deletes fail while [failClears] is set, as a locked
+/// keystore can.
+class _FailingClearStore extends FakeSessionStore {
+  bool failClears = false;
+  int clearAttempts = 0;
+
+  @override
+  Future<void> clearSession() async {
+    clearAttempts += 1;
+    if (failClears) throw StateError('keystore delete failed');
+    await super.clearSession();
+  }
+}
+
+/// Emits [event] from the engine and waits until the service handled it.
+Future<void> _deliver(
+  FakeEngineBridge bridge,
+  EngineService service,
+  EngineSessionEvent event,
+) async {
+  bridge.emit(event);
+  await Future<void>.delayed(Duration.zero);
+  await service.flushEvents();
+  await Future<void>.delayed(Duration.zero);
+}
+
 void main() {
   test(
     'server switch stops engine before waiting for stream cancellation',
@@ -417,6 +443,136 @@ void main() {
 
       expect(store.session?.refreshToken, 'rotated-2');
       expect(service.credentialsUnsaved, isFalse);
+    });
+  });
+
+  group('sign-outs after the initial state (CE-043)', () {
+    late FakeEngineBridge bridge;
+    late _FailingClearStore store;
+    late EngineService service;
+    late List<Duration> waits;
+    late List<bool> notCleared;
+    late int signOuts;
+    final stored = sampleSession(refreshToken: 'stored-refresh');
+
+    setUp(() async {
+      bridge = FakeEngineBridge();
+      store = _FailingClearStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = stored;
+      waits = [];
+      notCleared = [];
+      signOuts = 0;
+      service = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+        retryDelay: (delay) async => waits.add(delay),
+      );
+      addTearDown(service.dispose);
+      final out = service.signedOutStream.listen((_) => signOuts += 1);
+      addTearDown(out.cancel);
+      final reports = service.credentialsNotClearedStream.listen(
+        notCleared.add,
+      );
+      addTearDown(reports.cancel);
+      await service.ensureStarted();
+    });
+
+    test('a later sign-out ends a session the engine kept offline', () async {
+      // The engine's stream starts with its current state: signed out.
+      await _deliver(bridge, service, const EngineSessionEvent.signedOut());
+      expect(store.session, stored);
+      expect(signOuts, 0);
+      // A transient restore failure kept the credential; no rotation fires.
+      expect(
+        service.registerRetainedSession(signOutsSeen: service.signOutCount),
+        isTrue,
+      );
+      expect(service.hasRetainedSession, isTrue);
+
+      // Back online, the refresh is rejected (or the socket closes with
+      // 4002), and the engine signs out.
+      await _deliver(bridge, service, const EngineSessionEvent.signedOut());
+
+      expect(store.session, isNull);
+      expect(signOuts, 1);
+      expect(service.signOutCount, 1);
+      expect(service.hasRetainedSession, isFalse);
+    });
+
+    test('a session signed out before it was registered is refused', () async {
+      await _deliver(bridge, service, const EngineSessionEvent.signedOut());
+      final seen = service.signOutCount;
+
+      await _deliver(bridge, service, const EngineSessionEvent.signedOut());
+
+      expect(service.registerRetainedSession(signOutsSeen: seen), isFalse);
+      expect(service.hasRetainedSession, isFalse);
+      expect(store.session, isNull);
+    });
+
+    test('a sign-out reaches the app when storage will not delete', () async {
+      await _deliver(
+        bridge,
+        service,
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'active')),
+      );
+      expect(store.session?.refreshToken, 'active');
+      store.failClears = true;
+
+      await _deliver(bridge, service, const EngineSessionEvent.signedOut());
+
+      expect(signOuts, 1);
+      expect(store.clearAttempts, EngineService.persistRetryDelays.length + 1);
+      expect(waits, EngineService.persistRetryDelays);
+      expect(store.session?.refreshToken, 'active');
+      expect(service.credentialsNotCleared, isTrue);
+      expect(notCleared, [true]);
+
+      // The next session written replaces the stale copy.
+      store.failClears = false;
+      await _deliver(
+        bridge,
+        service,
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'next')),
+      );
+      expect(store.session?.refreshToken, 'next');
+      expect(service.credentialsNotCleared, isFalse);
+      expect(notCleared, [true, false]);
+    });
+
+    test('a failed delete is not retried over a newer session', () async {
+      final retrying = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+        retryDelay: (delay) async {
+          waits.add(delay);
+          // A new login lands while the delete waits to be retried.
+          store.failClears = false;
+          bridge.emit(
+            EngineSessionEvent.rotated(sampleSession(refreshToken: 'login')),
+          );
+          await Future<void>.delayed(Duration.zero);
+        },
+      );
+      addTearDown(retrying.dispose);
+      await service.dispose();
+      await retrying.ensureStarted();
+      await _deliver(
+        bridge,
+        retrying,
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'active')),
+      );
+      store.failClears = true;
+
+      await _deliver(bridge, retrying, const EngineSessionEvent.signedOut());
+      await retrying.flushEvents();
+
+      expect(store.clearAttempts, 1);
+      expect(store.session?.refreshToken, 'login');
+      expect(retrying.credentialsNotCleared, isFalse);
     });
   });
 
