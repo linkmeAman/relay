@@ -10,6 +10,7 @@ import 'package:relay/app/router/routes.dart';
 import 'package:relay/app/screens/boot_screen.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_avatar_button.dart';
+import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/auth/presentation/screens/forgot_password_screen.dart';
@@ -651,5 +652,90 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
 
     expect(bridge.calls, containsAllInOrder(['pause', 'resume']));
+  });
+
+  group('D1: lifecycle around sign-out and sign-in (UIA-037, CE-047)', () {
+    late FakeEngineBridge bridge;
+    late FakeSessionStore store;
+    late EngineService engine;
+    late _App app;
+
+    Future<void> setUpApp(WidgetTester tester) async {
+      bridge = FakeEngineBridge();
+      store = FakeSessionStore();
+      engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      app = _App(store: store, engine: engine);
+      await app.pump(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      expect(app.location, AppRoutes.welcome);
+    }
+
+    void background(WidgetTester tester) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    }
+
+    void foreground(WidgetTester tester) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+
+    Future<void> signIn(WidgetTester tester) async {
+      final ok = await app.container
+          .read(sessionControllerProvider.notifier)
+          .login(
+            serverUrl: 'http://127.0.0.1:8080',
+            handle: 'alice',
+            password: 'password123',
+          );
+      expect(ok, isTrue);
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.chats);
+    }
+
+    List<String> lifecycleCalls() => bridge.calls
+        .where((call) => call == 'pause' || call == 'resume')
+        .toList();
+
+    testWidgets('a pause while signed out is resumed in the foreground', (
+      tester,
+    ) async {
+      await setUpApp(tester);
+      background(tester);
+      foreground(tester);
+      expect(lifecycleCalls(), ['pause', 'resume']);
+      await signIn(tester);
+      // Nothing was held, so signing in sends no further lifecycle call.
+      expect(lifecycleCalls(), ['pause', 'resume']);
+    });
+
+    testWidgets('a sign-in in the foreground resumes a pause still held', (
+      tester,
+    ) async {
+      await setUpApp(tester);
+      // The engine still holds a pause although the app is in the foreground,
+      // as when a resume never reached it.
+      engine.pause();
+      expect(lifecycleCalls(), ['pause']);
+      await signIn(tester);
+      expect(lifecycleCalls(), ['pause', 'resume']);
+    });
+
+    testWidgets('a sign-in in the background keeps the pause', (tester) async {
+      await setUpApp(tester);
+      background(tester);
+      await signIn(tester);
+      expect(lifecycleCalls(), ['pause']);
+      foreground(tester);
+      expect(lifecycleCalls(), ['pause', 'resume']);
+    });
   });
 }
