@@ -74,9 +74,9 @@ The server and CLI debug builds passed at `9273d6a`. A fresh Android debug APK, 
 
 **In-band refresh:** the CLI listener renewed its access token without reconnecting and received a message live after the old token expired. Phone expiry was not tested.
 
-**D1 — open, fix in progress:** after sign-out and sign-in in the same app process, sign-in succeeded but no chat socket opened and the app stayed at “Waiting for network…”. Force-stop and cold restart restored the connection. It is not yet isolated whether a pause while signed out is also necessary.
+**D1 — fixed in code; phone confirmation pending:** the rerun observed that after sign-out and sign-in in the same app process, sign-in succeeded but no chat socket opened and the app stayed at “Waiting for network…”. Force-stop and cold restart restored the connection. `1e3804d` retires a chat sync driver that ends by itself so the next session can start; `f462e2e` resumes a held engine pause on foreground sign-in while preserving the pause for background sign-in. Core relogin journey and lifecycle widget tests were added; the phone has not confirmed these fixes.
 
-**Server observation — open, fix in progress:** `/v1/ws` returned 500 during database pool timeouts without a logged cause. The listener retried and caught up; the precise cause of each 500 was not logged.
+**Server observation — fixed in code:** during the rerun, `/v1/ws` returned 500 during database pool timeouts without a logged cause; the listener retried and caught up. `8f2d84b` adds sanitized storage-cause logging for upgrade 500s and outbox failures; `6109ea2` extends it to all PostgreSQL adapters. Logs use fixed operation/error-kind fields and validated SQLSTATE, excluding raw sqlx error text and bound values. Pool-timeout and redaction tests were added; the historical causes remain unavailable and no device rerun of the logging fix is claimed.
 
 The CLI guard addresses the same-profile case; overlapping mobile reconnects and the full two-phone release check remain unverified. Push is not implemented.
 
