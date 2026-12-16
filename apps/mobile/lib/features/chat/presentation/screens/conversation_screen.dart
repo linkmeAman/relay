@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,6 +36,7 @@ import '../../application/conversation_controller.dart';
 import '../../application/timeline_builder.dart';
 import '../widgets/chat_connection_banner.dart';
 import '../widgets/composer.dart';
+import '../widgets/credentials_unsaved_banner.dart';
 
 /// Scroll offset under which the newest message counts as in view, so the
 /// chat is marked read (`design/14` §3.2).
@@ -47,9 +49,14 @@ const double _loadOlderExtent = 600;
 /// the timeline with date chips and the unread divider, jump-to-latest and the
 /// composer (UID-019, UID-020, UID-027, UIA-029).
 class ConversationScreen extends ConsumerStatefulWidget {
-  const ConversationScreen({super.key, required this.conversationId});
+  const ConversationScreen({
+    super.key,
+    required this.conversationId,
+    this.credentialsUnsaved,
+  });
 
   final String conversationId;
+  final ValueListenable<bool>? credentialsUnsaved;
 
   @override
   ConsumerState<ConversationScreen> createState() => _ConversationScreenState();
@@ -206,6 +213,11 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SafeArea(bottom: false, child: ChatConnectionBanner()),
+          SafeArea(
+            top: false,
+            bottom: false,
+            child: CredentialsUnsavedBanner(unsaved: widget.credentialsUnsaved),
+          ),
           _HistoryNotice(conversationId: widget.conversationId),
           Expanded(
             child: Stack(

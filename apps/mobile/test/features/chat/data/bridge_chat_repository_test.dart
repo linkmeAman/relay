@@ -91,6 +91,8 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   final List<({String conversationId, BigInt upToSequence})> markedRead = [];
   int refreshCalls = 0;
   Object? refreshError;
+  Completer<void>? refreshGate;
+  Completer<void>? refreshStarted;
 
   /// Confirmed history, newest first.
   List<bridge_chat.ChatMessage> history = [];
@@ -188,6 +190,12 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   @override
   Future<void> refreshConversations() async {
     refreshCalls += 1;
+    final gate = refreshGate;
+    if (gate != null) {
+      refreshGate = null;
+      refreshStarted?.complete();
+      await gate.future;
+    }
     final error = refreshError;
     if (error != null) throw error;
   }
@@ -512,49 +520,93 @@ void main() {
     expect(api.configureCalls, 2);
   });
 
+  test('refreshes conversations without duplicating concurrent calls and re-emits on each change kind (F9)', () async {
+    api.summaries = [summary()];
+    api.refreshError = const bridge.BridgeError(
+      code: 'network',
+      message: 'offline',
+    );
+    final gate = api.refreshGate = Completer<void>();
+    api.refreshStarted = Completer<void>();
+
+    final events = <List<ConversationSummary>>[];
+    final subscription = repository.watchConversations().listen(events.add);
+    await api.refreshStarted!.future;
+    expect(events, hasLength(1));
+    expect(api.refreshCalls, 1);
+
+    // Concurrent watchers share the in-flight refresh.
+    final concurrent = repository.watchConversations().listen((_) {});
+    await pumpEventQueue();
+    expect(api.refreshCalls, 1);
+
+    gate.complete();
+    await pumpEventQueue();
+
+    // The list previews pending and failed sends (ADR-032 §3).
+    api.emitChange('pending', conversationId: 'c-1');
+    await pumpEventQueue();
+    expect(events, hasLength(2));
+
+    api.emitChange('conversations');
+    await pumpEventQueue();
+    expect(events, hasLength(3));
+    // ConversationsChanged itself does not trigger another refresh (avoids
+    // echoing refresh_conversations' own ConversationsChanged event).
+    expect(api.refreshCalls, 1);
+
+    api.emitChange('messages', conversationId: 'c-1');
+    await pumpEventQueue();
+    expect(events, hasLength(4));
+
+    api.emitChange('resync_all');
+    await pumpEventQueue();
+    expect(events, hasLength(5));
+    expect(api.refreshCalls, 2);
+
+    // Unknown kinds, such as `me`, leave the list alone.
+    api.emitChange('me');
+    await pumpEventQueue();
+    expect(events, hasLength(5));
+
+    // A later watch after completion/failure reaches the bridge again.
+    final second = repository.watchConversations().listen((_) {});
+    await pumpEventQueue();
+    expect(api.refreshCalls, 3);
+
+    await subscription.cancel();
+    await concurrent.cancel();
+    await second.cancel();
+  });
+
   test(
-    'refreshes conversations once and re-emits on each change kind',
+    'a second refresh after a change or re-login reaches the bridge (F9)',
     () async {
-      api.summaries = [summary()];
-      api.refreshError = const bridge.BridgeError(
-        code: 'network',
-        message: 'offline',
-      );
+      api.summaries = [summary(id: 'c-1', peerHandle: 'alice')];
 
-      final events = <List<ConversationSummary>>[];
-      final subscription = repository.watchConversations().listen(events.add);
+      final first = <List<ConversationSummary>>[];
+      final firstSub = repository.watchConversations().listen(first.add);
       await pumpEventQueue();
-      expect(events, hasLength(1));
       expect(api.refreshCalls, 1);
+      expect(first.single.map((c) => c.peerHandle), ['alice']);
 
-      // The list previews pending and failed sends (ADR-032 §3).
-      api.emitChange('pending', conversationId: 'c-1');
-      await pumpEventQueue();
-      expect(events, hasLength(2));
-
+      // A conversation arrives on the server and triggers a change, followed
+      // by re-subscribing (as after re-login or provider invalidation).
+      api.summaries = [
+        summary(id: 'c-2', peerHandle: 'bob'),
+        summary(id: 'c-1', peerHandle: 'alice'),
+      ];
       api.emitChange('conversations');
       await pumpEventQueue();
-      expect(events, hasLength(3));
+      await firstSub.cancel();
 
-      api.emitChange('messages', conversationId: 'c-1');
+      final second = <List<ConversationSummary>>[];
+      final secondSub = repository.watchConversations().listen(second.add);
       await pumpEventQueue();
-      expect(events, hasLength(4));
+      expect(api.refreshCalls, 2);
+      expect(second.single.map((c) => c.peerHandle), ['bob', 'alice']);
 
-      api.emitChange('resync_all');
-      await pumpEventQueue();
-      expect(events, hasLength(5));
-
-      // Unknown kinds, such as `me`, leave the list alone.
-      api.emitChange('me');
-      await pumpEventQueue();
-      expect(events, hasLength(5));
-
-      final second = repository.watchConversations().listen((_) {});
-      await pumpEventQueue();
-      expect(api.refreshCalls, 1);
-
-      await subscription.cancel();
-      await second.cancel();
+      await secondSub.cancel();
     },
   );
 

@@ -704,4 +704,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get startupErrorRetry => 'Try again';
+
+  @override
+  String get bannerCredentialsUnsaved =>
+      'Your sign-in could not be saved on this device; you may need to sign in again next time.';
+
+  @override
+  String get bannerCredentialsNotCleared =>
+      'Your previous sign-in could not be cleared from this device.';
 }

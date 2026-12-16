@@ -239,4 +239,23 @@ void main() {
 
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('shows warning banner when credentialsNotCleared is true (F8)', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      state: const SessionState(
+        status: SessionStatus.signedOut,
+        serverConfigured: true,
+        credentialsNotCleared: true,
+      ),
+    );
+
+    expect(
+      find.text('Your previous sign-in could not be cleared from this device.'),
+      findsOneWidget,
+    );
+    expect(find.text('I already have an account'), findsOneWidget);
+  });
 }

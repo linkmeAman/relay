@@ -355,7 +355,7 @@ class SessionController extends Notifier<SessionState> {
         status: SessionStatus.signedOut,
         failure: failure,
         serverConfigured: state.serverConfigured,
-        credentialsNotCleared: engine?.credentialsNotCleared ?? false,
+        credentialsNotCleared: state.credentialsNotCleared,
       );
       return false;
     } on Object {
@@ -363,6 +363,7 @@ class SessionController extends Notifier<SessionState> {
         status: SessionStatus.signedOut,
         failure: const RelayFailure(RelayErrorCode.internal),
         serverConfigured: state.serverConfigured,
+        credentialsNotCleared: state.credentialsNotCleared,
       );
       return false;
     }
@@ -432,9 +433,11 @@ class SessionController extends Notifier<SessionState> {
           );
         }
       }
+      var credentialsNotCleared = false;
       try {
         await _enqueueStorage(store.clearSession);
       } on Object catch (error) {
+        credentialsNotCleared = true;
         debugPrint(
           'SessionController.logout: clearSession failed (${error.runtimeType})',
         );
@@ -442,6 +445,7 @@ class SessionController extends Notifier<SessionState> {
       state = SessionState(
         status: SessionStatus.signedOut,
         serverConfigured: state.serverConfigured,
+        credentialsNotCleared: credentialsNotCleared,
       );
     } finally {
       _loggingOut = false;

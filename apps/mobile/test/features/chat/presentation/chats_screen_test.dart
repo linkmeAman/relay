@@ -401,6 +401,33 @@ void main() {
     expect(find.byType(ChatsScreen), findsOneWidget);
     expect(find.text('Username copied.'), findsOneWidget);
   });
+
+  testWidgets('shows and clears non-blocking credentialsUnsaved warning (F8)', (
+    tester,
+  ) async {
+    final unsaved = ValueNotifier<bool>(true);
+    addTearDown(unsaved.dispose);
+
+    await tester.pumpWidget(
+      relayTestApp(
+        ChatsScreen(credentialsUnsaved: unsaved),
+        overrides: overrides(FakeChatRepository()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const warning =
+        'Your sign-in could not be saved on this device; '
+        'you may need to sign in again next time.';
+    expect(find.text(warning), findsOneWidget);
+    // Non-blocking: conversations remain visible.
+    expect(find.text('@alice'), findsOneWidget);
+
+    unsaved.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text(warning), findsNothing);
+    expect(find.text('@alice'), findsOneWidget);
+  });
 }
 
 /// Holds the list stream open so the loading state stays on screen.

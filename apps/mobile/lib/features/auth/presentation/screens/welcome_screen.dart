@@ -52,6 +52,11 @@ class WelcomeScreen extends ConsumerWidget {
         (session) => _signedOutRemotely(session.failure),
       ),
     );
+    final credentialsNotCleared = ref.watch(
+      sessionControllerProvider.select(
+        (session) => session.credentialsNotCleared,
+      ),
+    );
     return RelayScaffold(
       showAppBar: false,
       bottomBar: Column(
@@ -85,6 +90,13 @@ class WelcomeScreen extends ConsumerWidget {
               kind: RelayBannerKind.info,
             ),
             const SizedBox(height: RelaySpacing.xl),
+          ],
+          if (credentialsNotCleared) ...[
+            RelayBanner(
+              message: l10n.bannerCredentialsNotCleared,
+              kind: RelayBannerKind.warning,
+            ),
+            const SizedBox(height: RelaySpacing.lg),
           ],
           const Center(
             child: RelayIllustration(kind: RelayIllustrationKind.handoff),

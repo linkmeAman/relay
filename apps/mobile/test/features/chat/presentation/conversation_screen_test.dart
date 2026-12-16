@@ -765,6 +765,31 @@ void main() {
       expect(repository.markedRead, isEmpty);
     },
   );
+
+  testWidgets('shows non-blocking credentialsUnsaved warning (F8)', (
+    tester,
+  ) async {
+    final unsaved = ValueNotifier<bool>(true);
+    addTearDown(unsaved.dispose);
+
+    await tester.pumpWidget(
+      relayTestApp(
+        ConversationScreen(conversationId: 'c-1', credentialsUnsaved: unsaved),
+        overrides: overrides(FakeChatRepository()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const warning =
+        'Your sign-in could not be saved on this device; '
+        'you may need to sign in again next time.';
+    expect(find.text(warning), findsOneWidget);
+    expect(find.text('See you at 12'), findsOneWidget);
+
+    unsaved.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text(warning), findsNothing);
+  });
 }
 
 /// Holds the message stream open so the loading state stays on screen.

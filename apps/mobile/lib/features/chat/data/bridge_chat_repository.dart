@@ -138,9 +138,14 @@ class BridgeChatRepository implements ChatRepository {
   Stream<List<ConversationSummary>> watchConversations() async* {
     await _ensureConfigured();
     final reads = StreamController<void>();
-    final subscription = _invalidations
-        .where(_affectsConversations)
-        .listen((_) => reads.add(null));
+    final subscription = _invalidations.where(_affectsConversations).listen((
+      invalidation,
+    ) {
+      if (invalidation.kind == _resyncAll) {
+        unawaited(_refreshConversations());
+      }
+      reads.add(null);
+    });
     try {
       yield await _conversations();
       unawaited(_refreshConversations());
@@ -455,14 +460,26 @@ class BridgeChatRepository implements ChatRepository {
         : _resubscribeDelayCap;
   }
 
-  /// Refreshes every conversation page once; a failure is ignored because the
-  /// local pages still render (UID-017).
+  /// Refreshes every conversation page, sharing one in-flight call across
+  /// concurrent watchers; a failure is ignored because the local pages still
+  /// render (UID-017).
   Future<void> _refreshConversations() {
     final inFlight = _refresh;
     if (inFlight != null) return inFlight;
-    final future = _call(_api.refreshConversations).catchError((Object _) {});
+    late final Future<void> future;
+    future = _runRefresh().whenComplete(() {
+      if (identical(_refresh, future)) _refresh = null;
+    });
     _refresh = future;
     return future;
+  }
+
+  Future<void> _runRefresh() async {
+    try {
+      await _call(_api.refreshConversations);
+    } on Object {
+      // Local pages still render when refresh fails (UID-017).
+    }
   }
 
   Future<List<ConversationSummary>> _conversations() async {

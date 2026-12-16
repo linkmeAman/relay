@@ -1271,6 +1271,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Try again'**
   String get startupErrorRetry;
+
+  /// Non-blocking warning on signed-in screens when rotated session credentials failed to write to secure storage (CE-042, SEC-027).
+  ///
+  /// In en, this message translates to:
+  /// **'Your sign-in could not be saved on this device; you may need to sign in again next time.'**
+  String get bannerCredentialsUnsaved;
+
+  /// Non-blocking warning after sign-out when stored credentials could not be deleted from secure storage (CE-043, SEC-027).
+  ///
+  /// In en, this message translates to:
+  /// **'Your previous sign-in could not be cleared from this device.'**
+  String get bannerCredentialsNotCleared;
 }
 
 class _AppLocalizationsDelegate

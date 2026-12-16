@@ -738,4 +738,116 @@ void main() {
       expect(lifecycleCalls(), ['pause', 'resume']);
     });
   });
+
+  group('credential persistence warnings (F8)', () {
+    testWidgets(
+      'shows non-blocking warning on chats when rotated write fails and clears '
+      'once storage succeeds',
+      (tester) async {
+        final bridge = FakeEngineBridge();
+        final store = _FailingSessionStore()..session = sampleSession();
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+          retryDelay: (_) async {},
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+        expect(app.location, AppRoutes.chats);
+
+        store.failWrite = true;
+        bridge.emit(
+          EngineSessionEvent.rotated(
+            sampleSession(refreshToken: 'rotated-unsaved'),
+          ),
+        );
+        await engine.flushEvents();
+        await tester.pumpAndSettle();
+
+        const warning =
+            'Your sign-in could not be saved on this device; '
+            'you may need to sign in again next time.';
+        expect(app.location, AppRoutes.chats);
+        expect(find.text(warning), findsOneWidget);
+
+        for (final route in _signedInRoutes) {
+          app.router.go(route);
+          await tester.pumpAndSettle();
+          expect(find.text(warning), findsOneWidget, reason: route);
+        }
+
+        store.failWrite = false;
+        bridge.emit(
+          EngineSessionEvent.rotated(
+            sampleSession(refreshToken: 'rotated-saved'),
+          ),
+        );
+        await engine.flushEvents();
+        await tester.pumpAndSettle();
+
+        expect(find.text(warning), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'shows non-blocking warning on welcome and sign-in when sign-out clear '
+      'fails',
+      (tester) async {
+        final bridge = FakeEngineBridge();
+        final store = _FailingSessionStore()..session = sampleSession();
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+          retryDelay: (_) async {},
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+        expect(app.location, AppRoutes.chats);
+
+        bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+        await engine.flushEvents();
+        await tester.pump();
+
+        store.failClear = true;
+        bridge.emit(const EngineSessionEvent.signedOut());
+        await engine.flushEvents();
+        await tester.pumpAndSettle();
+
+        const warning =
+            'Your previous sign-in could not be cleared from this device.';
+        expect(app.location, AppRoutes.welcome);
+        expect(find.text(warning), findsOneWidget);
+
+        await tester.tap(find.text('I already have an account'));
+        await tester.pumpAndSettle();
+        expect(app.location, AppRoutes.signIn);
+        expect(find.text(warning), findsOneWidget);
+      },
+    );
+  });
+}
+
+class _FailingSessionStore extends FakeSessionStore {
+  bool failWrite = false;
+  bool failClear = false;
+
+  @override
+  Future<void> writeSession(StoredSession value) async {
+    if (failWrite) throw StateError('keychain write failed');
+    await super.writeSession(value);
+  }
+
+  @override
+  Future<void> clearSession() async {
+    if (failClear) throw StateError('keychain delete failed');
+    await super.clearSession();
+  }
 }

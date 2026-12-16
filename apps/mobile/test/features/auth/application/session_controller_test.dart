@@ -1084,6 +1084,46 @@ void _sessionStorageRegressions() {
       expect(signedOut.serverConfigured, isTrue);
     },
   );
+
+  test(
+    'logout sets credentialsNotCleared when clearing storage throws (F8)',
+    () async {
+      final auth = FakeAuthRepository();
+      final store = _ThrowingClearStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = sampleSession();
+      final container = _container(auth, store);
+      final controller = container.read(sessionControllerProvider.notifier);
+
+      store.throwOnClear = true;
+      await controller.logout();
+
+      final failedClear = container.read(sessionControllerProvider);
+      expect(failedClear.status, SessionStatus.signedOut);
+      expect(failedClear.credentialsNotCleared, isTrue);
+
+      auth.failures['login'] = const RelayFailure(RelayErrorCode.unauthorized);
+      expect(
+        await controller.login(
+          serverUrl: 'http://127.0.0.1:8080',
+          handle: 'alice',
+          password: 'password123',
+        ),
+        isFalse,
+      );
+      expect(
+        container.read(sessionControllerProvider).credentialsNotCleared,
+        isTrue,
+      );
+
+      store.throwOnClear = false;
+      await controller.logout();
+      expect(
+        container.read(sessionControllerProvider).credentialsNotCleared,
+        isFalse,
+      );
+    },
+  );
 }
 
 /// Reports the session the engine held, then lets the engine sign it out

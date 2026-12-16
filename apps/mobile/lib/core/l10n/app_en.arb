@@ -935,5 +935,13 @@
   "startupErrorBody": "Something went wrong while opening the app. Try again, and if it keeps happening, reinstall the app.",
   "@startupErrorBody": {"description": "Recovery guidance when app startup fails."},
   "startupErrorRetry": "Try again",
-  "@startupErrorRetry": {"description": "Action to retry app startup."}
+  "@startupErrorRetry": {"description": "Action to retry app startup."},
+  "bannerCredentialsUnsaved": "Your sign-in could not be saved on this device; you may need to sign in again next time.",
+  "@bannerCredentialsUnsaved": {
+    "description": "Non-blocking warning on signed-in screens when rotated session credentials failed to write to secure storage (CE-042, SEC-027)."
+  },
+  "bannerCredentialsNotCleared": "Your previous sign-in could not be cleared from this device.",
+  "@bannerCredentialsNotCleared": {
+    "description": "Non-blocking warning after sign-out when stored credentials could not be deleted from secure storage (CE-043, SEC-027)."
+  }
 }

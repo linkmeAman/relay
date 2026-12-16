@@ -139,6 +139,15 @@ class _SeededFailureSession extends SessionController {
   );
 }
 
+class _SeededSession extends SessionController {
+  _SeededSession(this.initialState);
+
+  final SessionState initialState;
+
+  @override
+  SessionState build() => initialState;
+}
+
 Finder _username() => find.widgetWithText(TextField, 'Username');
 Finder _password() => find.widgetWithText(TextField, 'Password');
 Finder _signIn() => find.widgetWithText(FilledButton, 'Sign in');
@@ -536,5 +545,44 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(_signIn(), findsOneWidget);
+  });
+
+  testWidgets('shows non-blocking warning when credentialsNotCleared (F8)', (
+    tester,
+  ) async {
+    final app = _App(
+      session: () => _SeededSession(
+        const SessionState(
+          status: SessionStatus.signedOut,
+          serverConfigured: true,
+          credentialsNotCleared: true,
+        ),
+      ),
+    );
+    await app.pump(tester);
+
+    expect(
+      find.text('Your previous sign-in could not be cleared from this device.'),
+      findsOneWidget,
+    );
+    final banner = tester.widget<RelayBanner>(
+      find.widgetWithText(
+        RelayBanner,
+        'Your previous sign-in could not be cleared from this device.',
+      ),
+    );
+    expect(banner.kind, RelayBannerKind.warning);
+    expect(_signIn(), findsOneWidget);
+  });
+
+  testWidgets('no not-cleared warning when credentialsNotCleared is false', (
+    tester,
+  ) async {
+    await _App().pump(tester);
+
+    expect(
+      find.text('Your previous sign-in could not be cleared from this device.'),
+      findsNothing,
+    );
   });
 }
