@@ -30,7 +30,7 @@ This close already conflicts with `PRO-019`, which reserves `4002` for a revoked
 
 An interim mitigation that confirmed `4002` with `GET /v1/me` (ADR-031) before clearing credentials was withdrawn from the CLI and the client core: it conflicts with the MUST rules `CE-043` and `PRO-020`, which require a `4002` to clear the local session, stop reconnecting and signal sign-out. It is parked for the owner as ADR-040 option C. Both clients again sign out on every `4002`.
 
-The CLI now avoids F1 by refusing a concurrent connection: `relay listen` holds an exclusive lock in its config directory, and `relay send` on the same config directory fails at once without opening a socket, asking the user to send from a second device profile (another `RELAY_CONFIG_DIR`). Row 4a therefore no longer reproduces as written; the supported flow is row 4b. Overlapping mobile reconnects are not covered by this guard and remain unverified. None of these changes were part of this run; a rerun on the fixed commit is still needed.
+The CLI now avoids F1 by refusing a concurrent connection: `relay listen` holds an exclusive lock in its config directory, and `relay send` on the same config directory fails at once without opening a socket, asking the user to send from a second device profile (another `RELAY_CONFIG_DIR`). Row 4a therefore no longer reproduces as written; the supported flow is row 4b. Overlapping mobile reconnects are not covered by this guard and remain unverified. None of these changes were part of the original run; see the integrated-branch rerun below.
 
 ## Blocks and verdict
 
@@ -38,6 +38,47 @@ The CLI now avoids F1 by refusing a concurrent connection: `relay listen` holds 
 - **B2:** The phone was locked and unplugged. The owner must unlock it and connect USB.
 
 The CLI-to-CLI account and messaging journey passed with the separate-device workaround, except for F1. No phone journey or two-phone exit check is proven. Push is not implemented (Increment 5).
+
+## Rerun on the integrated branch (commit 9273d6a)
+
+The server and CLI debug builds passed at `9273d6a`. A fresh Android debug APK, version 0.1.1, was built on the Mac and installed. The Gradle/toolchain block **B1** and phone access block **B2** were cleared for this rerun. One Android phone used a CLI account as its peer; this is not the two-phone release check.
+
+| Step | Result | Observation |
+|---|---|---|
+| P0 | PASS | Fresh APK built. |
+| P1 | PASS | Installed and launched; the previous session was signed out locally. |
+| P2 | PASS | Server configured. |
+| P3 | PASS | Sign-up, wrong code, resend, paste and verification worked; the resend snackbar was not captured. The guide said “Resend code” but the button says “Send a new code”. |
+| P4 | PASS | Sign-out dialog, wrong password and sign-in worked; reconnect failed after sign-in (D1). |
+| P5 | PASS | Opened a chat with the CLI peer. |
+| P6 | PASS | Live messages arrived both ways; the same-profile CLI send guard refused the send. |
+| P7 | PASS | History remained in order after force-stop and relaunch. |
+| P8a | PASS | Offline send showed pending and the network banner. |
+| P8b | PASS | Reconnection sent the message once. |
+| P8c | PASS | A pending send survived force-stop and was sent once after relaunch. |
+| P8d | PARTIAL | Two missed events were recorded on the server and CLI; phone UI catch-up was not observed. |
+| P9 | NOT RUN | Final sign-out was not rerun; sign-out was exercised in P1 and P4. |
+
+| CLI row | Result | Observation |
+|---|---|---|
+| 1 | PASS | Sign-up, wrong code, resend and verification. |
+| 2 | PASS | Wrong password rejected; sign-in succeeded. |
+| 3 | PASS | Lookup and opening the same chat twice. |
+| 4a | PASS | Send was refused while listen held the same profile; the listener and session remained intact. |
+| 4b | PASS | Live exchange using separate sender profiles. |
+| 5 | PASS | Missed events arrived once in order after reconnect. |
+| 6 | PASS | Send failed during server outage; listeners reconnected. |
+| 7 | PASS | Ordered history and pagination after server restart. |
+| 8 | PASS | Sign-out revoked only the current device. |
+| 9 | PASS | Remote revocation cleared the listener's session. |
+
+**In-band refresh:** the CLI listener renewed its access token without reconnecting and received a message live after the old token expired. Phone expiry was not tested.
+
+**D1 — open, fix in progress:** after sign-out and sign-in in the same app process, sign-in succeeded but no chat socket opened and the app stayed at “Waiting for network…”. Force-stop and cold restart restored the connection. It is not yet isolated whether a pause while signed out is also necessary.
+
+**Server observation — open, fix in progress:** `/v1/ws` returned 500 during database pool timeouts without a logged cause. The listener retried and caught up; the precise cause of each 500 was not logged.
+
+The CLI guard addresses the same-profile case; overlapping mobile reconnects and the full two-phone release check remain unverified. Push is not implemented.
 
 ## Phone rerun
 

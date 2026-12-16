@@ -24,11 +24,9 @@ and the version shown in Settings.
   page (ADR-038). The build has no default server; get the server address
   and the expected signer fingerprint from the owner over a separate trusted
   channel.
-- The server address, for example `https://<server address>`. Release builds
-  accept `https://` only.
+- The server address from the owner. Release builds accept HTTPS only.
 - Access to the inboxes used at sign-up, `<email A>` and `<email B>`. For a
-  local server, the test inbox is Mailpit at `http://127.0.0.1:8025` on the
-  machine that runs it.
+  local server, use the test inbox on the machine that runs it.
 - Placeholders used below: `<server address>`, `<account A>`, `<account B>`,
   `<handle A>`, `<handle B>`, `<email A>`, `<email B>`, `<unknown handle>`,
   `<masked email>`, `<version>`, `<device name>`.
@@ -92,7 +90,7 @@ fake the failure by wiping app data.
 2 stays signed out until section 4. Sign-up runs on phone 1 only.
 
 1. **Set the server** on Welcome: tap the server chip ("Set server" or
-   "Server: <host>"), enter `https://<server address>`, tap **Save**.
+   "Server: <host>"), enter the server address, tap **Save**.
    - **Expected:** snackbar "Server saved." and the chip shows the host.
    - **Result:** [ ] Pass [ ] Fail
 2. **Start sign-up:** tap **Create account**.
@@ -119,7 +117,7 @@ fake the failure by wiping app data.
    - **Expected:** the code field shakes and clears, and the banner says
      "That code didn't work. Check it, or send a new one."
    - **Result:** [ ] Pass [ ] Fail
-7. **Resend:** wait for the countdown to reach zero, then tap **Resend code**.
+7. **Resend:** wait for the countdown to reach zero, then tap **Send a new code**.
    - **Expected:** snackbar "If that email needs a code, a new one is on its
      way." and the 60 s countdown restarts.
    - **Result:** [ ] Pass [ ] Fail
@@ -330,6 +328,10 @@ as `<account B>`.
 signed it out); phone 2 signed in as `<account B>`. Open the A–B chat from
 section 6 on phone 1.
 
+When using `adb reverse` to reach the server, airplane mode alone does not
+cut the connection. Remove the reverse as well to simulate offline, and
+restore it when going back online.
+
 1. **Send offline:** open a chat, turn on airplane mode, and send a message.
    - **Expected:** the bubble appears immediately with a clock. After about
      two seconds the banner "Waiting for network…" appears above the
@@ -359,7 +361,7 @@ as `<account B>`.
 **State:** either phone, signed in or out — the blocking screen replaces
 every route. This section needs a server whose wire protocol version is
 newer than this build's: point the phone at it first and back to
-`https://<server address>` afterwards.
+the HTTPS server address afterwards.
 
 This screen is only reachable when the server refuses this build's wire
 protocol version: the server sends an `unsupported_version` error and closes
