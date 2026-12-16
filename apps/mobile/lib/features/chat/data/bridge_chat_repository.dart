@@ -132,6 +132,7 @@ class BridgeChatRepository implements ChatRepository {
   Future<void>? _refreshFollowUp;
   int _conversationWatchers = 0;
   StreamController<_Invalidation>? _bus;
+  bool _recoveryDismissed = false;
 
   /// Subscribes to invalidations before the first query and buffers them,
   /// so a change committed while that query runs still causes a reload
@@ -392,6 +393,28 @@ class BridgeChatRepository implements ChatRepository {
   Future<void> _refreshMyHandle() {
     return _call(_api.refreshMyHandle)
         .then<void>((_) {}, onError: (Object _) {});
+  }
+
+  @override
+  Future<StorageOpenOutcome> openOutcome() async {
+    if (_recoveryDismissed) return const StorageOpenOutcome.opened();
+    await _ensureConfigured();
+    final dto = await _call(_api.openOutcome);
+    if (_recoveryDismissed) return const StorageOpenOutcome.opened();
+    if (!dto.recovered) {
+      _recoveryDismissed = false;
+      return const StorageOpenOutcome.opened();
+    }
+    return StorageOpenOutcome(
+      recovered: true,
+      pendingRestored: dto.pendingRestored.toInt(),
+      pendingLost: dto.pendingLost.toInt(),
+    );
+  }
+
+  @override
+  void dismissRecoveryNotice() {
+    _recoveryDismissed = true;
   }
 
   /// Ensures the engine holds the chat configuration before a public
@@ -753,15 +776,20 @@ class BridgeChatRepository implements ChatRepository {
     required List<bridge_chat.ChatMessage> confirmed,
   }) {
     final knownIds = <String>{};
+    final knownClientIds = <String>{};
     final messages = <ChatMessage>[];
     for (final dto in confirmed) {
       if (knownIds.add(dto.id)) {
+        if (dto.senderIsSelf) {
+          knownClientIds.add(dto.clientMessageId);
+        }
         messages.add(_mapConfirmed(conversationId, dto));
       }
     }
     final pendingMessages = <ChatMessage>[];
     for (final dto in pending.reversed) {
-      if (knownIds.add(dto.clientMessageId)) {
+      if (knownClientIds.add(dto.clientMessageId) &&
+          !knownIds.contains(dto.clientMessageId)) {
         pendingMessages.add(_mapPending(dto));
       }
     }
@@ -774,7 +802,7 @@ class BridgeChatRepository implements ChatRepository {
   ) {
     return ChatMessage(
       id: dto.id,
-      clientMessageId: dto.id,
+      clientMessageId: dto.clientMessageId,
       conversationId: conversationId,
       senderIsMe: dto.senderIsSelf,
       text: dto.parked ? null : dto.body,

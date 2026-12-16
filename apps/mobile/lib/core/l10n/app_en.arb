@@ -943,5 +943,23 @@
   "bannerCredentialsNotCleared": "Your previous sign-in could not be cleared from this device.",
   "@bannerCredentialsNotCleared": {
     "description": "Non-blocking warning after sign-out when stored credentials could not be deleted from secure storage (CE-043, SEC-027)."
+  },
+  "actionDismiss": "Dismiss",
+  "@actionDismiss": {
+    "description": "Button that dismisses a non-blocking notice banner."
+  },
+  "bannerStorageRecovered": "Local chat storage was repaired and your chats are syncing from the server.",
+  "@bannerStorageRecovered": {
+    "description": "One-time non-blocking notice when local encrypted storage was rebuilt without losing pending sends (CE-025)."
+  },
+  "bannerStorageRecoveredLost": "{count, plural, =1{Local chat storage was rebuilt. 1 unsent message couldn't be recovered; an encrypted backup (.corrupt) was kept on this device.} other{Local chat storage was rebuilt. {count} unsent messages couldn't be recovered; an encrypted backup (.corrupt) was kept on this device.}}",
+  "@bannerStorageRecoveredLost": {
+    "description": "One-time non-blocking notice when local encrypted storage was rebuilt with undecodable pending sends left in the .corrupt backup (CE-025, UID-016).",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "2"
+      }
+    }
   }
 }

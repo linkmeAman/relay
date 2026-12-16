@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/bridge/generated/api.dart' as bridge;
 import 'package:relay/bridge/generated/api/account.dart' as bridge_account;
+import 'package:relay/bridge/generated/api/chat.dart' as bridge_chat;
 import 'package:relay/bridge/generated/frb_generated.dart';
 import 'package:relay/features/chat/data/chat_bridge_api.dart';
 
@@ -61,5 +62,18 @@ void main() {
         const bridge_account.Me(userId: 'u-1', handle: 'asha', email: 'a@x.io');
 
     expect(await chatApi.refreshMyHandle(), 'asha');
+  });
+
+  test('openOutcome reads chat_open_outcome from the bridge', () async {
+    api.onChatOpenOutcome = () async => bridge_chat.ChatOpenOutcome(
+      recovered: true,
+      pendingRestored: BigInt.from(2),
+      pendingLost: BigInt.one,
+    );
+
+    final outcome = await chatApi.openOutcome();
+    expect(outcome.recovered, isTrue);
+    expect(outcome.pendingRestored, BigInt.from(2));
+    expect(outcome.pendingLost, BigInt.one);
   });
 }

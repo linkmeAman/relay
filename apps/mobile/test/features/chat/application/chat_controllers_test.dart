@@ -486,6 +486,52 @@ void main() {
     expect(item.unreadCount, 3);
     expect(item.lastReadSequence, 9);
   });
+
+  group('storage recovery notice (F11)', () {
+    test('stays null when opened cleanly or unimplemented', () async {
+      for (final unimplemented in [false, true]) {
+        final repository = FakeChatRepository()..unimplemented = unimplemented;
+        final providers = container(repository);
+        final sub = providers.listen(storageRecoveryProvider, (_, _) {});
+        addTearDown(sub.close);
+        await pumpEventQueue();
+        expect(providers.read(storageRecoveryProvider), isNull);
+      }
+    });
+
+    test('surfaces recovery once and dismisses cleanly', () async {
+      final repository = FakeChatRepository()
+        ..outcome = const StorageOpenOutcome(
+          recovered: true,
+          pendingRestored: 1,
+          pendingLost: 2,
+        );
+      final providers = container(repository);
+      final sub = providers.listen(storageRecoveryProvider, (_, _) {});
+      addTearDown(sub.close);
+      await pumpEventQueue();
+
+      expect(
+        providers.read(storageRecoveryProvider),
+        const StorageOpenOutcome(
+          recovered: true,
+          pendingRestored: 1,
+          pendingLost: 2,
+        ),
+      );
+
+      providers.read(storageRecoveryProvider.notifier).dismiss();
+      expect(providers.read(storageRecoveryProvider), isNull);
+      expect(repository.dismissRecoveryCalls, 1);
+
+      // Re-opening the screen in the same session does not re-show it.
+      final second = container(repository);
+      final sub2 = second.listen(storageRecoveryProvider, (_, _) {});
+      addTearDown(sub2.close);
+      await pumpEventQueue();
+      expect(second.read(storageRecoveryProvider), isNull);
+    });
+  });
 }
 
 class _GatedOpenChatRepository extends FakeChatRepository {

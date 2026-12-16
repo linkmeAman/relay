@@ -712,4 +712,23 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get bannerCredentialsNotCleared =>
       'Your previous sign-in could not be cleared from this device.';
+
+  @override
+  String get actionDismiss => 'Dismiss';
+
+  @override
+  String get bannerStorageRecovered =>
+      'Local chat storage was repaired and your chats are syncing from the server.';
+
+  @override
+  String bannerStorageRecoveredLost(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'Local chat storage was rebuilt. $count unsent messages couldn\'t be recovered; an encrypted backup (.corrupt) was kept on this device.',
+      one: 'Local chat storage was rebuilt. 1 unsent message couldn\'t be recovered; an encrypted backup (.corrupt) was kept on this device.',
+    );
+    return '$_temp0';
+  }
 }

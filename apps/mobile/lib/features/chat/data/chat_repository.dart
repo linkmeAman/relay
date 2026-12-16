@@ -75,6 +75,14 @@ abstract class ChatRepository {
   /// when the value changed (ADR-031). Null until the engine has cached it;
   /// the app keeps no copy of its own (UIA-028).
   Stream<String?> watchMyHandle();
+
+  /// Returns the storage open/recovery outcome for the active signed-in store
+  /// (CE-025).
+  Future<StorageOpenOutcome> openOutcome();
+
+  /// Marks any recovery notice for the current store open as dismissed so it
+  /// is only surfaced once (CE-025).
+  void dismissRecoveryNotice();
 }
 
 /// The placeholder used until the engine is connected to the app.
@@ -126,4 +134,10 @@ class UnimplementedChatRepository implements ChatRepository {
 
   @override
   Stream<String?> watchMyHandle() => _unavailable();
+
+  @override
+  Future<StorageOpenOutcome> openOutcome() => _unavailable();
+
+  @override
+  void dismissRecoveryNotice() {}
 }

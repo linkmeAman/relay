@@ -42,6 +42,7 @@ bridge_chat.ChatSummary summary({
 
 bridge_chat.ChatMessage confirmed({
   String id = 'm-1',
+  String? clientMessageId,
   int sequence = 1,
   bool mine = true,
   String body = 'hello',
@@ -50,6 +51,7 @@ bridge_chat.ChatMessage confirmed({
 }) {
   return bridge_chat.ChatMessage(
     id: id,
+    clientMessageId: clientMessageId ?? id,
     sequence: BigInt.from(sequence),
     senderIsSelf: mine,
     body: body,
@@ -134,6 +136,12 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   String selfUserId = 'u-1';
   Map<String, String> userIds = {'me': 'u-1', 'alice': 'u-2'};
   bridge.BridgeError? lookupError;
+  bridge_chat.ChatOpenOutcome openOutcomeResult = bridge_chat.ChatOpenOutcome(
+    recovered: false,
+    pendingRestored: BigInt.zero,
+    pendingLost: BigInt.zero,
+  );
+  Object? openOutcomeError;
 
   void emitChange(String kind, {String? conversationId}) {
     _changes.add(
@@ -160,6 +168,13 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
     this.dbKey = dbKey;
     final error = configureError;
     if (error != null) throw error;
+  }
+
+  @override
+  Future<bridge_chat.ChatOpenOutcome> openOutcome() async {
+    final error = openOutcomeError;
+    if (error != null) throw error;
+    return openOutcomeResult;
   }
 
   @override
@@ -1397,6 +1412,100 @@ void main() {
         'm-1',
       ]);
       await subscription.cancel();
+    });
+
+    test('confirmed message replaces pending row by client_message_id with no duplicate (F10)', () async {
+      api.history = [
+        confirmed(
+          id: 'm-2',
+          clientMessageId: 'p-1',
+          sequence: 2,
+          mine: true,
+          body: 'hi',
+        ),
+        confirmed(
+          id: 'm-1',
+          clientMessageId: 'peer-1',
+          sequence: 1,
+          mine: false,
+        ),
+      ];
+      api.pendingRows = [
+        pendingRow(clientMessageId: 'p-1', body: 'hi'),
+        pendingRow(clientMessageId: 'p-2', body: 'still queued'),
+        // Peer's clientMessageId must never hide our own pending send.
+        pendingRow(clientMessageId: 'peer-1', body: 'mine too'),
+      ];
+
+      final messages = await repository.watchMessageList('c-1').first;
+
+      expect(messages.map((m) => (m.id, m.clientMessageId, m.status)), [
+        ('peer-1', 'peer-1', ChatMessageStatus.pending),
+        ('p-2', 'p-2', ChatMessageStatus.pending),
+        ('m-2', 'p-1', ChatMessageStatus.sent),
+        ('m-1', 'peer-1', ChatMessageStatus.sent),
+      ]);
+      expect(messages.where((m) => m.text == 'hi'), hasLength(1));
+    });
+  });
+
+  group('storage recovery openOutcome (F11)', () {
+    test(
+      'maps opened and recovered outcomes and suppresses after dismiss',
+      () async {
+        expect(
+          await repository.openOutcome(),
+          const StorageOpenOutcome.opened(),
+        );
+
+        api.openOutcomeResult = bridge_chat.ChatOpenOutcome(
+          recovered: true,
+          pendingRestored: BigInt.from(3),
+          pendingLost: BigInt.from(2),
+        );
+        expect(
+          await repository.openOutcome(),
+          const StorageOpenOutcome(
+            recovered: true,
+            pendingRestored: 3,
+            pendingLost: 2,
+          ),
+        );
+
+        repository.dismissRecoveryNotice();
+        expect(
+          await repository.openOutcome(),
+          const StorageOpenOutcome.opened(),
+        );
+
+        // A later clean open resets dismissal so a future recovery can surface.
+        api.openOutcomeResult = bridge_chat.ChatOpenOutcome(
+          recovered: false,
+          pendingRestored: BigInt.zero,
+          pendingLost: BigInt.zero,
+        );
+        expect(
+          await repository.openOutcome(),
+          const StorageOpenOutcome.opened(),
+        );
+      },
+    );
+
+    test('maps bridge errors to RelayFailure', () async {
+      api.openOutcomeError = const bridge.BridgeError(
+        code: 'storage',
+        message: 'failed',
+      );
+      await expectLater(
+        repository.openOutcome(),
+        throwsA(
+          isA<RelayFailure>().having(
+            (f) => f.code,
+            'code',
+            RelayErrorCode.storage,
+          ),
+        ),
+      );
     });
   });
 }

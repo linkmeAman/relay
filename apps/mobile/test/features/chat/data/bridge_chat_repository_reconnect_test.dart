@@ -86,6 +86,16 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
+  Future<bridge_chat.ChatOpenOutcome> openOutcome() async {
+    _requireConfiguration();
+    return bridge_chat.ChatOpenOutcome(
+      recovered: false,
+      pendingRestored: BigInt.zero,
+      pendingLost: BigInt.zero,
+    );
+  }
+
+  @override
   Future<List<bridge_chat.ChatSummary>> conversations() async {
     _requireConfiguration();
     return summaries;

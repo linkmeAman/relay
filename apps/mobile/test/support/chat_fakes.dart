@@ -72,6 +72,8 @@ class FakeChatRepository implements ChatRepository {
   /// When set, `lookup` waits for it, so a test can hold a lookup in flight.
   final Map<String, Completer<void>> lookupGates = {};
   String? myHandle = 'me';
+  StorageOpenOutcome outcome = const StorageOpenOutcome.opened();
+  int dismissRecoveryCalls = 0;
   final Map<String, RelayFailure> failures = {};
   ConnectionPhase phase = ConnectionPhase.live;
   bool unimplemented = false;
@@ -138,6 +140,18 @@ class FakeChatRepository implements ChatRepository {
   Stream<String?> watchMyHandle() async* {
     yield myHandle;
     yield* _myHandle.stream.map((_) => myHandle);
+  }
+
+  @override
+  Future<StorageOpenOutcome> openOutcome() async {
+    _throwIfUnimplemented();
+    return outcome;
+  }
+
+  @override
+  void dismissRecoveryNotice() {
+    dismissRecoveryCalls += 1;
+    outcome = const StorageOpenOutcome.opened();
   }
 
   void setMyHandle(String? value) {

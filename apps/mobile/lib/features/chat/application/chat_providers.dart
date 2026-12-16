@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/errors/relay_failure.dart';
+import '../data/chat_models.dart';
 import '../data/chat_repository.dart';
 import 'chat_items.dart';
 
@@ -56,6 +57,48 @@ final historyFailureProvider = Provider.autoDispose
 final myHandleProvider = StreamProvider.autoDispose<String?>((ref) {
   return ref.watch(chatRepositoryProvider).watchMyHandle();
 });
+
+/// One-time non-blocking storage recovery notice from the engine's
+/// `open_outcome` (CE-025). Null when opened cleanly, unavailable, or dismissed.
+final storageRecoveryProvider =
+    NotifierProvider.autoDispose<
+      StorageRecoveryController,
+      StorageOpenOutcome?
+    >(StorageRecoveryController.new);
+
+class StorageRecoveryController extends Notifier<StorageOpenOutcome?> {
+  bool _dismissed = false;
+
+  @override
+  StorageOpenOutcome? build() {
+    _dismissed = false;
+    final repository = ref.watch(chatRepositoryProvider);
+    unawaited(_load(repository));
+    return null;
+  }
+
+  Future<void> _load(ChatRepository repository) async {
+    try {
+      final outcome = await repository.openOutcome();
+      if (!ref.mounted || _dismissed) return;
+      state = outcome.recovered ? outcome : null;
+    } on Object {
+      // Non-blocking notice: unavailable or failed storage is surfaced by the
+      // primary screen state.
+    }
+  }
+
+  /// Dismisses the recovery notice once acknowledged (CE-025).
+  void dismiss() {
+    _dismissed = true;
+    state = null;
+    try {
+      ref.read(chatRepositoryProvider).dismissRecoveryNotice();
+    } on UnimplementedError {
+      // Nothing to acknowledge before the engine is wired.
+    }
+  }
+}
 
 /// The connection phases the banner shows; `updateRequired` drives the router
 /// instead and never reaches the banner (`design/14` §0). `serverUpdateNeeded`

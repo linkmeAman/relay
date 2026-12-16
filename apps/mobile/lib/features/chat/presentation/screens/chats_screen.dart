@@ -30,6 +30,7 @@ import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 import '../widgets/chat_connection_banner.dart';
 import '../widgets/credentials_unsaved_banner.dart';
+import '../widgets/storage_recovery_banner.dart';
 
 /// Height of the wordmark in the Chats app bar (`design/14` §1).
 const double _wordmarkHeight = 22;
@@ -102,6 +103,7 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
           children: [
             const ChatConnectionBanner(),
             CredentialsUnsavedBanner(unsaved: widget.credentialsUnsaved),
+            const StorageRecoveryBanner(),
             Expanded(
               child: count.when(
                 loading: () => RelayLoadingView(label: l10n.chatsLoading),

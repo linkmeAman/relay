@@ -138,3 +138,33 @@ class MessageWindow {
   /// reads land here: a failed pending read still fails the stream.
   final RelayFailure? historyFailure;
 }
+
+/// Whether opening the local encrypted chat store required rebuilding the
+/// synced cache and whether any undecodable pending sends were left in the
+/// retained `.corrupt` backup (CE-025).
+class StorageOpenOutcome {
+  const StorageOpenOutcome({
+    required this.recovered,
+    this.pendingRestored = 0,
+    this.pendingLost = 0,
+  });
+
+  const StorageOpenOutcome.opened()
+    : recovered = false,
+      pendingRestored = 0,
+      pendingLost = 0;
+
+  final bool recovered;
+  final int pendingRestored;
+  final int pendingLost;
+
+  @override
+  bool operator ==(Object other) =>
+      other is StorageOpenOutcome &&
+      other.recovered == recovered &&
+      other.pendingRestored == pendingRestored &&
+      other.pendingLost == pendingLost;
+
+  @override
+  int get hashCode => Object.hash(recovered, pendingRestored, pendingLost);
+}

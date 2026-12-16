@@ -428,6 +428,77 @@ void main() {
     expect(find.text(warning), findsNothing);
     expect(find.text('@alice'), findsOneWidget);
   });
+
+  group('storage recovery notice (F11)', () {
+    testWidgets(
+      'shows one-time non-blocking notice when rows were lost and dismisses',
+      (tester) async {
+        final repository = FakeChatRepository()
+          ..outcome = const StorageOpenOutcome(
+            recovered: true,
+            pendingRestored: 1,
+            pendingLost: 2,
+          );
+        await pumpChats(tester, repository);
+
+        const notice =
+            "Local chat storage was rebuilt. 2 unsent messages couldn't be "
+            'recovered; an encrypted backup (.corrupt) was kept on this device.';
+        expect(find.text(notice), findsOneWidget);
+        // Non-blocking: conversations remain visible.
+        expect(find.text('@alice'), findsOneWidget);
+
+        await tester.tap(find.text('Dismiss'));
+        await tester.pumpAndSettle();
+
+        expect(find.text(notice), findsNothing);
+        expect(find.text('@alice'), findsOneWidget);
+        expect(repository.dismissRecoveryCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'uses singular plural form for 1 lost row and survives 200% text',
+      (tester) async {
+        final repository = FakeChatRepository()
+          ..outcome = const StorageOpenOutcome(
+            recovered: true,
+            pendingRestored: 0,
+            pendingLost: 1,
+          );
+        await pumpChats(tester, repository, textScaler: doubleTextScaler);
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.text(
+            "Local chat storage was rebuilt. 1 unsent message couldn't be "
+            'recovered; an encrypted backup (.corrupt) was kept on this device.',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('shows info notice when rebuilt without lost pending rows', (
+      tester,
+    ) async {
+      final repository = FakeChatRepository()
+        ..outcome = const StorageOpenOutcome(
+          recovered: true,
+          pendingRestored: 3,
+          pendingLost: 0,
+        );
+      await pumpChats(tester, repository);
+
+      expect(
+        find.text(
+          'Local chat storage was repaired and your chats are syncing from the server.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('@alice'), findsOneWidget);
+    });
+  });
 }
 
 /// Holds the list stream open so the loading state stays on screen.

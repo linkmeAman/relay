@@ -1283,6 +1283,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Your previous sign-in could not be cleared from this device.'**
   String get bannerCredentialsNotCleared;
+
+  /// Button that dismisses a non-blocking notice banner.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get actionDismiss;
+
+  /// One-time non-blocking notice when local encrypted storage was rebuilt without losing pending sends (CE-025).
+  ///
+  /// In en, this message translates to:
+  /// **'Local chat storage was repaired and your chats are syncing from the server.'**
+  String get bannerStorageRecovered;
+
+  /// One-time non-blocking notice when local encrypted storage was rebuilt with undecodable pending sends left in the .corrupt backup (CE-025, UID-016).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Local chat storage was rebuilt. 1 unsent message couldn\'t be recovered; an encrypted backup (.corrupt) was kept on this device.} other{Local chat storage was rebuilt. {count} unsent messages couldn\'t be recovered; an encrypted backup (.corrupt) was kept on this device.}}'**
+  String bannerStorageRecoveredLost(int count);
 }
 
 class _AppLocalizationsDelegate
