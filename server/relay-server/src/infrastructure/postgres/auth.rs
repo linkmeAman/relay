@@ -5,19 +5,20 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 
 use crate::{
-    infrastructure::postgres::PgTx,
+    infrastructure::postgres::{PgTx, failure},
     modules::{
         auth::{
             AuthError, SessionFamily,
             ports::{NewSession, RotateOutcome, RotatedSession, SessionRepository},
         },
         devices::{DeviceSessionRevoker, DevicesError},
-        uow::StorageError,
     },
 };
 
-fn storage_err(_: sqlx::Error) -> AuthError {
-    StorageError.into()
+/// Logs the sanitized cause of a failed session `operation`, then erases it (SEC-001).
+fn storage_err(operation: &'static str) -> impl FnOnce(sqlx::Error) -> AuthError {
+    let erase = failure::storage_error(operation);
+    move |err| erase(err).into()
 }
 
 /// PostgreSQL implementation of `SessionRepository`.
@@ -46,7 +47,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_err("session_insert"))?;
         Ok(())
     }
 
@@ -70,7 +71,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_err("session_rotate_lock_device"))?;
         if device_id.is_none() {
             return Ok(RotateOutcome::Invalid);
         }
@@ -93,7 +94,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_err("session_rotate"))?;
 
         if let Some(row) = rotated {
             sqlx::query!(
@@ -108,7 +109,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
             )
             .execute(&mut **tx)
             .await
-            .map_err(storage_err)?;
+            .map_err(storage_err("session_rotate_insert"))?;
 
             return Ok(RotateOutcome::Rotated {
                 user_id: UserId(row.user_id),
@@ -125,7 +126,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_err("session_rotate_lookup"))?;
 
         if let Some(row) = existing
             && row.rotated_at.is_some()
@@ -139,7 +140,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
             )
             .execute(&mut **tx)
             .await
-            .map_err(storage_err)?;
+            .map_err(storage_err("session_family_revoke"))?;
             return Ok(RotateOutcome::TokenReused {
                 family: SessionFamily(row.family_id),
             });
@@ -162,7 +163,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         )
         .execute(&self.pool)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_err("session_revoke"))?;
         Ok(())
     }
 
@@ -184,7 +185,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_err("session_revoke_all_for_user"))?;
         Ok(())
     }
 
@@ -216,7 +217,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
         )
         .fetch_one(&self.pool)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_err("session_is_active"))?;
         Ok(active)
     }
 
@@ -225,7 +226,7 @@ impl SessionRepository<PgTx> for PgSessionRepository {
             sqlx::query_scalar!("SELECT family_id FROM sessions WHERE id = $1", session_id.0,)
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(storage_err)?;
+                .map_err(storage_err("session_family_of"))?;
         Ok(family.map(SessionFamily))
     }
 }
@@ -250,7 +251,9 @@ impl DeviceSessionRevoker<PgTx> for PgDeviceSessionRevoker {
         )
         .execute(&mut **tx)
         .await
-        .map_err(|_| DevicesError::Storage(StorageError))?;
+        .map_err(|err| {
+            DevicesError::Storage(failure::storage_error("device_sessions_revoke")(err))
+        })?;
         Ok(())
     }
 }

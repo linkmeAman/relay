@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     infrastructure::outbox::WakeBus,
-    modules::auth::{AccessClaims, AuthPorts, AuthService, SessionFamily},
+    modules::auth::{AccessClaims, AuthPorts, AuthService, AuthServiceError, SessionFamily},
     transport::http::{error::ApiError, state::AppState},
 };
 
@@ -332,7 +332,7 @@ where
     // sessions are accepted and family revocation still reaches it (ADR-017).
     let family = match state.auth.session_family(caller.session_id).await {
         Ok(family) => family,
-        Err(err) => return ApiError::from(err).into_response(),
+        Err(err) => return refuse(&caller, "session_family", err),
     };
     // SEC-011, PRO-033: the extractor checked the session before the registry knew
     // this connection, so a revocation since then kicked nothing. Reserve first, then
@@ -346,7 +346,7 @@ where
         family: Some(family),
     });
     if let Err(err) = state.auth.session_active(caller.session_id).await {
-        return ApiError::from(err).into_response();
+        return refuse(&caller, "session_recheck", err);
     }
     ws.max_frame_size(MAX_FRAME_BYTES)
         .max_message_size(MAX_FRAME_BYTES)
@@ -355,6 +355,24 @@ where
                 .serve_socket(caller, family, pending, state.auth, socket)
                 .await;
         })
+}
+
+/// Maps a refused upgrade to its unchanged HTTP error, logging the failed `stage` of an
+/// internal failure with connection IDs only; the storage cause is logged under
+/// `relay::storage` (OPS-008, SEC-001).
+fn refuse(caller: &AccessClaims, stage: &'static str, err: AuthServiceError) -> Response {
+    let error = ApiError::from(err);
+    if error == ApiError::Internal {
+        tracing::warn!(
+            stage,
+            error = error.code(),
+            user_id = %caller.user_id,
+            device_id = %caller.device_id,
+            session_id = %caller.session_id,
+            "websocket upgrade failed"
+        );
+    }
+    error.into_response()
 }
 
 #[cfg(test)]

@@ -153,7 +153,11 @@ impl<S: OutboxStore, B: WakeBus, P: PushPublisher, M: OutboxMetrics> OutboxPubli
             if tokio::time::Instant::now() >= next_purge {
                 tokio::select! {
                     _ = cancel.cancelled() => return,
-                    result = self.purge() => if result.is_err() { tracing::warn!(target: "relay::outbox", "outbox purge failed"); },
+                    result = self.purge() => if let Err(err) = result {
+                        // `OutboxError` displays fixed strings only; the storage cause is
+                        // logged by the adapter under `relay::storage` (SEC-001).
+                        tracing::warn!(target: "relay::outbox", error = %err, "outbox purge failed");
+                    },
                 }
                 next_purge = tokio::time::Instant::now() + PURGE_INTERVAL;
             }
@@ -163,7 +167,9 @@ impl<S: OutboxStore, B: WakeBus, P: PushPublisher, M: OutboxMetrics> OutboxPubli
             };
             match result {
                 Ok(n) if n > 0 => continue,
-                Err(_) => tracing::warn!(target: "relay::outbox", "outbox batch failed"),
+                Err(err) => {
+                    tracing::warn!(target: "relay::outbox", error = %err, "outbox batch failed")
+                }
                 _ => {}
             }
             tokio::select! { _ = cancel.cancelled() => return, _ = tokio::time::sleep(POLL) => {}, _ = self.nudge.notified() => {} }

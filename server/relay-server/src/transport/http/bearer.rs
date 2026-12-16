@@ -33,10 +33,18 @@ impl<P: AuthPorts> FromRequestParts<AppState<P>> for AccessClaims {
             .and_then(|h| h.strip_prefix("Bearer "))
             .filter(|s| !s.is_empty())
             .ok_or(ApiError::Unauthorized)?;
-        state
-            .auth
-            .authenticate_access(token)
-            .await
-            .map_err(ApiError::from)
+        state.auth.authenticate_access(token).await.map_err(|err| {
+            let error = ApiError::from(err);
+            if error == ApiError::Internal {
+                // The storage cause is logged under `relay::storage`; never the token (SEC-001).
+                tracing::warn!(
+                    target: "relay::auth",
+                    stage = "access_session_check",
+                    error = error.code(),
+                    "request authentication failed"
+                );
+            }
+            error
+        })
     }
 }
