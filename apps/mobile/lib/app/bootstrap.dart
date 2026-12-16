@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -65,6 +67,11 @@ Future<AppServices> bootstrap({
     platform: platform,
     deviceName: deviceName,
   );
-  await engineService.ensureStarted();
+  try {
+    await engineService.ensureStarted();
+  } on Object {
+    unawaited(engineService.dispose());
+    rethrow;
+  }
   return AppServices(sessionStore: sessionStore, engineService: engineService);
 }

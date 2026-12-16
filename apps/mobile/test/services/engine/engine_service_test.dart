@@ -14,6 +14,7 @@ class FakeEngineBridge implements EngineBridge {
   final List<String?> startedDeviceNames = [];
   final Set<String> invalidUrls = {};
   Completer<void>? initialReadGate;
+  int sessionCancellations = 0;
   StreamController<EngineSessionEvent>? _streamController;
   EngineSessionEvent _currentState = const EngineSessionEvent.signedOut();
   bool _readingState = false;
@@ -56,7 +57,9 @@ class FakeEngineBridge implements EngineBridge {
   Stream<EngineSessionEvent> sessionStream() {
     calls.add('sessionStream');
     _readingState = false;
-    _streamController = StreamController<EngineSessionEvent>.broadcast();
+    _streamController = StreamController<EngineSessionEvent>.broadcast(
+      onCancel: () => sessionCancellations += 1,
+    );
     final controller = _streamController!;
     final gate = initialReadGate;
     scheduleMicrotask(() async {
@@ -149,6 +152,44 @@ Future<void> _deliver(
 }
 
 void main() {
+  testWidgets('silent initial stream times out, cancels, and permits retry', (
+    tester,
+  ) async {
+    final silent = Completer<void>();
+    final bridge = FakeEngineBridge()..initialReadGate = silent;
+    final service = EngineService(
+      bridge: bridge,
+      sessionStore: FakeSessionStore(),
+      platform: 'android',
+      readinessTimeout: const Duration(seconds: 1),
+    );
+    addTearDown(service.dispose);
+    Object? startError;
+    unawaited(
+      service.ensureStarted().then(
+        (_) {},
+        onError: (Object error) => startError = error,
+      ),
+    );
+    await tester.pump();
+    expect(service.currentServerUrl, isNotNull);
+    expect(bridge.sessionCancellations, 0);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(startError, isA<TimeoutException>());
+    expect(service.currentServerUrl, isNull);
+    expect(bridge.sessionCancellations, 1);
+    expect(bridge.calls, contains('shutdown'));
+
+    bridge.initialReadGate = null;
+    await service.ensureStarted();
+    silent.complete();
+    await tester.pump();
+    expect(service.currentServerUrl, 'http://127.0.0.1:8080');
+    expect(bridge.startedUrls, hasLength(2));
+    expect(service.signOutCount, 0);
+  });
+
   test(
     'server switch stops engine before waiting for stream cancellation',
     () async {

@@ -17,6 +17,8 @@ class _NativeSessionAuth extends FakeAuthRepository {
 
   final FakeEngineBridge bridge;
   Future<void> Function()? beforeLoginReturns;
+  Future<void> Function()? beforeRestoreReturns;
+  String? validRefreshToken;
 
   @override
   Future<StoredSession> login({
@@ -44,8 +46,15 @@ class _NativeSessionAuth extends FakeAuthRepository {
     required String serverUrl,
     required StoredSession session,
   }) async {
+    if (validRefreshToken != null &&
+        session.refreshToken != validRefreshToken) {
+      throw const RelayFailure(RelayErrorCode.unauthorized);
+    }
     engineIdentity = session.identity;
-    return super.restore(serverUrl: serverUrl, session: session);
+    final rotated = await super.restore(serverUrl: serverUrl, session: session);
+    bridge.emit(EngineSessionEvent.rotated(rotated));
+    await beforeRestoreReturns?.call();
+    return rotated;
   }
 
   void revoke() {
@@ -63,190 +72,348 @@ class _NativeSessionAuth extends FakeAuthRepository {
 Future<void> _tick() => Future<void>.delayed(Duration.zero);
 
 void main() {
-  late FakeEngineBridge bridge;
-  late FakeSessionStore store;
-  late _NativeSessionAuth auth;
-  late EngineService engine;
-  late ProviderContainer container;
-  late SessionController controller;
+  group('ordered session coordination', () {
+    late FakeEngineBridge bridge;
+    late FakeSessionStore store;
+    late _NativeSessionAuth auth;
+    late EngineService engine;
+    late ProviderContainer container;
+    late SessionController controller;
 
-  setUp(() {
-    bridge = FakeEngineBridge();
-    store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
-    auth = _NativeSessionAuth(bridge);
-    engine = EngineService(
-      bridge: bridge,
-      sessionStore: store,
-      platform: 'android',
-    );
-    container = ProviderContainer(
-      overrides: [
-        authRepositoryProvider.overrideWithValue(auth),
-        sessionStoreProvider.overrideWithValue(store),
-        engineServiceProvider.overrideWithValue(engine),
-      ],
-    );
-    controller = container.read(sessionControllerProvider.notifier);
-  });
-
-  tearDown(() async {
-    container.dispose();
-    await engine.dispose();
-  });
-
-  Future<bool> login() => controller.login(
-    serverUrl: store.serverUrl!,
-    handle: 'alice',
-    password: 'password123',
-  );
-
-  Future<void> drain() async {
-    await _tick();
-    await engine.flushEvents();
-    await _tick();
-  }
-
-  test('delayed native snapshot cannot hide an offline revocation', () async {
-    final firstRead = Completer<void>();
-    addTearDown(() {
-      if (!firstRead.isCompleted) firstRead.complete();
+    setUp(() {
+      bridge = FakeEngineBridge();
+      store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+      auth = _NativeSessionAuth(bridge);
+      engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      container = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(auth),
+          sessionStoreProvider.overrideWithValue(store),
+          engineServiceProvider.overrideWithValue(engine),
+        ],
+      );
+      controller = container.read(sessionControllerProvider.notifier);
     });
-    bridge.initialReadGate = firstRead;
-    store.session = sampleSession();
-    auth.failures['restore'] = failure(RelayErrorCode.network);
 
-    final starting = engine.ensureStarted();
-    final restoring = controller.restore();
-    await _tick();
-    // Without readiness, restore mutates Rust before its first state read.
-    expect(auth.restoreCalls, 0);
-    expect(
-      container.read(sessionControllerProvider).status,
-      isNot(SessionStatus.signedIn),
+    tearDown(() async {
+      container.dispose();
+      await engine.dispose();
+    });
+
+    Future<bool> login() => controller.login(
+      serverUrl: store.serverUrl!,
+      handle: 'alice',
+      password: 'password123',
     );
 
-    firstRead.complete();
-    await starting;
-    await restoring;
-    expect(
-      container.read(sessionControllerProvider).status,
-      SessionStatus.signedIn,
-    );
-    expect(store.session, isNotNull);
+    Future<void> drain() async {
+      await _tick();
+      await engine.flushEvents();
+      await _tick();
+    }
 
-    auth.revoke();
-    await drain();
-    expect(
-      container.read(sessionControllerProvider).status,
-      SessionStatus.signedOut,
-    );
-    expect(
-      container.read(sessionControllerProvider).failure?.code,
-      RelayErrorCode.unauthorized,
-    );
-    expect(store.session, isNull);
-  });
-
-  test(
-    'delayed native snapshot also holds login before account mutation',
-    () async {
+    test('delayed native snapshot cannot hide an offline revocation', () async {
       final firstRead = Completer<void>();
       addTearDown(() {
         if (!firstRead.isCompleted) firstRead.complete();
       });
       bridge.initialReadGate = firstRead;
-      final signingIn = login();
+      store.session = sampleSession();
+      auth.failures['restore'] = failure(RelayErrorCode.network);
+
+      final starting = engine.ensureStarted();
+      final restoring = controller.restore();
       await _tick();
-      expect(auth.loginCalls, 0);
+      // Without readiness, restore mutates Rust before its first state read.
+      expect(auth.restoreCalls, 0);
+      expect(
+        container.read(sessionControllerProvider).status,
+        isNot(SessionStatus.signedIn),
+      );
+
       firstRead.complete();
-      expect(await signingIn, isTrue);
+      await starting;
+      await restoring;
       expect(
         container.read(sessionControllerProvider).status,
         SessionStatus.signedIn,
       );
-    },
-  );
+      expect(store.session, isNotNull);
 
-  test('queued old sign-out cannot strand a successor login', () async {
-    await engine.ensureStarted();
-    expect(await login(), isTrue);
-    await drain();
-    final writing = Completer<void>();
-    store.writeSessionGate = writing;
-    final attempts = store.writeAttempts;
-    bridge.emit(
-      EngineSessionEvent.rotated(sampleSession(refreshToken: 'old-rotation')),
-    );
-    await _tick();
-    expect(store.writeAttempts, attempts + 1);
-
-    final signingOut = controller.logout();
-    await _tick();
-    const successor = StoredSession(
-      userId: 'user-1',
-      deviceId: 'device-1',
-      sessionId: 'successor-session',
-      refreshToken: 'successor-refresh',
-      serverUrl: 'http://127.0.0.1:8080',
-    );
-    auth.loginResult = successor;
-    final signingIn = login();
-    await _tick();
-    writing.complete();
-    await signingOut;
-    expect(await signingIn, isTrue);
-    await drain();
-
-    expect(store.session, successor);
-    final state = container.read(sessionControllerProvider);
-    expect(state.status, SessionStatus.signedIn);
-    expect(state.identity, successor.identity);
-
-    // Revision filtering must still accept revocation of the successor.
-    auth.revoke();
-    await drain();
-    expect(
-      container.read(sessionControllerProvider).status,
-      SessionStatus.signedOut,
-    );
-    expect(store.session, isNull);
-  });
-
-  test('current revocation before login completion still signs out', () async {
-    await engine.ensureStarted();
-    auth.beforeLoginReturns = () async {
       auth.revoke();
       await drain();
-    };
-    expect(await login(), isFalse);
-    await drain();
-
-    final state = container.read(sessionControllerProvider);
-    expect(state.status, SessionStatus.signedOut);
-    expect(state.failure?.code, RelayErrorCode.unauthorized);
-    expect(store.session, isNull);
-  });
-
-  test('a closed initial stream fails startup and can be retried', () async {
-    final firstRead = Completer<void>();
-    addTearDown(() {
-      if (!firstRead.isCompleted) firstRead.complete();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+      expect(
+        container.read(sessionControllerProvider).failure?.code,
+        RelayErrorCode.unauthorized,
+      );
+      expect(store.session, isNull);
     });
-    bridge.initialReadGate = firstRead;
-    final starting = engine.ensureStarted();
-    await _tick();
-    bridge.shutdown();
-    var failed = false;
-    try {
-      await starting;
-    } on RelayFailure catch (error) {
-      failed = error.code == RelayErrorCode.internal;
-    }
-    expect(failed, isTrue);
-    expect(engine.currentServerUrl, isNull);
 
-    bridge.initialReadGate = null;
-    await engine.ensureStarted();
-    expect(await login(), isTrue);
+    test(
+      'delayed native snapshot also holds login before account mutation',
+      () async {
+        final firstRead = Completer<void>();
+        addTearDown(() {
+          if (!firstRead.isCompleted) firstRead.complete();
+        });
+        bridge.initialReadGate = firstRead;
+        final signingIn = login();
+        await _tick();
+        expect(auth.loginCalls, 0);
+        firstRead.complete();
+        expect(await signingIn, isTrue);
+        expect(
+          container.read(sessionControllerProvider).status,
+          SessionStatus.signedIn,
+        );
+      },
+    );
+
+    test('queued old sign-out cannot strand a successor login', () async {
+      await engine.ensureStarted();
+      expect(await login(), isTrue);
+      await drain();
+      final writing = Completer<void>();
+      store.writeSessionGate = writing;
+      final attempts = store.writeAttempts;
+      bridge.emit(
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'old-rotation')),
+      );
+      await _tick();
+      expect(store.writeAttempts, attempts + 1);
+
+      final signingOut = controller.logout();
+      await _tick();
+      const successor = StoredSession(
+        userId: 'user-1',
+        deviceId: 'device-1',
+        sessionId: 'successor-session',
+        refreshToken: 'successor-refresh',
+        serverUrl: 'http://127.0.0.1:8080',
+      );
+      auth.loginResult = successor;
+      final signingIn = login();
+      await _tick();
+      writing.complete();
+      await signingOut;
+      expect(await signingIn, isTrue);
+      await drain();
+
+      expect(store.session, successor);
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedIn);
+      expect(state.identity, successor.identity);
+
+      // Revision filtering must still accept revocation of the successor.
+      auth.revoke();
+      await drain();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+      expect(store.session, isNull);
+    });
+
+    test(
+      'current revocation before login completion still signs out',
+      () async {
+        await engine.ensureStarted();
+        auth.beforeLoginReturns = () async {
+          auth.revoke();
+          await drain();
+        };
+        expect(await login(), isFalse);
+        await drain();
+
+        final state = container.read(sessionControllerProvider);
+        expect(state.status, SessionStatus.signedOut);
+        expect(state.failure?.code, RelayErrorCode.unauthorized);
+        expect(store.session, isNull);
+      },
+    );
+
+    for (final restoring in [false, true]) {
+      test('delayed ${restoring ? 'restore' : 'login'} result keeps rotation B '
+          'restorable', () async {
+        await engine.ensureStarted();
+        final result = Completer<void>();
+        final producedA = Completer<void>();
+        addTearDown(() {
+          if (!result.isCompleted) result.complete();
+        });
+        Future<void> holdResult() {
+          producedA.complete();
+          return result.future;
+        }
+
+        final a = sampleSession(refreshToken: 'rotation-A');
+        final b = sampleSession(refreshToken: 'rotation-B');
+        auth.loginResult = a;
+        auth.restoreResult = a;
+        if (restoring) {
+          store.session = sampleSession();
+          auth.beforeRestoreReturns = holdResult;
+        } else {
+          auth.beforeLoginReturns = holdResult;
+        }
+        final authenticating = restoring ? controller.restore() : login();
+        await producedA.future;
+        await drain();
+        expect(store.session, a);
+        bridge.emit(EngineSessionEvent.rotated(b));
+        await drain();
+        expect(store.session, b);
+
+        result.complete();
+        await authenticating;
+        await drain();
+        expect(store.session, b);
+        expect(
+          container.read(sessionControllerProvider).status,
+          SessionStatus.signedIn,
+        );
+
+        // Cold start with a server that accepts only its newest credential.
+        auth.beforeLoginReturns = null;
+        auth.beforeRestoreReturns = null;
+        auth.validRefreshToken = b.refreshToken;
+        auth.restoreResult = b;
+        container.dispose();
+        await engine.dispose();
+        engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        container = ProviderContainer(
+          overrides: [
+            authRepositoryProvider.overrideWithValue(auth),
+            sessionStoreProvider.overrideWithValue(store),
+            engineServiceProvider.overrideWithValue(engine),
+          ],
+        );
+        controller = container.read(sessionControllerProvider.notifier);
+        await controller.restore();
+        await drain();
+        expect(store.session, b);
+        expect(
+          container.read(sessionControllerProvider).status,
+          SessionStatus.signedIn,
+        );
+      });
+    }
+
+    test('a closed initial stream fails startup and can be retried', () async {
+      final firstRead = Completer<void>();
+      addTearDown(() {
+        if (!firstRead.isCompleted) firstRead.complete();
+      });
+      bridge.initialReadGate = firstRead;
+      final starting = engine.ensureStarted();
+      await _tick();
+      bridge.shutdown();
+      var failed = false;
+      try {
+        await starting;
+      } on RelayFailure catch (error) {
+        failed = error.code == RelayErrorCode.internal;
+      }
+      expect(failed, isTrue);
+      expect(engine.currentServerUrl, isNull);
+
+      bridge.initialReadGate = null;
+      await engine.ensureStarted();
+      expect(await login(), isTrue);
+    });
   });
+
+  for (final successor in [false, true]) {
+    testWidgets('stalled rotation cannot block revocation or resurrect a '
+        '${successor ? 'successor' : 'signed-out'} session', (tester) async {
+      final bridge = FakeEngineBridge();
+      final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+      final auth = _NativeSessionAuth(bridge);
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      final container = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(auth),
+          sessionStoreProvider.overrideWithValue(store),
+          engineServiceProvider.overrideWithValue(engine),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await engine.dispose();
+      });
+      final controller = container.read(sessionControllerProvider.notifier);
+      Future<bool> login() => controller.login(
+        serverUrl: store.serverUrl!,
+        handle: 'alice',
+        password: 'password123',
+      );
+
+      // Fake time advances the platform-call deadline without a wall-clock wait.
+      final signingIn = login();
+      await tester.pump();
+      expect(await signingIn, isTrue);
+      final write = Completer<void>();
+      addTearDown(() {
+        if (!write.isCompleted) write.complete();
+      });
+      store.writeSessionGate = write;
+      final attempts = store.writeAttempts;
+      bridge.emit(
+        EngineSessionEvent.rotated(
+          sampleSession(refreshToken: 'stalled-rotation'),
+        ),
+      );
+      await tester.pump();
+      expect(store.writeAttempts, attempts + 1);
+
+      auth.revoke();
+      await tester.pump();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+      expect(
+        container.read(sessionControllerProvider).failure?.code,
+        RelayErrorCode.unauthorized,
+      );
+      expect(write.isCompleted, isFalse);
+
+      await tester.pump(const Duration(seconds: 2));
+      await engine.flushEvents();
+      expect(store.session, isNull);
+
+      final next = sampleSession(refreshToken: 'successor');
+      if (successor) {
+        auth.loginResult = next;
+        final relogin = login();
+        await tester.pump();
+        expect(await relogin, isTrue);
+        expect(store.session, next);
+      }
+      write.complete();
+      await tester.pump();
+      await engine.flushEvents();
+      expect(store.session, successor ? next : isNull);
+      expect(
+        container.read(sessionControllerProvider).status,
+        successor ? SessionStatus.signedIn : SessionStatus.signedOut,
+      );
+    });
+  }
 }

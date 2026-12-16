@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/bootstrap.dart';
@@ -30,6 +32,42 @@ class _RetryStore extends FakeSessionStore {
 }
 
 void main() {
+  testWidgets(
+    'silent session stream reaches startup retry after its deadline',
+    (tester) async {
+      final silent = Completer<void>();
+      final bridge = FakeEngineBridge()..initialReadGate = silent;
+      AppServices? services;
+      await tester.pumpWidget(
+        StartupGate(
+          bootstrap: () async => services = await bootstrap(
+            sessionStore: FakeSessionStore(),
+            bridge: bridge,
+            platform: 'android',
+            deviceName: 'Relay Android',
+          ),
+          appBuilder: (_) => const MaterialApp(home: Text('Normal app')),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.text('Normal app'), findsNothing);
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(find.text("Relay couldn't start"), findsOneWidget);
+      expect(bridge.sessionCancellations, 1);
+      expect(bridge.calls, contains('shutdown'));
+
+      bridge.initialReadGate = null;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Normal app'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      silent.complete();
+      addTearDown(services!.engineService.dispose);
+    },
+  );
+
   testWidgets('repeated startup failures are handled', (tester) async {
     await tester.pumpWidget(
       StartupGate(

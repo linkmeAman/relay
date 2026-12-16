@@ -70,7 +70,17 @@ class EngineService {
     required String platform,
     String? deviceName,
     PersistRetryDelay retryDelay = _wait,
-  }) : this._(bridge, sessionStore, platform, deviceName, retryDelay);
+    Duration readinessTimeout = const Duration(seconds: 10),
+    Duration storageTimeout = const Duration(seconds: 2),
+  }) : this._(
+         bridge,
+         sessionStore,
+         platform,
+         deviceName,
+         retryDelay,
+         readinessTimeout,
+         storageTimeout,
+       );
 
   EngineService._(
     this._bridge,
@@ -78,6 +88,8 @@ class EngineService {
     this._platform,
     this._deviceName,
     this._retryDelay,
+    this._readinessTimeout,
+    this._storageTimeout,
   );
 
   /// Waits before each further write of a rotated session; after the last
@@ -93,6 +105,8 @@ class EngineService {
   final String _platform;
   final String? _deviceName;
   final PersistRetryDelay _retryDelay;
+  final Duration _readinessTimeout;
+  final Duration _storageTimeout;
   final StreamController<int> _signedOutController =
       StreamController<int>.broadcast();
   final StreamController<bool> _unsavedController =
@@ -102,6 +116,7 @@ class EngineService {
 
   /// The newest rotated session secure storage has not accepted yet.
   StoredSession? _unpersisted;
+  StoredSession? _latestSession;
   bool _credentialsUnsaved = false;
   bool _credentialsNotCleared = false;
 
@@ -213,6 +228,8 @@ class EngineService {
       _sessionGeneration += 1;
       _restarting = true;
       _retainedSession = false;
+      _latestSession = null;
+      _unpersisted = null;
       _paused = false;
       final cancellation = _sessionSub?.cancel();
       _sessionSub = null;
@@ -258,18 +275,36 @@ class EngineService {
     var initial = true;
     _sessionSub = _bridge.sessionStream().listen(
       (event) {
+        if (_restarting || generation != _sessionGeneration) return;
         // Bind the event to this subscription's generation and server at
         // receipt, before it joins the queue. The first event of a
         // subscription is the engine's current state, not a change.
         final snapshot = initial;
         initial = false;
         final received = ++_receivedEvents;
+        if (event.kind == EngineSessionEventKind.rotated &&
+            event.session != null &&
+            serverUrl != null) {
+          _retainedSession = false;
+          _latestSession = event.session!.issuedBy(serverUrl);
+          _unpersisted = _latestSession;
+        } else if (event.kind == EngineSessionEventKind.signedOut &&
+            !snapshot) {
+          // Revocation reaches the UI before any platform storage work (CE-043).
+          _signOuts += 1;
+          _retainedSession = false;
+          _latestSession = null;
+          _unpersisted = null;
+          _setCredentialsUnsaved(false);
+          if (!_signedOutController.isClosed) {
+            _signedOutController.add(received);
+          }
+        }
         _eventQueue = _eventQueue
             .then(
               (_) => _handleSessionEvent(
                 event,
                 generation: generation,
-                serverUrl: serverUrl,
                 snapshot: snapshot,
                 received: received,
               ),
@@ -296,15 +331,22 @@ class EngineService {
       },
     );
     try {
-      await ready.future;
+      await ready.future.timeout(_readinessTimeout);
     } on Object {
       // A failed initial read must not let a later auth call bypass readiness.
       _sessionGeneration += 1;
+      _restarting = true;
       final cancellation = _sessionSub?.cancel();
       _sessionSub = null;
       _startedServerUrl = null;
-      _bridge.shutdown();
-      await cancellation;
+      try {
+        _bridge.shutdown();
+      } finally {
+        _restarting = false;
+      }
+      if (cancellation != null) {
+        unawaited(cancellation.catchError((Object _) {}));
+      }
       rethrow;
     }
   }
@@ -312,15 +354,15 @@ class EngineService {
   Future<void> _handleSessionEvent(
     EngineSessionEvent event, {
     required int generation,
-    required String? serverUrl,
     required bool snapshot,
     required int received,
   }) async {
-    if (_restarting || generation != _sessionGeneration) return;
+    if (_restarting ||
+        generation != _sessionGeneration ||
+        received != _receivedEvents) {
+      return;
+    }
     if (event.kind == EngineSessionEventKind.rotated && event.session != null) {
-      if (serverUrl == null) return;
-      _retainedSession = false;
-      _unpersisted = event.session!.issuedBy(serverUrl);
       await _persistNewest(generation);
       return;
     }
@@ -328,17 +370,6 @@ class EngineService {
       // A fresh AccountService starts signed out before any login or
       // restore: that snapshot must not wipe the credentials restore needs.
       if (snapshot) return;
-      // A newer rotation or sign-out already superseded this queued event.
-      if (received != _receivedEvents) return;
-      // Every later sign-out ends the session in the app first, so a storage
-      // failure can never keep a revoked session signed in (CE-043).
-      _signOuts += 1;
-      _retainedSession = false;
-      _unpersisted = null;
-      _setCredentialsUnsaved(false);
-      if (!_signedOutController.isClosed) {
-        _signedOutController.add(received);
-      }
       await _clearSignedOut(generation, received);
     }
   }
@@ -354,7 +385,7 @@ class EngineService {
         return;
       }
       try {
-        await _sessionStore.clearSession();
+        await _boundedStorage(_sessionStore.clearSession);
         _setCredentialsNotCleared(false);
         return;
       } on Object catch (error) {
@@ -381,7 +412,14 @@ class EngineService {
       final session = _unpersisted;
       if (session == null || generation != _sessionGeneration) return;
       try {
-        await _sessionStore.writeSession(session);
+        await _boundedStorage(
+          () => _sessionStore.writeSession(session),
+          writtenSession: session,
+        );
+        if (generation != _sessionGeneration ||
+            !identical(_unpersisted, session)) {
+          return;
+        }
         if (identical(_unpersisted, session)) _unpersisted = null;
         _setCredentialsUnsaved(false);
         // The write replaced any signed-out copy a failed delete left.
@@ -393,13 +431,14 @@ class EngineService {
           'EngineService: writing the rotated session failed '
           '(${error.runtimeType})',
         );
+        if (generation != _sessionGeneration || _unpersisted == null) return;
         if (attempt >= persistRetryDelays.length) break;
         await _retryDelay(persistRetryDelays[attempt]);
       }
     }
     if (generation != _sessionGeneration || _unpersisted == null) return;
     try {
-      await _sessionStore.clearSession();
+      await _boundedStorage(_sessionStore.clearSession);
     } on Object {
       // Storage refuses everything; the warning below still stands.
     }
@@ -414,6 +453,102 @@ class EngineService {
         .then((_) => _persistNewest(generation))
         .catchError((Object _) {});
     return _eventQueue;
+  }
+
+  /// Called inside [coordinateSession]. A delayed auth result may describe a
+  /// consumed token; a newer received rotation owns persistence (CE-042).
+  Future<SessionIdentity> persistAuthSession(
+    StoredSession session, {
+    required int afterRevision,
+  }) async {
+    if (_receivedEvents != afterRevision) {
+      final latest = _latestSession;
+      if (latest == null || latest.identity != session.identity) {
+        throw const RelayFailure(RelayErrorCode.unauthorized);
+      }
+      session = latest;
+      if (_unpersisted == null) {
+        _setCredentialsUnsaved(false);
+        _setCredentialsNotCleared(false);
+        return session.identity;
+      }
+    } else {
+      _receivedEvents += 1;
+      _latestSession = session;
+      _retainedSession = false;
+    }
+    final revision = _receivedEvents;
+    _unpersisted = session;
+    await _boundedStorage(
+      () => _sessionStore.writeSession(session),
+      writtenSession: session,
+    );
+    if (_receivedEvents == revision) {
+      _unpersisted = null;
+      _setCredentialsUnsaved(false);
+      _setCredentialsNotCleared(false);
+    } else if (_latestSession == null) {
+      throw const RelayFailure(RelayErrorCode.unauthorized);
+    }
+    return (_latestSession ?? session).identity;
+  }
+
+  /// Called inside [coordinateSession]; superseded logout commits are skipped
+  /// by the controller before reaching this method.
+  Future<void> clearSession() async {
+    _retainedSession = false;
+    _latestSession = null;
+    _unpersisted = null;
+    _setCredentialsUnsaved(false);
+    await _boundedStorage(_sessionStore.clearSession);
+    if (_latestSession == null && !_retainedSession) {
+      _setCredentialsNotCleared(false);
+    }
+  }
+
+  Future<void> _boundedStorage(
+    Future<void> Function() action, {
+    StoredSession? writtenSession,
+  }) async {
+    final operation = action();
+    var timedOut = false;
+    // Platform futures cannot be cancelled. Reconcile a late side effect with
+    // the current revision, including a successor login, rather than its caller.
+    unawaited(
+      operation.then((_) {
+        if (!timedOut) return;
+        unawaited(
+          coordinateSession(() async {
+            final current = _latestSession;
+            if (current == null && !_retainedSession) {
+              if (writtenSession != null) {
+                await _clearSignedOut(_sessionGeneration, _receivedEvents);
+              } else {
+                _setCredentialsNotCleared(false);
+              }
+              return;
+            }
+            if (current == null) return;
+            if (identical(current, writtenSession) &&
+                identical(_unpersisted, writtenSession)) {
+              _unpersisted = null;
+              _setCredentialsUnsaved(false);
+              _setCredentialsNotCleared(false);
+              return;
+            }
+            _unpersisted = current;
+            await _persistNewest(_sessionGeneration);
+          }),
+        );
+      }, onError: (Object _) {}),
+    );
+    await operation.timeout(
+      _storageTimeout,
+      onTimeout: () {
+        timedOut = true;
+        throw TimeoutException('Secure storage did not complete');
+      },
+    );
   }
 
   void _setCredentialsUnsaved(bool unsaved) {
@@ -445,11 +580,11 @@ class EngineService {
   Future<void> _endLocalSessionImpl() async {
     _sessionGeneration += 1;
     _retainedSession = false;
+    _latestSession = null;
     _unpersisted = null;
     _setCredentialsUnsaved(false);
     final serverUrl = _startedServerUrl;
     if (serverUrl == null) {
-      await _eventQueue;
       return;
     }
     _restarting = true;
@@ -463,9 +598,6 @@ class EngineService {
       _restarting = false;
     }
     await cancellation;
-    // A write that was already running finishes before the caller clears
-    // storage.
-    await _eventQueue;
     _bridge.start(
       serverUrl: serverUrl,
       platform: _platform,
