@@ -15,7 +15,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
             /// Flat, sanitized failure; machine codes match the shared server catalog.
 class BridgeError implements FrbException {
-                final String code;
+                /// Stable machine code from the shared error catalog.
+final String code;
+/// User-safe message; never a stack trace or secret (SEC-001).
 final String message;
 
                 const BridgeError({required this.code ,required this.message ,});

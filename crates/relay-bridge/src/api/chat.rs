@@ -7,8 +7,8 @@ use relay_core::chat::sync_driver::{ChatChange, SyncState};
 use relay_core::chat::timestamp;
 use relay_core::{
     ChatService, ConfirmedMessage, ConversationOverview, CoreError, EngineRuntime,
-    NetworkAccountApi, NetworkChatApi, PendingSend, PendingStatus, PreviewKind, PreviewState,
-    SequenceNumber, UserId,
+    NetworkAccountApi, NetworkChatApi, OpenOutcome, PendingSend, PendingStatus, PreviewKind,
+    PreviewState, SequenceNumber, UserId,
 };
 
 /// Local conversation summary, ordered by the core's last-activity query (ADR-032 §2).
@@ -69,6 +69,8 @@ impl From<ConversationOverview> for ChatSummary {
 pub struct ChatMessage {
     /// Server message UUID; stable across devices.
     pub id: String,
+    /// Client-generated idempotency key chosen when the send was queued.
+    pub client_message_id: String,
     /// Per-conversation sequence number assigned by the server.
     pub sequence: u64,
     /// Whether the signed-in user sent this message.
@@ -86,6 +88,7 @@ impl ChatMessage {
     fn from_row(row: ConfirmedMessage, own: UserId) -> Self {
         Self {
             id: row.id.to_string(),
+            client_message_id: row.client_message_id.to_string(),
             sequence: row.sequence_number.0,
             sender_is_self: row.sender_id == own,
             body: if row.parked {
@@ -95,6 +98,37 @@ impl ChatMessage {
             },
             created_at: row.created_at,
             parked: row.parked,
+        }
+    }
+}
+
+/// Result of opening or recovering the local encrypted chat store (CE-025).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatOpenOutcome {
+    /// Whether opening had to rebuild the local store from a damaged database.
+    pub recovered: bool,
+    /// Pending sends carried over from the damaged database.
+    pub pending_restored: u64,
+    /// Pending rows skipped because they could not be decoded; encrypted `.corrupt` originals remain.
+    pub pending_lost: u64,
+}
+
+impl From<&OpenOutcome> for ChatOpenOutcome {
+    fn from(outcome: &OpenOutcome) -> Self {
+        match *outcome {
+            OpenOutcome::Opened => Self {
+                recovered: false,
+                pending_restored: 0,
+                pending_lost: 0,
+            },
+            OpenOutcome::Recovered {
+                pending_restored,
+                pending_lost,
+            } => Self {
+                recovered: true,
+                pending_restored: u64::try_from(pending_restored).unwrap_or(u64::MAX),
+                pending_lost: u64::try_from(pending_lost).unwrap_or(u64::MAX),
+            },
         }
     }
 }
@@ -272,6 +306,14 @@ where
         return Err(CoreError::NotSignedIn.into());
     }
     Ok(result)
+}
+
+/// Read the storage open/recovery outcome for the active signed-in chat store (CE-025).
+pub async fn chat_open_outcome() -> Result<ChatOpenOutcome, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        Ok(chat.open_outcome().into())
+    }))
+    .await
 }
 
 /// Read local conversation summaries.
@@ -579,6 +621,7 @@ mod tests {
         };
         let dto = ChatMessage::from_row(row.clone(), ID.parse().unwrap());
         assert_eq!(dto.id, ID);
+        assert_eq!(dto.client_message_id, ID);
         assert_eq!(dto.sequence, 4);
         assert_eq!(dto.created_at, row.created_at);
         assert!(dto.sender_is_self);
@@ -594,6 +637,48 @@ mod tests {
         );
         assert!(dto.parked);
         assert!(dto.body.is_empty());
+    }
+
+    #[test]
+    fn message_mapping_exposes_distinct_client_message_id() {
+        let row = ConfirmedMessage {
+            id: ID.parse().unwrap(),
+            conversation_id: ID.parse().unwrap(),
+            client_message_id: OTHER.parse().unwrap(),
+            sender_id: ID.parse().unwrap(),
+            sequence_number: SequenceNumber(4),
+            body: b"hi".to_vec(),
+            created_at: "2026-12-09T00:00:00Z".into(),
+            parked: false,
+        };
+        let dto = ChatMessage::from_row(row, ID.parse().unwrap());
+        assert_eq!(dto.id, ID);
+        assert_eq!(dto.client_message_id, OTHER);
+    }
+
+    #[test]
+    fn open_outcome_mapping_covers_opened_and_recovered() {
+        let opened = ChatOpenOutcome::from(&OpenOutcome::Opened);
+        assert_eq!(
+            opened,
+            ChatOpenOutcome {
+                recovered: false,
+                pending_restored: 0,
+                pending_lost: 0,
+            }
+        );
+        let recovered = ChatOpenOutcome::from(&OpenOutcome::Recovered {
+            pending_restored: 3,
+            pending_lost: 2,
+        });
+        assert_eq!(
+            recovered,
+            ChatOpenOutcome {
+                recovered: true,
+                pending_restored: 3,
+                pending_lost: 2,
+            }
+        );
     }
 
     #[test]

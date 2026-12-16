@@ -25,8 +25,11 @@ void  engineShutdown() => RustLib.instance.api.crateApiEngineEngineShutdown();
 
             /// Configuration provided by the app's platform/bootstrap service.
 class EngineConfig  {
-                final String serverUrl;
+                /// Base URL of the Relay server, including the scheme.
+final String serverUrl;
+/// `android` or `ios`; selects the platform-specific transport roots.
 final String platform;
+/// Human-readable device name shown in the device list.
 final String? deviceName;
 
                 const EngineConfig({required this.serverUrl ,required this.platform ,this.deviceName ,});

@@ -41,8 +41,8 @@ impl DriverControl {
 
 // Re-export storage values for bridge mapping without a second storage dependency (ARC-009).
 pub use relay_storage::{
-    ConfirmedMessage, ConversationOverview, ConversationRow, PendingSend, PendingStatus,
-    PreviewKind, PreviewState,
+    ConfirmedMessage, ConversationOverview, ConversationRow, OpenOutcome, PendingSend,
+    PendingStatus, PreviewKind, PreviewState,
 };
 
 #[derive(PartialEq, Eq)]
@@ -618,6 +618,22 @@ mod tests {
         let first = account.restore(stored("refresh")).await.unwrap();
         let service = chat.get(account.clone(), api()).await.unwrap();
         assert_eq!(service.open_outcome(), &relay_storage::OpenOutcome::Opened);
+        let recovered_store = StoreHandle::from_opened(
+            relay_storage::Store::open(dir.path().join("recovered-test.db"), &[7; 32]).unwrap(),
+            OpenOutcome::Recovered {
+                pending_restored: 2,
+                pending_lost: 1,
+            },
+        );
+        let recovered_service =
+            ChatService::new(api(), account.clone(), first.user_id, recovered_store);
+        assert_eq!(
+            recovered_service.open_outcome(),
+            &OpenOutcome::Recovered {
+                pending_restored: 2,
+                pending_lost: 1,
+            }
+        );
         assert!(
             dir.path()
                 .join(format!("relay-{}.db", first.user_id))
