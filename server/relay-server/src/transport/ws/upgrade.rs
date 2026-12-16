@@ -1,7 +1,9 @@
 //! Axum `/v1/ws` WebSocket upgrade route and socket adapter (`SEC-008`, `SEC-009`, `BE-031`, `BE-034`, `PRO-021`, `PRO-031`).
 
 use std::{
+    future::Future,
     io,
+    pin::Pin,
     sync::{Arc, Mutex},
 };
 
@@ -29,11 +31,27 @@ use crate::{
 
 use super::{
     ConnectionIdentity, ConnectionRegistry, EventSyncer, FrameSink, FrameSource, MessageSender,
-    WsFrame, WsHandler, spawn_with,
+    WsFrame, WsHandler, connection::spawn_reserved, registry::PendingConnection,
 };
 
 const INBOUND_CHANNEL_CAPACITY: usize = 16;
 const OUTBOUND_CHANNEL_CAPACITY: usize = 16;
+
+/// Fixed points of a `/v1/ws` upgrade at which an [`UpgradeHook`] is awaited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UpgradeStage {
+    /// The access extractor accepted the token and found the session active; the
+    /// connection is not yet known to the registry.
+    Authenticated,
+    /// The HTTP upgrade completed; the connection is not yet live in the registry.
+    Upgraded,
+}
+
+/// Test seam awaited at each [`UpgradeStage`], so tests can interleave revocation
+/// with an upgrade deterministically. Production composition roots never set one.
+pub type UpgradeHook =
+    Arc<dyn Fn(UpgradeStage) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Shared state for WebSocket upgrades, connection tracking, and graceful shutdown.
 pub struct WsState<M, S, W> {
@@ -43,6 +61,7 @@ pub struct WsState<M, S, W> {
     registry: ConnectionRegistry,
     drain: CancellationToken,
     tasks: Arc<Mutex<JoinSet<io::Result<()>>>>,
+    hook: Option<UpgradeHook>,
 }
 
 impl<M, S, W> Clone for WsState<M, S, W> {
@@ -54,6 +73,7 @@ impl<M, S, W> Clone for WsState<M, S, W> {
             registry: self.registry.clone(),
             drain: self.drain.clone(),
             tasks: Arc::clone(&self.tasks),
+            hook: self.hook.clone(),
         }
     }
 }
@@ -79,6 +99,19 @@ where
             registry,
             drain,
             tasks: Arc::new(Mutex::new(JoinSet::new())),
+            hook: None,
+        }
+    }
+
+    /// Installs a test seam awaited at each [`UpgradeStage`] of every upgrade.
+    pub fn with_upgrade_hook(mut self, hook: UpgradeHook) -> Self {
+        self.hook = Some(hook);
+        self
+    }
+
+    async fn pause_at(&self, stage: UpgradeStage) {
+        if let Some(hook) = &self.hook {
+            hook(stage).await;
         }
     }
 
@@ -105,15 +138,12 @@ where
         &self,
         caller: AccessClaims,
         family: SessionFamily,
+        pending: PendingConnection,
         auth: Arc<AuthService<P>>,
         mut socket: WebSocket,
     ) {
-        let identity = ConnectionIdentity {
-            user_id: caller.user_id,
-            device_id: caller.device_id,
-            session_id: caller.session_id,
-            family: Some(family),
-        };
+        self.pause_at(UpgradeStage::Upgraded).await;
+        let identity = pending.identity();
         tracing::info!(
             user_id = %identity.user_id,
             device_id = %identity.device_id,
@@ -137,10 +167,9 @@ where
             let messaging = Arc::clone(&self.messaging);
             let sync = Arc::clone(&self.sync);
             let wake_bus = Arc::clone(&self.wake_bus);
-            spawn_with(
+            spawn_reserved(
                 &mut guard,
-                self.registry.clone(),
-                identity,
+                pending,
                 AxumSource(in_rx),
                 AxumSink(out_tx),
                 move |handle| {
@@ -298,17 +327,32 @@ where
     S: EventSyncer,
     W: WakeBus + 'static,
 {
+    ws_state.pause_at(UpgradeStage::Authenticated).await;
     // Bind the socket to its refresh-token family so in-band refreshes from rotated
     // sessions are accepted and family revocation still reaches it (ADR-017).
     let family = match state.auth.session_family(caller.session_id).await {
         Ok(family) => family,
         Err(err) => return ApiError::from(err).into_response(),
     };
+    // SEC-011, PRO-033: the extractor checked the session before the registry knew
+    // this connection, so a revocation since then kicked nothing. Reserve first, then
+    // re-read: a revocation committed before the re-read is refused here, and one
+    // committed after it finds the reservation, which then closes with 4002 and never
+    // displaces the device's live connection.
+    let pending = ws_state.registry.reserve(ConnectionIdentity {
+        user_id: caller.user_id,
+        device_id: caller.device_id,
+        session_id: caller.session_id,
+        family: Some(family),
+    });
+    if let Err(err) = state.auth.session_active(caller.session_id).await {
+        return ApiError::from(err).into_response();
+    }
     ws.max_frame_size(MAX_FRAME_BYTES)
         .max_message_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
             ws_state
-                .serve_socket(caller, family, state.auth, socket)
+                .serve_socket(caller, family, pending, state.auth, socket)
                 .await;
         })
 }

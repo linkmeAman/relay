@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Revocation delivery evidence (SEC-011, SEC-012). PG-backed; needs Docker.
 //!
 //! SEC-011: revoking a device sets `revoked_at` and closes its live connections with
@@ -44,7 +44,7 @@ use relay_server::{
     },
     transport::{
         http::{self, state::AppState},
-        ws::{ConnectionRegistry, WsState, kicker::RegistryKicker},
+        ws::{ConnectionRegistry, UpgradeHook, UpgradeStage, WsState, kicker::RegistryKicker},
     },
 };
 use serde_json::{Value, json};
@@ -355,6 +355,14 @@ struct Harness<K: SessionKicker + 'static> {
 async fn harness<K: SessionKicker + Clone + 'static>(
     kicker: impl FnOnce(ConnectionRegistry) -> K,
 ) -> Harness<K> {
+    harness_with_hook(kicker, None).await
+}
+
+/// As [`harness`], with an optional seam awaited at each stage of every upgrade.
+async fn harness_with_hook<K: SessionKicker + Clone + 'static>(
+    kicker: impl FnOnce(ConnectionRegistry) -> K,
+    hook: Option<UpgradeHook>,
+) -> Harness<K> {
     let container = Postgres::default()
         .with_tag("17-alpine")
         .start()
@@ -403,13 +411,16 @@ async fn harness<K: SessionKicker + Clone + 'static>(
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
     let shutdown = CancellationToken::new();
-    let ws_state = WsState::new(
+    let mut ws_state = WsState::new(
         messaging,
         sync,
         Arc::new(InProcessWakeBus::default()),
         registry,
         shutdown.clone(),
     );
+    if let Some(hook) = hook {
+        ws_state = ws_state.with_upgrade_hook(hook);
+    }
     let router = http::router_with_chat(
         AppState {
             auth: Arc::clone(&auth),
@@ -595,6 +606,248 @@ async fn in_band_refresh_rejects_other_family_device_and_user_tokens() {
         hello(&mut socket).await;
         in_band_refresh(&mut socket, token).await;
         assert_eq!(close_code(&mut socket).await, Some(4001), "{case}");
+    }
+
+    h.shutdown.cancel();
+}
+
+/// Holds the next upgrade that reaches an armed [`UpgradeStage`] until the test
+/// releases it, so a revocation lands deterministically inside the upgrade.
+#[derive(Clone, Default)]
+struct UpgradeBarrier {
+    armed: Arc<std::sync::Mutex<Option<ArmedStage>>>,
+}
+
+struct ArmedStage {
+    stage: UpgradeStage,
+    reached: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl UpgradeBarrier {
+    fn hook(&self) -> UpgradeHook {
+        let armed = Arc::clone(&self.armed);
+        Arc::new(move |stage| {
+            let held = {
+                let mut armed = armed.lock().unwrap();
+                if armed.as_ref().is_some_and(|armed| armed.stage == stage) {
+                    armed.take()
+                } else {
+                    None
+                }
+            };
+            Box::pin(async move {
+                if let Some(held) = held {
+                    held.reached.send(()).unwrap();
+                    held.release.await.unwrap();
+                }
+            })
+        })
+    }
+
+    /// Arms `stage`; returns the "upgrade reached it" signal and the release switch.
+    fn arm(
+        &self,
+        stage: UpgradeStage,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        *self.armed.lock().unwrap() = Some(ArmedStage {
+            stage,
+            reached,
+            release,
+        });
+        (reached_rx, release_tx)
+    }
+}
+
+/// Both points at which a revocation can slip between authentication and the
+/// connection becoming live: before the registry knows the connection, and after
+/// the HTTP upgrade but before the connection is admitted.
+const RACE_STAGES: [UpgradeStage; 2] = [UpgradeStage::Authenticated, UpgradeStage::Upgraded];
+
+/// Upgrades with `bearer`, runs `revoke` while the upgrade is held at `stage`, then
+/// asserts the late connection never serves an application frame: it is refused with
+/// 401 before the upgrade, or closed with 4002 before its first frame is handled.
+async fn assert_revoked_mid_upgrade<F: std::future::Future<Output = ()>>(
+    ws_url: &str,
+    barrier: &UpgradeBarrier,
+    stage: UpgradeStage,
+    bearer: &str,
+    revoke: F,
+) {
+    let (reached, release) = barrier.arm(stage);
+    let mut request = ws_url.into_client_request().unwrap();
+    request.headers_mut().insert(
+        "Authorization",
+        HeaderValue::from_str(&format!("Bearer {bearer}")).unwrap(),
+    );
+    let upgrade = tokio::spawn(connect_async(request));
+    reached.await.unwrap();
+    revoke.await;
+    release.send(()).unwrap();
+    let outcome = upgrade.await.unwrap();
+
+    match stage {
+        // The revocation committed before the connection was known to the registry,
+        // so the revalidation after registering must see it and refuse the upgrade.
+        UpgradeStage::Authenticated => match outcome {
+            Err(WsError::Http(response)) => assert_eq!(response.status().as_u16(), 401),
+            Err(other) => panic!("expected a 401 refusal, got {other:?}"),
+            Ok(_) => panic!("a session revoked before registration was upgraded"),
+        },
+        // The kick ran while the connection was reserved but not yet live.
+        _ => {
+            let (mut socket, _) = outcome.expect("the upgrade had already completed");
+            assert_eq!(close_before_any_frame(&mut socket).await, 4002, "{stage:?}");
+        }
+    }
+}
+
+/// Sends `sync.hello` and returns the close code, failing if the server answered any
+/// application frame first.
+async fn close_before_any_frame(socket: &mut Socket) -> u16 {
+    // The send may race the server's close; the close frame is what matters.
+    let _ = socket
+        .send(Message::Text(
+            json!({
+                "version": 1,
+                "type": "sync.hello",
+                "request_id": Uuid::now_v7(),
+                "payload": { "cursor": 0 }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => break u16::from(frame.code),
+                Some(Ok(Message::Text(text))) => {
+                    panic!("a revoked connection served an application frame: {text}")
+                }
+                Some(Ok(_)) => continue,
+                other => panic!("connection ended without a close code: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the server never closed the revoked connection")
+}
+
+/// SEC-011, PRO-033: a logout that lands between the upgrade's authentication and
+/// its registration still keeps the revoked socket from going live.
+#[tokio::test]
+async fn upgrade_racing_session_revocation_never_goes_live() {
+    let barrier = UpgradeBarrier::default();
+    let h = harness_with_hook(RegistryKicker::new, Some(barrier.hook())).await;
+
+    for stage in RACE_STAGES {
+        let late = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let addr = h.addr;
+        let token = late.access_token.clone();
+        assert_revoked_mid_upgrade(&h.ws_url, &barrier, stage, &late.access_token, async move {
+            let (status, _) =
+                http_request(addr, "POST", "/v1/auth/logout", Some(&token), None).await;
+            assert_eq!(status, 204);
+        })
+        .await;
+    }
+
+    h.shutdown.cancel();
+}
+
+/// SEC-011, PRO-033: after an in-band refresh, a reconnect with the rotated session
+/// races refresh-token reuse; the family revocation closes the live socket and keeps
+/// the late one from going live.
+#[tokio::test]
+async fn upgrade_racing_family_revocation_after_in_band_refresh_never_goes_live() {
+    let barrier = UpgradeBarrier::default();
+    let h = harness_with_hook(RegistryKicker::new, Some(barrier.hook())).await;
+
+    for stage in RACE_STAGES {
+        let original = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let (mut live, rotated_access, _) =
+            connect_and_rotate_in_band(h.addr, &h.ws_url, &original).await;
+        let addr = h.addr;
+        let reused = original.refresh_token.clone();
+        assert_revoked_mid_upgrade(&h.ws_url, &barrier, stage, &rotated_access, async move {
+            let body = json!({ "refresh_token": reused }).to_string();
+            let (status, body) =
+                http_request(addr, "POST", "/v1/auth/refresh", None, Some(&body)).await;
+            assert_eq!(status, 401);
+            assert!(body.contains("token_reused"));
+        })
+        .await;
+        assert_eq!(close_code(&mut live).await, Some(4002), "{stage:?}");
+    }
+
+    h.shutdown.cancel();
+}
+
+/// SEC-011, SEC-013: removing a device between the upgrade's authentication and its
+/// registration keeps the removed device's socket from going live.
+#[tokio::test]
+async fn upgrade_racing_device_revocation_never_goes_live() {
+    let barrier = UpgradeBarrier::default();
+    let h = harness_with_hook(RegistryKicker::new, Some(barrier.hook())).await;
+
+    for stage in RACE_STAGES {
+        let removed = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let addr = h.addr;
+        let path = format!("/v1/devices/{}", removed.device_id);
+        let caller = h.caller.access_token.clone();
+        assert_revoked_mid_upgrade(
+            &h.ws_url,
+            &barrier,
+            stage,
+            &removed.access_token,
+            async move {
+                let (status, _) = http_request(addr, "DELETE", &path, Some(&caller), None).await;
+                assert_eq!(status, 204);
+            },
+        )
+        .await;
+    }
+
+    h.shutdown.cancel();
+}
+
+/// A late upgrade of a revoked session must not displace the device's legitimate
+/// successor connection: the successor stays open and keeps serving frames.
+#[tokio::test]
+async fn revoked_late_upgrade_does_not_displace_live_successor() {
+    let barrier = UpgradeBarrier::default();
+    let h = harness_with_hook(RegistryKicker::new, Some(barrier.hook())).await;
+
+    for stage in RACE_STAGES {
+        let stale = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let successor = issue_session(&h.pool, &h.issuer, h.alice, stale.device_id).await;
+        let mut live = connect(&h.ws_url, &successor.access_token).await;
+        hello(&mut live).await;
+
+        let addr = h.addr;
+        let token = stale.access_token.clone();
+        assert_revoked_mid_upgrade(
+            &h.ws_url,
+            &barrier,
+            stage,
+            &stale.access_token,
+            async move {
+                let (status, _) =
+                    http_request(addr, "POST", "/v1/auth/logout", Some(&token), None).await;
+                assert_eq!(status, 204);
+            },
+        )
+        .await;
+
+        // The revoked socket has been refused or closed; the successor is untouched.
+        hello(&mut live).await;
+        live.close(None).await.unwrap();
     }
 
     h.shutdown.cancel();

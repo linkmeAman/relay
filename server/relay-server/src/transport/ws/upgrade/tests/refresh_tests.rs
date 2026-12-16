@@ -2,6 +2,7 @@ use super::*;
 use crate::transport::ws::{
     InboundHandler,
     authentication::{AuthenticatedHandler, REFRESH_GRACE},
+    spawn_with,
 };
 use relay_protocol::{AuthRefresh, Envelope, FrameType};
 use std::{sync::atomic::Ordering, time::Duration};

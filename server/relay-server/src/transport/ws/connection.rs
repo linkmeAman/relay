@@ -1,4 +1,6 @@
-use super::registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry, Registration};
+use super::registry::{
+    ConnectionHandle, ConnectionIdentity, ConnectionRegistry, PendingConnection,
+};
 use relay_protocol::CloseCode;
 use std::{future::Future, io, time::Duration};
 use tokio::{
@@ -91,15 +93,38 @@ where
     H: InboundHandler,
     F: FnOnce(ConnectionHandle) -> H,
 {
-    let (handle, outbound) = ConnectionHandle::channel();
+    spawn_reserved(
+        tasks,
+        registry.reserve(identity),
+        source,
+        sink,
+        make_handler,
+        drain,
+    )
+}
+
+/// Admits a connection reserved by [`ConnectionRegistry::reserve`] and spawns its actor.
+///
+/// A reservation that a revocation reached stays out of the registry and closes with
+/// 4002 before it handles any frame (SEC-011, PRO-033).
+pub(super) fn spawn_reserved<S, T, H, F>(
+    tasks: &mut JoinSet<io::Result<()>>,
+    pending: PendingConnection,
+    source: S,
+    sink: T,
+    make_handler: F,
+    drain: CancellationToken,
+) -> ConnectionHandle
+where
+    S: FrameSource,
+    T: FrameSink,
+    H: InboundHandler,
+    F: FnOnce(ConnectionHandle) -> H,
+{
+    let handle = pending.handle().clone();
     let handler = make_handler(handle.clone());
-    registry.register(identity, handle.clone());
     // Capture the guard before spawning so abort-before-first-poll also unregisters.
-    let registration = Registration {
-        registry,
-        identity,
-        handle: handle.clone(),
-    };
+    let (registration, outbound) = pending.admit();
     let task_handle = handle.clone();
     tasks.spawn(async move {
         let _registration = registration;

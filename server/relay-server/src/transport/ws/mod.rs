@@ -13,7 +13,7 @@ pub use connection::{
 };
 pub use handler::{EventSyncer, MessageSender, WsHandler};
 pub use registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry};
-pub use upgrade::{WsState, router};
+pub use upgrade::{UpgradeHook, UpgradeStage, WsState, router};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

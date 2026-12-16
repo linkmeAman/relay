@@ -807,16 +807,32 @@ impl<P: AuthPorts> AuthService<P> {
             .keys
             .verify(token, now)
             .map_err(|_| Error::Unauthorized)?;
-        if !self
+        self.ensure_session_active(claims.session_id, now).await?;
+        Ok(claims)
+    }
+
+    /// Re-reads that a session, its device, user and refresh-token family are still
+    /// unrevoked; `Unauthorized` when not (SEC-011).
+    pub async fn session_active(&self, session_id: SessionId) -> Result<(), Error> {
+        self.ensure_session_active(session_id, self.now()).await
+    }
+
+    async fn ensure_session_active(
+        &self,
+        session_id: SessionId,
+        now: OffsetDateTime,
+    ) -> Result<(), Error> {
+        if self
             .ports
             .sessions()
-            .is_active(claims.session_id, now)
+            .is_active(session_id, now)
             .await
             .map_err(|_| Error::Internal)?
         {
-            return Err(Error::Unauthorized);
+            Ok(())
+        } else {
+            Err(Error::Unauthorized)
         }
-        Ok(claims)
     }
 
     /// The refresh-token family of a live session, which a WebSocket is bound to (ADR-017).
