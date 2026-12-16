@@ -137,8 +137,9 @@ class SessionController extends Notifier<SessionState> {
   /// Rejected credentials clear storage and return to login; transient errors
   /// retain the stored session and expose retry UI.
   ///
-  /// A refresh that exceeds [restoreTimeout] fails with `network`; a stale
-  /// result cannot change storage or state. Storage commits have no deadline.
+  /// Reads or a refresh exceeding [restoreTimeout] fail with `network`; a
+  /// stale result cannot change storage or state. Storage commits have no
+  /// deadline.
   Future<void> restore() async {
     final run = ++_restoreRun;
     try {
@@ -151,6 +152,13 @@ class SessionController extends Notifier<SessionState> {
         failure: const RelayFailure(RelayErrorCode.network),
         serverConfigured: state.serverConfigured,
       );
+    } on Object {
+      if (run != _restoreRun) return;
+      state = SessionState(
+        status: SessionStatus.restoreFailed,
+        failure: const RelayFailure(RelayErrorCode.internal),
+        serverConfigured: state.serverConfigured,
+      );
     }
   }
 
@@ -160,25 +168,26 @@ class SessionController extends Notifier<SessionState> {
     }
 
     final store = ref.read(sessionStoreProvider);
-    StoredSession? stored;
-    try {
-      stored = await store.readSession();
-    } on Object {
-      stored = null;
-    }
+    final engine = ref.read(engineServiceProvider);
+    final signOutsSeen = engine?.signOutCount ?? 0;
+    final (stored, savedUrl) = await (() async {
+      StoredSession? session;
+      try {
+        session = await store.readSession();
+      } on Object {
+        session = null;
+      }
+      if (session == null || run != _restoreRun) return (session, null);
+      return (session, await store.readServerUrl());
+    })().timeout(restoreTimeout);
     if (run != _restoreRun) return;
     if (stored == null) {
       emit(state.copyWith(status: SessionStatus.signedOut));
       return;
     }
     emit(state.copyWith(busy: true, clearFailure: true));
-    // Read before the engine sees the stored session, so a sign-out it
-    // reports during this restore is never missed (CE-043).
-    final engine = ref.read(engineServiceProvider);
-    final signOutsSeen = engine?.signOutCount ?? 0;
     try {
-      final serverUrl =
-          await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
+      final serverUrl = savedUrl ?? SecureSessionStore.defaultServerUrl;
       if (run != _restoreRun) return;
       if (serverUrl.isEmpty) {
         // No server is configured: sign out and let Welcome ask for one

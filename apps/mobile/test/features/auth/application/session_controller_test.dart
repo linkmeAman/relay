@@ -378,6 +378,32 @@ void main() {
 
   // testWidgets runs the body in fake time, so the 10 s timeout is pumped
   // rather than waited for.
+  for (final sessionRead in [true, false]) {
+    testWidgets('a stalled ${sessionRead ? 'session' : 'server URL'} read '
+        'times out and ignores its late result', (tester) async {
+      final store = _GatedReadStore(sessionRead: sessionRead)
+        ..session = sampleSession()
+        ..serverUrl = 'http://127.0.0.1:8080';
+      final auth = FakeAuthRepository();
+      final container = _container(auth, store);
+      final restoring = container
+          .read(sessionControllerProvider.notifier)
+          .restore();
+      await tester.pump();
+      await tester.pump(SessionController.restoreTimeout);
+      await restoring;
+      final failed = container.read(sessionControllerProvider);
+      expect(failed.status, SessionStatus.restoreFailed);
+      expect(failed.failure?.code, RelayErrorCode.network);
+      store.gate.complete();
+      await tester.pump();
+      expect(container.read(sessionControllerProvider), same(failed));
+      expect(auth.restoreCalls, 0);
+      expect(store.writeCalls, 0);
+      expect(store.clearCalls, 0);
+    });
+  }
+
   testWidgets('a restore that hangs fails with network after 10 s', (
     tester,
   ) async {
@@ -1158,6 +1184,25 @@ class _ThrowingReadStore extends FakeSessionStore {
   @override
   Future<StoredSession?> readSession() async {
     throw StateError('keychain locked');
+  }
+}
+
+class _GatedReadStore extends FakeSessionStore {
+  _GatedReadStore({required this.sessionRead});
+
+  final bool sessionRead;
+  final gate = Completer<void>();
+
+  @override
+  Future<StoredSession?> readSession() async {
+    if (sessionRead) await gate.future;
+    return super.readSession();
+  }
+
+  @override
+  Future<String?> readServerUrl() async {
+    if (!sessionRead) await gate.future;
+    return super.readServerUrl();
   }
 }
 

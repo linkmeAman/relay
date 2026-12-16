@@ -358,7 +358,7 @@ class EngineService {
     }
     if (event.kind == EngineSessionEventKind.rotated && event.session != null) {
       if (received != _receivedEvents) return;
-      await _persistNewest(generation);
+      await _persistNewest(generation, received);
       return;
     }
     if (event.kind == EngineSessionEventKind.signedOut) {
@@ -406,13 +406,18 @@ class EngineService {
   /// start would trip refresh-token reuse detection, so it is dropped and the
   /// failure reported, while the newest session stays in memory for the next
   /// try (CE-042, SEC-027).
-  Future<void> _persistNewest(int generation) async {
+  Future<void> _persistNewest(int generation, int revision) async {
     for (var attempt = 0; ; attempt++) {
       final session = _unpersisted;
-      if (session == null || generation != _sessionGeneration) return;
+      if (session == null ||
+          generation != _sessionGeneration ||
+          revision != _receivedEvents) {
+        return;
+      }
       try {
         await _sessionStore.writeSession(session);
         if (generation != _sessionGeneration ||
+            revision != _receivedEvents ||
             !identical(_unpersisted, session)) {
           return;
         }
@@ -427,26 +432,37 @@ class EngineService {
           'EngineService: writing the rotated session failed '
           '(${error.runtimeType})',
         );
-        if (generation != _sessionGeneration || _unpersisted == null) return;
+        if (generation != _sessionGeneration ||
+            revision != _receivedEvents ||
+            _unpersisted == null) {
+          return;
+        }
         if (attempt >= persistRetryDelays.length) break;
         await _retryDelay(persistRetryDelays[attempt]);
       }
     }
-    if (generation != _sessionGeneration || _unpersisted == null) return;
+    if (generation != _sessionGeneration ||
+        revision != _receivedEvents ||
+        _unpersisted == null) {
+      return;
+    }
     try {
       await _sessionStore.clearSession();
     } on Object {
       // Storage refuses everything; the warning below still stands.
     }
-    _setCredentialsUnsaved(true);
+    if (generation == _sessionGeneration && revision == _receivedEvents) {
+      _setCredentialsUnsaved(true);
+    }
   }
 
   /// Writes a session that secure storage refused earlier again, in order
   /// with the session events (CE-042).
   Future<void> retryUnsavedCredentials() {
     final generation = _sessionGeneration;
+    final revision = _receivedEvents;
     _eventQueue = _eventQueue
-        .then((_) => _persistNewest(generation))
+        .then((_) => _persistNewest(generation, revision))
         .catchError((Object _) {});
     return _eventQueue;
   }

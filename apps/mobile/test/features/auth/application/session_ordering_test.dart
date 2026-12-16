@@ -313,6 +313,40 @@ void main() {
       });
     }
 
+    test('failed superseded rotation cannot save before revocation', () async {
+      await engine.ensureStarted();
+      expect(await login(), isTrue);
+      await drain();
+      final write = Completer<void>();
+      store.writeSessionGate = write;
+      final attempts = store.writeAttempts;
+      bridge.emit(
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'rotation-A')),
+      );
+      await _tick();
+      expect(store.writeAttempts, attempts + 1);
+      auth.revoke();
+      await _tick();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+      final successor = sampleSession(refreshToken: 'rotation-B');
+      auth.loginResult = successor;
+      final revision = engine.sessionRevision;
+      final signingIn = login();
+      await _tick();
+      expect(engine.sessionRevision, greaterThan(revision));
+      write.completeError(StateError('write failed'));
+      expect(await signingIn, isTrue);
+      await drain();
+      expect(store.session, successor);
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedIn);
+      expect(state.credentialsUnsaved, isFalse);
+      expect(engine.credentialsUnsaved, isFalse);
+    });
+
     test('a slow successful login write completes before sign-in', () async {
       await engine.ensureStarted();
       final gate = Completer<void>();
