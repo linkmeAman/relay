@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 
 use crate::{
-    infrastructure::postgres::PgTx,
+    infrastructure::postgres::{PgTx, failure::storage_error},
     modules::{
         devices::{DeviceName, DeviceRepository, DeviceRow, DevicesError, NewDevice, Platform},
         uow::StorageError,
@@ -36,7 +36,7 @@ impl DeviceRepository<PgTx> for PgDeviceRepository {
         )
         .fetch_one(&mut **tx)
         .await
-        .map_err(|_| DevicesError::Storage(StorageError))?;
+        .map_err(storage_error("devices.count_active"))?;
 
         usize::try_from(count).map_err(|_| DevicesError::Storage(StorageError))
     }
@@ -56,7 +56,7 @@ impl DeviceRepository<PgTx> for PgDeviceRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(|_| DevicesError::Storage(StorageError))?;
+        .map_err(storage_error("devices.insert"))?;
 
         Ok(())
     }
@@ -73,7 +73,7 @@ impl DeviceRepository<PgTx> for PgDeviceRepository {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(|_| DevicesError::Storage(StorageError))?;
+        .map_err(storage_error("devices.list_active"))?;
 
         rows.into_iter()
             .map(|row| {
@@ -108,7 +108,7 @@ impl DeviceRepository<PgTx> for PgDeviceRepository {
         )
         .fetch_all(&mut **tx)
         .await
-        .map_err(|_| DevicesError::Storage(StorageError))?;
+        .map_err(storage_error("devices.lock_active_ids"))?;
         Ok(ids.into_iter().map(DeviceId).collect())
     }
 
@@ -131,7 +131,7 @@ impl DeviceRepository<PgTx> for PgDeviceRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(|_| DevicesError::Storage(StorageError))?;
+        .map_err(storage_error("devices.revoke_owned"))?;
 
         Ok(result.rows_affected() > 0)
     }
@@ -153,7 +153,7 @@ impl DeviceRepository<PgTx> for PgDeviceRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(|_| DevicesError::Storage(StorageError))?;
+        .map_err(storage_error("devices.touch_last_seen"))?;
 
         Ok(())
     }

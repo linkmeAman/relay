@@ -1,15 +1,13 @@
 //! PostgreSQL adapter for `UserRepository` (ARC-021, ARC-022, BE-035, BE-036).
 
+use super::failure::storage_error;
 use relay_domain::UserId;
 use sqlx::{Acquire as _, PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 
-use crate::modules::{
-    uow::StorageError,
-    users::{
-        CreateUserOutcome, Email, Handle, LockedUser, NewUser, UserLookup, UserProfile, UserRecord,
-        UserRepository, UsersError,
-    },
+use crate::modules::users::{
+    CreateUserOutcome, Email, Handle, LockedUser, NewUser, UserLookup, UserProfile, UserRecord,
+    UserRepository, UsersError,
 };
 
 const HANDLE_UNIQUE_CONSTRAINT: &str = "users_handle_key";
@@ -51,7 +49,10 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         user: NewUser,
     ) -> Result<CreateUserOutcome, UsersError> {
         // Savepoint keeps the caller's transaction usable if a unique constraint rejects the insert.
-        let mut sp = tx.begin().await.map_err(|_| StorageError)?;
+        let mut sp = tx
+            .begin()
+            .await
+            .map_err(storage_error("users.create_begin"))?;
         let res = sqlx::query!(
             r#"
             INSERT INTO users (id, handle, email, password_hash)
@@ -67,7 +68,9 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
 
         match res {
             Ok(_) => {
-                sp.commit().await.map_err(|_| StorageError)?;
+                sp.commit()
+                    .await
+                    .map_err(storage_error("users.create_commit"))?;
                 Ok(CreateUserOutcome::Created)
             }
             Err(err) => {
@@ -82,11 +85,16 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
                     _ => None,
                 };
                 if let Some(outcome) = outcome {
-                    sp.rollback().await.map_err(|_| StorageError)?;
+                    sp.rollback()
+                        .await
+                        .map_err(storage_error("users.create_rollback"))?;
                     Ok(outcome)
                 } else {
-                    let _ = sp.rollback().await;
-                    Err(UsersError::Storage(StorageError))
+                    let error = storage_error("users.create_insert")(err);
+                    if let Err(rollback_err) = sp.rollback().await {
+                        storage_error("users.create_rollback")(rollback_err);
+                    }
+                    Err(UsersError::Storage(error))
                 }
             }
         }
@@ -105,7 +113,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
                 )
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(|_| StorageError)?;
+                .map_err(storage_error("users.find_by_handle"))?;
 
                 row.map(|r| {
                     into_user_record(
@@ -129,7 +137,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
                 )
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(|_| StorageError)?;
+                .map_err(storage_error("users.find_by_email"))?;
 
                 row.map(|r| {
                     into_user_record(
@@ -161,7 +169,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         )
         .fetch_optional(&self.pool)
         .await
-        .map_err(|_| StorageError)?;
+        .map_err(storage_error("users.find_public_by_handle"))?;
 
         row.map(|r| Ok((UserId(r.id), Handle::parse(&r.handle)?)))
             .transpose()
@@ -179,7 +187,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         )
         .fetch_optional(&self.pool)
         .await
-        .map_err(|_| StorageError)?;
+        .map_err(storage_error("users.profile"))?;
 
         row.map(|r| {
             Ok(UserProfile {
@@ -210,7 +218,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|_| StorageError)?;
+        .map_err(storage_error("users.lock_active"))?;
 
         Ok(row.map(|r| LockedUser {
             password_hash: r.password_hash,
@@ -236,7 +244,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(|_| StorageError)?;
+        .map_err(storage_error("users.mark_email_verified"))?;
 
         Ok(res.rows_affected() > 0)
     }
@@ -259,8 +267,86 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(|_| StorageError)?;
+        .map_err(storage_error("users.update_password_hash"))?;
 
         Ok(res.rows_affected() > 0)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::{
+        infrastructure::postgres::{
+            devices::PgDeviceRepository, email_codes::PgEmailCodeRepository,
+        },
+        modules::devices::DeviceRepository,
+    };
+    use sqlx::postgres::PgPoolOptions;
+    use tracing::Subscriber;
+    use tracing_subscriber::{Layer, layer::Context, prelude::*};
+
+    struct Capture(Arc<Mutex<Vec<String>>>);
+    impl<S: Subscriber> Layer<S> for Capture {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            struct Fields(String);
+            impl tracing::field::Visit for Fields {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push_str(&format!("{}={value:?} ", field.name()));
+                }
+            }
+            let mut fields = Fields(String::new());
+            event.record(&mut fields);
+            self.0.lock().expect("capture lock").push(fields.0);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closed_pool_failures_are_logged_without_bound_values() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/relay")
+            .expect("pool");
+        pool.close().await;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(events.clone()));
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let handle = Handle::parse("secret_handle").expect("handle");
+        let user = PgUserRepository::new(pool.clone());
+        assert!(matches!(
+            user.find(UserLookup::Handle(&handle)).await,
+            Err(UsersError::Storage(_))
+        ));
+        assert!(matches!(
+            PgDeviceRepository::new(pool.clone())
+                .list_active(UserId(sqlx::types::Uuid::nil()))
+                .await,
+            Err(crate::modules::devices::DevicesError::Storage(_))
+        ));
+        assert!(matches!(
+            PgEmailCodeRepository::new(pool)
+                .prune_email_codes(OffsetDateTime::UNIX_EPOCH, 1)
+                .await,
+            Err(crate::modules::auth::AuthError::Storage(_))
+        ));
+        let events = events.lock().expect("capture lock");
+        for operation in [
+            "users.find_by_handle",
+            "devices.list_active",
+            "email_codes.prune",
+        ] {
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event.contains(operation) && event.contains("pool_closed"))
+            );
+        }
+        assert!(events.iter().all(|event| !event.contains("secret_handle")));
     }
 }

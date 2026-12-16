@@ -3,7 +3,7 @@
 use relay_domain::{ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 
 use crate::{
-    infrastructure::postgres::PgTx,
+    infrastructure::postgres::{PgTx, failure::storage_error},
     modules::{
         sync::{EventType, NewUserEvent, SyncError, SyncRepository, UserEvent},
         uow::StorageError,
@@ -28,7 +28,7 @@ impl SyncRepository<PgTx> for PgSyncRepository {
         )
         .fetch_one(&mut **tx)
         .await
-        .map_err(|_| SyncError::Storage(StorageError))?;
+        .map_err(storage_error("sync.next_event_seq"))?;
 
         u64::try_from(seq)
             .map(EventSeq)
@@ -70,7 +70,7 @@ impl SyncRepository<PgTx> for PgSyncRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(|_| SyncError::Storage(StorageError))?;
+        .map_err(storage_error("sync.insert_event"))?;
 
         Ok(())
     }
@@ -99,7 +99,7 @@ impl SyncRepository<PgTx> for PgSyncRepository {
         )
         .fetch_all(&mut **tx)
         .await
-        .map_err(|_| SyncError::Storage(StorageError))?;
+        .map_err(storage_error("sync.page_events"))?;
 
         rows.into_iter()
             .map(|row| {
@@ -136,7 +136,7 @@ impl SyncRepository<PgTx> for PgSyncRepository {
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|_| SyncError::Storage(StorageError))?;
+        .map_err(storage_error("sync.head"))?;
 
         match row {
             Some(seq) => u64::try_from(seq)

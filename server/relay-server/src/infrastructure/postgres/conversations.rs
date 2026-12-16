@@ -1,6 +1,6 @@
 //! PostgreSQL conversation repository (ARC-022, BE-035).
 use crate::{
-    infrastructure::postgres::PgTx,
+    infrastructure::postgres::{PgTx, failure::storage_error},
     modules::{
         conversations::{
             Conversation, ConversationKind, ConversationRepository, ConversationSummary,
@@ -21,7 +21,7 @@ impl ConversationRepository<PgTx> for PgConversationRepository {
         conversation: ConversationId,
     ) -> Result<SequenceNumber, StorageError> {
         let row = sqlx::query!(r#"UPDATE conversation_counters SET last_sequence = last_sequence + 1 WHERE conversation_id = $1 RETURNING last_sequence"#, conversation.0)
-            .fetch_one(&mut **tx).await.map_err(|_| StorageError)?;
+            .fetch_one(&mut **tx).await.map_err(storage_error("conversations.next_sequence"))?;
         Ok(SequenceNumber(
             row.last_sequence.try_into().map_err(|_| StorageError)?,
         ))
@@ -37,7 +37,7 @@ impl ConversationRepository<PgTx> for PgConversationRepository {
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|_| StorageError)?;
+        .map_err(storage_error("conversations.find_direct"))?;
         Ok(row.map(|row| Conversation {
             id: ConversationId(row.id),
             kind: ConversationKind::Direct,
@@ -54,7 +54,7 @@ impl ConversationRepository<PgTx> for PgConversationRepository {
         b: UserId,
     ) -> Result<Conversation, CreateDirectError> {
         let row = sqlx::query!(r#"INSERT INTO conversations (id, kind, direct_key) VALUES ($1, 'direct', $2) ON CONFLICT (direct_key) DO NOTHING RETURNING created_at"#, id.0, key.as_str())
-            .fetch_optional(&mut **tx).await.map_err(|_| StorageError)?
+            .fetch_optional(&mut **tx).await.map_err(storage_error("conversations.create_direct"))?
             .ok_or(CreateDirectError::AlreadyExists)?;
         sqlx::query!(
             r#"INSERT INTO conversation_counters (conversation_id) VALUES ($1)"#,
@@ -62,9 +62,9 @@ impl ConversationRepository<PgTx> for PgConversationRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(|_| StorageError)?;
+        .map_err(storage_error("conversations.create_counter"))?;
         sqlx::query!(r#"INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2), ($1, $3)"#, id.0, a.0, b.0)
-            .execute(&mut **tx).await.map_err(|_| StorageError)?;
+            .execute(&mut **tx).await.map_err(storage_error("conversations.create_members"))?;
         Ok(Conversation {
             id,
             kind: ConversationKind::Direct,
@@ -78,7 +78,7 @@ impl ConversationRepository<PgTx> for PgConversationRepository {
         id: ConversationId,
     ) -> Result<Vec<UserId>, StorageError> {
         let rows = sqlx::query!(r#"SELECT user_id FROM conversation_members WHERE conversation_id = $1 ORDER BY user_id"#, id.0)
-            .fetch_all(&mut **tx).await.map_err(|_| StorageError)?;
+            .fetch_all(&mut **tx).await.map_err(storage_error("conversations.members"))?;
         Ok(rows.into_iter().map(|row| UserId(row.user_id)).collect())
     }
     async fn is_member(
@@ -88,7 +88,7 @@ impl ConversationRepository<PgTx> for PgConversationRepository {
         user: UserId,
     ) -> Result<bool, StorageError> {
         let row = sqlx::query!(r#"SELECT EXISTS(SELECT 1 FROM conversation_members WHERE conversation_id = $1 AND user_id = $2) AS "exists!""#, id.0, user.0)
-            .fetch_one(&mut **tx).await.map_err(|_| StorageError)?;
+            .fetch_one(&mut **tx).await.map_err(storage_error("conversations.is_member"))?;
         Ok(row.exists)
     }
     async fn list_for_user(
@@ -149,7 +149,7 @@ impl PgConversationRepository {
         )
         .fetch_all(&mut **tx)
         .await
-        .map_err(|_| StorageError)?;
+        .map_err(storage_error("conversations.summaries"))?;
         Ok(rows
             .into_iter()
             .map(|row| ConversationSummary {
