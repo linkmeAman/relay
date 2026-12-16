@@ -325,6 +325,20 @@ final Map<String, GoldenCase> components = {
       offlineLabel: 'Offline',
     ),
   ),
+  // A resync that waits for a server update: its own icon, and a label long
+  // enough to wrap (ADR-029, UID-040).
+  'connection_server_update_needed': GoldenCase(
+    () => const RelayConnectionBanner(
+      phase: RelayConnectionPhase.serverUpdateNeeded,
+      notLiveFor: Duration(seconds: 5),
+      connectingLabel: 'Connecting…',
+      updatingLabel: 'Updating…',
+      offlineLabel: 'Offline',
+      serverUpdateLabel:
+          'This server needs an update to finish syncing. '
+          'Ask its owner to update it.',
+    ),
+  ),
   'status_icons': GoldenCase(
     () => Builder(
       builder: (context) {
