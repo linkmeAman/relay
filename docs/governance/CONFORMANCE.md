@@ -15,16 +15,16 @@
 | `02_architecture.md` | 30 | 15 | 0 | 0 | 15 | 13 | 43 |
 | `03_solid.md` | 21 | 0 | 0 | 0 | 21 | 12 | 33 |
 | `04_backend.md` | 17 | 2 | 0 | 0 | 15 | 32 | 49 |
-| `05_protocol.md` | 25 | 20 | 0 | 2 | 3 | 15 | 40 |
-| `06_client_engine.md` | 14 | 11 | 0 | 2 | 1 | 34 | 48 |
+| `05_protocol.md` | 25 | 22 | 0 | 0 | 3 | 15 | 40 |
+| `06_client_engine.md` | 14 | 13 | 0 | 0 | 1 | 34 | 48 |
 | `07_ui_structure.md` | 0 | 0 | 0 | 0 | 0 | 43 | 43 |
 | `08_ui_design_and_decisions.md` | 0 | 0 | 0 | 0 | 0 | 44 | 44 |
-| `09_security_privacy.md` | 31 | 18 | 0 | 3 | 10 | 18 | 49 |
-| `10_testing_quality.md` | 18 | 11 | 1 | 0 | 6 | 26 | 44 |
+| `09_security_privacy.md` | 31 | 21 | 0 | 0 | 10 | 18 | 49 |
+| `10_testing_quality.md` | 18 | 12 | 0 | 0 | 6 | 26 | 44 |
 | `11_operations.md` | 7 | 0 | 0 | 0 | 7 | 34 | 41 |
-| `12_release_gates.md` | 16 | 6 | 1 | 0 | 9 | 32 | 48 |
-| `13_workflow.md` | 33 | 17 | 1 | 4 | 11 | 3 | 36 |
-| **Total** | **242** | **101** | **3** | **11** | **127** | **309** | **551** |
+| `12_release_gates.md` | 16 | 7 | 0 | 0 | 9 | 32 | 48 |
+| `13_workflow.md` | 33 | 22 | 0 | 0 | 11 | 3 | 36 |
+| **Total** | **242** | **115** | **0** | **0** | **127** | **309** | **551** |
 
 ### Gate distribution
 
@@ -44,42 +44,7 @@
 
 ### Missing / partial automated checks (MUST / MUST NOT, Gate <= G2)
 
-#### `ci:branch-protection` (3 rules)
-- **WF-002** (MUST NOT, G0, MISSING) — No direct pushes to main
-- **WF-003** (MUST, G0, MISSING) — Squash merge pull requests into main
-- **WF-011** (MUST, G0, PARTIAL) — All CI checks green before merge
-
-#### `test:server-integration` (2 rules)
-- **REL-016** (MUST, G2, PARTIAL) — Two authenticated test clients exchange a message
-- **TST-009** (MUST, G2, PARTIAL) — Server integration tests use real PostgreSQL and Redis via testcontainers
-
-#### `ci:pr-label-check` (1 rule)
-- **WF-010** (MUST, G0, MISSING) — Apply required labels for compatibility, migration, and security PRs
-
-#### `ci:pr-label-compat` (1 rule)
-- **PRO-005** (MUST, G2, MISSING) — Label golden fixture changes as compatibility events
-
-#### `lint:missing-docs` (1 rule)
-- **WF-030** (MUST, G0, MISSING) — Document Rust public APIs and concurrency invariants
-
-#### `test:bridge-panic-guard` (1 rule)
-- **CE-014** (MUST NOT, G1, MISSING) — No Rust panic crosses the FFI boundary
-
-#### `test:bridge-stream-backpressure` (1 rule)
-- **CE-016** (MUST, G1, MISSING) — Bounded bridge notification streams with coalescing
-
-#### `test:protocol-version-negotiation` (1 rule)
-- **PRO-015** (MUST, G2, MISSING) — Bump version on breaking changes and support N and N-1
-
-#### `test:revocation_during_redis_outage` (1 rule)
-- **SEC-012** (MUST, G2, MISSING) — Redis outage revocation
-
-#### `test:session_revocation_control` (1 rule)
-- **SEC-011** (MUST, G2, MISSING) — Revocation control
-
-#### `test:websocket_upgrade_auth` (1 rule)
-- **SEC-008** (MUST, G2, MISSING) — WebSocket upgrade credentials
-
+- None.
 ### Review-only binding rules (MUST / MUST NOT, Gate <= G2, REVIEW-ONLY)
 
 #### `01_decision_governance.md` (29 rules)
