@@ -43,7 +43,10 @@ class SessionController extends Notifier<SessionState> {
   /// Runs [action] after every storage commit already queued, so login and
   /// logout writes never interleave with a restore write still in flight.
   Future<void> _enqueueStorage(Future<void> Function() action) {
-    final next = _storageQueue.then((_) => action());
+    final next = _storageQueue.then((_) {
+      final engine = ref.read(engineServiceProvider);
+      return engine == null ? action() : engine.coordinateSession(action);
+    });
     _storageQueue = next.catchError((Object _) {});
     return next;
   }
@@ -52,8 +55,10 @@ class SessionController extends Notifier<SessionState> {
   SessionState build() {
     final engine = ref.watch(engineServiceProvider);
     if (engine != null) {
-      final sub = engine.signedOutStream.listen((_) {
-        if (!_loggingOut && state.status == SessionStatus.signedIn) {
+      final sub = engine.signedOutStream.listen((revision) {
+        if (revision == engine.sessionRevision &&
+            !_loggingOut &&
+            state.status == SessionStatus.signedIn) {
           _restoreRun += 1;
           state = SessionState(
             status: SessionStatus.signedOut,
@@ -181,20 +186,25 @@ class SessionController extends Notifier<SessionState> {
         );
         return;
       }
+      await engine?.ensureStarted(serverUrl);
+      if (run != _restoreRun) return;
       final rotated =
           (await ref
                   .read(authRepositoryProvider)
                   .restore(serverUrl: serverUrl, session: stored))
               .issuedBy(serverUrl);
       if (run != _restoreRun) return;
-      await _commitStorage(run, () => store.writeSession(rotated));
-      emit(
-        SessionState(
-          status: SessionStatus.signedIn,
-          identity: rotated.identity,
-          serverConfigured: true,
-        ),
-      );
+      await _commitStorage(run, () async {
+        await _checkRevocation(engine, signOutsSeen);
+        await store.writeSession(rotated);
+        emit(
+          SessionState(
+            status: SessionStatus.signedIn,
+            identity: rotated.identity,
+            serverConfigured: true,
+          ),
+        );
+      });
     } on RelayFailure catch (failure) {
       if (run != _restoreRun) return;
       if (_isRejectedCredentials(failure.code)) {
@@ -313,7 +323,10 @@ class SessionController extends Notifier<SessionState> {
   }) async {
     _restoreRun += 1;
     state = state.copyWith(busy: true, clearFailure: true);
+    final engine = ref.read(engineServiceProvider);
+    final signOutsSeen = engine?.signOutCount ?? 0;
     try {
+      await engine?.ensureStarted(serverUrl);
       final session =
           (await ref
                   .read(authRepositoryProvider)
@@ -327,20 +340,22 @@ class SessionController extends Notifier<SessionState> {
               .issuedBy(serverUrl);
       final store = ref.read(sessionStoreProvider);
       await _enqueueStorage(() async {
+        await _checkRevocation(engine, signOutsSeen);
         await store.writeServerUrl(serverUrl);
         await store.writeSession(session);
+        state = SessionState(
+          status: SessionStatus.signedIn,
+          identity: session.identity,
+          serverConfigured: true,
+        );
       });
-      state = SessionState(
-        status: SessionStatus.signedIn,
-        identity: session.identity,
-        serverConfigured: true,
-      );
       return true;
     } on RelayFailure catch (failure) {
       state = SessionState(
         status: SessionStatus.signedOut,
         failure: failure,
         serverConfigured: state.serverConfigured,
+        credentialsNotCleared: engine?.credentialsNotCleared ?? false,
       );
       return false;
     } on Object {
@@ -350,6 +365,16 @@ class SessionController extends Notifier<SessionState> {
         serverConfigured: state.serverConfigured,
       );
       return false;
+    }
+  }
+
+  /// A revocation can land while a successful auth result waits for storage.
+  /// Re-query the engine so an old sign-out cannot reject a successor login.
+  Future<void> _checkRevocation(EngineService? engine, int signOutsSeen) async {
+    if (engine == null || engine.signOutCount == signOutsSeen) return;
+    final identity = await ref.read(authRepositoryProvider).signedInIdentity();
+    if (identity == null) {
+      throw const RelayFailure(RelayErrorCode.unauthorized);
     }
   }
 

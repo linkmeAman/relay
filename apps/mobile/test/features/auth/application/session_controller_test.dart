@@ -731,7 +731,7 @@ void main() {
       await engine.ensureStarted();
       // The engine's session stream starts with its current state: signed
       // out, since nothing has been restored yet.
-      await deliver(const EngineSessionEvent.signedOut());
+      await engine.flushEvents();
     }
 
     for (final cause in ['a rejected refresh', 'close code 4002']) {

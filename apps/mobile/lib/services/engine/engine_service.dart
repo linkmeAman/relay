@@ -57,10 +57,10 @@ Future<void> _wait(Duration delay) => Future<void>.delayed(delay);
 /// reports it (CE-042, ADR-017, SEC-027).
 ///
 /// The engine's session stream first replays its current state, then every
-/// change. That first event is a snapshot: a `signedOut` snapshot only means
-/// no session has been restored yet, so it never touches storage. Every later
-/// `signedOut` is a real sign-out or revocation (a rejected refresh, close
-/// code 4002): it always reaches [signedOutStream] and clears secure storage,
+/// change. Startup waits for that snapshot before any restore or login can
+/// change the account, so an initial `signedOut` never touches storage. A later
+/// `signedOut` for the current revision is a sign-out or revocation (a rejected
+/// refresh, close code 4002): it reaches [signedOutStream] and clears storage,
 /// whether the session came from a rotation or was kept offline and
 /// registered through [registerRetainedSession] (CE-043, ADR-017).
 class EngineService {
@@ -93,8 +93,8 @@ class EngineService {
   final String _platform;
   final String? _deviceName;
   final PersistRetryDelay _retryDelay;
-  final StreamController<void> _signedOutController =
-      StreamController<void>.broadcast();
+  final StreamController<int> _signedOutController =
+      StreamController<int>.broadcast();
   final StreamController<bool> _unsavedController =
       StreamController<bool>.broadcast();
   final StreamController<bool> _notClearedController =
@@ -126,8 +126,11 @@ class EngineService {
   Future<void> _startQueue = Future<void>.value();
   Future<void> _eventQueue = Future<void>.value();
 
-  /// Emits when an active session is signed out or revoked by the engine.
-  Stream<void> get signedOutStream => _signedOutController.stream;
+  /// Emits the event revision when the engine signs out. Consumers must check
+  /// [sessionRevision] before applying an asynchronously delivered notification.
+  Stream<int> get signedOutStream => _signedOutController.stream;
+
+  int get sessionRevision => _receivedEvents;
 
   /// Whether the newest rotated session is still unwritten after every retry
   /// (CE-042).
@@ -245,10 +248,11 @@ class EngineService {
     if (serverUrl != null) {
       await _sessionStore.writeServerUrl(activeUrl);
     }
-    _attachSessionStream();
+    await _attachSessionStream();
   }
 
-  void _attachSessionStream() {
+  Future<void> _attachSessionStream() async {
+    final ready = Completer<void>();
     final generation = ++_sessionGeneration;
     final serverUrl = _startedServerUrl;
     var initial = true;
@@ -276,11 +280,33 @@ class EngineService {
                 'EngineService: a session event failed (${error.runtimeType})',
               );
             });
+        // Readiness is about the native read, not pending storage writes from
+        // the previous subscription, which a server switch may still drain.
+        if (snapshot && !ready.isCompleted) ready.complete();
       },
       onError: (Object _) {
-        // Stream shutdown or cancellation during restart is handled by lifecycle.
+        if (!ready.isCompleted) {
+          ready.completeError(const RelayFailure(RelayErrorCode.internal));
+        }
+      },
+      onDone: () {
+        if (!ready.isCompleted) {
+          ready.completeError(const RelayFailure(RelayErrorCode.internal));
+        }
       },
     );
+    try {
+      await ready.future;
+    } on Object {
+      // A failed initial read must not let a later auth call bypass readiness.
+      _sessionGeneration += 1;
+      final cancellation = _sessionSub?.cancel();
+      _sessionSub = null;
+      _startedServerUrl = null;
+      _bridge.shutdown();
+      await cancellation;
+      rethrow;
+    }
   }
 
   Future<void> _handleSessionEvent(
@@ -302,6 +328,8 @@ class EngineService {
       // A fresh AccountService starts signed out before any login or
       // restore: that snapshot must not wipe the credentials restore needs.
       if (snapshot) return;
+      // A newer rotation or sign-out already superseded this queued event.
+      if (received != _receivedEvents) return;
       // Every later sign-out ends the session in the app first, so a storage
       // failure can never keep a revoked session signed in (CE-043).
       _signOuts += 1;
@@ -309,7 +337,7 @@ class EngineService {
       _unpersisted = null;
       _setCredentialsUnsaved(false);
       if (!_signedOutController.isClosed) {
-        _signedOutController.add(null);
+        _signedOutController.add(received);
       }
       await _clearSignedOut(generation, received);
     }
@@ -444,7 +472,7 @@ class EngineService {
       deviceName: _deviceName,
     );
     _startedServerUrl = serverUrl;
-    _attachSessionStream();
+    await _attachSessionStream();
   }
 
   void pause() {
@@ -470,6 +498,13 @@ class EngineService {
   }
 
   Future<void> flushEvents() => _eventQueue;
+
+  /// Serializes controller storage/state commits with native session events.
+  Future<void> coordinateSession(Future<void> Function() action) {
+    final next = _eventQueue.then((_) => action());
+    _eventQueue = next.catchError((Object _) {});
+    return next;
+  }
 
   Future<void> dispose() async {
     await _sessionSub?.cancel();

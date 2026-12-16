@@ -13,7 +13,10 @@ class FakeEngineBridge implements EngineBridge {
   final List<String> startedPlatforms = [];
   final List<String?> startedDeviceNames = [];
   final Set<String> invalidUrls = {};
+  Completer<void>? initialReadGate;
   StreamController<EngineSessionEvent>? _streamController;
+  EngineSessionEvent _currentState = const EngineSessionEvent.signedOut();
+  bool _readingState = false;
 
   @override
   Future<void> init() async {
@@ -33,6 +36,7 @@ class FakeEngineBridge implements EngineBridge {
     startedUrls.add(serverUrl);
     startedPlatforms.add(platform);
     startedDeviceNames.add(deviceName);
+    _currentState = const EngineSessionEvent.signedOut();
   }
 
   @override
@@ -51,12 +55,23 @@ class FakeEngineBridge implements EngineBridge {
   @override
   Stream<EngineSessionEvent> sessionStream() {
     calls.add('sessionStream');
+    _readingState = false;
     _streamController = StreamController<EngineSessionEvent>.broadcast();
+    final controller = _streamController!;
+    final gate = initialReadGate;
+    scheduleMicrotask(() async {
+      if (gate != null) await gate.future;
+      if (!controller.isClosed) {
+        _readingState = true;
+        controller.add(_currentState);
+      }
+    });
     return _streamController!.stream;
   }
 
   void emit(EngineSessionEvent event) {
-    _streamController?.add(event);
+    _currentState = event;
+    if (_readingState) _streamController?.add(event);
   }
 }
 
@@ -77,8 +92,11 @@ class _ShutdownGatedBridge extends FakeEngineBridge {
   @override
   Stream<EngineSessionEvent> sessionStream() {
     stopped = Completer<void>();
-    return StreamController<EngineSessionEvent>(onCancel: () => stopped!.future)
-        .stream;
+    final controller = StreamController<EngineSessionEvent>(
+      onCancel: () => stopped!.future,
+    );
+    controller.add(const EngineSessionEvent.signedOut());
+    return controller.stream;
   }
 
   @override
@@ -290,8 +308,6 @@ void main() {
     await service.ensureStarted();
 
     // Initial watch state on a fresh AccountService must not wipe stored creds.
-    bridge.emit(const EngineSessionEvent.signedOut());
-    await Future<void>.delayed(Duration.zero);
     await service.flushEvents();
     expect(store.session, stored);
     expect(signOuts, 0);
@@ -481,7 +497,7 @@ void main() {
 
     test('a later sign-out ends a session the engine kept offline', () async {
       // The engine's stream starts with its current state: signed out.
-      await _deliver(bridge, service, const EngineSessionEvent.signedOut());
+      await service.flushEvents();
       expect(store.session, stored);
       expect(signOuts, 0);
       // A transient restore failure kept the credential; no rotation fires.
@@ -502,7 +518,7 @@ void main() {
     });
 
     test('a session signed out before it was registered is refused', () async {
-      await _deliver(bridge, service, const EngineSessionEvent.signedOut());
+      await service.flushEvents();
       final seen = service.signOutCount;
 
       await _deliver(bridge, service, const EngineSessionEvent.signedOut());
