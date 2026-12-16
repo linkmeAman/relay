@@ -129,6 +129,8 @@ class BridgeChatRepository implements ChatRepository {
   bool _configured = false;
 
   Future<void>? _refresh;
+  Future<void>? _refreshFollowUp;
+  int _conversationWatchers = 0;
   StreamController<_Invalidation>? _bus;
 
   /// Subscribes to invalidations before the first query and buffers them,
@@ -137,20 +139,19 @@ class BridgeChatRepository implements ChatRepository {
   @override
   Stream<List<ConversationSummary>> watchConversations() async* {
     await _ensureConfigured();
+    final newSession = _conversationWatchers++ == 0;
     final reads = StreamController<void>();
     final subscription = _invalidations.where(_affectsConversations).listen((
-      invalidation,
+      _,
     ) {
-      if (invalidation.kind == _resyncAll) {
-        unawaited(_refreshConversations());
-      }
       reads.add(null);
     });
     try {
       yield await _conversations();
-      unawaited(_refreshConversations());
+      unawaited(_refreshConversations(followUp: newSession));
       yield* reads.stream.asyncMap((_) => _conversations());
     } finally {
+      _conversationWatchers -= 1;
       await subscription.cancel();
       // Not awaited: an unlistened controller's close never completes, and a
       // failed first read never listens to it.
@@ -463,9 +464,15 @@ class BridgeChatRepository implements ChatRepository {
   /// Refreshes every conversation page, sharing one in-flight call across
   /// concurrent watchers; a failure is ignored because the local pages still
   /// render (UID-017).
-  Future<void> _refreshConversations() {
+  Future<void> _refreshConversations({bool followUp = false}) {
     final inFlight = _refresh;
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) {
+      if (!followUp) return inFlight;
+      return _refreshFollowUp ??= inFlight.then((_) {
+        _refreshFollowUp = null;
+        return _refreshConversations();
+      });
+    }
     late final Future<void> future;
     future = _runRefresh().whenComplete(() {
       if (identical(_refresh, future)) _refresh = null;
@@ -620,6 +627,9 @@ class BridgeChatRepository implements ChatRepository {
           _historyGeneration += 1;
           if (event.kind == _resyncAll) {
             _exhausted.clear();
+            if (_conversationWatchers > 0) {
+              unawaited(_refreshConversations(followUp: true));
+            }
           } else if (event.kind == 'messages') {
             _exhausted.remove(event.conversationId);
           }
@@ -637,6 +647,9 @@ class BridgeChatRepository implements ChatRepository {
       if (restart) {
         _historyGeneration += 1;
         _exhausted.clear();
+        if (_conversationWatchers > 0) {
+          unawaited(_refreshConversations(followUp: true));
+        }
         controller.add((kind: _resyncAll, conversationId: null));
       }
     }

@@ -88,6 +88,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   Object? configureError;
 
   List<bridge_chat.ChatSummary> summaries = [];
+  List<bridge_chat.ChatSummary>? serverSummaries;
   final List<({String conversationId, BigInt upToSequence})> markedRead = [];
   int refreshCalls = 0;
   Object? refreshError;
@@ -190,6 +191,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   @override
   Future<void> refreshConversations() async {
     refreshCalls += 1;
+    final serverResult = serverSummaries;
     final gate = refreshGate;
     if (gate != null) {
       refreshGate = null;
@@ -198,6 +200,10 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
     }
     final error = refreshError;
     if (error != null) throw error;
+    if (serverResult != null) {
+      summaries = serverResult;
+      emitChange('conversations');
+    }
   }
 
   @override
@@ -590,25 +596,71 @@ void main() {
       expect(api.refreshCalls, 1);
       expect(first.single.map((c) => c.peerHandle), ['alice']);
 
-      // A conversation arrives on the server and triggers a change, followed
-      // by re-subscribing (as after re-login or provider invalidation).
-      api.summaries = [
+      // The next refresh must bring the server's new conversation into cache.
+      api.serverSummaries = [
         summary(id: 'c-2', peerHandle: 'bob'),
         summary(id: 'c-1', peerHandle: 'alice'),
       ];
-      api.emitChange('conversations');
-      await pumpEventQueue();
       await firstSub.cancel();
 
       final second = <List<ConversationSummary>>[];
       final secondSub = repository.watchConversations().listen(second.add);
       await pumpEventQueue();
       expect(api.refreshCalls, 2);
-      expect(second.single.map((c) => c.peerHandle), ['bob', 'alice']);
+      expect(second.first.map((c) => c.peerHandle), ['alice']);
+      expect(second.last.map((c) => c.peerHandle), ['bob', 'alice']);
 
       await secondSub.cancel();
     },
   );
+
+  test(
+    'resync during refresh runs one follow-up with the newer server data',
+    () async {
+      api.summaries = [summary(peerHandle: 'alice')];
+      api.serverSummaries = [summary(peerHandle: 'alice')];
+      final gate = api.refreshGate = Completer<void>();
+      api.refreshStarted = Completer<void>();
+      final events = <List<ConversationSummary>>[];
+      final subscription = repository.watchConversations().listen(events.add);
+      await api.refreshStarted!.future;
+      final concurrent = repository.watchConversations().listen((_) {});
+      await pumpEventQueue();
+
+      api.emitChange('resync_all');
+      api.emitChange('resync_all');
+      await pumpEventQueue();
+      api.serverSummaries = [summary(peerHandle: 'bob')];
+      expect(api.refreshCalls, 1);
+      gate.complete();
+      await pumpEventQueue();
+
+      expect(api.refreshCalls, 2);
+      expect(events.last.single.peerHandle, 'bob');
+      await subscription.cancel();
+      await concurrent.cancel();
+    },
+  );
+
+  test('a new session during refresh gets a follow-up', () async {
+    api.summaries = [summary(peerHandle: 'alice')];
+    api.serverSummaries = [summary(peerHandle: 'alice')];
+    final gate = api.refreshGate = Completer<void>();
+    api.refreshStarted = Completer<void>();
+    final first = repository.watchConversations().listen((_) {});
+    await api.refreshStarted!.future;
+    await first.cancel();
+    api.serverSummaries = [summary(peerHandle: 'bob')];
+    final events = <List<ConversationSummary>>[];
+    final second = repository.watchConversations().listen(events.add);
+    await pumpEventQueue();
+    expect(api.refreshCalls, 1);
+    gate.complete();
+    await pumpEventQueue();
+    expect(api.refreshCalls, 2);
+    expect(events.last.single.peerHandle, 'bob');
+    await second.cancel();
+  });
 
   test(
     're-emits messages only for its own conversation and pending changes',
