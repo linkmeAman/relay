@@ -17,7 +17,7 @@ matches.
 | `compat`   | WF-010  | `crates/relay-protocol/` (wire contract crate, any change) |
 | `compat`   | WF-010  | `docs/protocol/fixtures/` (golden fixtures, added/edited/removed/renamed) |
 | `migration`| WF-010  | `server/relay-server/migrations/` (PostgreSQL), `crates/relay-storage/migrations/` (SQLite) |
-| `security` | WF-010  | auth: `server/relay-server/src/modules/auth/`, `server/relay-server/src/infrastructure/postgres/auth.rs`, `server/relay-server/src/infrastructure/postgres/email_codes.rs`, `server/relay-server/src/transport/http/auth_routes.rs`, `server/relay-server/src/transport/http/bearer.rs`, `server/relay-server/src/transport/ws/authentication.rs`, `crates/relay-core/src/account/`, `crates/relay-bridge/src/api/account.rs`, `apps/mobile/lib/features/auth/`, `apps/cli/src/session.rs` |
+| `security` | WF-010  | auth: `server/relay-server/src/modules/auth/`, `server/relay-server/src/infrastructure/postgres/auth.rs`, `server/relay-server/src/infrastructure/postgres/email_codes.rs`, `server/relay-server/src/transport/http/auth_routes.rs`, `server/relay-server/src/transport/http/bearer.rs`, `server/relay-server/src/transport/ws/authentication.rs`, `server/relay-server/src/transport/ws/connection.rs`, `crates/relay-core/src/account/`, `crates/relay-bridge/src/api/account.rs`, `apps/mobile/lib/features/auth/`, `apps/cli/src/session.rs` |
 | `security` | WF-010  | crypto: `crates/relay-crypto/` |
 | `security` | WF-010  | secrets handling: `server/relay-server/src/config/`, `server/relay-server/src/telemetry/redact.rs`, `apps/mobile/lib/services/secure_storage/`, `.env.example` |
 | `security` | WF-010  | security configs: `deny.toml`, `docs/governance/enforcement/deny.toml`, `docs/governance/enforcement/scripts/check_secrets.py`, `.github/workflows/audit.yml` |
@@ -70,6 +70,7 @@ LABEL_RULES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         'server/relay-server/src/transport/http/auth_routes.rs',
         'server/relay-server/src/transport/http/bearer.rs',
         'server/relay-server/src/transport/ws/authentication.rs',
+        'server/relay-server/src/transport/ws/connection.rs',
         # auth (clients)
         'crates/relay-core/src/account/',
         'crates/relay-bridge/src/api/account.rs',
@@ -100,6 +101,7 @@ COMPAT_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 LIST_MARKER_RE = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?')
+THEMATIC_BREAK_RE = re.compile(r'^\s*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})\s*$')
 
 
 @dataclass(frozen=True)
@@ -111,8 +113,35 @@ class Change:
     old_path: str | None = None  # source path for R/C
 
 
+def _parse_nul_name_status(text: str) -> list[Change]:
+    """Parse `git diff --name-status -z` NUL-delimited output into changes."""
+    tokens = text.split('\x00')
+    if tokens[-1] == '':
+        tokens.pop()
+    changes: list[Change] = []
+    i = 0
+    while i < len(tokens):
+        raw_status = tokens[i]
+        status = raw_status.strip()[:1].upper()
+        if not status:
+            raise ValueError(f'unparseable --name-status -z entry at token {i}: {raw_status!r}')
+        if status in ('R', 'C'):
+            if i + 2 >= len(tokens) or not tokens[i + 1] or not tokens[i + 2]:
+                raise ValueError(f'truncated --name-status -z {raw_status!r} entry')
+            changes.append(Change(status, tokens[i + 2], tokens[i + 1]))
+            i += 3
+        else:
+            if i + 1 >= len(tokens) or not tokens[i + 1]:
+                raise ValueError(f'truncated --name-status -z {raw_status!r} entry')
+            changes.append(Change(status, tokens[i + 1]))
+            i += 2
+    return changes
+
+
 def parse_name_status(text: str) -> list[Change]:
-    """Parse `git diff --name-status` output into changes."""
+    """Parse `git diff --name-status` (or `--name-status -z`) output into changes."""
+    if '\x00' in text:
+        return _parse_nul_name_status(text)
     changes: list[Change] = []
     for raw in text.splitlines():
         if not raw.strip():
@@ -157,6 +186,8 @@ def edited_existing_fixtures(changes: list[Change]) -> list[str]:
 
 
 def _meaningful(text: str) -> bool:
+    if THEMATIC_BREAK_RE.match(text):
+        return False
     cleaned = text.strip().strip('*_`').strip()
     return cleaned.lower().rstrip('.') not in PLACEHOLDERS
 
@@ -175,7 +206,7 @@ def has_compat_notes(body: str) -> bool:
         if heading:
             in_section = re.search(r'\bcompatibility\b', heading.group(1), re.IGNORECASE) is not None
             continue
-        if in_section and _meaningful(LIST_MARKER_RE.sub('', line)):
+        if in_section and not THEMATIC_BREAK_RE.match(line) and _meaningful(LIST_MARKER_RE.sub('', line)):
             return True
     return False
 
@@ -205,12 +236,12 @@ def check(changes: list[Change], labels, body: str, rules=RULE_IDS) -> list[str]
 
 
 def diff_name_status(root: Path, base_ref: str) -> str:
-    """Return `git diff --name-status -M <base_ref>...HEAD` output."""
+    """Return `git diff --name-status -z -M <base_ref>...HEAD` output."""
     res = subprocess.run(
-        ['git', '-C', str(root), '-c', 'core.quotepath=false', 'diff', '--name-status', '-M',
-         f'{base_ref}...HEAD'],
+        ['git', '-C', str(root), 'diff', '--name-status', '-z', '-M', f'{base_ref}...HEAD'],
         capture_output=True,
         text=True,
+        encoding='utf-8',
     )
     if res.returncode != 0:
         msg = ((res.stderr or res.stdout).strip().splitlines() or [f'git diff exited {res.returncode}'])[0]

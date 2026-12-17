@@ -94,6 +94,7 @@ class PrLabelCoreTests(unittest.TestCase):
             'server/relay-server/src/infrastructure/postgres/auth.rs',
             'server/relay-server/src/transport/http/bearer.rs',
             'server/relay-server/src/transport/ws/authentication.rs',
+            'server/relay-server/src/transport/ws/connection.rs',
             'server/relay-server/src/config/mod.rs',
             'crates/relay-core/src/account/session.rs',
             'crates/relay-bridge/src/api/account.rs',
@@ -147,10 +148,21 @@ class PrLabelCoreTests(unittest.TestCase):
             '## Compatibility\n\n<!-- describe impact -->\n- Compatibility:\n\n## Gate impact\n- Target gate: G2\n',
             '<!-- Compatibility: hidden in a comment -->',
             '## Summary\nNo compat notes here.\n',
+            '## Compatibility\n---\n',
+            '## Compatibility\n  - - -  \n\n## Gate impact\n- Target gate: G2\n',
+            '## Compatibility\n***\n',
+            '## Compatibility\n* * *\n',
+            '## Compatibility\n___\n',
+            '## Compatibility\n_ _ _\n',
+            'Compatibility: ---\n',
         )
         for body in rejected:
             with self.subTest(body=body):
                 self.assertFalse(labels_mod.has_compat_notes(body))
+
+        self.assertTrue(labels_mod.has_compat_notes(
+            '## Compatibility\n---\n\nOlder clients ignore the added optional field.\n'
+        ))
 
     def test_unedited_pr_template_has_no_compat_notes(self):
         template = Path(__file__).resolve().parents[4] / '.github' / 'pull_request_template.md'
@@ -243,6 +255,77 @@ class PrLabelCliTests(unittest.TestCase):
             self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
             self.assertIn('PRO-005: PR body must document', res.stdout)
             self.assertIn('docs/protocol/fixtures/message_send.json', res.stdout)
+
+    def test_cli_base_ref_handles_quoted_and_special_character_fixture_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*args):
+                return subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True, text=True)
+
+            git('init', '-b', 'main')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
+            fixtures = root / 'docs' / 'protocol' / 'fixtures'
+            fixtures.mkdir(parents=True)
+            quoted_old = 'a"b\tc.json'
+            quoted_new = 'a"b\td.json'
+            utf8_name = 'café.json'
+            (fixtures / quoted_old).write_text('{"v": 1}\n', encoding='utf-8')
+            (fixtures / utf8_name).write_text('{"v": 1}\n', encoding='utf-8')
+            git('add', '.')
+            git('commit', '-m', 'docs(protocol): baseline (PRO-005)')
+            git('checkout', '-b', 'feat/quoted')
+            git('mv', f'docs/protocol/fixtures/{quoted_old}', f'docs/protocol/fixtures/{quoted_new}')
+            git('commit', '-m', 'docs(protocol): rename quoted fixture (PRO-005)')
+
+            env = {k: v for k, v in os.environ.items() if k not in ('PR_LABELS', 'PR_BODY')}
+            wf_res = subprocess.run(
+                [sys.executable, str(SCRIPT), '--base-ref', 'main', '--root', str(root), '--rule', 'WF-010'],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(wf_res.returncode, 1, wf_res.stdout + wf_res.stderr)
+            self.assertIn('WF-010: missing `compat` label', wf_res.stdout)
+
+            pro_res = subprocess.run(
+                [sys.executable, str(SCRIPT), '--base-ref', 'main', '--root', str(root), '--rule', 'PRO-005',
+                 '--label', 'compat'],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(pro_res.returncode, 1, pro_res.stdout + pro_res.stderr)
+            self.assertIn('PRO-005: PR body must document', pro_res.stdout)
+            self.assertIn(f'docs/protocol/fixtures/{quoted_old}', pro_res.stdout)
+
+            (fixtures / utf8_name).write_text('{"v": 2}\n', encoding='utf-8')
+            git('add', '.')
+            git('commit', '-m', 'docs(protocol): edit utf8 fixture (PRO-005)')
+            pro_utf8 = subprocess.run(
+                [sys.executable, str(SCRIPT), '--base-ref', 'main', '--root', str(root), '--rule', 'PRO-005',
+                 '--label', 'compat'],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(pro_utf8.returncode, 1, pro_utf8.stdout + pro_utf8.stderr)
+            self.assertIn(f'docs/protocol/fixtures/{utf8_name}', pro_utf8.stdout)
+
+            ok_res = subprocess.run(
+                [sys.executable, str(SCRIPT), '--base-ref', 'main', '--root', str(root),
+                 '--label', 'compat'],
+                env=dict(env, PR_BODY=COMPAT_BODY), capture_output=True, text=True,
+            )
+            self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+
+    def test_parse_name_status_nul_delimited_renames_and_edits(self):
+        nul_text = (
+            'R100\x00docs/protocol/fixtures/a"b\tc.json\x00docs/protocol/fixtures/a"b\td.json\x00'
+            'M\x00docs/protocol/fixtures/café.json\x00'
+        )
+        changes = labels_mod.parse_name_status(nul_text)
+        self.assertEqual(len(changes), 2)
+        self.assertEqual(changes[0].status, 'R')
+        self.assertEqual(changes[0].old_path, 'docs/protocol/fixtures/a"b\tc.json')
+        self.assertEqual(changes[0].path, 'docs/protocol/fixtures/a"b\td.json')
+        self.assertEqual(changes[1].status, 'M')
+        self.assertEqual(changes[1].path, 'docs/protocol/fixtures/café.json')
 
 
 if __name__ == '__main__':
