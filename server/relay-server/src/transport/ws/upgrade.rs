@@ -421,6 +421,142 @@ mod tests {
         }
     }
 
+    // Exercise the production coordinator and WsState task ownership without network I/O.
+    async fn assert_server_completion_preserves_drain(early: bool, fail: bool) {
+        struct Pending;
+        impl FrameSource for Pending {
+            async fn next(&mut self) -> io::Result<Option<WsFrame>> {
+                std::future::pending().await
+            }
+        }
+        impl super::super::InboundHandler for Pending {
+            async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
+                unreachable!()
+            }
+        }
+        struct HeldClose {
+            entered: Arc<tokio::sync::Notify>,
+            release: Option<oneshot::Receiver<()>>,
+            closed: Option<oneshot::Sender<u16>>,
+        }
+        impl FrameSink for HeldClose {
+            async fn send(&mut self, _: WsFrame) -> io::Result<()> {
+                unreachable!()
+            }
+            async fn close(&mut self, code: CloseCode) -> io::Result<()> {
+                self.entered.notify_one();
+                self.release.take().unwrap().await.unwrap();
+                self.closed.take().unwrap().send(code.as_u16()).unwrap();
+                Ok(())
+            }
+        }
+
+        let registry = ConnectionRegistry::default();
+        let drain = CancellationToken::new();
+        let ws = WsState::new(
+            Arc::new(UnusedSender),
+            Arc::new(UnusedSyncer),
+            Arc::new(InProcessWakeBus::default()),
+            registry.clone(),
+            drain.clone(),
+        );
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let (release_tx, release_rx) = oneshot::channel();
+        let (closed_tx, closed_rx) = oneshot::channel();
+        super::super::spawn(
+            &mut ws.tasks.lock().unwrap(),
+            registry.clone(),
+            ConnectionIdentity {
+                user_id: UserId(Uuid::from_u128(1)),
+                device_id: relay_domain::DeviceId(Uuid::from_u128(2)),
+                session_id: SessionId(Uuid::from_u128(3)),
+                family: None,
+            },
+            Pending,
+            HeldClose {
+                entered: entered.clone(),
+                release: Some(release_rx),
+                closed: Some(closed_tx),
+            },
+            Pending,
+            drain,
+        );
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/relay")
+            .unwrap();
+        let readiness = crate::transport::http::ReadinessState::new(pool);
+        let accept = CancellationToken::new();
+        let (server_tx, server_rx) = oneshot::channel();
+        let (finished_tx, finished_rx) = oneshot::channel();
+        let server = async {
+            server_rx.await.unwrap();
+            finished_tx.send(()).unwrap();
+            if fail {
+                Err(io::Error::other("test server failure"))
+            } else {
+                Ok(())
+            }
+        };
+        let shutdown = async {
+            if early {
+                std::future::pending::<()>().await;
+            }
+        };
+        let coordinator = crate::bootstrap::finish_ordered_drain(
+            server,
+            readiness.clone(),
+            accept.clone(),
+            shutdown,
+            async || {},
+            ws.shutdown(),
+        );
+        tokio::pin!(coordinator);
+        let mut server_tx = Some(server_tx);
+        if early {
+            server_tx.take().unwrap().send(()).unwrap();
+        }
+        assert!(futures_util::poll!(&mut coordinator).is_pending());
+        entered.notified().await;
+        assert!(!readiness.is_ready());
+        assert!(accept.is_cancelled());
+        assert_eq!(registry.len(), 1, "tracked socket is held inside close");
+        assert!(
+            ws.tasks.lock().unwrap().is_empty(),
+            "drain owns the task set"
+        );
+        if let Some(tx) = server_tx {
+            tx.send(()).unwrap();
+        }
+        // Poll the server to completion while the tracked socket still cannot finish.
+        assert!(futures_util::poll!(&mut coordinator).is_pending());
+        finished_rx.await.unwrap();
+        assert_eq!(registry.len(), 1);
+        release_tx.send(()).unwrap();
+        let result = coordinator.await;
+        assert_eq!(result.is_err(), fail);
+        if let Err(err) = result {
+            assert_eq!(err.to_string(), "test server failure");
+        }
+        assert_eq!(closed_rx.await.unwrap(), 4010);
+        assert!(registry.is_empty(), "tracked connection task completed");
+        assert!(ws.tasks.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn http_completion_does_not_cancel_tracked_socket_drain() {
+        assert_server_completion_preserves_drain(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn http_error_does_not_cancel_tracked_socket_drain() {
+        assert_server_completion_preserves_drain(false, true).await;
+    }
+
+    #[tokio::test]
+    async fn early_http_error_still_completes_tracked_socket_drain() {
+        assert_server_completion_preserves_drain(true, true).await;
+    }
+
     #[tokio::test]
     async fn ws_upgrade_rejects_missing_invalid_and_query_string_tokens() {
         let (auth, _email, _fake) = harness();

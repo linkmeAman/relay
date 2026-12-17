@@ -205,8 +205,8 @@ pub async fn run() -> anyhow::Result<()> {
 /// (`OPS-018`, `BE-034`):
 /// 1. Mark `/readyz` not-ready (`503`) while acceptance stays open.
 /// 2. Run `before_stop_accept` (no-op in production; synchronization hook in tests).
-/// 3. Cancel acceptance (`accept_token`) and await in-flight HTTP shutdown.
-/// 4. Close live WebSocket connections with `4010` and await tracked tasks (`ws_state.shutdown()`).
+/// 3. Cancel acceptance (`accept_token`).
+/// 4. Join in-flight HTTP shutdown and the `4010` WebSocket drain without cancelling either.
 pub async fn serve_with_ordered_drain<M, S, W, F, H, Fut>(
     listener: tokio::net::TcpListener,
     router: axum::Router,
@@ -224,31 +224,49 @@ where
     H: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let server = http::serve(listener, router, accept_token.clone());
-    let drain_phase = async {
+    finish_ordered_drain(
+        http::serve(listener, router, accept_token.clone()),
+        readiness,
+        accept_token,
+        shutdown,
+        async || before_stop_accept().await,
+        ws_state.shutdown(),
+    )
+    .await
+}
+
+/// Keeps the server and socket drain owned until both finish, including server errors.
+pub(crate) async fn finish_ordered_drain(
+    server: impl std::future::Future<Output = std::io::Result<()>>,
+    readiness: http::ReadinessState,
+    accept_token: CancellationToken,
+    shutdown: impl std::future::Future<Output = ()>,
+    before_stop_accept: impl AsyncFnOnce(),
+    drain: impl std::future::Future<Output = ()>,
+) -> std::io::Result<()> {
+    let stop_accept = async {
         shutdown.await;
-        // Phase 1 (OPS-018): mark not-ready while `server` continues accepting
-        // connections so /readyz can still answer 503 before acceptance stops.
         readiness.set_ready(false);
         before_stop_accept().await;
-        // Phase 2 (BE-034): stop accepting new connections, then drain live
-        // WebSockets with 4010 while `server` finishes graceful shutdown.
         accept_token.cancel();
-        tokio::task::yield_now().await;
-        tokio::task::yield_now().await;
-        ws_state.shutdown().await;
     };
     tokio::pin!(server);
-    tokio::pin!(drain_phase);
-    tokio::select! {
-        result = &mut server => {
-            readiness.set_ready(false);
-            accept_token.cancel();
-            ws_state.shutdown().await;
-            result
-        }
-        () = &mut drain_phase => server.await,
-    }
+    let result = tokio::select! {
+        result = &mut server => Some(result),
+        () = stop_accept => None,
+    };
+    readiness.set_ready(false);
+    accept_token.cancel();
+    let (result, ()) = tokio::join!(
+        async {
+            match result {
+                Some(result) => result,
+                None => server.await,
+            }
+        },
+        drain,
+    );
+    result
 }
 
 async fn shutdown_task(mut task: tokio::task::JoinHandle<()>) {

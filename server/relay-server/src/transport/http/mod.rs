@@ -57,11 +57,25 @@ pub fn readiness_router_with_state(state: ReadinessState) -> Router {
 async fn readiness(
     axum::extract::State(state): axum::extract::State<ReadinessState>,
 ) -> axum::http::StatusCode {
+    readiness_after_probe(&state, async {
+        sqlx::query("SELECT 1")
+            .execute(&state.pool)
+            .await
+            .map(|_| ())
+    })
+    .await
+}
+
+async fn readiness_after_probe(
+    state: &ReadinessState,
+    probe: impl std::future::Future<Output = Result<(), sqlx::Error>>,
+) -> axum::http::StatusCode {
     if !state.is_ready() {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE;
     }
-    match sqlx::query("SELECT 1").execute(&state.pool).await {
-        Ok(_) => axum::http::StatusCode::OK,
+    match probe.await {
+        Ok(()) if state.is_ready() => axum::http::StatusCode::OK,
+        Ok(()) => axum::http::StatusCode::SERVICE_UNAVAILABLE,
         Err(err) => {
             crate::infrastructure::postgres::failure::log_storage_failure("readiness_probe", &err);
             axum::http::StatusCode::SERVICE_UNAVAILABLE
@@ -144,6 +158,27 @@ mod tests {
     };
     use relay_protocol::http::*;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn readiness_probe_crossing_shutdown_returns_503() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/relay")
+            .unwrap();
+        let state = ReadinessState::new(pool);
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let probe = readiness_after_probe(&state, async {
+            entered_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+            Ok(())
+        });
+        tokio::pin!(probe);
+        assert!(futures_util::poll!(&mut probe).is_pending());
+        entered_rx.await.unwrap();
+        state.set_ready(false);
+        release_tx.send(()).unwrap();
+        assert_eq!(probe.await, StatusCode::SERVICE_UNAVAILABLE);
+    }
 
     #[tokio::test]
     async fn readiness_rejects_closed_pool() {

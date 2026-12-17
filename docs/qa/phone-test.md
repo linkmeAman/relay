@@ -25,7 +25,7 @@ and the version shown in Settings.
   and the expected signer fingerprint from the owner over a separate trusted
   channel.
 - The full HTTPS server URL from the owner (for example
-  `https://relay.example.com`, an absolute `https://` origin with no path,
+  `https://<your-relay-server>`, an absolute `https://` origin with no path,
   query, or fragment). Release builds accept `https://` only and reject bare
   hostnames or `http://` addresses.
 - Access to the inboxes used at sign-up, `<email A>` and `<email B>`. For a
@@ -94,7 +94,7 @@ fake the failure by wiping app data.
 
 1. **Set the server** on Welcome: tap the server chip ("Set server" or
    "Server: <host>"), enter the full `https://` server URL (for example
-   `https://relay.example.com`), tap **Save**.
+   `https://<your-relay-server>`), tap **Save**.
    - **Expected:** snackbar "Server saved." and the chip shows the host.
    - **Result:** [ ] Pass [ ] Fail
 2. **Start sign-up:** tap **Create account**.
