@@ -149,7 +149,7 @@ pub(crate) async fn clear_session(store: &Store, state: &mut State) -> Result<()
     let lock = store.lock().await?;
     let replaced = match store.adopt_newer(&lock, state) {
         Ok(_) => false,
-        Err(Error::SessionChanged) => store.load()?.session.is_some(),
+        Err(Error::SessionChanged) => true,
         Err(error) => return Err(error),
     };
     state.session = None;
