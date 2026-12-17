@@ -14,8 +14,8 @@ use std::{
 };
 
 use cli_support::{
-    CONVERSATION, Cli, DEVICE, MESSAGE, SESSION, USER, assert_no_secrets, rfc3339_in, send_sigint,
-    stdout_lines,
+    CONVERSATION, Cli, DEVICE, KillOnDrop, MESSAGE, SESSION, StdoutLines, USER, rfc3339_in,
+    send_sigint, stdout_lines,
 };
 use serde_json::{Value, json};
 use ws_support::{RequestInfo, ServerAction, WsConn, WsMsg, start_server};
@@ -79,7 +79,7 @@ fn refresh_reply(info: &RequestInfo, presented: &str, access: &str, refresh: &st
 }
 
 /// Reads stdout lines until `last` (inclusive), failing if the listener stalls.
-fn lines_until(lines: &mpsc::Receiver<String>, last: &str) -> Vec<String> {
+fn lines_until(lines: &StdoutLines, last: &str) -> Vec<String> {
     let mut seen = Vec::new();
     loop {
         let line = lines
@@ -94,13 +94,14 @@ fn lines_until(lines: &mpsc::Receiver<String>, last: &str) -> Vec<String> {
 }
 
 /// Stops a running listener with Ctrl-C and checks it exits cleanly without leaking secrets.
-fn stop(mut child: std::process::Child) {
+fn stop(child: KillOnDrop) {
     send_sigint(&child);
-    let status = child.wait().unwrap();
-    let mut stderr = Vec::new();
-    std::io::Read::read_to_end(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
-    assert_no_secrets(&[], &stderr);
-    assert!(status.success(), "{}", String::from_utf8_lossy(&stderr));
+    let output = child.wait_with_output_timeout(WAIT);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -463,17 +464,6 @@ fn listen_renews_access_in_band_before_expiry() {
     server.join().unwrap();
 }
 
-/// Kills a spawned listener even when an assertion fails first, so no process outlives
-/// the test.
-struct KillOnDrop(std::process::Child);
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// F1, conforming fix (`CE-043`, `PRO-020`): the server keeps one socket per device and
 /// closes the older one with `4002`, which signs the client out. So while `relay listen`
 /// runs, `relay send` (and a second `relay listen`) on the same config directory refuse
@@ -517,8 +507,8 @@ fn send_refuses_while_listen_runs_and_works_after_the_listener_dies() {
     let cli = Cli::new("send-while-listening");
     cli.configure(&url, None);
     let before = cli.state();
-    let mut listener = KillOnDrop(cli.spawn(&["listen"], None));
-    let lines = stdout_lines(&mut listener.0);
+    let mut listener = cli.spawn(&["listen"], None);
+    let lines = stdout_lines(&mut listener);
     assert_eq!(lines_until(&lines, "caught up at 0"), ["caught up at 0"]);
 
     let refused = cli.run(&["send", CONVERSATION, "hello"], None);
@@ -545,10 +535,206 @@ fn send_refuses_while_listen_runs_and_works_after_the_listener_dies() {
     );
 
     // A crash (SIGKILL) releases the OS lock with the process.
-    listener.0.kill().unwrap();
-    listener.0.wait().unwrap();
+    listener.kill().unwrap();
+    listener.wait().unwrap();
+    drop(listener);
     let sent = cli.ok(&["send", CONVERSATION, "hello"], None);
     assert_eq!(sent, format!("sent\t#10\t{MESSAGE}\n"));
     assert_eq!(cli.state()["session"], before["session"]);
+    server.join().unwrap();
+}
+
+#[test]
+fn listen_reset_suppresses_duplicate_snapshot_message_but_displays_omitted_and_acks_all() {
+    let head = 1500u64;
+    let omitted_msg = "019b0000-0000-7000-8000-000000000299";
+    let (acks_tx, acks_rx) = mpsc::channel();
+    let (url, server) = start_server(5, move |idx, info| match idx {
+        0 => ServerAction::Ws(Box::new(move |mut conn| {
+            assert_eq!(recv_json(&mut conn)["payload"]["cursor"], 5);
+            conn.send_json(&json!({
+                "version": 1, "type": "sync.reset_required", "payload": {"head": head}
+            }));
+            let _ = drain_text(&mut conn);
+        })),
+        1 => {
+            assert!(!info.is_ws_upgrade);
+            http(
+                200,
+                json!({"conversations": [{
+                    "id": CONVERSATION, "kind": "direct",
+                    "peer": {"user_id": PEER, "handle": "bob"},
+                    "last_sequence": 42, "created_at": "2026-12-08T12:00:00Z"
+                }]}),
+            )
+        }
+        2 => {
+            assert_eq!(
+                info.path_and_query,
+                format!("/v1/conversations/{CONVERSATION}/messages?limit=50")
+            );
+            http(
+                200,
+                json!({"messages": [
+                    message(42, USER, "in snapshot", "2026-12-09T00:01:00Z"),
+                ]}),
+            )
+        }
+        3 => {
+            assert!(info.is_ws_upgrade);
+            let acks_tx = acks_tx.clone();
+            ServerAction::Ws(Box::new(move |mut conn| {
+                assert_eq!(recv_json(&mut conn)["payload"]["cursor"], head);
+                // Event 1501: post-head message that already appeared in the snapshot.
+                conn.send_json(&event(head + 1, "message.new", 42));
+                let ack1 = recv_json(&mut conn);
+                acks_tx
+                    .send(ack1["payload"]["cursor"].as_u64().unwrap())
+                    .unwrap();
+                // Event 1502: post-head message omitted from the snapshot.
+                conn.send_json(&json!({
+                    "version": 1, "type": "event", "payload": {
+                        "event_seq": head + 2, "event_type": "message.new",
+                        "conversation_id": CONVERSATION, "message_id": omitted_msg,
+                        "sequence_number": 43
+                    }
+                }));
+                let ack2 = recv_json(&mut conn);
+                acks_tx
+                    .send(ack2["payload"]["cursor"].as_u64().unwrap())
+                    .unwrap();
+                conn.send_json(&json!({
+                    "version": 1, "type": "sync.caught_up", "payload": {"head": head + 2}
+                }));
+                let _ = drain_text(&mut conn);
+            }))
+        }
+        4 => {
+            assert_eq!(
+                info.path_and_query,
+                format!("/v1/conversations/{CONVERSATION}/messages?before=44&limit=1")
+            );
+            http(
+                200,
+                json!({"messages": [{
+                    "id": omitted_msg, "sequence_number": 43, "sender_id": PEER,
+                    "sender_device_id": DEVICE, "client_message_id": SESSION,
+                    "content_type": "text/plain", "body": "after snapshot",
+                    "created_at": "2026-12-09T00:02:00Z", "parked": false
+                }]}),
+            )
+        }
+        _ => panic!("unexpected connection {idx}"),
+    });
+    let cli = Cli::new("listen-reset-dedup");
+    cli.configure(&url, Some(5));
+    let mut child = cli.spawn(&["listen"], None);
+    let lines = stdout_lines(&mut child);
+    let caught_up = format!("caught up at {}", head + 2);
+    let out = lines_until(&lines, &caught_up);
+    assert_eq!(
+        out,
+        [
+            format!("History reset required: showing a snapshot up to event {head}."),
+            format!("chat\t{CONVERSATION}\tbob\t42"),
+            "  #42\t2026-12-09T00:01:00Z\tme\tin snapshot".into(),
+            format!("snapshot applied; resuming from event {head}"),
+            format!("event\t{}\tmessage.new\t{CONVERSATION}\t#43", head + 2),
+            "  them: after snapshot".into(),
+            caught_up,
+        ]
+    );
+    assert_eq!(acks_rx.recv_timeout(WAIT).unwrap(), head + 1);
+    assert_eq!(acks_rx.recv_timeout(WAIT).unwrap(), head + 2);
+    assert_eq!(cli.state()["event_cursor"], head + 2);
+    stop(child);
+    server.join().unwrap();
+}
+
+#[test]
+fn harness_fails_on_secret_sentinel_in_streamed_stdout() {
+    let mut child = KillOnDrop::new(
+        std::process::Command::new("printf")
+            .arg("ok line\\ntest-access\\n")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let lines = stdout_lines(&mut child);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        while lines.recv_timeout(WAIT).is_ok() {}
+    }));
+    assert!(
+        panicked.is_err(),
+        "streamed stdout containing a secret sentinel must fail the test thread"
+    );
+
+    // Also verify wait_with_output_timeout propagates streamed-line secrets even when the test
+    // stops reading before the secret line arrives.
+    let mut child2 = KillOnDrop::new(
+        std::process::Command::new("printf")
+            .arg("first\\nrotated-refresh\\n")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let lines2 = stdout_lines(&mut child2);
+    assert_eq!(lines2.recv_timeout(WAIT).unwrap(), "first");
+    let wait_panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        child2.wait_with_output_timeout(WAIT);
+    }));
+    drop(lines2);
+    assert!(
+        wait_panicked.is_err(),
+        "wait_with_output_timeout must fail on a secret sentinel in streamed stdout"
+    );
+}
+
+#[test]
+fn harness_reaps_stalled_child_on_drop_and_timeout() {
+    let (hello_tx, hello_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let (url, server) = start_server(2, move |_idx, info| {
+        assert!(info.is_ws_upgrade);
+        let hello_tx = hello_tx.clone();
+        let release_rx = Arc::clone(&release_rx);
+        ServerAction::Ws(Box::new(move |mut conn| {
+            let _ = recv_json(&mut conn);
+            let _ = hello_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        }))
+    });
+
+    let cli = Cli::new("harness-reap");
+    cli.configure(&url, None);
+
+    // Bounded run_with_timeout kills and reaps a stalled listener.
+    let timed_out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cli.run_with_timeout(&["listen"], None, Duration::from_millis(80));
+    }));
+    assert!(timed_out.is_err(), "stalled listener must time out");
+    hello_rx.recv_timeout(WAIT).unwrap();
+
+    // KillOnDrop kills and reaps a spawned listener when dropped without stop().
+    let child = cli.spawn(&["listen"], None);
+    hello_rx.recv_timeout(WAIT).unwrap();
+    let pid = child.id().to_string();
+    drop(child);
+
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(
+        !alive.success(),
+        "stalled child {pid} was not reaped on drop"
+    );
+
+    let _ = release_tx.send(());
+    let _ = release_tx.send(());
     server.join().unwrap();
 }

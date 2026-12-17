@@ -7,7 +7,7 @@ mod ws_support;
 
 use std::{
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader},
     net::TcpListener,
     sync::mpsc,
     thread,
@@ -15,7 +15,7 @@ use std::{
 };
 
 use cli_support::{
-    CONVERSATION, Cli, DEVICE, MESSAGE, SESSION, USER, assert_no_secrets, send_sigint,
+    CONVERSATION, Cli, DEVICE, MESSAGE, SESSION, USER, assert_no_secrets, send_sigint, stdout_lines,
 };
 use serde_json::{Value, json};
 use ws_support::{ServerAction, WsMsg, start_server};
@@ -273,8 +273,7 @@ fn listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor
     let child = cli.spawn(&["listen"], None);
     ack_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     send_sigint(&child);
-    let output = child.wait_with_output().unwrap();
-    assert_no_secrets(&output.stdout, &output.stderr);
+    let output = child.wait_with_output_timeout(Duration::from_secs(10));
     assert!(
         output.status.success(),
         "{}",
@@ -317,21 +316,12 @@ fn listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor
     fs::write(cli.dir.join("session.json"), state.to_string()).unwrap();
 
     let mut child2 = cli.spawn(&["listen"], None);
-    let mut reader = BufReader::new(child2.stdout.take().unwrap());
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    assert_eq!(line, "caught up at 3\n");
+    let lines2 = stdout_lines(&mut child2);
+    let line = lines2.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(line, "caught up at 3");
     send_sigint(&child2);
-    let status = child2.wait().unwrap();
-    assert!(status.success());
-    let mut stderr = Vec::new();
-    child2
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_end(&mut stderr)
-        .unwrap();
-    assert_no_secrets(line.as_bytes(), &stderr);
+    let output2 = child2.wait_with_output_timeout(Duration::from_secs(10));
+    assert!(output2.status.success());
     thread2.join().unwrap();
 }
 
@@ -402,21 +392,12 @@ fn listen_refreshes_once_on_4001_and_reconnects() {
     let cli = Cli::new("listen-4001");
     cli.configure(&url, None);
     let mut child = cli.spawn(&["listen"], None);
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    assert_eq!(line, "caught up at 0\n");
+    let lines = stdout_lines(&mut child);
+    let line = lines.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(line, "caught up at 0");
     send_sigint(&child);
-    let status = child.wait().unwrap();
-    assert!(status.success());
-    let mut stderr = Vec::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_end(&mut stderr)
-        .unwrap();
-    assert_no_secrets(line.as_bytes(), &stderr);
+    let output = child.wait_with_output_timeout(Duration::from_secs(10));
+    assert!(output.status.success());
     assert_eq!(cli.state()["session"]["refresh_token"], "rotated-refresh");
     thread.join().unwrap();
 }
@@ -578,16 +559,13 @@ fn listen_fetches_and_prints_message_body_and_handles_unavailable() {
     done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let out = line_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     send_sigint(&child);
-    let status = child.wait().unwrap();
-    let mut stderr = Vec::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_end(&mut stderr)
-        .unwrap();
-    assert_no_secrets(out.as_bytes(), &stderr);
-    assert!(status.success(), "{}", String::from_utf8_lossy(&stderr));
+    let output = child.wait_with_output_timeout(Duration::from_secs(10));
+    assert_no_secrets(out.as_bytes(), &output.stderr);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(
         out,
         format!(

@@ -5,9 +5,13 @@
 
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
+    ops::{Deref, DerefMut},
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
+    sync::{Arc, Mutex, mpsc},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -17,6 +21,121 @@ pub const DEVICE: &str = "019b0000-0000-7000-8000-000000000020";
 pub const SESSION: &str = "019b0000-0000-7000-8000-000000000030";
 pub const CONVERSATION: &str = "019b0000-0000-7000-8000-000000000100";
 pub const MESSAGE: &str = "019b0000-0000-7000-8000-000000000200";
+
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Kills and reaps a spawned child process on drop unless it already exited cleanly,
+/// so early assertion failures never leave orphaned listener processes behind.
+pub struct KillOnDrop {
+    child: Option<Child>,
+    secret_error: Option<Arc<Mutex<Option<String>>>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl KillOnDrop {
+    pub fn new(child: Child) -> Self {
+        Self {
+            child: Some(child),
+            secret_error: None,
+            reader: None,
+        }
+    }
+
+    /// Waits up to `timeout` for the child to exit, killing and reaping it if it stalls,
+    /// and asserts neither stdout (including streamed lines) nor stderr leaked a secret.
+    pub fn wait_with_output_timeout(mut self, timeout: Duration) -> Output {
+        let deadline = Instant::now() + timeout;
+        let out_handle = self.stdout.take().map(|mut stdout| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stdout.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let err_handle = self.stderr.take().map(|mut stderr| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stderr.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let status = loop {
+            match self.child.as_mut().unwrap().try_wait().unwrap() {
+                Some(status) => break status,
+                None if Instant::now() >= deadline => {
+                    if let Some(mut child) = self.child.take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                    if let Some(handle) = self.reader.take() {
+                        let _ = handle.join();
+                    }
+                    let out = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+                    let err = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+                    panic!(
+                        "CLI command timed out after {timeout:?}\nstdout: {}\nstderr: {}",
+                        String::from_utf8_lossy(&out),
+                        String::from_utf8_lossy(&err)
+                    );
+                }
+                None => thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        self.child = None;
+        if let Some(handle) = self.reader.take() {
+            let _ = handle.join();
+        }
+        if let Some(err) = self
+            .secret_error
+            .take()
+            .and_then(|lock| lock.lock().unwrap().take())
+        {
+            panic!("{err}");
+        }
+        let stdout = out_handle.map(|h| h.join().unwrap()).unwrap_or_default();
+        let stderr = err_handle.map(|h| h.join().unwrap()).unwrap_or_default();
+        assert_no_secrets(&stdout, &stderr);
+        Output {
+            status,
+            stdout,
+            stderr,
+        }
+    }
+}
+
+impl Deref for KillOnDrop {
+    type Target = Child;
+
+    fn deref(&self) -> &Self::Target {
+        self.child.as_ref().unwrap()
+    }
+}
+
+impl DerefMut for KillOnDrop {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.child.as_mut().unwrap()
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(handle) = self.reader.take() {
+            let _ = handle.join();
+        }
+        if !thread::panicking()
+            && let Some(err) = self
+                .secret_error
+                .take()
+                .and_then(|lock| lock.lock().unwrap().take())
+        {
+            panic!("{err}");
+        }
+    }
+}
 
 pub struct Cli {
     pub dir: PathBuf,
@@ -32,7 +151,7 @@ impl Cli {
         }
     }
 
-    pub fn spawn(&self, args: &[&str], stdin_text: Option<&str>) -> Child {
+    pub fn spawn(&self, args: &[&str], stdin_text: Option<&str>) -> KillOnDrop {
         let mut child = Command::new(env!("CARGO_BIN_EXE_relay"))
             .args(args)
             .env("RELAY_CONFIG_DIR", &self.dir)
@@ -49,13 +168,21 @@ impl Cli {
                 .write_all(input.as_bytes())
                 .unwrap();
         }
-        child
+        KillOnDrop::new(child)
+    }
+
+    pub fn run_with_timeout(
+        &self,
+        args: &[&str],
+        stdin_text: Option<&str>,
+        timeout: Duration,
+    ) -> Output {
+        self.spawn(args, stdin_text)
+            .wait_with_output_timeout(timeout)
     }
 
     pub fn run(&self, args: &[&str], stdin_text: Option<&str>) -> Output {
-        let output = self.spawn(args, stdin_text).wait_with_output().unwrap();
-        assert_no_secrets(&output.stdout, &output.stderr);
-        output
+        self.run_with_timeout(args, stdin_text, RUN_TIMEOUT)
     }
 
     pub fn ok(&self, args: &[&str], stdin_text: Option<&str>) -> String {
@@ -106,7 +233,7 @@ impl Drop for Cli {
     }
 }
 
-pub fn assert_no_secrets(stdout: &[u8], stderr: &[u8]) {
+fn check_no_secrets(stdout: &[u8], stderr: &[u8]) -> Result<(), String> {
     let combined = format!(
         "{}{}",
         String::from_utf8_lossy(stdout),
@@ -123,7 +250,16 @@ pub fn assert_no_secrets(stdout: &[u8], stderr: &[u8]) {
         "fresh-refresh",
         "secret-server-message",
     ] {
-        assert!(!combined.contains(secret), "CLI leaked a test secret");
+        if combined.contains(secret) {
+            return Err("CLI leaked a test secret".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn assert_no_secrets(stdout: &[u8], stderr: &[u8]) {
+    if let Err(err) = check_no_secrets(stdout, stderr) {
+        panic!("{err}");
     }
 }
 
@@ -135,21 +271,70 @@ pub fn send_sigint(child: &Child) {
     assert!(status.success());
 }
 
-/// Forwards each stdout line of `child` to the returned channel so tests can wait with a
-/// timeout instead of blocking forever on a stalled listener.
-pub fn stdout_lines(child: &mut Child) -> std::sync::mpsc::Receiver<String> {
+/// Streamed stdout lines with per-line secret checking propagated to the test thread.
+pub struct StdoutLines {
+    rx: mpsc::Receiver<Result<String, String>>,
+    secret_error: Arc<Mutex<Option<String>>>,
+}
+
+impl StdoutLines {
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<String, mpsc::RecvTimeoutError> {
+        match self.rx.recv_timeout(timeout) {
+            Ok(Ok(line)) => Ok(line),
+            Ok(Err(err)) => {
+                let _ = self.secret_error.lock().unwrap().take();
+                panic!("{err}");
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub fn try_recv(&self) -> Result<String, mpsc::TryRecvError> {
+        match self.rx.try_recv() {
+            Ok(Ok(line)) => Ok(line),
+            Ok(Err(err)) => {
+                let _ = self.secret_error.lock().unwrap().take();
+                panic!("{err}");
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+impl Drop for StdoutLines {
+    fn drop(&mut self) {
+        if !thread::panicking()
+            && let Some(err) = self.secret_error.lock().unwrap().take()
+        {
+            panic!("{err}");
+        }
+    }
+}
+
+/// Forwards each stdout line of `child` to the returned receiver so tests can wait with a
+/// timeout instead of blocking forever on a stalled listener, failing on leaked secrets.
+pub fn stdout_lines(child: &mut KillOnDrop) -> StdoutLines {
     use std::io::BufRead;
     let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let (tx, rx) = mpsc::channel();
+    let secret_error = Arc::new(Mutex::new(None));
+    let secret_for_thread = Arc::clone(&secret_error);
+    let handle = thread::spawn(move || {
         for line in std::io::BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            if tx.send(line).is_err() {
+            if let Err(err) = check_no_secrets(line.as_bytes(), &[]) {
+                *secret_for_thread.lock().unwrap() = Some(err.clone());
+                let _ = tx.send(Err(err));
+                break;
+            }
+            if tx.send(Ok(line)).is_err() {
                 break;
             }
         }
     });
-    rx
+    child.secret_error = Some(Arc::clone(&secret_error));
+    child.reader = Some(handle);
+    StdoutLines { rx, secret_error }
 }
 
 /// RFC 3339 UTC timestamp `secs` seconds from now (no date crate needed in tests).
