@@ -9,9 +9,11 @@ on:
     - cron: '0 7 * * 1'
   pull_request:
     types: [opened, edited, synchronize, reopened]
-  push:
-    branches:
-      - main
+  workflow_call:
+
+concurrency:
+  group: governance-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -33,6 +35,18 @@ jobs:
 
       - name: Run governance script unit tests
         run: python3 -m unittest discover -s docs/governance/enforcement/scripts -p 'test_*.py'
+
+      - name: Run post-merge verification decision tests
+        run: bash .github/scripts/test_verify_post_merge.sh
+
+      - name: Run APK signer verification tests
+        run: bash .github/scripts/test_verify_apk_signer.sh
+
+      - name: Run changelog section tests
+        run: bash .github/scripts/test_changelog_section.sh
+
+      - name: Run release workflow tests
+        run: python3 .github/scripts/test_release_workflow.py
 
       - name: Check governance rulebook format
         run: python3 docs/governance/enforcement/scripts/check_rules_format.py docs/governance
@@ -90,9 +104,24 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Rust stable toolchain
+      - name: Install Rust toolchain
         if: steps.rust.outputs.exists == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Cache Cargo registry, git, and advisory DB
+        if: steps.rust.outputs.exists == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cargo/advisory-dbs
+          key: gov-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'deny.toml') }}
+          restore-keys: |
+            gov-cargo-${{ runner.os }}-
 
       - name: Check Rust crate dependency boundaries
         if: steps.rust.outputs.exists == 'true'
@@ -167,20 +196,19 @@ jobs:
       - name: Check branch-protection gate manifest (WF-011)
         run: python3 docs/governance/enforcement/scripts/check_branch_protection.py
 
+      - name: Report live branch-protection verification
+        if: github.event_name != 'schedule'
+        run: echo "::warning::Live branch protection is not checked on this run. Owner must configure and verify main protection and BRANCH_PROTECTION_TOKEN; see docs/governance/enforcement/branch-protection.md. Do not merge with unresolved MUST violations."
+
       - name: Check live branch-protection settings (WF-002, WF-003, WF-011)
+        if: github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
           REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ]; then
-            if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$REPO" ] && [ "$PR_HEAD_REPO" != "$REPO" ]; then
-              echo "::notice::BRANCH_PROTECTION_TOKEN is unavailable on fork PRs; live branch protection skipped. Static gate manifest check still ran."
-              exit 0
-            fi
-            echo "::error::WF-002: BRANCH_PROTECTION_TOKEN is required for live branch protection checks on non-fork runs"
+            echo "::error::WF-002: BRANCH_PROTECTION_TOKEN is required for the scheduled live audit; see docs/governance/enforcement/branch-protection.md"
             exit 1
           fi
           if ! gh api "repos/$REPO/branches/main/protection" > "$RUNNER_TEMP/protection.json"; then

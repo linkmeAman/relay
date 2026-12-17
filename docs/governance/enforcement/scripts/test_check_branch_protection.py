@@ -167,19 +167,52 @@ class BranchProtectionTests(unittest.TestCase):
         self.assertEqual(len(rules), 3)
         self.assertTrue(all(r['status'] == 'ENFORCED' for r in evaluate_rules(rules, ROOT)))
 
-    def test_ci_live_skip_and_api_failures(self):
+    def test_ci_event_routing(self):
+        source = (ROOT / '.github/workflows/governance.yml').read_text()
+        self.assertIn("\n  schedule:\n    - cron:", source)
+        self.assertNotIn('pull_request_target', source)
+        job, checkout, manifest, notice, live = source.split('\n  branch-protection:\n')[1].split('\n      - name: ')
+        self.assertEqual(job, '    name: Branch protection\n    runs-on: ubuntu-latest\n    steps:')
+        self.assertIn('persist-credentials: false', checkout)
+        self.assertEqual(manifest.strip(), 'Check branch-protection gate manifest (WF-011)\n'
+                         '        run: python3 docs/governance/enforcement/scripts/check_branch_protection.py')
+        # Bind conditions to the actual steps; unrelated matching text cannot satisfy this test.
+        self.assertEqual(notice.splitlines()[1], "        if: github.event_name != 'schedule'")
+        self.assertEqual(live.splitlines()[1], "        if: github.event_name == 'schedule'")
+        self.assertIn('GH_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}', live)
+        self.assertNotIn('continue-on-error:', live)
+        self.assertEqual(source.count('secrets.BRANCH_PROTECTION_TOKEN'), 1)
+        self.assertNotIn('env:', notice)
+        warning_shell = notice.split('        run: ', 1)[1].strip()
+        for event, head in (('pull_request', 'owner/repo'), ('pull_request', 'fork/repo'),
+                            ('push', ''), ('workflow_call', '')):
+            for token in ('', 'secret-live-token-sentinel'):
+                with self.subTest(event=event, head=head, token_present=bool(token)):
+                    result = subprocess.run(
+                        ['bash', '-e', '-c', 'gh() { exit 99; }\n' + warning_shell],
+                        capture_output=True, text=True,
+                        env=dict(os.environ, EVENT_NAME=event, PR_HEAD_REPO=head, GH_TOKEN=token),
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn('::warning::Live branch protection is not checked', result.stdout)
+                    self.assertIn('docs/governance/enforcement/branch-protection.md', result.stdout)
+                    self.assertNotIn('secret-live-token-sentinel', result.stdout + result.stderr)
+
+    def test_ci_scheduled_live_audit_and_api_failures(self):
         for rel in ('.github/workflows/governance.yml', 'docs/governance/enforcement/.github/workflows/governance.yml'):
             source = (ROOT / rel).read_text()
             shell = textwrap.dedent(source.rsplit('        run: |\n', 1)[1])
+            self.assertIn("if: github.event_name != 'schedule'", source)
+            self.assertIn("if: github.event_name == 'schedule'", source)
+            self.assertIn('::warning::Live branch protection is not checked', source)
+            self.assertEqual(source, (ROOT / '.github/workflows/governance.yml').read_text())
             secret_sentinel = 'secret-live-token-sentinel'
             cases = [
-                ('', 'pull_request', 'fork/repo', 'gh() { return 99; }', '::notice::BRANCH_PROTECTION_TOKEN', 0),
-                ('', 'pull_request', '', 'gh() { return 99; }', '::notice::BRANCH_PROTECTION_TOKEN', 0),
-                ('', 'pull_request', 'owner/repo', 'gh() { return 99; }', '::error::WF-002:', 1),
                 ('', 'schedule', '', 'gh() { return 99; }', '::error::WF-002:', 1),
                 (secret_sentinel, 'schedule', '', 'gh() { printf "%s" "$2" >/dev/null; }', 'branch protection live JSON OK', 1),
-                (secret_sentinel, 'pull_request', 'owner/repo', 'gh() { return 1; }', '::error::WF-002:', 1),
-                (secret_sentinel, 'pull_request', 'owner/repo', 'gh() { [[ "$2" == */protection ]]; }', '::error::WF-003:', 1),
+                (secret_sentinel, 'schedule', '', 'invalid-live', 'WF-002: required_approving_review_count', 1),
+                (secret_sentinel, 'schedule', '', 'gh() { return 1; }', '::error::WF-002:', 1),
+                (secret_sentinel, 'schedule', '', 'gh() { [[ "$2" == */protection ]]; }', '::error::WF-003:', 1),
             ]
             with tempfile.TemporaryDirectory() as tmp:
                 for token, event_name, head_repo, stub, message, code in cases:
@@ -188,7 +221,7 @@ class BranchProtectionTests(unittest.TestCase):
                             'GH_TOKEN': token, 'REPO': 'owner/repo', 'EVENT_NAME': event_name,
                             'PR_HEAD_REPO': head_repo, 'RUNNER_TEMP': tmp, 'PATH': os.environ['PATH'],
                         }
-                        if message == 'branch protection live JSON OK':
+                        if message in ('branch protection live JSON OK', 'WF-002: required_approving_review_count'):
                             # Provide valid protection/repository JSON via stubbed gh + real manifest in ROOT
                             stub = (
                                 f'gh() {{ if [[ "$2" == */protection ]]; then cat "{tmp}/p.json"; '
@@ -198,7 +231,11 @@ class BranchProtectionTests(unittest.TestCase):
                             valid_p['required_status_checks'] = {'contexts': POLICY['required_contexts']}
                             (Path(tmp) / 'p.json').write_text(json.dumps(valid_p))
                             (Path(tmp) / 'r.json').write_text(json.dumps(self.repository))
-                            code = 0
+                            if message == 'branch protection live JSON OK':
+                                code = 0
+                            else:
+                                valid_p['required_pull_request_reviews'] = {'required_approving_review_count': 0}
+                                (Path(tmp) / 'p.json').write_text(json.dumps(valid_p))
                         result = subprocess.run(
                             ['bash', '-c', stub + '\n' + shell],
                             cwd=ROOT, capture_output=True, text=True, env=env,

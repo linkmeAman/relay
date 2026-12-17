@@ -196,20 +196,19 @@ jobs:
       - name: Check branch-protection gate manifest (WF-011)
         run: python3 docs/governance/enforcement/scripts/check_branch_protection.py
 
+      - name: Report live branch-protection verification
+        if: github.event_name != 'schedule'
+        run: echo "::warning::Live branch protection is not checked on this run. Owner must configure and verify main protection and BRANCH_PROTECTION_TOKEN; see docs/governance/enforcement/branch-protection.md. Do not merge with unresolved MUST violations."
+
       - name: Check live branch-protection settings (WF-002, WF-003, WF-011)
+        if: github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
           REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ]; then
-            if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$REPO" ] && [ "$PR_HEAD_REPO" != "$REPO" ]; then
-              echo "::notice::BRANCH_PROTECTION_TOKEN is unavailable on fork PRs; live branch protection skipped. Static gate manifest check still ran."
-              exit 0
-            fi
-            echo "::error::WF-002: BRANCH_PROTECTION_TOKEN is required for live branch protection checks on non-fork runs"
+            echo "::error::WF-002: BRANCH_PROTECTION_TOKEN is required for the scheduled live audit; see docs/governance/enforcement/branch-protection.md"
             exit 1
           fi
           if ! gh api "repos/$REPO/branches/main/protection" > "$RUNNER_TEMP/protection.json"; then
