@@ -620,12 +620,6 @@ impl<P: AuthPorts> AuthService<P> {
     }
 
     pub async fn logout(&self, caller: AuthenticatedCaller) -> Result<(), Error> {
-        let family = self
-            .ports
-            .sessions()
-            .family_of(caller.session_id)
-            .await
-            .map_err(|_| Error::Internal)?;
         self.ports
             .sessions()
             .revoke_session(caller.session_id, self.now())
@@ -634,10 +628,23 @@ impl<P: AuthPorts> AuthService<P> {
         self.ports.kicker().kick_session(caller.session_id);
         // One revoked session makes the whole family inactive, so a socket that
         // moved to a newer session of it by in-band refresh closes too (PRO-033).
-        if let Some(family) = family {
-            self.ports.kicker().kick_family(family);
+        match self.ports.sessions().family_of(caller.session_id).await {
+            Ok(Some(family)) => {
+                self.ports.kicker().kick_family(family);
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(_) => {
+                // Track the unclosed rotated-family gap explicitly and report an
+                // error instead of returning 204 when successor closure is unverified.
+                tracing::warn!(
+                    target: "relay::auth",
+                    session_id = %caller.session_id,
+                    "logout revoked session and kicked current socket, but family lookup failed"
+                );
+                Err(Error::Internal)
+            }
         }
-        Ok(())
     }
 
     pub async fn request_password_reset(&self, raw_email: &str) -> Result<(), Error> {
@@ -930,6 +937,7 @@ mod service_tests {
         kicked_sessions: Vec<SessionId>,
         kicked_families: Vec<SessionFamily>,
         kicked_users: Vec<UserId>,
+        fail_family_of: bool,
         pause_begin: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     }
     #[derive(Clone, Default)]
@@ -1337,6 +1345,9 @@ mod service_tests {
         }
         async fn family_of(&self, id: SessionId) -> Result<Option<SessionFamily>, AuthError> {
             let state = self.0.lock().unwrap();
+            if state.fail_family_of {
+                return Err(AuthError::Storage(StorageError));
+            }
             Ok(state
                 .sessions
                 .iter()
@@ -2044,5 +2055,107 @@ mod service_tests {
             s.refresh("unknown").await,
             Err(Error::Unauthorized)
         ));
+    }
+
+    #[tokio::test]
+    async fn logout_revokes_and_kicks_current_session_even_when_family_lookup_fails() {
+        let s = harness();
+        let pass = password("valid password");
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            pass.clone(),
+        )
+        .await
+        .unwrap();
+        s.verify_email("a@example.com", &last_verify_code(&s).await)
+            .await
+            .unwrap();
+        let login = s
+            .login(handle("alice"), pass, Platform::Ios, None)
+            .await
+            .unwrap();
+        let caller = s.authenticate_bearer(&login.access_token).await.unwrap();
+
+        s.ports.fake.0.lock().unwrap().fail_family_of = true;
+        let err = s.logout(caller).await.unwrap_err();
+        assert_eq!(err, Error::Internal);
+
+        // Revocation in storage and closing the current session's socket must still happen.
+        let revoked = s
+            .ports
+            .fake
+            .0
+            .lock()
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|row| row.session.id == login.session_id)
+            .unwrap()
+            .revoked;
+        assert!(revoked, "session must be revoked even when family_of fails");
+        assert_eq!(
+            s.authenticate_bearer(&login.access_token).await,
+            Err(Error::Unauthorized)
+        );
+        assert!(
+            s.ports
+                .fake
+                .0
+                .lock()
+                .unwrap()
+                .kicked_sessions
+                .contains(&login.session_id),
+            "current local session socket must be kicked even when family_of fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_with_rotated_family_kicks_family_for_successor() {
+        let s = harness();
+        let pass = password("valid password");
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            pass.clone(),
+        )
+        .await
+        .unwrap();
+        s.verify_email("a@example.com", &last_verify_code(&s).await)
+            .await
+            .unwrap();
+        let login = s
+            .login(handle("alice"), pass, Platform::Ios, None)
+            .await
+            .unwrap();
+        let family = s.session_family(login.session_id).await.unwrap();
+        let caller = s.authenticate_bearer(&login.access_token).await.unwrap();
+        let rotated = s.refresh(&login.refresh_token).await.unwrap();
+
+        s.logout(caller).await.unwrap();
+
+        assert!(
+            s.ports
+                .fake
+                .0
+                .lock()
+                .unwrap()
+                .kicked_sessions
+                .contains(&login.session_id)
+        );
+        assert!(
+            s.ports
+                .fake
+                .0
+                .lock()
+                .unwrap()
+                .kicked_families
+                .contains(&family),
+            "normal logout after rotation must still kick the family so successor sockets close"
+        );
+        assert_eq!(
+            s.authenticate_bearer(&rotated.access_token).await,
+            Err(Error::Unauthorized)
+        );
     }
 }

@@ -16,21 +16,56 @@ use state::AppState;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+/// Shared PostgreSQL and drain readiness state for `/readyz` (`OPS-016`, `OPS-018`).
+#[derive(Clone)]
+pub struct ReadinessState {
+    pool: sqlx::PgPool,
+    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ReadinessState {
+    pub fn new(pool: sqlx::PgPool) -> Self {
+        Self {
+            pool,
+            ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }
+    }
+
+    pub fn set_ready(&self, ready: bool) {
+        self.ready
+            .store(ready, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 /// PostgreSQL readiness probe for the production server.
 pub fn readiness_router(pool: sqlx::PgPool) -> Router {
+    readiness_router_with_state(ReadinessState::new(pool))
+}
+
+/// Readiness probe sharing a controllable [`ReadinessState`] for ordered drain (`OPS-018`).
+pub fn readiness_router_with_state(state: ReadinessState) -> Router {
     Router::new()
         .route("/readyz", get(readiness))
         .layer(axum::middleware::from_fn(trace_route))
-        .with_state(pool)
+        .with_state(state)
 }
 
 async fn readiness(
-    axum::extract::State(pool): axum::extract::State<sqlx::PgPool>,
+    axum::extract::State(state): axum::extract::State<ReadinessState>,
 ) -> axum::http::StatusCode {
-    if sqlx::query("SELECT 1").execute(&pool).await.is_ok() {
-        axum::http::StatusCode::OK
-    } else {
-        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    if !state.is_ready() {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE;
+    }
+    match sqlx::query("SELECT 1").execute(&state.pool).await {
+        Ok(_) => axum::http::StatusCode::OK,
+        Err(err) => {
+            crate::infrastructure::postgres::failure::log_storage_failure("readiness_probe", &err);
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        }
     }
 }
 
@@ -117,9 +152,83 @@ mod tests {
             .unwrap();
         pool.close().await;
         assert_eq!(
-            readiness(State(pool)).await,
+            readiness(State(ReadinessState::new(pool))).await,
             StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+
+    #[tokio::test]
+    async fn readiness_returns_503_when_marked_not_ready() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/relay")
+            .unwrap();
+        let state = ReadinessState::new(pool);
+        state.set_ready(false);
+        assert_eq!(
+            readiness(State(state)).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn readiness_logs_sanitized_storage_failure_and_returns_503() {
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::fmt::MakeWriter;
+
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        struct BufWriter(Arc<Mutex<Vec<u8>>>);
+        impl<'a> MakeWriter<'a> for Buf {
+            type Writer = BufWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                BufWriter(self.0.clone())
+            }
+        }
+        impl std::io::Write for BufWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buf = Buf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(crate::telemetry::RedactingMakeWriter::new(buf.clone()))
+            .finish();
+        let _guard = tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber));
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://relay:secret_db_pw@localhost/relay")
+            .unwrap();
+        pool.close().await;
+
+        assert_eq!(
+            readiness(State(ReadinessState::new(pool))).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let captured = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|e| {
+                e["target"] == crate::infrastructure::postgres::failure::TARGET
+                    && e["fields"]["message"] == "storage operation failed"
+            })
+            .collect();
+        assert_eq!(
+            events.len(),
+            1,
+            "expected one sanitized storage failure log; captured: {captured}"
+        );
+        assert_eq!(events[0]["fields"]["operation"], "readiness_probe");
+        assert_eq!(events[0]["fields"]["kind"], "pool_closed");
+        assert!(!captured.contains("secret_db_pw"));
+        assert!(!captured.contains("SELECT 1"));
     }
 
     async fn reset(email: &crate::modules::auth::testing::TestEmail) -> String {

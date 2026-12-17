@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! REL-016 server integration test: two authenticated clients use a Bearer-header
-//! upgrade, in-band `auth.refresh`, and message exchange on real PostgreSQL via
-//! testcontainers (TST-009). The server has no Redis code yet to cover.
+//! upgrade, live/backlog message exchange, and logout `4002` revocation on real
+//! PostgreSQL via testcontainers (TST-009). In-band `auth.refresh` is covered in
+//! `session_revocation_control_pg.rs` and `ws/upgrade/tests/refresh_tests.rs`.
+//! The server has no Redis code yet to cover.
 
 use std::{sync::Arc, time::Duration};
 
