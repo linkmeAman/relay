@@ -711,30 +711,160 @@ fn harness_reaps_stalled_child_on_drop_and_timeout() {
     let cli = Cli::new("harness-reap");
     cli.configure(&url, None);
 
-    // Bounded run_with_timeout kills and reaps a stalled listener.
+    // Synchronize on the listener's sync.hello handshake before starting the short completion
+    // timeout, then verify wait_with_output_timeout panics, kills, and reaps the stalled child.
+    let timeout_child = cli.spawn(&["listen"], None);
+    hello_rx.recv_timeout(WAIT).unwrap();
+    let timeout_pid = timeout_child.id().to_string();
     let timed_out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cli.run_with_timeout(&["listen"], None, Duration::from_millis(80));
+        timeout_child.wait_with_output_timeout(Duration::from_millis(80));
     }));
     assert!(timed_out.is_err(), "stalled listener must time out");
-    hello_rx.recv_timeout(WAIT).unwrap();
+    assert_reaped(&timeout_pid, "on timeout");
 
     // KillOnDrop kills and reaps a spawned listener when dropped without stop().
     let child = cli.spawn(&["listen"], None);
     hello_rx.recv_timeout(WAIT).unwrap();
     let pid = child.id().to_string();
     drop(child);
+    assert_reaped(&pid, "on drop");
 
+    let _ = release_tx.send(());
+    let _ = release_tx.send(());
+    server.join().unwrap();
+}
+
+fn assert_reaped(pid: &str, context: &str) {
     let alive = std::process::Command::new("kill")
-        .args(["-0", &pid])
+        .args(["-0", pid])
         .stderr(std::process::Stdio::null())
         .status()
         .unwrap();
     assert!(
         !alive.success(),
-        "stalled child {pid} was not reaped on drop"
+        "stalled child {pid} was not reaped {context}"
     );
+}
 
-    let _ = release_tx.send(());
-    let _ = release_tx.send(());
-    server.join().unwrap();
+fn panic_payload_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else {
+        "<non-string panic payload>".to_owned()
+    }
+}
+
+#[test]
+fn harness_omits_raw_output_and_secrets_from_timeout_diagnostics() {
+    let scratch = Cli::new("timeout-redaction");
+    std::fs::create_dir_all(&scratch.dir).unwrap();
+
+    let spawn_ready_stalled = |name: &str, script: &str, streamed: bool| {
+        let fifo = scratch.dir.join(format!("{name}.fifo"));
+        let mkfifo = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(mkfifo.success());
+
+        let mut child = KillOnDrop::new(
+            std::process::Command::new("sh")
+                .args(["-c", script, "sh"])
+                .arg(&fifo)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let lines = streamed.then(|| stdout_lines(&mut child));
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let fifo_reader = fifo.clone();
+        let reader_thread = std::thread::spawn(move || {
+            let _ = ready_tx.send(std::fs::read_to_string(&fifo_reader));
+        });
+        assert_eq!(ready_rx.recv_timeout(WAIT).unwrap().unwrap(), "ok");
+        reader_thread.join().unwrap();
+
+        (child, lines)
+    };
+
+    // Unstreamed stdout and stderr secret sentinels on timeout.
+    let (child1, _) = spawn_ready_stalled(
+        "unstreamed-secrets",
+        "printf 'test-access\\nopaque-stdout-body\\n'; printf 'test-refresh\\nopaque-stderr-body\\n' >&2; printf ok > \"$1\"; exec sleep 60",
+        false,
+    );
+    let pid1 = child1.id().to_string();
+    let err1 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        child1.wait_with_output_timeout(Duration::from_millis(50));
+    }))
+    .expect_err("stalled child with secret sentinels must fail on timeout");
+    let msg1 = panic_payload_text(err1);
+    for forbidden in [
+        "test-access",
+        "test-refresh",
+        "opaque-stdout-body",
+        "opaque-stderr-body",
+    ] {
+        assert!(
+            !msg1.contains(forbidden),
+            "timeout diagnostic leaked raw output/secret {forbidden:?}: {msg1}"
+        );
+    }
+    assert_reaped(&pid1, "after unstreamed timeout");
+
+    // Streamed stdout + unstreamed stderr secret sentinels on timeout.
+    let (child2, lines2) = spawn_ready_stalled(
+        "streamed-secrets",
+        "printf 'ok line\\nrotated-access\\n'; printf 'rotated-refresh\\nopaque-stderr-body\\n' >&2; printf ok > \"$1\"; exec sleep 60",
+        true,
+    );
+    let lines2 = lines2.unwrap();
+    assert_eq!(lines2.recv_timeout(WAIT).unwrap(), "ok line");
+    let pid2 = child2.id().to_string();
+    let err2 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        child2.wait_with_output_timeout(Duration::from_millis(50));
+    }))
+    .expect_err("stalled child with streamed/stderr secrets must fail on timeout");
+    drop(lines2);
+    let msg2 = panic_payload_text(err2);
+    for forbidden in [
+        "ok line",
+        "rotated-access",
+        "rotated-refresh",
+        "opaque-stderr-body",
+    ] {
+        assert!(
+            !msg2.contains(forbidden),
+            "streamed timeout diagnostic leaked raw output/secret {forbidden:?}: {msg2}"
+        );
+    }
+    assert_reaped(&pid2, "after streamed timeout");
+
+    // Non-sentinel raw output is also omitted from timeout diagnostics.
+    let (child3, _) = spawn_ready_stalled(
+        "raw-output-omitted",
+        "printf 'private-message-body\\n'; printf 'private-stderr-note\\n' >&2; printf ok > \"$1\"; exec sleep 60",
+        false,
+    );
+    let pid3 = child3.id().to_string();
+    let err3 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        child3.wait_with_output_timeout(Duration::from_millis(50));
+    }))
+    .expect_err("stalled child with raw output must fail on timeout");
+    let msg3 = panic_payload_text(err3);
+    assert!(
+        msg3.contains("timed out"),
+        "unexpected timeout message: {msg3}"
+    );
+    for forbidden in ["private-message-body", "private-stderr-note"] {
+        assert!(
+            !msg3.contains(forbidden),
+            "timeout diagnostic leaked raw output {forbidden:?}: {msg3}"
+        );
+    }
+    assert_reaped(&pid3, "after raw-output timeout");
 }

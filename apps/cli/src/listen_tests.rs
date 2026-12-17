@@ -241,7 +241,7 @@ fn scratch_dir(name: &str) -> PathBuf {
         .join(format!("../../.scratch/{name}-{}", std::process::id()))
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn server_switch_waits_for_session_lock_and_survives_concurrent_cursor_commit() {
     use crate::{args::Command, commands::execute};
 
@@ -269,12 +269,15 @@ async fn server_switch_waits_for_session_lock_and_survives_concurrent_cursor_com
         &mut server_state,
     ));
 
+    tokio::time::pause();
+    let virtual_start = tokio::time::Instant::now();
     let waited = tokio::select! {
         biased;
         res = &mut server_fut => panic!("server switch bypassed session.lock: {res:?}"),
         () = tokio::time::sleep(Duration::from_millis(100)) => true,
     };
     assert!(waited);
+    assert!(virtual_start.elapsed() >= Duration::from_millis(100));
 
     // Finish the in-flight cursor commit and release the lock.
     let _ = store.adopt_newer(&lock, &mut listener_state).unwrap();

@@ -72,10 +72,20 @@ impl KillOnDrop {
                     }
                     let out = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
                     let err = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+                    if let Some(secret_err) = self
+                        .secret_error
+                        .take()
+                        .and_then(|lock| lock.lock().unwrap().take())
+                    {
+                        panic!("CLI command timed out after {timeout:?}: {secret_err}");
+                    }
+                    if let Err(secret_err) = check_no_secrets(&out, &err) {
+                        panic!("CLI command timed out after {timeout:?}: {secret_err}");
+                    }
                     panic!(
-                        "CLI command timed out after {timeout:?}\nstdout: {}\nstderr: {}",
-                        String::from_utf8_lossy(&out),
-                        String::from_utf8_lossy(&err)
+                        "CLI command timed out after {timeout:?} (stdout: {} bytes, stderr: {} bytes; raw output omitted)",
+                        out.len(),
+                        err.len()
                     );
                 }
                 None => thread::sleep(Duration::from_millis(10)),
