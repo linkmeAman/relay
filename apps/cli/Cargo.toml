@@ -20,5 +20,8 @@ thiserror.workspace = true
 tokio.workspace = true
 time = { workspace = true, features = ["parsing"] }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

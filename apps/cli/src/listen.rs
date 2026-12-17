@@ -1,9 +1,9 @@
 //! `relay listen`: cursor sync, live events, snapshot reset and in-band access renewal
 //! (`ADR-015`, `ADR-017`, `ADR-025`, `ADR-029`, `PRO-035`–`PRO-038`).
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
-use relay_domain::{EventSeq, SequenceNumber, UserId};
+use relay_domain::{ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use relay_network::{
     ApiClient,
     ws::{ReconnectSchedule, Reconnector, ServerFrame, WsClient, WsError, WsReceiver, WsSender},
@@ -90,10 +90,15 @@ pub(crate) async fn listen(
     .await
 }
 
-/// Retry bookkeeping that survives reconnects.
+/// Retry bookkeeping and snapshot deduplication state that survives reconnects.
+#[derive(Default)]
 struct Flags {
     refreshed_for_4001: bool,
     resets_applied: u32,
+    /// Messages already rendered by the active `sync.reset_required` snapshot, keyed by
+    /// `(conversation_id, message_id)` so catch-up replay commits and acknowledges them without
+    /// printing duplicates (`ADR-029`). Cleared once `sync.caught_up` finishes recovery.
+    suppressed_snapshot_messages: HashSet<(ConversationId, MessageId)>,
 }
 
 enum ListenStep {
@@ -118,6 +123,7 @@ async fn listen_with_schedule(
     let mut flags = Flags {
         refreshed_for_4001: false,
         resets_applied: 0,
+        suppressed_snapshot_messages: HashSet::new(),
     };
     let started = Instant::now();
 
@@ -184,15 +190,16 @@ async fn listen_with_schedule(
                     fetched = snapshot::fetch(api, state, head) => fetched,
                 };
                 match fetched {
-                    Ok(lines) => {
+                    Ok(snapshot) => {
                         // Display the snapshot, then store exactly the pre-snapshot head and
                         // resume from it: events after the head replay through catch-up.
-                        for line in lines {
+                        for line in snapshot.lines {
                             println!("{line}");
                         }
                         store.commit_cursor(state, head).await?;
                         cursor = head;
                         flags.resets_applied += 1;
+                        flags.suppressed_snapshot_messages = snapshot.displayed_messages;
                         println!("snapshot applied; resuming from event {}", head.0);
                     }
                     Err(FetchError::Unauthorized) => {
@@ -240,6 +247,33 @@ async fn recover_unauthorized(
     Ok(())
 }
 
+trait InBandRenewer {
+    async fn renew_in_band(&mut self, state: &mut State) -> Result<bool, Error>;
+}
+
+struct LiveRenewer<'a> {
+    api: &'a ApiClient,
+    store: &'a Store,
+    sender: &'a WsSender,
+}
+
+impl InBandRenewer for LiveRenewer<'_> {
+    /// Rotates the access token before it expires and hands it to the live socket
+    /// (`ADR-017`). Returns `false` when the socket is gone.
+    async fn renew_in_band(&mut self, state: &mut State) -> Result<bool, Error> {
+        match renew(self.api, self.store, state, Renewal::UnlessNewerOnDisk).await {
+            Ok(()) => Ok(send_auth_refresh(self.sender, state).await.is_ok()),
+            Err(Error::Network(error)) => match FetchError::from(error) {
+                // Try again after RENEW_RETRY; the server's grace period covers the gap.
+                FetchError::Transient => Ok(true),
+                FetchError::Unauthorized => Err(Error::Ws(WsError::Unauthorized)),
+                FetchError::Permanent(error) => Err(error.into()),
+            },
+            Err(error) => Err(error),
+        }
+    }
+}
+
 struct Connection<'a> {
     api: &'a ApiClient,
     store: &'a Store,
@@ -255,6 +289,21 @@ impl Connection<'_> {
         cursor: &mut EventSeq,
         flags: &mut Flags,
     ) -> Result<ListenStep, Error> {
+        let mut renewer = LiveRenewer {
+            api: self.api,
+            store: self.store,
+            sender: self.sender,
+        };
+        self.drive_with(state, cursor, flags, &mut renewer).await
+    }
+
+    async fn drive_with(
+        &mut self,
+        state: &mut State,
+        cursor: &mut EventSeq,
+        flags: &mut Flags,
+        renewer: &mut impl InBandRenewer,
+    ) -> Result<ListenStep, Error> {
         let mut renew_not_before = Instant::now();
         loop {
             let renew_at = renewal_deadline(state)?.map(|at| at.max(renew_not_before));
@@ -265,10 +314,10 @@ impl Connection<'_> {
                     return Ok(ListenStep::CtrlC);
                 }
                 () = sleep_until_or_never(renew_at) => {
-                    renew_not_before = Instant::now() + RENEW_RETRY;
-                    if !self.renew_in_band(state).await? {
+                    if !renewer.renew_in_band(state).await? {
                         return Ok(ListenStep::TransientDrop);
                     }
+                    renew_not_before = Instant::now() + RENEW_RETRY;
                 }
                 frame = self.receiver.recv() => match frame {
                     Ok(ServerFrame::Event(event)) => {
@@ -279,6 +328,7 @@ impl Connection<'_> {
                     Ok(ServerFrame::SyncCaughtUp { payload, .. }) => {
                         flags.refreshed_for_4001 = false;
                         flags.resets_applied = 0;
+                        flags.suppressed_snapshot_messages.clear();
                         println!("caught up at {}", payload.head.0);
                     }
                     Ok(ServerFrame::SyncResetRequired { payload, .. }) => {
@@ -322,28 +372,36 @@ impl Connection<'_> {
         flags: &mut Flags,
         event: &Event,
     ) -> Result<Option<ListenStep>, Error> {
-        let mut body_line = None;
-        if event.event_type == EventType::MessageNew
-            && let Some(seq) = event.sequence_number.into_opt()
-        {
-            let fetched = tokio::select! {
-                biased;
-                sig = tokio::signal::ctrl_c() => {
-                    let _ = sig;
-                    return Ok(Some(ListenStep::CtrlC));
+        let already_shown_in_snapshot = event.event_type == EventType::MessageNew
+            && event.message_id.is_some_and(|id| {
+                flags
+                    .suppressed_snapshot_messages
+                    .contains(&(event.conversation_id, id))
+            });
+        if !already_shown_in_snapshot {
+            let mut body_line = None;
+            if event.event_type == EventType::MessageNew
+                && let Some(seq) = event.sequence_number.into_opt()
+            {
+                let fetched = tokio::select! {
+                    biased;
+                    sig = tokio::signal::ctrl_c() => {
+                        let _ = sig;
+                        return Ok(Some(ListenStep::CtrlC));
+                    }
+                    line = fetch_body_with_retry(self.api, state, event, seq, self.schedule) => line,
+                };
+                match fetched {
+                    Ok(line) => body_line = Some(line),
+                    Err(FetchError::Transient) => return Ok(Some(ListenStep::TransientDrop)),
+                    Err(FetchError::Unauthorized) => return Ok(Some(ListenStep::Unauthorized)),
+                    Err(FetchError::Permanent(error)) => return Err(error.into()),
                 }
-                line = fetch_body_with_retry(self.api, state, event, seq, self.schedule) => line,
-            };
-            match fetched {
-                Ok(line) => body_line = Some(line),
-                Err(FetchError::Transient) => return Ok(Some(ListenStep::TransientDrop)),
-                Err(FetchError::Unauthorized) => return Ok(Some(ListenStep::Unauthorized)),
-                Err(FetchError::Permanent(error)) => return Err(error.into()),
             }
-        }
-        println!("{}", format_event_line(event));
-        if let Some(line) = body_line {
-            println!("{line}");
+            println!("{}", format_event_line(event));
+            if let Some(line) = body_line {
+                println!("{line}");
+            }
         }
         *cursor = event.event_seq;
         let adopted = self.store.commit_cursor(state, *cursor).await?;
@@ -358,34 +416,19 @@ impl Connection<'_> {
         flags.refreshed_for_4001 = false;
         flags.resets_applied = 0;
         // Another command rotated the session: move this socket onto the newer token.
-        if adopted && self.send_auth_refresh(state).await.is_err() {
+        if adopted && send_auth_refresh(self.sender, state).await.is_err() {
             return Ok(Some(ListenStep::TransientDrop));
         }
         Ok(None)
     }
+}
 
-    /// Rotates the access token before it expires and hands it to the live socket
-    /// (`ADR-017`). Returns `false` when the socket is gone.
-    async fn renew_in_band(&mut self, state: &mut State) -> Result<bool, Error> {
-        match renew(self.api, self.store, state, Renewal::UnlessNewerOnDisk).await {
-            Ok(()) => Ok(self.send_auth_refresh(state).await.is_ok()),
-            Err(Error::Network(error)) => match FetchError::from(error) {
-                // Try again after RENEW_RETRY; the server's grace period covers the gap.
-                FetchError::Transient => Ok(true),
-                FetchError::Unauthorized => Err(Error::Ws(WsError::Unauthorized)),
-                FetchError::Permanent(error) => Err(error.into()),
-            },
-            Err(error) => Err(error),
-        }
-    }
-
-    async fn send_auth_refresh(&self, state: &State) -> Result<(), Error> {
-        let access_token = access_token(state)?;
-        self.sender
-            .send_auth_refresh(AuthRefresh { access_token })
-            .await?;
-        Ok(())
-    }
+async fn send_auth_refresh(sender: &WsSender, state: &State) -> Result<(), Error> {
+    let access_token = access_token(state)?;
+    sender
+        .send_auth_refresh(AuthRefresh { access_token })
+        .await?;
+    Ok(())
 }
 
 /// When to renew the access token: `RENEW_LEAD` before expiry, or halfway through a

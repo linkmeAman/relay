@@ -5,18 +5,26 @@
 //! The listener prints the lines only after every request succeeded and then stores exactly
 //! the server-captured head as its cursor; events after that head replay through catch-up.
 
-use relay_domain::EventSeq;
+use std::collections::HashSet;
+
+use relay_domain::{ConversationId, EventSeq, MessageId};
 use relay_network::ApiClient;
 use relay_protocol::http::{ConversationListQuery, HISTORY_DEFAULT_LIMIT, HistoryQuery};
 
 use crate::{commands::render_message_sender_and_body, listen::FetchError, session::State};
 
-/// Fetches the full snapshot and returns the lines to print, or the first failure.
+pub(crate) struct Snapshot {
+    pub(crate) lines: Vec<String>,
+    pub(crate) displayed_messages: HashSet<(ConversationId, MessageId)>,
+}
+
+/// Fetches the full snapshot and returns the lines to print along with the displayed message
+/// identities (`(conversation_id, message_id)`), or the first failure.
 pub(crate) async fn fetch(
     api: &ApiClient,
     state: &State,
     head: EventSeq,
-) -> Result<Vec<String>, FetchError> {
+) -> Result<Snapshot, FetchError> {
     let Some(session) = state.session.as_ref() else {
         return Err(FetchError::Unauthorized);
     };
@@ -44,6 +52,7 @@ pub(crate) async fn fetch(
         "History reset required: showing a snapshot up to event {}.",
         head.0
     )];
+    let mut displayed_messages = HashSet::new();
     for conversation in &conversations {
         lines.push(format!(
             "chat\t{}\t{}\t{}",
@@ -64,6 +73,7 @@ pub(crate) async fn fetch(
         let mut messages = page.messages;
         messages.sort_by_key(|message| message.sequence_number);
         for message in &messages {
+            displayed_messages.insert((conversation.id, message.id));
             let (sender, text) = render_message_sender_and_body(message, session.user_id);
             lines.push(format!(
                 "  #{}\t{}\t{}\t{}",
@@ -71,5 +81,8 @@ pub(crate) async fn fetch(
             ));
         }
     }
-    Ok(lines)
+    Ok(Snapshot {
+        lines,
+        displayed_messages,
+    })
 }
