@@ -88,7 +88,10 @@ The CLI guard addresses the same-profile case; overlapping mobile reconnects and
 4. Follow [section 8](phone-test.md#8-offline-and-reconnect): send offline, reconnect, restart with a pending send, and receive missed messages once in order. Follow [section 7 step 8](phone-test.md#7-devices-list-and-sign-out) to sign out.
 5. Record pass, fail or blocked for P0–P8, real revocation where feasible, and the CLI F1 guard: `relay send` must refuse while `relay listen` runs on the same config directory, and the listener must keep its session. Repeat the full phone-test on two physical phones for release evidence; delivered/read receipts wait for Increment 4.
 
-## Final run (commit 2051d03)
+<a id="final-run-commit-2051d03"></a>
+## Last recorded phone run (commit 2051d03)
+
+This records the last physical-phone QA run, pinned to commit `2051d03` (`2051d03c1ce87b47a0c991577dcb802bb12f0a6a`); later commits on the branch are not phone-tested here.
 
 Server (`relay-server`), CLI (`relay`), and a fresh Android debug APK (`0.1.1`, versionCode 2, built via `scripts/mobile-android.sh --no-install`) were built from commit `2051d03` (`2051d03c1ce87b47a0c991577dcb802bb12f0a6a`). The run used a local loopback test server with a fresh migrated PostgreSQL database and local test mail service, three temporary CLI profiles (control profile `A` for account setup and P9 revocation, peer listener `B`, and peer sender `B2`), two test accounts (`account A` on the phone and `account B` on the CLI peer), and one physical phone running Android 17 (SDK 37) over `adb reverse` loopback forwarding.
 
@@ -109,4 +112,4 @@ Before the D1 rounds, after >3 minutes idle in the background, foregrounding Rel
 - **D1 confirmed fixed on the phone:** Both the foreground signed-out gap (`3a-1`) and the backgrounded signed-out gap (`3a-2`) re-opened `/v1/ws` 101 in the same app process without a lasting `"Waiting for network…"` banner and received live CLI messages.
 - **P8d and P9 now PASS:** Offline catch-up (`3b`) and remote device revocation (`3c`) both passed cleanly on Android 17.
 - **No new defects observed.**
-- **Scope note:** All temporary server/CLI processes, throwaway database state, and temporary test files were cleaned up after the run and phone power/network settings were restored. Because this run used one Android phone with a CLI peer and debug builds over local loopback, it does not replace a full two-phone release check; Increment 3 account deletion, Increment 4 receipts, and Increment 5 push notifications remain unimplemented, and mobile fixes committed after `2051d03` (`7519b05`, `a615f66`, `3ab1dec`, `aa2dd8b`) are covered by automated tests rather than a separate phone rerun.
+- **Scope note:** All temporary server/CLI processes, throwaway database state, and temporary test files were cleaned up after the run and phone power/network settings were restored. Because this run used one Android phone with a CLI peer and debug builds over local loopback, it does not replace a full two-phone release check; Increment 3 account deletion, Increment 4 receipts, and Increment 5 push notifications remain unimplemented, and mobile fixes committed after `2051d03` (`7519b05`, `a615f66`, `3ab1dec`, `aa2dd8b`, `d425ca5`, `f679c92`) are covered by automated tests rather than a separate phone rerun.

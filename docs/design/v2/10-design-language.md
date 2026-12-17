@@ -112,6 +112,7 @@ Sources: the Inter release zip from `github.com/rsms/inter/releases` (static TTF
 | Token | Value | Use |
 |---|---|---|
 | `baton` | 6 | The sender-side bottom corner of a bubble that ends a group |
+| `joined` | 8 | Sender-side corners that face the next bubble of the same group |
 | `sm` | 12 | Chips, date chips, small cards, snackbars |
 | `md` | 16 | Text fields, code boxes, cards, banners |
 | `bubble` | 20 | Bubble corners |
@@ -120,7 +121,7 @@ Sources: the Inter release zip from `github.com/rsms/inter/releases` (static TTF
 
 **The baton bubble.** Every corner is 20, except:
 - the **last** bubble of a group: the corner on the sender's side at the bottom is 6 (outgoing: bottom-right; incoming: bottom-left);
-- the middle and first bubbles of a group: 20 everywhere, except that the corners facing the next bubble on the sender side are 8 (`RelayRadius.joined = 8`, which is the `sm`-ish value; add it as a token).
+- the middle and first bubbles of a group: 20 everywhere, except that the corners facing the next bubble on the sender side are 8 (`RelayRadius.joined = 8`).
 
 The result reads as a stack of messages handed off from the sender's side. No tails.
 

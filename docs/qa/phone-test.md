@@ -24,7 +24,10 @@ and the version shown in Settings.
   page (ADR-038). The build has no default server; get the server address
   and the expected signer fingerprint from the owner over a separate trusted
   channel.
-- The server address from the owner. Release builds accept HTTPS only.
+- The full HTTPS server URL from the owner (for example
+  `https://relay.example.com`, an absolute `https://` origin with no path,
+  query, or fragment). Release builds accept `https://` only and reject bare
+  hostnames or `http://` addresses.
 - Access to the inboxes used at sign-up, `<email A>` and `<email B>`. For a
   local server, use the test inbox on the machine that runs it.
 - Placeholders used below: `<server address>`, `<account A>`, `<account B>`,
@@ -90,7 +93,8 @@ fake the failure by wiping app data.
 2 stays signed out until section 4. Sign-up runs on phone 1 only.
 
 1. **Set the server** on Welcome: tap the server chip ("Set server" or
-   "Server: <host>"), enter the server address, tap **Save**.
+   "Server: <host>"), enter the full `https://` server URL (for example
+   `https://relay.example.com`), tap **Save**.
    - **Expected:** snackbar "Server saved." and the chip shows the host.
    - **Result:** [ ] Pass [ ] Fail
 2. **Start sign-up:** tap **Create account**.

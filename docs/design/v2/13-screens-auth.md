@@ -59,7 +59,7 @@ Conventions for every screen file:
 |---|---|
 | `welcomeTitle` | Pass it on. |
 | `welcomeBody` | Private one-to-one chats that always get there. |
-| `actionCreateAccount` | Create account (reuse) |
+| `actionCreateAccount` | Create account |
 | `actionHaveAccount` | I already have an account |
 | `welcomeServerChip` | Server: {host} |
 | `welcomeServerMissing` | Set server |

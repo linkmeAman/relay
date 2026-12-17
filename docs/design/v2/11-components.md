@@ -67,14 +67,14 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
   - Six visible boxes are painted from the controller text.
   - Do **not** build 6 separate fields.
 - **Boxes:**
-  - 48 dp wide, 56 dp tall, radius `md`, `sm` gap. They shrink the gap to `xs` when the width is tight. At 200% text the digits can scale down to fit, but the boxes must stay visible.
+  - Up to 48 dp wide (`maxWidth: 48 dp`), 56 dp tall, radius `md`, `sm` (8 dp) gap. Below 328 dp available width, the gap shrinks to `xs` (4 dp); below 308 dp (such as 272 dp content width on a 320 dp screen with two 24 dp gutters), the painted boxes flex down proportionally to fit within the available width while the single unified field keeps a ≥ 48 dp accessible touch target (56 dp tall across the full row; `UID-008`). At 200% text the digits scale down to fit, and all six boxes stay visible.
   - Filled boxes have an `outline` border. The active (next) box has a 2 dp `primary` border and a blinking caret; the caret is static under reduced motion.
   - Error: every box gets an `error` border, the error row shows below, and the shake animation plays (§design 10/9).
 - **Behaviour:**
   - Pasting or autofilling any string pulls out its first 6 digits.
   - Backspace on an empty position deletes the previous digit.
   - When the 6th digit arrives, call `onCompleted` once.
-  - The field stays editable while the parent shows loading (the parent disables it through `enabled`).
+  - The field is disabled via `enabled` while the parent is busy (or resending in sign-up).
 - **Semantics:** one node. The label is `semanticsLabel` ("6-digit code") and the value is "3 of 6 digits entered". The digits are not read aloud individually.
 - **Goldens:** `code_empty`, `code_partial`, `code_full`, `code_error`.
 

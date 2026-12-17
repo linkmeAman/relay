@@ -28,7 +28,7 @@ Glyph color is `#FFFFFF` on ember. The same geometry is used by the `RelayMark` 
 
 ## 2. Source files to commit (`apps/mobile/branding/`, NOT bundled into the app)
 
-- `icon.svg`: background plus glyph (copy it from `design/assets/icon.svg` with the `transform` group removed, or keep `scale(1)`).
+- `icon.svg`: background plus glyph (existing committed master in `apps/mobile/branding/icon.svg`; see `apps/mobile/branding/README.md`).
 - `icon-foreground.svg`: the glyph only, white, transparent background.
 - `icon-ios-dark.svg`: glyph `#FF8A65`, transparent background.
 - `icon-ios-tinted.svg`: glyph `#FFFFFF`, transparent background (grayscale).
@@ -36,7 +36,7 @@ Glyph color is `#FFFFFF` on ember. The same geometry is used by the `RelayMark` 
 
 ## 3. Generator script: `scripts/gen-app-icons.sh` (bash, macOS; needs `rsvg-convert` and `sips`)
 
-1. **Android legacy mipmaps** (API 24–25). Render `icon.svg` clipped to a rounded square (rx = 24/108 of the size, transparent corners) to `res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png` at 48/72/96/144/192 px.
+1. **Android legacy mipmaps** (API <26; the app delegates `minSdk` to Flutter via `flutter.minSdkVersion`). Render `icon.svg` clipped to a rounded square (rx = 24/108 of the size, transparent corners) to `res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png` at 48/72/96/144/192 px.
 2. **iOS.**
    - Render `icon.svg` at 1024 to `ios/Runner/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png`, **opaque with no alpha**. Remove the alpha with `sips -s format jpeg … --out tmp.jpg -s formatOptions 100` then `sips -s format png tmp.jpg --out AppIcon-1024.png`. Verify with `sips -g hasAlpha AppIcon-1024.png` → `hasAlpha: no`.
    - Render `AppIcon-1024-dark.png` and `AppIcon-1024-tinted.png` from their SVGs, keeping the alpha.

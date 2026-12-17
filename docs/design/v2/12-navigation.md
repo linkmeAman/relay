@@ -69,7 +69,7 @@ Driven by `sessionControllerProvider` (`refreshListenable` as today).
 | Welcome → Sign up / Sign in | `context.pushNamed` | back returns to Welcome |
 | Sign in → Forgot password / Verify email | `pushNamed` | back to Sign in |
 | Forgot password → Reset password | `pushReplacementNamed` with `?email=` | back to Sign in |
-| Sign up step N → N+1 | internal step state (not routes) | system back = previous step (`PopScope(canPop: step == 1)`). On step 4 (code), back shows a dialog (`design/13` §4.6). |
+| Sign up step N → N+1 | internal step state (not routes) | system back = previous step (`PopScope(canPop: step == 1)`). On step 4 (code), back shows a dialog (`design/13` §4.4). |
 | Any auth → Chats | guard after `signedIn` | the stack is replaced; back from Chats exits the app |
 | Chats → Conversation | `pushNamed(conversation, pathParameters: {conversationId})` | back to Chats |
 | Chats → New chat | `pushNamed(newChat)` | back to Chats |
