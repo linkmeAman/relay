@@ -67,8 +67,8 @@ pub(super) struct Session {
     pub access_token: String,
     /// Server-issued UTC access expiry, kept only in memory.
     pub access_expires_at: String,
-    /// Monotonic rotation deadline; `None` when the expiry is absent or unparsable,
-    /// leaving rotation to the socket's 4001 path.
+    /// Monotonic rotation deadline; `None` when the expiry is absent, unparsable,
+    /// or not in the future (`<= now`), leaving rotation to the socket's 4001 path.
     pub refresh_at: Option<Instant>,
     /// Durable half of the same credentials.
     pub stored: StoredSession,
@@ -92,10 +92,14 @@ impl Session {
 }
 
 /// Rotate 30 s before expiry (half the remaining lifetime for short tokens).
-/// An unparsable expiry never blocks sign-in; the 4001 refresh path still applies.
+/// Returns `None` for unparsable or non-future (`<= now`) expiries, leaving
+/// rotation to the socket's 4001 path.
 pub(super) fn refresh_deadline(expires: &str, now: SystemTime) -> Option<Instant> {
     let expiry = UNIX_EPOCH.checked_add(utc_since_epoch(expires)?)?;
-    let remaining = expiry.duration_since(now).unwrap_or_default();
+    let remaining = expiry.duration_since(now).ok()?;
+    if remaining.is_zero() {
+        return None;
+    }
     let lead = Duration::from_secs(30).min(remaining / 2);
     Instant::now().checked_add(remaining.saturating_sub(lead))
 }
@@ -170,5 +174,25 @@ mod tests {
         ] {
             assert_eq!(utc_since_epoch(bad), None, "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn refresh_deadline_returns_none_for_exact_or_past_expiry_and_schedules_future() {
+        tokio::time::pause();
+        let now = UNIX_EPOCH + Duration::from_secs(100);
+        assert_eq!(refresh_deadline("1970-01-01T00:01:40Z", now), None);
+        assert_eq!(refresh_deadline("1970-01-01T00:01:39Z", now), None);
+        assert_eq!(refresh_deadline("1970-01-01T00:00:00Z", now), None);
+        assert_eq!(refresh_deadline("not-an-expiry", now), None);
+
+        let start = Instant::now();
+        assert_eq!(
+            refresh_deadline("1970-01-01T00:02:40Z", now),
+            start.checked_add(Duration::from_secs(30))
+        );
+        assert_eq!(
+            refresh_deadline("1970-01-01T00:01:44Z", now),
+            start.checked_add(Duration::from_secs(2))
+        );
     }
 }

@@ -16,7 +16,7 @@ use relay_domain::{
     ClientMessageId, ConversationId, IdGenerator, SequenceNumber, UserId, UuidV7Generator,
 };
 use relay_protocol::{
-    http::{ConversationSummary, HISTORY_MAX_LIMIT, HistoryQuery},
+    http::{ConversationSummary, HISTORY_MAX_LIMIT, HistoryQuery, HttpErrorCode},
     limits::MAX_BODY_BYTES,
 };
 use relay_storage::{
@@ -203,7 +203,8 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         };
         self.store.run(move |s| s.upsert_conversation(&row)).await
     }
-    /// Replaces local summaries with the server's pages, following every cursor.
+    /// Refreshes and upserts local conversation summaries across every server page,
+    /// following every cursor while retaining local rows absent from the response.
     pub async fn refresh_conversations(&self) -> Result<(), CoreError> {
         let mut cursor = None;
         loop {
@@ -271,12 +272,18 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
                 },
                 limit: Some(limit),
             };
-            let Ok(page) = self
+            let page = match self
                 .account
                 .with_access(|access| self.api.history(access, id, query.clone()))
                 .await
-            else {
-                break;
+            {
+                Ok(page) => page,
+                Err(
+                    CoreError::Network
+                    | CoreError::Api(HttpErrorCode::Internal)
+                    | CoreError::Internal,
+                ) => break,
+                Err(error) => return Err(error),
             };
             let own = self.self_user_id;
             for message in page.messages {

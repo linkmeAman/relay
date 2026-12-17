@@ -116,10 +116,11 @@ impl SyncDriver {
                 identity,
                 changes,
                 state,
+                cancel,
             };
             let mut sessions = driver.account.session_stream();
             let state = driver.state.clone();
-            let run = driver.run(transport, outbound, cancel);
+            let run = driver.run(transport, outbound);
             tokio::pin!(run);
             loop {
                 tokio::select! {
@@ -149,6 +150,18 @@ async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
+    }
+}
+
+/// Runs a cancellable socket send, returning `Ok(None)` if cancelled first.
+async fn send_cancellable<T, F: std::future::Future<Output = Result<T, WsError>>>(
+    cancel: &CancellationToken,
+    send: F,
+) -> Result<Option<T>, WsError> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Ok(None),
+        result = send => result.map(Some),
     }
 }
 
@@ -192,15 +205,11 @@ struct Driver<A, B: AccountApi> {
     identity: SessionIdentity,
     changes: broadcast::Sender<ChatChange>,
     state: watch::Sender<SyncState>,
+    cancel: CancellationToken,
 }
 
 impl<A: ChatApi, B: AccountApi> Driver<A, B> {
-    async fn run<T: SyncTransport>(
-        self,
-        transport: T,
-        outbound: Arc<Notify>,
-        cancel: CancellationToken,
-    ) {
+    async fn run<T: SyncTransport>(self, transport: T, outbound: Arc<Notify>) {
         let mut reconnect = Reconnector::default();
         let clock = tokio::time::Instant::now();
         let random = RandomState::new();
@@ -209,37 +218,77 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut sample = 0_u64;
         loop {
             self.state.send_replace(SyncState::Connecting);
-            let setup = async {
-                let cursor = self.store.run(|s| s.cursor()).await?;
-                let mut machine = SyncMachine::new(cursor);
-                let mut conversations = HashMap::new();
-                self.load_pending(&mut machine, &mut conversations).await?;
-                if refresh_required {
-                    self.account.force_refresh(self.identity).await?;
-                    refresh_required = false;
-                }
-                let access = self.account.access_token(self.identity).await?;
-                Ok::<_, CoreError>((machine, conversations, access))
-            };
             let setup = tokio::select! {
-                _ = cancel.cancelled() => return,
-                result = setup => result,
+                biased;
+                _ = self.cancel.cancelled() => return,
+                result = async {
+                    let cursor = self.store.run(|s| s.cursor()).await?;
+                    let mut machine = SyncMachine::new(cursor);
+                    let mut conversations = HashMap::new();
+                    self.load_pending(&mut machine, &mut conversations).await?;
+                    Ok::<_, CoreError>((machine, conversations))
+                } => result,
             };
+            let setup = match setup {
+                Ok((machine, conversations)) => {
+                    if self.cancel.is_cancelled() {
+                        return;
+                    }
+                    if refresh_required {
+                        // Complete an already-started HTTPS rotation so the single-use
+                        // replacement token is committed and published before pause exits.
+                        match self.account.force_refresh(self.identity).await {
+                            Ok(()) => {
+                                refresh_required = false;
+                                if self.cancel.is_cancelled() {
+                                    return;
+                                }
+                                self.account
+                                    .access_token(self.identity)
+                                    .await
+                                    .map(|access| (machine, conversations, access))
+                            }
+                            Err(error) => {
+                                if self.cancel.is_cancelled() {
+                                    return;
+                                }
+                                Err(error)
+                            }
+                        }
+                    } else {
+                        self.account
+                            .access_token(self.identity)
+                            .await
+                            .map(|access| (machine, conversations, access))
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            if self.cancel.is_cancelled() {
+                return;
+            }
             let result = match setup {
                 Ok((mut machine, mut conversations, access)) => {
                     used_access = Some(access.clone());
                     let connection = tokio::select! {
-                        _ = cancel.cancelled() => return,
+                        biased;
+                        _ = self.cancel.cancelled() => return,
                         result = transport.connect(access.clone()) => result,
                     };
                     match connection {
                         Ok((sender, mut receiver)) => {
                             reconnect.on_connected(clock.elapsed());
                             self.state.send_replace(SyncState::CatchingUp);
-                            let result = tokio::select! {
-                                _ = cancel.cancelled() => Disconnect::Stop,
-                                result = self.connected(&mut machine, &mut conversations, &sender, &mut receiver, &outbound, &access) => result,
-                            };
+                            let result = self
+                                .connected(
+                                    &mut machine,
+                                    &mut conversations,
+                                    &sender,
+                                    &mut receiver,
+                                    &outbound,
+                                    &access,
+                                )
+                                .await;
                             reconnect.maybe_reset_if_healthy(clock.elapsed());
                             reconnect.on_disconnected(clock.elapsed());
                             let _ = tokio::time::timeout(Duration::from_millis(500), async {
@@ -290,7 +339,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 retry_in_ms: delay.as_millis() as u64,
             });
             tokio::select! {
-                _ = cancel.cancelled() => return,
+                _ = self.cancel.cancelled() => return,
                 _ = tokio::time::sleep(delay) => {},
             }
         }
@@ -323,15 +372,23 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         outbound: &Notify,
         access: &str,
     ) -> Result<Disconnect, Disconnect> {
+        if self.cancel.is_cancelled() {
+            return Ok(Disconnect::Stop);
+        }
         let mut sessions = self.account.session_stream();
         sessions.borrow_and_update();
         let current = self.account.access_token(self.identity).await?;
-        if current != access {
-            sender
-                .send_auth_refresh(relay_protocol::AuthRefresh {
+        if current != access
+            && send_cancellable(
+                &self.cancel,
+                sender.send_auth_refresh(relay_protocol::AuthRefresh {
                     access_token: current,
-                })
-                .await?;
+                }),
+            )
+            .await?
+            .is_none()
+        {
+            return Ok(Disconnect::Stop);
         }
         let mut refresh_at = self.account.refresh_at(self.identity).await?;
         let mut cache = HashMap::new();
@@ -341,9 +398,26 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut snapshot_head = None;
         loop {
             while let Some(action) = actions.pop_front() {
+                if self.cancel.is_cancelled() {
+                    return Ok(Disconnect::Stop);
+                }
                 match action {
-                    Action::SendHello { cursor } => sender.send_hello(SyncHello { cursor }).await?,
-                    Action::SendAck { cursor } => sender.send_ack(SyncAck { cursor }).await?,
+                    Action::SendHello { cursor } => {
+                        if send_cancellable(&self.cancel, sender.send_hello(SyncHello { cursor }))
+                            .await?
+                            .is_none()
+                        {
+                            return Ok(Disconnect::Stop);
+                        }
+                    }
+                    Action::SendAck { cursor } => {
+                        if send_cancellable(&self.cancel, sender.send_ack(SyncAck { cursor }))
+                            .await?
+                            .is_none()
+                        {
+                            return Ok(Disconnect::Stop);
+                        }
+                    }
                     Action::ApplyBatch { events, new_cursor } => {
                         let required: Vec<_> = events
                             .iter()
@@ -411,14 +485,19 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         conversation_id,
                         body,
                     } => {
-                        let request = sender
-                            .send_message(MessageSend {
+                        let Some(request) = send_cancellable(
+                            &self.cancel,
+                            sender.send_message(MessageSend {
                                 client_message_id,
                                 conversation_id,
                                 content_type: "text/plain".into(),
                                 body,
-                            })
-                            .await?;
+                            }),
+                        )
+                        .await?
+                        else {
+                            return Ok(Disconnect::Stop);
+                        };
                         requests.insert(request, client_message_id);
                     }
                     Action::MarkConfirmed {
@@ -471,40 +550,60 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     }
                 }
             }
+            if self.cancel.is_cancelled() {
+                return Ok(Disconnect::Stop);
+            }
             if publish_live {
                 self.state.send_replace(SyncState::Live);
                 publish_live = false;
             }
             let frame = tokio::select! {
+                biased;
+                _ = self.cancel.cancelled() => return Ok(Disconnect::Stop),
                 _ = sleep_until_deadline(refresh_at) => {
-                    if self.account.force_refresh(self.identity).await.is_err() {
+                    // Complete an already-started HTTPS rotation so the single-use
+                    // replacement token is committed and published before exit.
+                    let refreshed = self.account.force_refresh(self.identity).await;
+                    if self.cancel.is_cancelled() {
+                        return Ok(Disconnect::Stop);
+                    }
+                    if refreshed.is_err() {
                         // Credential rejection already signed out; a transient failure
                         // keeps this socket and falls back to the 4001 refresh path.
                         refresh_at = None;
                         continue;
                     }
                     sessions.borrow_and_update();
-                    sender.send_auth_refresh(relay_protocol::AuthRefresh {
-                        access_token: self.account.access_token(self.identity).await?,
-                    }).await?;
-                    refresh_at = self.account.refresh_at(self.identity).await?;
+                    let Some(next) = self.forward_auth_refresh(sender).await? else {
+                        return Ok(Disconnect::Stop);
+                    };
+                    refresh_at = next;
                     continue;
                 }
                 changed = sessions.changed() => {
                     changed.map_err(|_| CoreError::NotSignedIn)?;
                     sessions.borrow_and_update();
-                    sender.send_auth_refresh(relay_protocol::AuthRefresh {
-                        access_token: self.account.access_token(self.identity).await?,
-                    }).await?;
-                    refresh_at = self.account.refresh_at(self.identity).await?;
+                    if self.cancel.is_cancelled() {
+                        return Ok(Disconnect::Stop);
+                    }
+                    let Some(next) = self.forward_auth_refresh(sender).await? else {
+                        return Ok(Disconnect::Stop);
+                    };
+                    refresh_at = next;
                     continue;
                 }
                 result = receiver.recv() => result?,
                 _ = outbound.notified() => {
+                    if self.cancel.is_cancelled() {
+                        return Ok(Disconnect::Stop);
+                    }
                     actions.extend(self.load_pending(machine, conversations).await?);
                     continue;
                 }
             };
+            if self.cancel.is_cancelled() {
+                return Ok(Disconnect::Stop);
+            }
             let caught_up = matches!(frame, WireFrame::SyncCaughtUp { .. });
             let frame = match frame {
                 WireFrame::Event(event) => {
@@ -562,6 +661,23 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 publish_live = true;
             }
         }
+    }
+
+    async fn forward_auth_refresh<S: SyncSender>(
+        &self,
+        sender: &S,
+    ) -> Result<Option<Option<tokio::time::Instant>>, Disconnect> {
+        let access_token = self.account.access_token(self.identity).await?;
+        if send_cancellable(
+            &self.cancel,
+            sender.send_auth_refresh(relay_protocol::AuthRefresh { access_token }),
+        )
+        .await?
+        .is_none()
+        {
+            return Ok(None);
+        }
+        Ok(Some(self.account.refresh_at(self.identity).await?))
     }
 
     async fn load_pending(

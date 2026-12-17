@@ -153,6 +153,7 @@ struct HistoryFake {
     calls: Arc<std::sync::Mutex<Vec<Option<SequenceNumber>>>>,
     available: bool,
     error: Arc<std::sync::Mutex<Option<CoreError>>>,
+    errors: Arc<std::sync::Mutex<std::collections::VecDeque<CoreError>>>,
 }
 
 fn history_message(n: u64) -> MessageSummary {
@@ -184,6 +185,9 @@ impl ChatApi for HistoryFake {
         query: HistoryQuery,
     ) -> Result<ConversationMessagesResponse, CoreError> {
         self.calls.lock().unwrap().push(query.before);
+        if let Some(error) = self.errors.lock().unwrap().pop_front() {
+            return Err(error);
+        }
         if let Some(error) = *self.error.lock().unwrap() {
             return Err(error);
         }
@@ -211,6 +215,20 @@ async fn history_service(
     tempfile::TempDir,
     ChatService<HistoryFake, support::Fake>,
     HistoryFake,
+) {
+    let (dir, service, api, _, _) = history_service_with_account(sequences, available).await;
+    (dir, service, api)
+}
+
+async fn history_service_with_account(
+    sequences: &[u64],
+    available: bool,
+) -> (
+    tempfile::TempDir,
+    ChatService<HistoryFake, support::Fake>,
+    HistoryFake,
+    Arc<AccountService<support::Fake>>,
+    support::Fake,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
@@ -245,15 +263,22 @@ async fn history_service(
     }
     drop(store);
     let store = StoreHandle::open(path, [3; 32]).await.unwrap();
-    let account = Arc::new(AccountService::new(support::Fake::default()));
+    let account_api = support::Fake::default();
+    let account = Arc::new(AccountService::new(account_api.clone()));
     account.restore(support::stored("saved")).await.unwrap();
     let api = HistoryFake {
         calls: Default::default(),
         available,
         error: Default::default(),
+        errors: Default::default(),
     };
-    let service = ChatService::new(api.clone(), account, support::stored("").user_id, store);
-    (dir, service, api)
+    let service = ChatService::new(
+        api.clone(),
+        account.clone(),
+        support::stored("").user_id,
+        store,
+    );
+    (dir, service, api, account, account_api)
 }
 
 #[tokio::test]
@@ -501,7 +526,11 @@ async fn conversation_upserts_publish_invalidation() {
 #[tokio::test]
 async fn offline_backfill_returns_empty_or_sparse_cache_and_pending() {
     for sequences in [vec![], vec![1, 5]] {
-        for error in [CoreError::Network, CoreError::Api(HttpErrorCode::Internal)] {
+        for error in [
+            CoreError::Network,
+            CoreError::Api(HttpErrorCode::Internal),
+            CoreError::Internal,
+        ] {
             let (dir, service, api) = history_service(&sequences, true).await;
             *api.error.lock().unwrap() = Some(error);
             let pending = service
@@ -536,6 +565,96 @@ async fn offline_backfill_returns_empty_or_sparse_cache_and_pending() {
                 reopened.page(conversation().id, None, 50).unwrap().len(),
                 sequences.len()
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn history_propagates_auth_and_permanent_errors_instead_of_cache_fallback() {
+    for sequences in [vec![], vec![1, 5]] {
+        // NotSignedIn propagates without hitting the API.
+        {
+            let (_dir, service, api, account, _account_api) =
+                history_service_with_account(&sequences, true).await;
+            account.logout().await.unwrap();
+            assert_eq!(
+                service.messages(conversation().id, None, 50).await,
+                Err(CoreError::NotSignedIn)
+            );
+            assert!(api.calls.lock().unwrap().is_empty());
+        }
+
+        // Unauthorized flows through AccountService's refresh-and-retry path before failing.
+        {
+            let (_dir, service, api, account, account_api) =
+                history_service_with_account(&sequences, true).await;
+            *api.error.lock().unwrap() = Some(CoreError::Api(HttpErrorCode::Unauthorized));
+            assert_eq!(
+                service.messages(conversation().id, None, 50).await,
+                Err(CoreError::Api(HttpErrorCode::Unauthorized))
+            );
+            assert_eq!(api.calls.lock().unwrap().len(), 2);
+            assert_eq!(
+                account_api
+                    .calls()
+                    .iter()
+                    .filter(|c| c.starts_with("refresh:"))
+                    .count(),
+                2
+            );
+            assert_eq!(account.whoami().await, Err(CoreError::NotSignedIn));
+        }
+
+        // Refresh rejection during Unauthorized retry propagates TokenReused / InvalidToken.
+        for refresh_err in [
+            CoreError::Api(HttpErrorCode::TokenReused),
+            CoreError::Api(HttpErrorCode::InvalidToken),
+        ] {
+            let (_dir, service, api, account, account_api) =
+                history_service_with_account(&sequences, true).await;
+            api.errors
+                .lock()
+                .unwrap()
+                .push_back(CoreError::Api(HttpErrorCode::Unauthorized));
+            account_api.refresh_error(refresh_err);
+            assert_eq!(
+                service.messages(conversation().id, None, 50).await,
+                Err(refresh_err)
+            );
+            assert_eq!(api.calls.lock().unwrap().len(), 1);
+            assert_eq!(account.whoami().await, Err(CoreError::NotSignedIn));
+        }
+
+        // Direct permanent/authz API errors (including HTTP 403 EmailNotVerified and 404 NotFound).
+        for error in [
+            CoreError::Api(HttpErrorCode::TokenReused),
+            CoreError::Api(HttpErrorCode::InvalidToken),
+            CoreError::Api(HttpErrorCode::EmailNotVerified),
+            CoreError::Api(HttpErrorCode::NotFound),
+            CoreError::Api(HttpErrorCode::InvalidRequest),
+        ] {
+            let (_dir, service, api, _account, _account_api) =
+                history_service_with_account(&sequences, true).await;
+            *api.error.lock().unwrap() = Some(error);
+            assert_eq!(
+                service.messages(conversation().id, None, 50).await,
+                Err(error)
+            );
+            assert_eq!(api.calls.lock().unwrap().len(), 1);
+        }
+
+        // Single Unauthorized recovered by refresh succeeds and fills history.
+        {
+            let (_dir, service, api, account, _account_api) =
+                history_service_with_account(&sequences, true).await;
+            api.errors
+                .lock()
+                .unwrap()
+                .push_back(CoreError::Api(HttpErrorCode::Unauthorized));
+            let rows = service.messages(conversation().id, None, 50).await.unwrap();
+            assert!(!rows.is_empty());
+            assert_eq!(api.calls.lock().unwrap().len(), 2);
+            assert!(account.whoami().await.is_ok());
         }
     }
 }

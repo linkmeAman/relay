@@ -34,7 +34,8 @@ pub enum EngineState {
     Stopped,
     /// Starting up, before credentials or the socket exist.
     Starting,
-    /// Account signed in, chat configured and sync live.
+    /// Reserved for a connected messaging transport; not currently entered
+    /// (`SyncState::Live` tracks live sync status).
     Online,
     /// Signed in with durable storage ready; the socket is reconnecting.
     Offline,
