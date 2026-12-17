@@ -82,6 +82,76 @@ mod tests {
         assert_eq!(result.unwrap_err(), BridgeError::from(CoreError::Internal));
     }
 
+    fn strip_leading_ws_and_comments(mut s: &str) -> &str {
+        loop {
+            s = s.trim_start();
+            if let Some(rest) = s.strip_prefix("//") {
+                match rest.find('\n') {
+                    Some(end) => s = &rest[end + 1..],
+                    None => return "",
+                }
+            } else if let Some(mut rest) = s.strip_prefix("/*") {
+                let mut depth = 1usize;
+                while depth > 0 {
+                    let next_open = rest.find("/*");
+                    let next_close = rest.find("*/");
+                    match (next_open, next_close) {
+                        (_, None) => return "",
+                        (Some(o), Some(c)) if o < c => {
+                            depth += 1;
+                            rest = &rest[o + 2..];
+                        }
+                        (_, Some(c)) => {
+                            depth -= 1;
+                            rest = &rest[c + 2..];
+                        }
+                    }
+                }
+                s = rest;
+            } else {
+                return s;
+            }
+        }
+    }
+
+    fn has_panic_guard(body: &str, is_async: bool) -> bool {
+        let Some(inner) = body.trim_start().strip_prefix('{') else {
+            return false;
+        };
+        let first_expr = strip_leading_ws_and_comments(inner);
+        let prefix = if is_async { "guard_async(" } else { "guard(" };
+        first_expr.starts_with(prefix)
+    }
+
+    #[test]
+    fn bridge_panic_guard_predicate_rejects_comments_aliases_and_late_guards() {
+        assert!(has_panic_guard("{ guard(|| Ok(())) }", false));
+        assert!(has_panic_guard(
+            "{ // leading note\n guard(|| Ok(())) }",
+            false
+        ));
+        assert!(has_panic_guard(
+            "{ /* leading note */ guard_async(async { Ok(()) }).await }",
+            true
+        ));
+        assert!(!has_panic_guard("{ // guard(\n Ok(()) }", false));
+        assert!(!has_panic_guard("{ /* guard( */ Ok(()) }", false));
+        assert!(!has_panic_guard("{ safe_guard(|| Ok(())) }", false));
+        assert!(!has_panic_guard(
+            "{ do_unguarded(); guard(|| Ok(())) }",
+            false
+        ));
+        assert!(!has_panic_guard(
+            "{ do_unguarded(); guard_async(async { Ok(()) }).await }",
+            true
+        ));
+        assert!(!has_panic_guard("{ guard(|| Ok(())) }", true));
+        assert!(!has_panic_guard(
+            "{ guard_async(async { Ok(()) }).await }",
+            false
+        ));
+    }
+
     /// CE-014: every exported FFI entrypoint must run inside `guard` or `guard_async`,
     /// so a new function cannot reach Dart without a panic guard.
     #[test]
@@ -92,12 +162,16 @@ mod tests {
             let path = entry.unwrap().path();
             let source = std::fs::read_to_string(&path).unwrap();
             let exported = source.split("#[cfg(test)]").next().unwrap_or_default();
-            let starts: Vec<usize> = exported
+            let starts: Vec<(usize, bool)> = exported
                 .match_indices("\npub fn ")
-                .chain(exported.match_indices("\npub async fn "))
-                .map(|(at, _)| at)
+                .map(|(at, _)| (at, false))
+                .chain(
+                    exported
+                        .match_indices("\npub async fn ")
+                        .map(|(at, _)| (at, true)),
+                )
                 .collect();
-            for start in starts {
+            for (start, is_async) in starts {
                 let rest = &exported[start..];
                 let open = rest.find('{').unwrap();
                 let mut depth = 0usize;
@@ -115,7 +189,7 @@ mod tests {
                 }
                 let body = &rest[open..=end];
                 assert!(
-                    body.contains("guard(") || body.contains("guard_async("),
+                    has_panic_guard(body, is_async),
                     "unguarded bridge entrypoint in {}: {}",
                     path.display(),
                     rest.lines().nth(1).unwrap_or_default()
