@@ -152,9 +152,10 @@ class EngineService {
   Stream<bool> get credentialsUnsavedStream => _unsavedController.stream;
 
   /// Whether secure storage still holds a stale or signed-out session because
-  /// deleting it failed. Local state is signed out regardless; remote rejection
-  /// on the next start is not guaranteed if revocation did not reach the server
-  /// (CE-042, CE-043, SEC-027).
+  /// deleting it failed. Local state is signed out after logout, but may remain
+  /// signed in after rotation cleanup; remote rejection on the next start is
+  /// not guaranteed if revocation did not reach the server (CE-042, CE-043,
+  /// SEC-027).
   bool get credentialsNotCleared => _credentialsNotCleared;
 
   /// Every change of [credentialsNotCleared].

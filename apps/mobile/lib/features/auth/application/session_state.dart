@@ -36,9 +36,10 @@ class SessionState {
   final bool credentialsUnsaved;
 
   /// Secure storage failed to delete a stale or signed-out session. Local
-  /// state is signed out anyway, and the credential may still remain on this
-  /// device; remote rejection on the next start is not guaranteed if
-  /// revocation did not reach the server (CE-043, SEC-027).
+  /// state is signed out after logout, but may remain signed in after rotation
+  /// cleanup. The credential may still remain on this device; remote rejection
+  /// on the next start is not guaranteed if revocation did not reach the server
+  /// (CE-043, SEC-027).
   final bool credentialsNotCleared;
 
   SessionState copyWith({
