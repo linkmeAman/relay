@@ -153,16 +153,24 @@ async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
     }
 }
 
+/// Runs a cancellable future, returning `None` if `cancel` fires first.
+async fn cancellable<T, F: std::future::Future<Output = T>>(
+    cancel: &CancellationToken,
+    future: F,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => None,
+        value = future => Some(value),
+    }
+}
+
 /// Runs a cancellable socket send, returning `Ok(None)` if cancelled first.
 async fn send_cancellable<T, F: std::future::Future<Output = Result<T, WsError>>>(
     cancel: &CancellationToken,
     send: F,
 ) -> Result<Option<T>, WsError> {
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Ok(None),
-        result = send => result.map(Some),
-    }
+    cancellable(cancel, send).await.transpose()
 }
 
 /// Errors proving the stored credentials are no longer accepted.
@@ -225,7 +233,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     let cursor = self.store.run(|s| s.cursor()).await?;
                     let mut machine = SyncMachine::new(cursor);
                     let mut conversations = HashMap::new();
-                    self.load_pending(&mut machine, &mut conversations).await?;
+                    let Some(_) = self
+                        .load_pending(&mut machine, &mut conversations)
+                        .await?
+                    else {
+                        return Ok((machine, conversations));
+                    };
                     Ok::<_, CoreError>((machine, conversations))
                 } => result,
             };
@@ -243,10 +256,17 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 if self.cancel.is_cancelled() {
                                     return;
                                 }
-                                self.account
-                                    .access_token(self.identity)
-                                    .await
-                                    .map(|access| (machine, conversations, access))
+                                match cancellable(
+                                    &self.cancel,
+                                    self.account.access_token(self.identity),
+                                )
+                                .await
+                                {
+                                    Some(result) => {
+                                        result.map(|access| (machine, conversations, access))
+                                    }
+                                    None => return,
+                                }
                             }
                             Err(error) => {
                                 if self.cancel.is_cancelled() {
@@ -256,10 +276,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             }
                         }
                     } else {
-                        self.account
-                            .access_token(self.identity)
+                        match cancellable(&self.cancel, self.account.access_token(self.identity))
                             .await
-                            .map(|access| (machine, conversations, access))
+                        {
+                            Some(result) => result.map(|access| (machine, conversations, access)),
+                            None => return,
+                        }
                     }
                 }
                 Err(error) => Err(error),
@@ -313,18 +335,19 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     self.state.send_replace(SyncState::SignedOut);
                     return;
                 }
+                Disconnect::Socket(WsError::UnsupportedVersion) => {
+                    // An app update, not a sign-out: keep the stored session and
+                    // stop reconnecting (`CE-043`, `PRO-020`, `UID-022`).
+                    self.state.send_replace(SyncState::UpdateRequired);
+                    return;
+                }
+                _ if self.cancel.is_cancelled() => return,
                 Disconnect::Socket(WsError::Unauthorized) => {
                     // A token rotated during this connection (in-band refresh) is
                     // tried on reconnect before spending another single-use refresh.
                     let current = self.account.access_token(self.identity).await.ok();
                     refresh_required = current.is_none() || current == used_access;
                     None
-                }
-                Disconnect::Socket(WsError::UnsupportedVersion) => {
-                    // An app update, not a sign-out: keep the stored session and
-                    // stop reconnecting (`CE-043`, `PRO-020`, `UID-022`).
-                    self.state.send_replace(SyncState::UpdateRequired);
-                    return;
                 }
                 Disconnect::Retry(delay) => delay,
                 Disconnect::Socket(_) => None,
@@ -359,6 +382,11 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             .await
         {
             Ok(result) => result,
+            Err(
+                error @ (Disconnect::Revoked
+                | Disconnect::Socket(WsError::SessionRevoked | WsError::UnsupportedVersion)),
+            ) => error,
+            Err(_) if self.cancel.is_cancelled() => Disconnect::Stop,
             Err(error) => error,
         }
     }
@@ -377,7 +405,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         }
         let mut sessions = self.account.session_stream();
         sessions.borrow_and_update();
-        let current = self.account.access_token(self.identity).await?;
+        let Some(current) =
+            cancellable(&self.cancel, self.account.access_token(self.identity)).await
+        else {
+            return Ok(Disconnect::Stop);
+        };
+        let current = current?;
         if current != access
             && send_cancellable(
                 &self.cancel,
@@ -390,7 +423,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         {
             return Ok(Disconnect::Stop);
         }
-        let mut refresh_at = self.account.refresh_at(self.identity).await?;
+        let Some(refresh_at) =
+            cancellable(&self.cancel, self.account.refresh_at(self.identity)).await
+        else {
+            return Ok(Disconnect::Stop);
+        };
+        let mut refresh_at = refresh_at?;
         let mut cache = HashMap::new();
         let mut requests = HashMap::new();
         let mut actions: VecDeque<_> = machine.handle(Input::Connected).into();
@@ -441,18 +479,31 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             .iter()
                             .map(|m: &ConfirmedMessage| m.conversation_id)
                             .collect();
-                        let applied = async {
-                            let rows = self.ensure_conversations(&required, &conversations).await?;
-                            let own = self.identity.user_id;
-                            self.store
-                                .run(move |s| {
-                                    s.apply_batch_with_conversations(
-                                        &rows, &messages, new_cursor, own,
-                                    )
-                                })
-                                .await
-                        }
-                        .await;
+                        let rows = match self.ensure_conversations(&required, &conversations).await
+                        {
+                            Ok(Some(rows)) => Some(rows),
+                            Ok(None) => return Ok(Disconnect::Stop),
+                            Err(_) if self.cancel.is_cancelled() => {
+                                return Ok(Disconnect::Stop);
+                            }
+                            Err(_) => None,
+                        };
+                        let applied = match rows {
+                            Some(rows) => {
+                                if self.cancel.is_cancelled() {
+                                    return Ok(Disconnect::Stop);
+                                }
+                                let own = self.identity.user_id;
+                                self.store
+                                    .run(move |s| {
+                                        s.apply_batch_with_conversations(
+                                            &rows, &messages, new_cursor, own,
+                                        )
+                                    })
+                                    .await
+                            }
+                            None => Err(CoreError::Internal),
+                        };
                         let follow = match applied {
                             Ok(()) => {
                                 for id in conversations {
@@ -470,14 +521,19 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     Action::ResetSnapshot => {
                         let head = snapshot_head.take().ok_or(CoreError::Internal)?;
                         self.state.send_replace(SyncState::CatchingUp);
-                        super::snapshot::reset(
+                        let Some(()) = super::snapshot::reset(
                             &self.api,
                             &self.account,
+                            self.identity,
+                            &self.cancel,
                             &self.store,
                             head,
                             &self.changes,
                         )
-                        .await?;
+                        .await?
+                        else {
+                            return Ok(Disconnect::Stop);
+                        };
                         actions.extend(machine.handle(Input::SnapshotApplied { head }));
                     }
                     Action::SendMessage {
@@ -508,13 +564,19 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         let conversation = *conversations
                             .get(&client_message_id)
                             .ok_or(CoreError::Internal)?;
-                        let row = self
+                        let Some(row) = self
                             .fetch_message(conversation, message_id, sequence_number)
-                            .await?;
+                            .await?
+                        else {
+                            return Ok(Disconnect::Stop);
+                        };
                         if row.sender_id != self.identity.user_id
                             || row.client_message_id != client_message_id
                         {
                             return Err(CoreError::Internal.into());
+                        }
+                        if self.cancel.is_cancelled() {
+                            return Ok(Disconnect::Stop);
                         }
                         let own = self.identity.user_id;
                         self.store
@@ -594,10 +656,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 }
                 result = receiver.recv() => result?,
                 _ = outbound.notified() => {
-                    if self.cancel.is_cancelled() {
+                    let Some(loaded) = self.load_pending(machine, conversations).await? else {
                         return Ok(Disconnect::Stop);
-                    }
-                    actions.extend(self.load_pending(machine, conversations).await?);
+                    };
+                    actions.extend(loaded);
                     continue;
                 }
             };
@@ -609,13 +671,16 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 WireFrame::Event(event) => {
                     let own_client_message_id = if event.event_type == EventType::MessageNew {
                         let seq = event.sequence_number.ok_or(CoreError::Internal)?;
-                        let m = self
+                        let Some(m) = self
                             .fetch_message(
                                 event.conversation_id,
                                 event.message_id.ok_or(CoreError::Internal)?,
                                 seq,
                             )
-                            .await?;
+                            .await?
+                        else {
+                            return Ok(Disconnect::Stop);
+                        };
                         let own =
                             (m.sender_id == self.identity.user_id).then_some(m.client_message_id);
                         cache.insert(event.event_seq, m);
@@ -667,7 +732,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         &self,
         sender: &S,
     ) -> Result<Option<Option<tokio::time::Instant>>, Disconnect> {
-        let access_token = self.account.access_token(self.identity).await?;
+        let Some(access_token) =
+            cancellable(&self.cancel, self.account.access_token(self.identity)).await
+        else {
+            return Ok(None);
+        };
+        let access_token = access_token?;
         if send_cancellable(
             &self.cancel,
             sender.send_auth_refresh(relay_protocol::AuthRefresh { access_token }),
@@ -677,19 +747,25 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         {
             return Ok(None);
         }
-        Ok(Some(self.account.refresh_at(self.identity).await?))
+        let Some(next) = cancellable(&self.cancel, self.account.refresh_at(self.identity)).await
+        else {
+            return Ok(None);
+        };
+        Ok(Some(next?))
     }
 
     async fn load_pending(
         &self,
         machine: &mut SyncMachine,
         conversations: &mut HashMap<ClientMessageId, ConversationId>,
-    ) -> Result<Vec<Action>, CoreError> {
+    ) -> Result<Option<Vec<Action>>, CoreError> {
+        let Some(rows) =
+            cancellable(&self.cancel, self.store.run(|s| s.list_in_creation_order())).await
+        else {
+            return Ok(None);
+        };
         let mut actions = Vec::new();
-        for row in self
-            .store
-            .run(|s| s.list_in_creation_order())
-            .await?
+        for row in rows?
             .into_iter()
             .filter(|row| row.status == PendingStatus::Pending)
         {
@@ -705,7 +781,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 body,
             }));
         }
-        Ok(actions)
+        Ok(Some(actions))
     }
 
     async fn fetch_message(
@@ -713,11 +789,11 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         conversation: ConversationId,
         id: MessageId,
         seq: SequenceNumber,
-    ) -> Result<ConfirmedMessage, CoreError> {
+    ) -> Result<Option<ConfirmedMessage>, CoreError> {
         let before = seq.next().map_err(|_| CoreError::Internal)?;
-        let page = self
+        let Some(page) = self
             .account
-            .with_session_access(self.identity, |access| {
+            .with_session_access_cancellable(self.identity, Some(&self.cancel), |access| {
                 self.api.history(
                     access,
                     conversation,
@@ -727,7 +803,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     },
                 )
             })
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         let m = page
             .messages
             .into_iter()
@@ -738,7 +817,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         } else {
             m.body.ok_or(CoreError::Internal)?.into_bytes()
         };
-        Ok(ConfirmedMessage {
+        Ok(Some(ConfirmedMessage {
             id: m.id,
             conversation_id: conversation,
             sender_id: m.sender_id,
@@ -747,7 +826,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             body,
             created_at: m.created_at,
             parked: m.parked,
-        })
+        }))
     }
 
     /// Fetches summaries missing locally for `ids`. Message conversations must
@@ -757,28 +836,38 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         &self,
         ids: &[ConversationId],
         with_messages: &[ConversationId],
-    ) -> Result<Vec<ConversationRow>, CoreError> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
+    ) -> Result<Option<Vec<ConversationRow>>, CoreError> {
+        if self.cancel.is_cancelled() {
+            return Ok(None);
         }
-        let local = self.store.run(|s| s.conversations()).await?;
+        if ids.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let Some(local) = cancellable(&self.cancel, self.store.run(|s| s.conversations())).await
+        else {
+            return Ok(None);
+        };
+        let local = local?;
         let missing: Vec<_> = ids
             .iter()
             .filter(|id| !local.iter().any(|c| c.id == **id))
             .copied()
             .collect();
         if missing.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let mut rows: Vec<ConversationRow> = Vec::new();
         let mut cursor = None;
         loop {
-            let page = self
+            let Some(page) = self
                 .account
-                .with_session_access(self.identity, |access| {
+                .with_session_access_cancellable(self.identity, Some(&self.cancel), |access| {
                     self.api.list_conversations(access, cursor.clone())
                 })
-                .await?;
+                .await?
+            else {
+                return Ok(None);
+            };
             for summary in page.conversations {
                 let row = ConversationRow {
                     id: summary.id,
@@ -800,7 +889,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     if !with_messages.iter().all(found) {
                         return Err(CoreError::Internal);
                     }
-                    return Ok(rows);
+                    return Ok(Some(rows));
                 }
             }
         }

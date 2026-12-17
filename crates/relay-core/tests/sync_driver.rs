@@ -1894,3 +1894,652 @@ async fn past_expiry_does_not_spin_and_still_refreshes_on_4001() {
     assert!(refreshes.try_recv().is_err());
     cancel.cancel();
 }
+
+enum ChatStep<T> {
+    Ready(Result<T, CoreError>),
+    Gated {
+        started: mpsc::UnboundedSender<()>,
+        release: tokio::sync::oneshot::Receiver<Result<T, CoreError>>,
+    },
+}
+
+#[derive(Default)]
+struct GatedChatState {
+    calls: Vec<String>,
+    lists: std::collections::VecDeque<ChatStep<ConversationListResponse>>,
+    histories: std::collections::VecDeque<ChatStep<ConversationMessagesResponse>>,
+}
+
+#[derive(Clone, Default)]
+struct GatedChat(Arc<std::sync::Mutex<GatedChatState>>);
+
+impl GatedChat {
+    fn calls(&self) -> Vec<String> {
+        self.0.lock().unwrap().calls.clone()
+    }
+
+    fn push_list(&self, result: Result<ConversationListResponse, CoreError>) {
+        self.0
+            .lock()
+            .unwrap()
+            .lists
+            .push_back(ChatStep::Ready(result));
+    }
+
+    fn gate_list(
+        &self,
+    ) -> (
+        mpsc::UnboundedReceiver<()>,
+        tokio::sync::oneshot::Sender<Result<ConversationListResponse, CoreError>>,
+    ) {
+        let (started, started_rx) = mpsc::unbounded_channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        self.0
+            .lock()
+            .unwrap()
+            .lists
+            .push_back(ChatStep::Gated { started, release });
+        (started_rx, release_tx)
+    }
+
+    fn push_history(&self, result: Result<ConversationMessagesResponse, CoreError>) {
+        self.0
+            .lock()
+            .unwrap()
+            .histories
+            .push_back(ChatStep::Ready(result));
+    }
+
+    fn gate_history(
+        &self,
+    ) -> (
+        mpsc::UnboundedReceiver<()>,
+        tokio::sync::oneshot::Sender<Result<ConversationMessagesResponse, CoreError>>,
+    ) {
+        let (started, started_rx) = mpsc::unbounded_channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        self.0
+            .lock()
+            .unwrap()
+            .histories
+            .push_back(ChatStep::Gated { started, release });
+        (started_rx, release_tx)
+    }
+}
+
+impl ChatApi for GatedChat {
+    async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
+        unreachable!()
+    }
+
+    async fn list_conversations(
+        &self,
+        access: String,
+        _: Option<String>,
+    ) -> Result<ConversationListResponse, CoreError> {
+        let step = {
+            let mut state = self.0.lock().unwrap();
+            state.calls.push(format!("list:{access}"));
+            state.lists.pop_front().expect("unexpected list call")
+        };
+        match step {
+            ChatStep::Ready(res) => res,
+            ChatStep::Gated { started, release } => {
+                let _ = started.send(());
+                release.await.unwrap_or(Err(CoreError::Internal))
+            }
+        }
+    }
+
+    async fn history(
+        &self,
+        access: String,
+        id: ConversationId,
+        _: HistoryQuery,
+    ) -> Result<ConversationMessagesResponse, CoreError> {
+        let step = {
+            let mut state = self.0.lock().unwrap();
+            state.calls.push(format!("history:{access}:{id}"));
+            state
+                .histories
+                .pop_front()
+                .expect("unexpected history call")
+        };
+        match step {
+            ChatStep::Ready(res) => res,
+            ChatStep::Gated { started, release } => {
+                let _ = started.send(());
+                release.await.unwrap_or(Err(CoreError::Internal))
+            }
+        }
+    }
+}
+
+fn test_conversation(n: u8) -> ConversationSummary {
+    ConversationSummary {
+        id: format!("00000000-0000-0000-0000-{n:012}").parse().unwrap(),
+        kind: ConversationKind::Direct,
+        peer: ConversationPeer {
+            user_id: "00000000-0000-0000-0000-000000000099".parse().unwrap(),
+            handle: format!("peer{n}"),
+        },
+        last_sequence: relay_domain::SequenceNumber(1),
+        created_at: "2026-12-09T00:00:00Z".into(),
+    }
+}
+
+fn test_message(n: u8) -> MessageSummary {
+    MessageSummary {
+        id: format!("00000000-0000-0000-0001-{n:012}").parse().unwrap(),
+        client_message_id: format!("00000000-0000-0000-0002-{n:012}").parse().unwrap(),
+        sender_id: "00000000-0000-0000-0000-000000000099".parse().unwrap(),
+        sender_device_id: support::other_device(),
+        sequence_number: relay_domain::SequenceNumber(n.into()),
+        content_type: "text/plain".into(),
+        body: Some(format!("message {n}")),
+        created_at: format!("2026-12-09T00:00:{n:02}Z"),
+        parked: false,
+    }
+}
+
+#[tokio::test]
+async fn cancel_during_stalled_snapshot_reset_exits_promptly_without_further_chat_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let api = support::Fake::default();
+    let account = Arc::new(AccountService::new(api.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+
+    let conv_a = test_conversation(10);
+    let conv_b = test_conversation(20);
+    let chat_api = GatedChat::default();
+    chat_api.push_list(Ok(ConversationListResponse {
+        conversations: vec![conv_a.clone(), conv_b.clone()],
+        next_cursor: None,
+    }));
+    let (mut history_started, history_release) = chat_api.gate_history();
+    chat_api.push_history(Ok(ConversationMessagesResponse {
+        messages: vec![],
+        next_before: None,
+    }));
+
+    let (tx, incoming) = mpsc::channel(4);
+    let (accesses_tx, mut accesses) = mpsc::unbounded_channel();
+    let (auth, mut refreshes) = mpsc::unbounded_channel();
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut handle = SyncDriver::spawn(
+        RecordingTransport {
+            connections: Mutex::new([incoming].into()),
+            accesses: accesses_tx,
+            auth,
+            hello,
+        },
+        chat_api.clone(),
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    assert_eq!(accesses.recv().await.unwrap(), "rotated-access");
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+
+    tx.send(Ok(ServerFrame::SyncResetRequired {
+        request_id: None,
+        payload: SyncResetRequired {
+            head: Some(EventSeq(5)),
+        },
+    }))
+    .await
+    .unwrap();
+    history_started.recv().await.unwrap();
+
+    tokio::time::pause();
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.state.changed().await.is_ok() {}
+    })
+    .await
+    .expect("driver must retire promptly when cancelled during stalled snapshot fetch");
+
+    assert!(
+        history_release.is_closed(),
+        "stalled snapshot HTTP fetch must be dropped on cancel"
+    );
+    assert!(tx.is_closed(), "cancelled driver must close the socket");
+    assert!(refreshes.try_recv().is_err());
+    assert!(hellos.try_recv().is_err());
+    assert_eq!(
+        chat_api.calls(),
+        vec![
+            "list:rotated-access".to_string(),
+            format!("history:rotated-access:{}", conv_a.id),
+        ],
+        "no further conversation history requests may start after pause"
+    );
+    assert_eq!(
+        api.calls()
+            .iter()
+            .filter(|c| c.starts_with("refresh:"))
+            .count(),
+        1
+    );
+    let stored = relay_storage::Store::open(path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(0));
+    assert!(stored.conversations().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cancel_during_stalled_message_fetch_exits_promptly_without_further_chat_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let api = support::Fake::default();
+    let account = Arc::new(AccountService::new(api.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+
+    let conv = test_conversation(10);
+    let msg = test_message(1);
+    let chat_api = GatedChat::default();
+    let (mut history_started, history_release) = chat_api.gate_history();
+
+    let (tx, incoming) = mpsc::channel(4);
+    let (accesses_tx, mut accesses) = mpsc::unbounded_channel();
+    let (auth, mut refreshes) = mpsc::unbounded_channel();
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut handle = SyncDriver::spawn(
+        RecordingTransport {
+            connections: Mutex::new([incoming].into()),
+            accesses: accesses_tx,
+            auth,
+            hello,
+        },
+        chat_api.clone(),
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    assert_eq!(accesses.recv().await.unwrap(), "rotated-access");
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+    tx.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: relay_protocol::SyncCaughtUp { head: EventSeq(0) },
+    }))
+    .await
+    .unwrap();
+    while *handle.state.borrow_and_update() != SyncState::Live {
+        handle.state.changed().await.unwrap();
+    }
+
+    tx.send(Ok(ServerFrame::Event(relay_protocol::Event {
+        event_seq: EventSeq(1),
+        event_type: relay_protocol::EventType::MessageNew,
+        conversation_id: conv.id,
+        message_id: Some(msg.id),
+        sequence_number: Some(msg.sequence_number),
+    })))
+    .await
+    .unwrap();
+    history_started.recv().await.unwrap();
+
+    tokio::time::pause();
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.state.changed().await.is_ok() {}
+    })
+    .await
+    .expect("driver must retire promptly when cancelled during stalled message fetch");
+
+    assert!(
+        history_release.is_closed(),
+        "stalled message fetch must be dropped on cancel"
+    );
+    assert!(tx.is_closed(), "cancelled driver must close the socket");
+    assert!(refreshes.try_recv().is_err());
+    assert!(hellos.try_recv().is_err());
+    assert_eq!(
+        chat_api.calls(),
+        vec![format!("history:rotated-access:{}", conv.id)]
+    );
+    assert_eq!(
+        api.calls()
+            .iter()
+            .filter(|c| c.starts_with("refresh:"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn cancel_during_stalled_batch_ensure_conversations_exits_promptly() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let api = support::Fake::default();
+    let account = Arc::new(AccountService::new(api));
+    account.restore(support::stored("saved")).await.unwrap();
+
+    let conv = test_conversation(10);
+    let chat_api = GatedChat::default();
+    let (mut list_started, list_release) = chat_api.gate_list();
+
+    let (tx, incoming) = mpsc::channel(4);
+    let (accesses_tx, mut accesses) = mpsc::unbounded_channel();
+    let (auth, mut refreshes) = mpsc::unbounded_channel();
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut handle = SyncDriver::spawn(
+        RecordingTransport {
+            connections: Mutex::new([incoming].into()),
+            accesses: accesses_tx,
+            auth,
+            hello,
+        },
+        chat_api.clone(),
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    assert_eq!(accesses.recv().await.unwrap(), "rotated-access");
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+
+    tx.send(Ok(ServerFrame::Event(relay_protocol::Event {
+        event_seq: EventSeq(1),
+        event_type: relay_protocol::EventType::ConversationCreated,
+        conversation_id: conv.id,
+        message_id: None,
+        sequence_number: None,
+    })))
+    .await
+    .unwrap();
+    tx.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: relay_protocol::SyncCaughtUp { head: EventSeq(1) },
+    }))
+    .await
+    .unwrap();
+    list_started.recv().await.unwrap();
+
+    tokio::time::pause();
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.state.changed().await.is_ok() {}
+    })
+    .await
+    .expect("driver must retire promptly when cancelled during stalled batch preparation");
+
+    assert!(
+        list_release.is_closed(),
+        "stalled batch conversation fetch must be dropped on cancel"
+    );
+    assert!(tx.is_closed(), "cancelled driver must close the socket");
+    assert!(refreshes.try_recv().is_err());
+    assert!(hellos.try_recv().is_err());
+    assert_eq!(chat_api.calls(), vec!["list:rotated-access".to_string()]);
+}
+
+#[tokio::test]
+async fn cancel_during_refresh_triggered_by_authenticated_chat_fetch_completes_rotation_and_stops_chat_work()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let api = support::Fake::default();
+    api.refresh_response(RefreshResponse {
+        access_token: "initial-access".into(),
+        refresh_token: "initial-refresh".into(),
+        access_expires_at: "2099-01-01T00:00:00Z".into(),
+    });
+    let account = Arc::new(AccountService::new(api.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let mut sessions = account.session_stream();
+    sessions.borrow_and_update();
+
+    let conv = test_conversation(10);
+    let msg = test_message(1);
+    let chat_api = GatedChat::default();
+    chat_api.push_history(Err(CoreError::Api(HttpErrorCode::Unauthorized)));
+    chat_api.push_history(Ok(ConversationMessagesResponse {
+        messages: vec![msg.clone()],
+        next_before: None,
+    }));
+
+    let (tx, incoming) = mpsc::channel(4);
+    let (accesses_tx, mut accesses) = mpsc::unbounded_channel();
+    let (auth, mut refreshes) = mpsc::unbounded_channel();
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut handle = SyncDriver::spawn(
+        RecordingTransport {
+            connections: Mutex::new([incoming].into()),
+            accesses: accesses_tx,
+            auth,
+            hello,
+        },
+        chat_api.clone(),
+        account.clone(),
+        store.clone(),
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    assert_eq!(accesses.recv().await.unwrap(), "initial-access");
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+    tx.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: relay_protocol::SyncCaughtUp { head: EventSeq(0) },
+    }))
+    .await
+    .unwrap();
+    while *handle.state.borrow_and_update() != SyncState::Live {
+        handle.state.changed().await.unwrap();
+    }
+
+    api.refresh_response(RefreshResponse {
+        access_token: "replacement-access".into(),
+        refresh_token: "replacement-refresh".into(),
+        access_expires_at: "2099-01-01T00:00:00Z".into(),
+    });
+    let (mut accepted_rx, release_tx) = api.gate_refresh();
+
+    tx.send(Ok(ServerFrame::Event(relay_protocol::Event {
+        event_seq: EventSeq(1),
+        event_type: relay_protocol::EventType::MessageNew,
+        conversation_id: conv.id,
+        message_id: Some(msg.id),
+        sequence_number: Some(msg.sequence_number),
+    })))
+    .await
+    .unwrap();
+
+    let consumed = accepted_rx.recv().await.unwrap();
+    assert_eq!(consumed, "initial-refresh");
+
+    tokio::time::pause();
+    cancel.cancel();
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !release_tx.is_closed(),
+        "already-started single-use refresh must not be cancelled mid-flight"
+    );
+
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.state.changed().await.is_ok() {}
+    })
+    .await
+    .expect("driver must retire once in-flight refresh completes");
+
+    assert!(tx.is_closed(), "cancelled driver must close the socket");
+    assert!(
+        refreshes.try_recv().is_err(),
+        "cancelled driver must not send auth.refresh on the closing socket"
+    );
+    assert!(
+        hellos.try_recv().is_err(),
+        "cancelled driver must not send further protocol frames"
+    );
+    assert!(
+        matches!(
+            &*sessions.borrow_and_update(),
+            relay_core::SessionEvent::Rotated(s) if s.refresh_token == "replacement-refresh"
+        ),
+        "replacement credentials must be committed and published before exit"
+    );
+    assert_eq!(
+        chat_api.calls(),
+        vec![format!("history:initial-access:{}", conv.id)],
+        "cancelled driver must not retry chat request after refresh completes"
+    );
+
+    let (_resumed_tx, resumed) = mpsc::channel(4);
+    let (resumed_accesses_tx, mut resumed_accesses) = mpsc::unbounded_channel();
+    let (resumed_auth, _resumed_refreshes) = mpsc::unbounded_channel();
+    let (resumed_hello, mut resumed_hellos) = mpsc::unbounded_channel();
+    let resume_cancel = CancellationToken::new();
+    let _resumed_handle = SyncDriver::spawn(
+        RecordingTransport {
+            connections: Mutex::new([resumed].into()),
+            accesses: resumed_accesses_tx,
+            auth: resumed_auth,
+            hello: resumed_hello,
+        },
+        FakeChat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        resume_cancel.clone(),
+    );
+    assert_eq!(resumed_accesses.recv().await.unwrap(), "replacement-access");
+    assert_eq!(resumed_hellos.recv().await, Some(EventSeq(0)));
+    assert_eq!(
+        api.calls()
+            .iter()
+            .filter(|c| c.as_str() == "refresh:initial-refresh")
+            .count(),
+        1,
+        "consumed refresh token must never be submitted again on resume"
+    );
+    resume_cancel.cancel();
+}
+
+#[tokio::test]
+async fn cancel_during_refresh_triggered_by_snapshot_reset_completes_rotation_and_stops_chat_work()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let api = support::Fake::default();
+    api.refresh_response(RefreshResponse {
+        access_token: "initial-access".into(),
+        refresh_token: "initial-refresh".into(),
+        access_expires_at: "2099-01-01T00:00:00Z".into(),
+    });
+    let account = Arc::new(AccountService::new(api.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let mut sessions = account.session_stream();
+    sessions.borrow_and_update();
+
+    let conv = test_conversation(10);
+    let chat_api = GatedChat::default();
+    chat_api.push_list(Err(CoreError::Api(HttpErrorCode::Unauthorized)));
+    chat_api.push_list(Ok(ConversationListResponse {
+        conversations: vec![conv],
+        next_cursor: None,
+    }));
+
+    let (tx, incoming) = mpsc::channel(4);
+    let (accesses_tx, mut accesses) = mpsc::unbounded_channel();
+    let (auth, mut refreshes) = mpsc::unbounded_channel();
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut handle = SyncDriver::spawn(
+        RecordingTransport {
+            connections: Mutex::new([incoming].into()),
+            accesses: accesses_tx,
+            auth,
+            hello,
+        },
+        chat_api.clone(),
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    assert_eq!(accesses.recv().await.unwrap(), "initial-access");
+    assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+
+    api.refresh_response(RefreshResponse {
+        access_token: "replacement-access".into(),
+        refresh_token: "replacement-refresh".into(),
+        access_expires_at: "2099-01-01T00:00:00Z".into(),
+    });
+    let (mut accepted_rx, release_tx) = api.gate_refresh();
+
+    tx.send(Ok(ServerFrame::SyncResetRequired {
+        request_id: None,
+        payload: SyncResetRequired {
+            head: Some(EventSeq(5)),
+        },
+    }))
+    .await
+    .unwrap();
+
+    let consumed = accepted_rx.recv().await.unwrap();
+    assert_eq!(consumed, "initial-refresh");
+
+    tokio::time::pause();
+    cancel.cancel();
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !release_tx.is_closed(),
+        "already-started single-use refresh must not be cancelled mid-flight"
+    );
+
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.state.changed().await.is_ok() {}
+    })
+    .await
+    .expect("driver must retire once in-flight refresh completes");
+
+    assert!(tx.is_closed(), "cancelled driver must close the socket");
+    assert!(refreshes.try_recv().is_err());
+    assert!(hellos.try_recv().is_err());
+    assert!(
+        matches!(
+            &*sessions.borrow_and_update(),
+            relay_core::SessionEvent::Rotated(s) if s.refresh_token == "replacement-refresh"
+        ),
+        "replacement credentials must be committed and published before exit"
+    );
+    assert_eq!(
+        chat_api.calls(),
+        vec!["list:initial-access".to_string()],
+        "cancelled driver must not retry snapshot list or fetch history after refresh completes"
+    );
+    assert_eq!(
+        api.calls()
+            .iter()
+            .filter(|c| c.as_str() == "refresh:initial-refresh")
+            .count(),
+        1
+    );
+}

@@ -15,6 +15,22 @@ use relay_protocol::http::*;
 use session::{Session, SessionEvent, SessionIdentity, StoredSession};
 use std::{fmt, future::Future};
 use tokio::sync::{Mutex, watch};
+use tokio_util::sync::CancellationToken;
+
+/// Runs a future unless `cancel` fires first, returning `None` on cancellation.
+async fn run_cancellable<T, F: Future<Output = T>>(
+    cancel: Option<&CancellationToken>,
+    future: F,
+) -> Option<T> {
+    match cancel {
+        Some(token) => tokio::select! {
+            biased;
+            _ = token.cancelled() => None,
+            value = future => Some(value),
+        },
+        None => Some(future.await),
+    }
+}
 
 /// Account use cases. Access credentials never leave this service's memory.
 pub struct AccountService<A: AccountApi> {
@@ -270,19 +286,40 @@ impl<A: AccountApi> AccountService<A> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn with_session_access<T, F: Future<Output = Result<T, CoreError>>>(
         &self,
         identity: SessionIdentity,
         operation: impl Fn(String) -> F,
     ) -> Result<T, CoreError> {
-        let mut session = self.session.lock().await;
+        self.with_session_access_cancellable(identity, None, operation)
+            .await?
+            .ok_or(CoreError::Internal)
+    }
+
+    pub(crate) async fn with_session_access_cancellable<
+        T,
+        F: Future<Output = Result<T, CoreError>>,
+    >(
+        &self,
+        identity: SessionIdentity,
+        cancel: Option<&CancellationToken>,
+        operation: impl Fn(String) -> F,
+    ) -> Result<Option<T>, CoreError> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Ok(None);
+        }
+        let Some(mut session) = run_cancellable(cancel, self.session.lock()).await else {
+            return Ok(None);
+        };
         if !session
             .as_ref()
             .is_some_and(|s| s.stored.identity() == identity)
         {
             return Err(CoreError::NotSignedIn);
         }
-        self.authenticated(&mut session, operation).await
+        self.authenticated_inner(&mut session, cancel, operation)
+            .await
     }
 
     pub(crate) async fn with_access<T, F: Future<Output = Result<T, CoreError>>>(
@@ -298,22 +335,47 @@ impl<A: AccountApi> AccountService<A> {
         session: &mut Option<Session>,
         operation: impl Fn(String) -> F,
     ) -> Result<T, CoreError> {
+        self.authenticated_inner(session, None, operation)
+            .await?
+            .ok_or(CoreError::Internal)
+    }
+
+    async fn authenticated_inner<T, F: Future<Output = Result<T, CoreError>>>(
+        &self,
+        session: &mut Option<Session>,
+        cancel: Option<&CancellationToken>,
+        operation: impl Fn(String) -> F,
+    ) -> Result<Option<T>, CoreError> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Ok(None);
+        }
         let access = session
             .as_ref()
             .ok_or(CoreError::NotSignedIn)?
             .access_token
             .clone();
-        let mut result = operation(access).await;
+        let Some(mut result) = run_cancellable(cancel, operation(access)).await else {
+            return Ok(None);
+        };
         if result.as_ref().err() == Some(&CoreError::Api(HttpErrorCode::Unauthorized)) {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Ok(None);
+            }
+            // Complete an already-started single-use refresh so replacement credentials
+            // commit and publish before cancellation stops further requests.
             self.refresh(session).await?;
-            result = operation(
-                session
-                    .as_ref()
-                    .ok_or(CoreError::NotSignedIn)?
-                    .access_token
-                    .clone(),
-            )
-            .await;
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Ok(None);
+            }
+            let access = session
+                .as_ref()
+                .ok_or(CoreError::NotSignedIn)?
+                .access_token
+                .clone();
+            let Some(retried) = run_cancellable(cancel, operation(access)).await else {
+                return Ok(None);
+            };
+            result = retried;
         }
         if matches!(
             result,
@@ -323,7 +385,7 @@ impl<A: AccountApi> AccountService<A> {
         ) {
             self.sign_out(session);
         }
-        result
+        result.map(Some)
     }
 
     async fn refresh(&self, session: &mut Option<Session>) -> Result<(), CoreError> {
