@@ -125,7 +125,7 @@ pub struct LoginRequest {
     pub handle: String,
     /// Password being verified.
     pub password: String,
-    /// Device metadata registered or reused for this login.
+    /// Device metadata registered for this login.
     pub device: DeviceInfo,
 }
 
@@ -281,7 +281,7 @@ pub struct DeviceSummary {
     pub name: Option<String>,
     /// Registration time, as RFC 3339.
     pub created_at: String,
-    /// Newest authenticated call from the device, as RFC 3339.
+    /// Latest successful login or refresh timestamp for the device, as RFC 3339.
     #[serde(default)]
     pub last_seen_at: Option<String>,
     /// Whether this device is the caller.
@@ -418,7 +418,7 @@ pub struct MessageSummary {
     pub body: Option<String>,
     /// Acceptance time, as RFC 3339.
     pub created_at: String,
-    /// Whether the author is parked, so the body is withheld.
+    /// Whether this message is parked, so the body is withheld (ADR-022).
     pub parked: bool,
 }
 
@@ -453,7 +453,7 @@ pub struct ConversationMessagesResponse {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum HttpErrorCode {
-    /// A field failed validation; the message names it.
+    /// Generic malformed or invalid request; returns a fixed sanitized message.
     InvalidRequest,
     /// The bearer token is malformed, expired or revoked.
     InvalidToken,

@@ -61,7 +61,7 @@ Stream<SessionEvent>  sessionStream() => RustLib.instance.api.crateApiAccountSes
 
             /// Active-device information returned by the server.
 class Device  {
-                /// Device UUID; stable across logins of the same device.
+                /// Device UUID issued for this login; a fresh login registers a new device.
 final String id;
 /// `android` or `ios`.
 final String platform;
@@ -69,7 +69,7 @@ final String platform;
 final String? name;
 /// Server timestamp of device registration.
 final String createdAt;
-/// Server timestamp of the newest authenticated call from the device.
+/// Server timestamp of the latest successful login or refresh for the device.
 final String? lastSeenAt;
 /// Whether this device is the caller.
 final bool current;

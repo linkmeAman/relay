@@ -27,7 +27,7 @@ pub enum StorageError {
     /// The file was written by a newer build.
     #[error("database schema is newer than supported")]
     NewerSchema,
-    /// An integrity check failed.
+    /// SQLite reported database corruption or stored values failed decoding or validation.
     #[error("database is corrupt")]
     Corrupt,
     /// A schema migration failed.
@@ -124,7 +124,7 @@ pub struct ConversationOverview {
     pub conversation: ConversationRow,
     /// Local read cursor of this device.
     pub last_read_sequence: SequenceNumber,
-    /// Collapsed text of the newest item, before it is cut for display.
+    /// Collapsed text of the newest item, already truncated to [`PREVIEW_SCALARS`] Unicode scalars plus `…` when needed (`ADR-032` §2).
     pub preview: Option<String>,
     /// Who wrote the newest item.
     pub kind: PreviewKind,
@@ -167,7 +167,7 @@ pub struct ConfirmedMessage {
     pub body: Vec<u8>,
     /// Local time the server accepted the message.
     pub created_at: String,
-    /// Whether the author's account is parked, so the body is withheld (ADR-022).
+    /// Whether this message is parked, so the body is withheld (ADR-022).
     pub parked: bool,
 }
 /// A send queued locally until the server acknowledges it.

@@ -164,7 +164,7 @@ pub struct SyncCaughtUp {
 /// Payload for server `sync.reset_required` frames (`ADR-015`, `ADR-029`, `PRO-038`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SyncResetRequired {
-    /// Head the replacement snapshot must start from; absent from `4011` closes.
+    /// Pre-snapshot event head the replacement snapshot must start from; optional for older servers (`ADR-029`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<EventSeq>,
 }
@@ -294,7 +294,7 @@ pub enum CloseCode {
     SlowConsumer = 4008,
     /// The client exceeded the frame rate (`FRAMES_PER_SEC`).
     RateLimited = 4009,
-    /// The server is draining; reconnect after reconnecting to another instance (`BE-034`).
+    /// The server is draining; reconnect with jitter (`PRO-020`, `BE-034`).
     ServerDraining = 4010,
 }
 

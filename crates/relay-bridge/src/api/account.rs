@@ -61,7 +61,7 @@ pub struct Identity {
 /// Active-device information returned by the server.
 #[derive(Debug, Clone)]
 pub struct Device {
-    /// Device UUID; stable across logins of the same device.
+    /// Device UUID issued for this login; a fresh login registers a new device.
     pub id: String,
     /// `android` or `ios`.
     pub platform: String,
@@ -69,7 +69,7 @@ pub struct Device {
     pub name: Option<String>,
     /// Server timestamp of device registration.
     pub created_at: String,
-    /// Server timestamp of the newest authenticated call from the device.
+    /// Server timestamp of the latest successful login or refresh for the device.
     pub last_seen_at: Option<String>,
     /// Whether this device is the caller.
     pub current: bool,

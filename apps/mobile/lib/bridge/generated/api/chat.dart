@@ -97,9 +97,9 @@ final BigInt sequence;
 final bool senderIsSelf;
 /// Message text; empty for parked messages.
 final String body;
-/// Local time the server accepted the message.
+/// Server acceptance time as an RFC 3339 UTC timestamp; format in the device locale and time zone for display (`PRO-010`, `UID-015`).
 final String createdAt;
-/// Whether the peer's account was parked, so the body is withheld (ADR-022).
+/// Whether this message is parked, so the body is withheld (ADR-022).
 final bool parked;
 
                 const ChatMessage({required this.id ,required this.clientMessageId ,required this.sequence ,required this.senderIsSelf ,required this.body ,required this.createdAt ,required this.parked ,});
@@ -230,7 +230,7 @@ final String clientMessageId;
 final String conversationId;
 /// Message text, lossily decoded from the stored bytes.
 final String body;
-/// Local time the send was queued.
+/// Device queue time encoded as an RFC 3339 UTC timestamp (ADR-032 §4); format in the device locale and time zone for display.
 final String createdAt;
 /// Terminal or current state: `pending` or `failed`.
 final String status;

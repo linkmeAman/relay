@@ -77,9 +77,9 @@ pub struct ChatMessage {
     pub sender_is_self: bool,
     /// Message text; empty for parked messages.
     pub body: String,
-    /// Local time the server accepted the message.
+    /// Server acceptance time as an RFC 3339 UTC timestamp; format in the device locale and time zone for display (`PRO-010`, `UID-015`).
     pub created_at: String,
-    /// Whether the peer's account was parked, so the body is withheld (ADR-022).
+    /// Whether this message is parked, so the body is withheld (ADR-022).
     pub parked: bool,
 }
 
@@ -141,7 +141,7 @@ pub struct PendingMessage {
     pub conversation_id: String,
     /// Message text, lossily decoded from the stored bytes.
     pub body: String,
-    /// Local time the send was queued.
+    /// Device queue time encoded as an RFC 3339 UTC timestamp (ADR-032 §4); format in the device locale and time zone for display.
     pub created_at: String,
     /// Terminal or current state: `pending` or `failed`.
     pub status: String,
