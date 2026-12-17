@@ -5,14 +5,72 @@ on:
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch:
+  pull_request:
+
+concurrency:
+  group: audit-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  audit:
-    name: Supply-chain and vulnerability audit
+  changes:
+    name: Detect dependency changes
     runs-on: ubuntu-latest
+    outputs:
+      audit: ${{ steps.filter.outputs.audit }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for Cargo or audit config changes
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "audit=true" >> "$GITHUB_OUTPUT"
+            echo "Event '$EVENT_NAME' is not pull_request; running scheduled/manual audit."
+            exit 0
+          fi
+
+          if [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
+            echo "::error::WF-020: Missing pull_request base/head SHA (base='$BASE_SHA', head='$HEAD_SHA')"
+            exit 1
+          fi
+
+          changed_files=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")
+          audit="false"
+          while IFS= read -r path; do
+            case "$path" in
+              Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|deny.toml|docs/governance/enforcement/deny.toml|.github/workflows/audit.yml)
+                audit="true"
+                break
+                ;;
+            esac
+          done <<< "$changed_files"
+
+          echo "audit=$audit" >> "$GITHUB_OUTPUT"
+          if [ "$audit" = "true" ]; then
+            echo "Dependency or audit configuration changes detected; running audit."
+          else
+            echo "No Cargo or audit configuration changes detected; skipping audit."
+          fi
+
+  audit:
+    name: Run cargo-deny and cargo-audit
+    needs: changes
+    if: needs.changes.outputs.audit == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -26,3 +84,29 @@ jobs:
         uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+
+  audit-gate:
+    name: Supply-chain and vulnerability audit
+    needs: [changes, audit]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify dependency audit succeeded
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          AUDIT_NEEDED: ${{ needs.changes.outputs.audit }}
+          AUDIT_RESULT: ${{ needs.audit.result }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::WF-020: dependency change detection failed (changes=$CHANGES_RESULT)"
+            exit 1
+          fi
+          if [ "$AUDIT_NEEDED" = "false" ]; then
+            echo "No Cargo or audit config changes; PR audit skipped."
+            exit 0
+          fi
+          if [ "$AUDIT_RESULT" != "success" ]; then
+            echo "::error::WF-020: supply-chain and vulnerability audit failed (audit=$AUDIT_RESULT)"
+            exit 1
+          fi

@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -7,7 +8,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from check_branch_protection import check_live, check_static, parse_workflow
+from check_branch_protection import WORKFLOWS, check_live, check_static, parse_workflow
 from conformance_report import ci_token_exists, collect_ci_evidence, evaluate_rules, parse_rules
 
 SCRIPT = Path(__file__).with_name('check_branch_protection.py')
@@ -39,7 +40,7 @@ class BranchProtectionTests(unittest.TestCase):
     def setUp(self):
         self.policy = dict(POLICY, required_contexts=['Tests gate'])
         self.protection = {
-            'required_pull_request_reviews': {'required_approving_review_count': 0},
+            'required_pull_request_reviews': {'required_approving_review_count': 1},
             'enforce_admins': {'enabled': True},
             'required_linear_history': {'enabled': True},
             'allow_force_pushes': {'enabled': False},
@@ -118,6 +119,29 @@ class BranchProtectionTests(unittest.TestCase):
             with self.subTest(protection=protection):
                 self.assertTrue(any(e.startswith('WF-002:') for e in check_live(self.policy, protection, self.repository)))
 
+    def test_live_approval_count_requires_integer_at_least_one(self):
+        for bad in ({}, {'required_approving_review_count': 0}, {'required_approving_review_count': -1},
+                    {'required_approving_review_count': True}, {'required_approving_review_count': False},
+                    {'required_approving_review_count': '1'}, {'required_approving_review_count': None}):
+            with self.subTest(reviews=bad):
+                protection = dict(self.protection, required_pull_request_reviews=bad)
+                errors = check_live(self.policy, protection, self.repository)
+                self.assertTrue(any(e.startswith('WF-002:') for e in errors), errors)
+        ok_protection = dict(self.protection, required_pull_request_reviews={'required_approving_review_count': 1})
+        self.assertEqual(check_live(self.policy, ok_protection, self.repository), [])
+
+    def test_inline_strategy_rejected(self):
+        for addition in (
+            '  extra:\n    name: Inline matrix\n    strategy: { matrix: { shard: [1, 2] } }\n',
+            '  extra:\n    name: Inline matrix\n    strategy:\n      { matrix: { shard: [1, 2] } }\n',
+        ):
+            with self.subTest(addition=addition):
+                source = WORKFLOW + addition
+                with self.assertRaises(ValueError):
+                    parse_workflow(source)
+                with self.assertRaises(ValueError):
+                    check_static(self.policy, {'ci.yml': source})
+
     def test_cli_files_and_stdin(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -144,18 +168,139 @@ class BranchProtectionTests(unittest.TestCase):
         self.assertTrue(all(r['status'] == 'ENFORCED' for r in evaluate_rules(rules, ROOT)))
 
     def test_ci_live_skip_and_api_failures(self):
-        source = (ROOT / '.github/workflows/governance.yml').read_text()
-        shell = textwrap.dedent(source.rsplit('        run: |\n', 1)[1])
-        cases = [('', 'gh() { return 99; }', '::notice::BRANCH_PROTECTION_TOKEN', 0),
-                 ('fixture', 'gh() { return 1; }', '::error::WF-002:', 1),
-                 ('fixture', 'gh() { [[ "$2" == */protection ]]; }', '::error::WF-003:', 1)]
+        for rel in ('.github/workflows/governance.yml', 'docs/governance/enforcement/.github/workflows/governance.yml'):
+            source = (ROOT / rel).read_text()
+            shell = textwrap.dedent(source.rsplit('        run: |\n', 1)[1])
+            secret_sentinel = 'secret-live-token-sentinel'
+            cases = [
+                ('', 'pull_request', 'fork/repo', 'gh() { return 99; }', '::notice::BRANCH_PROTECTION_TOKEN', 0),
+                ('', 'pull_request', '', 'gh() { return 99; }', '::notice::BRANCH_PROTECTION_TOKEN', 0),
+                ('', 'pull_request', 'owner/repo', 'gh() { return 99; }', '::error::WF-002:', 1),
+                ('', 'schedule', '', 'gh() { return 99; }', '::error::WF-002:', 1),
+                (secret_sentinel, 'schedule', '', 'gh() { printf "%s" "$2" >/dev/null; }', 'branch protection live JSON OK', 1),
+                (secret_sentinel, 'pull_request', 'owner/repo', 'gh() { return 1; }', '::error::WF-002:', 1),
+                (secret_sentinel, 'pull_request', 'owner/repo', 'gh() { [[ "$2" == */protection ]]; }', '::error::WF-003:', 1),
+            ]
+            with tempfile.TemporaryDirectory() as tmp:
+                for token, event_name, head_repo, stub, message, code in cases:
+                    with self.subTest(workflow=rel, event=event_name, head_repo=head_repo, message=message):
+                        env = {
+                            'GH_TOKEN': token, 'REPO': 'owner/repo', 'EVENT_NAME': event_name,
+                            'PR_HEAD_REPO': head_repo, 'RUNNER_TEMP': tmp, 'PATH': os.environ['PATH'],
+                        }
+                        if message == 'branch protection live JSON OK':
+                            # Provide valid protection/repository JSON via stubbed gh + real manifest in ROOT
+                            stub = (
+                                f'gh() {{ if [[ "$2" == */protection ]]; then cat "{tmp}/p.json"; '
+                                f'else cat "{tmp}/r.json"; fi; }}'
+                            )
+                            valid_p = dict(self.protection, required_pull_request_reviews={'required_approving_review_count': 1})
+                            valid_p['required_status_checks'] = {'contexts': POLICY['required_contexts']}
+                            (Path(tmp) / 'p.json').write_text(json.dumps(valid_p))
+                            (Path(tmp) / 'r.json').write_text(json.dumps(self.repository))
+                            code = 0
+                        result = subprocess.run(
+                            ['bash', '-c', stub + '\n' + shell],
+                            cwd=ROOT, capture_output=True, text=True, env=env,
+                        )
+                        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                        self.assertIn(message, result.stdout)
+                        self.assertNotIn(secret_sentinel, result.stdout + result.stderr)
+
+    def test_conformance_job_is_blocking_and_preserves_artifact(self):
+        for rel in ('.github/workflows/governance.yml', 'docs/governance/enforcement/.github/workflows/governance.yml'):
+            with self.subTest(workflow=rel):
+                text = (ROOT / rel).read_text(encoding='utf-8')
+                section = text.split('\n  conformance:\n', 1)[1].split('\n  branch-protection:\n', 1)[0]
+                self.assertNotIn('continue-on-error: true', section)
+                upload_part = section.split('Upload conformance report', 1)[1]
+                self.assertIn('if: always()', upload_part)
+        # Injected report-generation failure fails non-zero when run via the workflow command.
         with tempfile.TemporaryDirectory() as tmp:
-            for token, stub, message, code in cases:
-                with self.subTest(message=message):
-                    result = subprocess.run(['bash', '-c', stub + '\n' + shell], capture_output=True, text=True,
-                                            env={'GH_TOKEN': token, 'REPO': 'owner/repo', 'RUNNER_TEMP': tmp})
-                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-                    self.assertIn(message, result.stdout)
+            root = Path(tmp)
+            gov = root / 'docs' / 'governance'
+            gov.mkdir(parents=True)
+            (gov / '01_decision_governance.md').write_bytes(b'\xff\xfe')
+            out = gov / 'CONFORMANCE.md'
+            res = subprocess.run(
+                [sys.executable, str(ROOT / 'docs/governance/enforcement/scripts/conformance_report.py'),
+                 '--root', str(root), '--output', str(out)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+
+    def test_audit_workflow_is_pr_gated_and_failure_blocks(self):
+        self.assertIn('audit.yml', WORKFLOWS)
+        audit_path = ROOT / '.github/workflows/audit.yml'
+        audit_text = audit_path.read_text(encoding='utf-8')
+        self.assertIn('schedule:', audit_text)
+        self.assertIn('workflow_dispatch:', audit_text)
+        jobs = parse_workflow(audit_text)
+        terminal = [j for jid, j in jobs.items() if jid not in {n for job in jobs.values() for n in job['needs']}]
+        self.assertEqual(len(terminal), 1)
+        self.assertIn(terminal[0]['name'], POLICY['required_contexts'])
+        self.assertEqual(check_static(POLICY, {w: (ROOT / '.github/workflows' / w).read_text() for w in WORKFLOWS}), [])
+
+        # Prove the PR gate fails when audit fails/cancels/skips or change-detection fails.
+        gate_shell = textwrap.dedent(audit_text.split('          AUDIT_RESULT: ${{ needs.audit.result }}\n        run: |\n', 1)[1])
+        for changes_res, audit_needed, audit_res, expected_code in (
+            ('success', 'true', 'failure', 1),
+            ('success', 'true', 'cancelled', 1),
+            ('success', 'true', 'skipped', 1),
+            ('failure', 'false', 'skipped', 1),
+            ('success', 'false', 'skipped', 0),
+            ('success', 'true', 'success', 0),
+        ):
+            with self.subTest(changes=changes_res, needed=audit_needed, audit=audit_res):
+                res = subprocess.run(
+                    ['bash', '-c', gate_shell],
+                    capture_output=True, text=True,
+                    env={'CHANGES_RESULT': changes_res, 'AUDIT_NEEDED': audit_needed, 'AUDIT_RESULT': audit_res},
+                )
+                self.assertEqual(res.returncode, expected_code, res.stdout + res.stderr)
+
+        # Prove dependency changes trigger audit while non-Cargo PRs skip and schedule always runs.
+        changes_shell = textwrap.dedent(
+            audit_text.split('          HEAD_SHA: ${{ github.sha }}\n        run: |\n', 1)[1].split('\n  audit:\n', 1)[0]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            def git(*args):
+                return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True)
+            git('init', '-b', 'main')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test')
+            (repo / 'README.md').write_text('base\n')
+            (repo / 'crates/relay-core').mkdir(parents=True)
+            (repo / 'crates/relay-core/Cargo.toml').write_text('[package]\nname = "relay-core"\n')
+            git('add', '.')
+            git('commit', '-m', 'base')
+            base_sha = git('rev-parse', 'HEAD').stdout.strip()
+            git('checkout', '-b', 'docs-only')
+            (repo / 'README.md').write_text('docs\n')
+            git('add', 'README.md')
+            git('commit', '-m', 'docs')
+            docs_sha = git('rev-parse', 'HEAD').stdout.strip()
+            git('checkout', '-b', 'dep-edit', base_sha)
+            (repo / 'crates/relay-core/Cargo.toml').write_text('[package]\nname = "relay-core"\n# dev dep\n')
+            git('add', 'crates/relay-core/Cargo.toml')
+            git('commit', '-m', 'dep')
+            dep_sha = git('rev-parse', 'HEAD').stdout.strip()
+            for event, head_sha, expected in (
+                ('pull_request', docs_sha, 'audit=false'),
+                ('pull_request', dep_sha, 'audit=true'),
+                ('schedule', docs_sha, 'audit=true'),
+            ):
+                out_file = repo / 'out.txt'
+                out_file.write_text('')
+                res = subprocess.run(
+                    ['bash', '-c', changes_shell],
+                    cwd=repo, capture_output=True, text=True,
+                    env={'EVENT_NAME': event, 'BASE_SHA': base_sha, 'HEAD_SHA': head_sha,
+                         'GITHUB_OUTPUT': str(out_file), 'PATH': os.environ['PATH']},
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(out_file.read_text().strip(), expected)
 
 
 if __name__ == '__main__':

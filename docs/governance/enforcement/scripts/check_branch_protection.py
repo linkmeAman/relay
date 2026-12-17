@@ -8,7 +8,7 @@ from pathlib import Path
 
 from conformance_report import strip_yaml_comment
 
-WORKFLOWS = ('rust-ci.yml', 'governance.yml', 'mobile-ci.yml', 'pr-labels.yml')
+WORKFLOWS = ('rust-ci.yml', 'governance.yml', 'mobile-ci.yml', 'pr-labels.yml', 'audit.yml')
 POLICY = Path('docs/governance/enforcement/branch-protection.json')
 PROTECTION_FLAGS = {
     'enforce_admins': 'WF-002', 'required_linear_history': 'WF-003',
@@ -51,10 +51,14 @@ def parse_workflow(source):
                     job['name'] = value.strip('"\'')
                 elif field == 'needs':
                     job['needs'] = [v.strip().strip('"\'') for v in value.strip('[]').split(',') if v.strip()]
+                elif field == 'strategy' and value:
+                    raise ValueError(f'inline strategy mapping is unsupported: {value}')
             elif field == 'needs' and re.match(r'^      - ', line):
                 job['needs'].append(line[8:].strip().strip('"\''))
             elif field == 'strategy' and re.match(r'^      matrix:', line):
                 job['matrix'] = True
+            elif field == 'strategy' and re.match(r'^      \{', line):
+                raise ValueError('inline strategy mapping is unsupported')
     if not pr or filtered or not jobs:
         raise ValueError('expected unfiltered pull_request trigger and block jobs mapping')
     return jobs
@@ -87,8 +91,13 @@ def check_live(policy, protection, repository):
     if not isinstance(protection, dict) or 'required_pull_request_reviews' not in protection:
         errors.append('WF-002: main branch protection is missing or unreadable')
         protection = {}
-    if not isinstance(protection.get('required_pull_request_reviews'), dict):
+    reviews = protection.get('required_pull_request_reviews')
+    if not isinstance(reviews, dict):
         errors.append('WF-002: pull requests must be required')
+    else:
+        approvals = reviews.get('required_approving_review_count')
+        if isinstance(approvals, bool) or not isinstance(approvals, int) or approvals < 1:
+            errors.append('WF-002: required_approving_review_count must be an integer >= 1')
     for key, rule in PROTECTION_FLAGS.items():
         if (protection.get(key) or {}).get('enabled') is not policy[key]:
             errors.append(f'{rule}: {key} must be {policy[key]}')

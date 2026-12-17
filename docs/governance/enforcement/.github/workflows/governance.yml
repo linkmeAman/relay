@@ -131,7 +131,8 @@ jobs:
   conformance:
     name: Governance conformance report
     runs-on: ubuntu-latest
-    continue-on-error: true
+    # Report-generation failures block CI; heuristic findings still require review
+    # (for example, PRO-019 remains DEFER-OWNER pending ADR-040).
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -147,10 +148,12 @@ jobs:
         run: python3 docs/governance/enforcement/scripts/conformance_report.py --output docs/governance/CONFORMANCE.md
 
       - name: Upload conformance report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: governance-conformance-report
           path: docs/governance/CONFORMANCE.md
+          if-no-files-found: ignore
 
   branch-protection:
     name: Branch protection
@@ -168,11 +171,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
           REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ]; then
-            echo "::notice::BRANCH_PROTECTION_TOKEN is unset; live branch protection skipped. Static gate manifest check still ran."
-            exit 0
+            if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$REPO" ] && [ "$PR_HEAD_REPO" != "$REPO" ]; then
+              echo "::notice::BRANCH_PROTECTION_TOKEN is unavailable on fork PRs; live branch protection skipped. Static gate manifest check still ran."
+              exit 0
+            fi
+            echo "::error::WF-002: BRANCH_PROTECTION_TOKEN is required for live branch protection checks on non-fork runs"
+            exit 1
           fi
           if ! gh api "repos/$REPO/branches/main/protection" > "$RUNNER_TEMP/protection.json"; then
             echo "::error::WF-002: main branch protection is missing or unreadable"
