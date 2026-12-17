@@ -45,12 +45,15 @@ DateTime _localTimestamp(String value) {
 }
 
 /// Maps the engine's sync state to the app's phase (design/14); a state this
-/// build does not know keeps the last known phase.
+/// build does not know keeps the last known phase. `reset_required` is the
+/// engine waiting on a server that can't name its snapshot head, which only a
+/// server update resolves (ADR-029), so it never reads as "Updating…".
 ConnectionPhase? _phase(String state) {
   return switch (state) {
     'live' => ConnectionPhase.live,
     'connecting' => ConnectionPhase.connecting,
-    'catching_up' || 'reset_required' => ConnectionPhase.updating,
+    'catching_up' => ConnectionPhase.updating,
+    'reset_required' => ConnectionPhase.serverUpdateNeeded,
     'offline' || 'signed_out' => ConnectionPhase.offline,
     'update_required' => ConnectionPhase.updateRequired,
     _ => null,
@@ -78,6 +81,11 @@ class BridgeChatRepository implements ChatRepository {
 
   /// Newest-first page size of one message window (UIA-029).
   static const int _pageSize = 50;
+
+  /// The most one `chat_messages` call may ask for: the engine refuses more
+  /// (relay-protocol `HISTORY_MAX_LIMIT`, ADR-027), so a larger window is
+  /// read in pages of at most this many by sequence (UIA-029).
+  static const int maxHistoryPage = 100;
 
   /// Local invalidation kind for a grown window, which no engine event
   /// announces.
@@ -121,25 +129,63 @@ class BridgeChatRepository implements ChatRepository {
   bool _configured = false;
 
   Future<void>? _refresh;
+  Future<void>? _refreshFollowUp;
+  int _conversationWatchers = 0;
   StreamController<_Invalidation>? _bus;
+  bool _recoveryDismissed = false;
 
+  /// Subscribes to invalidations before the first query and buffers them,
+  /// so a change committed while that query runs still causes a reload
+  /// (UIA-027, CE-035).
   @override
   Stream<List<ConversationSummary>> watchConversations() async* {
     await _ensureConfigured();
-    yield await _conversations();
-    unawaited(_refreshConversations());
-    yield* _invalidations
-        .where(_affectsConversations)
-        .asyncMap((_) => _conversations());
+    final newSession = _conversationWatchers++ == 0;
+    final reads = StreamController<void>();
+    final subscription = _invalidations.where(_affectsConversations).listen((
+      _,
+    ) {
+      reads.add(null);
+    });
+    try {
+      yield await _conversations();
+      unawaited(_refreshConversations(followUp: newSession));
+      yield* reads.stream.asyncMap((_) => _conversations());
+    } finally {
+      _conversationWatchers -= 1;
+      await subscription.cancel();
+      // Not awaited: an unlistened controller's close never completes, and a
+      // failed first read never listens to it.
+      unawaited(reads.close());
+    }
   }
 
+  /// Like [watchConversations], attached before the first read. A failed
+  /// history read keeps the pending sends and the history this watcher last
+  /// read on screen, with the failure as a notice (UID-017, ADR-010).
   @override
-  Stream<List<ChatMessage>> watchMessages(String conversationId) async* {
+  Stream<MessageWindow> watchMessages(String conversationId) async* {
     await _ensureConfigured();
-    yield await _loadWindow(conversationId);
-    yield* _invalidations
+    final reads = StreamController<void>();
+    final subscription = _invalidations
         .where((invalidation) => _affectsMessages(invalidation, conversationId))
-        .asyncMap((_) => _loadWindow(conversationId));
+        .listen((_) => reads.add(null));
+    // The history this watcher showed last; it lives only as long as the
+    // watching provider (UIA-028).
+    var shown = const <bridge_chat.ChatMessage>[];
+    Future<MessageWindow> load() async {
+      final window = await _loadWindow(conversationId, shown: shown);
+      shown = window.confirmed;
+      return window.timeline;
+    }
+
+    try {
+      yield await load();
+      yield* reads.stream.asyncMap((_) => load());
+    } finally {
+      await subscription.cancel();
+      unawaited(reads.close());
+    }
   }
 
   @override
@@ -179,7 +225,7 @@ class BridgeChatRepository implements ChatRepository {
     final generation = _historyGeneration;
     await _ensureConfigured();
     final window = _windows[conversationId] ?? _pageSize;
-    final shown = await _fetchMessages(conversationId, limit: window);
+    final shown = await _fetchWindow(conversationId, window);
     if (shown.length < window) {
       if (generation == _historyGeneration) _exhausted.add(conversationId);
       return;
@@ -349,6 +395,28 @@ class BridgeChatRepository implements ChatRepository {
         .then<void>((_) {}, onError: (Object _) {});
   }
 
+  @override
+  Future<StorageOpenOutcome> openOutcome() async {
+    if (_recoveryDismissed) return const StorageOpenOutcome.opened();
+    await _ensureConfigured();
+    final dto = await _call(_api.openOutcome);
+    if (_recoveryDismissed) return const StorageOpenOutcome.opened();
+    if (!dto.recovered) {
+      _recoveryDismissed = false;
+      return const StorageOpenOutcome.opened();
+    }
+    return StorageOpenOutcome(
+      recovered: true,
+      pendingRestored: dto.pendingRestored.toInt(),
+      pendingLost: dto.pendingLost.toInt(),
+    );
+  }
+
+  @override
+  void dismissRecoveryNotice() {
+    _recoveryDismissed = true;
+  }
+
   /// Ensures the engine holds the chat configuration before a public
   /// operation or a (re)subscription (CE-020).
   Future<void> _ensureConfigured() {
@@ -416,14 +484,32 @@ class BridgeChatRepository implements ChatRepository {
         : _resubscribeDelayCap;
   }
 
-  /// Refreshes every conversation page once; a failure is ignored because the
-  /// local pages still render (UID-017).
-  Future<void> _refreshConversations() {
+  /// Refreshes every conversation page, sharing one in-flight call across
+  /// concurrent watchers; a failure is ignored because the local pages still
+  /// render (UID-017).
+  Future<void> _refreshConversations({bool followUp = false}) {
     final inFlight = _refresh;
-    if (inFlight != null) return inFlight;
-    final future = _call(_api.refreshConversations).catchError((Object _) {});
+    if (inFlight != null) {
+      if (!followUp) return inFlight;
+      return _refreshFollowUp ??= inFlight.then((_) {
+        _refreshFollowUp = null;
+        return _refreshConversations();
+      });
+    }
+    late final Future<void> future;
+    future = _runRefresh().whenComplete(() {
+      if (identical(_refresh, future)) _refresh = null;
+    });
     _refresh = future;
     return future;
+  }
+
+  Future<void> _runRefresh() async {
+    try {
+      await _call(_api.refreshConversations);
+    } on Object {
+      // Local pages still render when refresh fails (UID-017).
+    }
   }
 
   Future<List<ConversationSummary>> _conversations() async {
@@ -431,13 +517,71 @@ class BridgeChatRepository implements ChatRepository {
     return _mapConversations(dtos);
   }
 
-  Future<List<ChatMessage>> _loadWindow(String conversationId) async {
+  /// Reads the confirmed window first and the pending sends after it. The
+  /// engine confirms a send and deletes its pending row in one transaction,
+  /// so a send seen pending here was not yet in the window read before it:
+  /// a promotion between the reads can't show the message twice. One that
+  /// lands between them is missing for one read, until the `messages` and
+  /// `pending` changes it emits reload the window (CE-035, UIA-017).
+  ///
+  /// A failed history read keeps the rows read so far, then the older part of
+  /// [shown], and reports the failure next to them (UID-017, ADR-010).
+  Future<({List<bridge_chat.ChatMessage> confirmed, MessageWindow timeline})>
+  _loadWindow(
+    String conversationId, {
+    required List<bridge_chat.ChatMessage> shown,
+  }) async {
+    final rows = <bridge_chat.ChatMessage>[];
+    RelayFailure? historyFailure;
+    try {
+      await _fetchWindow(
+        conversationId,
+        _windows[conversationId] ?? _pageSize,
+        into: rows,
+      );
+    } on RelayFailure catch (failure) {
+      historyFailure = failure;
+      final oldest = rows.isEmpty ? null : rows.last.sequence;
+      rows.addAll(
+        oldest == null
+            ? shown
+            : shown.where((message) => message.sequence < oldest),
+      );
+    }
     final pending = await _call(() => _api.pending(conversationId));
-    final confirmed = await _fetchMessages(
-      conversationId,
-      limit: _windows[conversationId] ?? _pageSize,
+    return (
+      confirmed: List<bridge_chat.ChatMessage>.unmodifiable(rows),
+      timeline: MessageWindow(
+        _mapTimeline(conversationId, pending: pending, confirmed: rows),
+        historyFailure: historyFailure,
+      ),
     );
-    return _mapTimeline(conversationId, pending: pending, confirmed: confirmed);
+  }
+
+  /// The newest [size] confirmed messages, newest first, read in pages of at
+  /// most [maxHistoryPage], each one before the oldest sequence of the page
+  /// above it (UIA-029, ADR-027). Rows land in [into] as pages arrive, so a
+  /// caller still holds the pages read before a failure.
+  Future<List<bridge_chat.ChatMessage>> _fetchWindow(
+    String conversationId,
+    int size, {
+    List<bridge_chat.ChatMessage>? into,
+  }) async {
+    final rows = into ?? <bridge_chat.ChatMessage>[];
+    BigInt? before;
+    while (rows.length < size) {
+      final remaining = size - rows.length;
+      final limit = remaining < maxHistoryPage ? remaining : maxHistoryPage;
+      final page = await _fetchMessages(
+        conversationId,
+        before: before,
+        limit: limit,
+      );
+      rows.addAll(page);
+      if (page.length < limit) break;
+      before = page.last.sequence;
+    }
+    return rows;
   }
 
   Future<List<bridge_chat.ChatMessage>> _fetchMessages(
@@ -506,6 +650,9 @@ class BridgeChatRepository implements ChatRepository {
           _historyGeneration += 1;
           if (event.kind == _resyncAll) {
             _exhausted.clear();
+            if (_conversationWatchers > 0) {
+              unawaited(_refreshConversations(followUp: true));
+            }
           } else if (event.kind == 'messages') {
             _exhausted.remove(event.conversationId);
           }
@@ -523,6 +670,9 @@ class BridgeChatRepository implements ChatRepository {
       if (restart) {
         _historyGeneration += 1;
         _exhausted.clear();
+        if (_conversationWatchers > 0) {
+          unawaited(_refreshConversations(followUp: true));
+        }
         controller.add((kind: _resyncAll, conversationId: null));
       }
     }
@@ -626,15 +776,20 @@ class BridgeChatRepository implements ChatRepository {
     required List<bridge_chat.ChatMessage> confirmed,
   }) {
     final knownIds = <String>{};
+    final knownClientIds = <String>{};
     final messages = <ChatMessage>[];
     for (final dto in confirmed) {
       if (knownIds.add(dto.id)) {
+        if (dto.senderIsSelf) {
+          knownClientIds.add(dto.clientMessageId);
+        }
         messages.add(_mapConfirmed(conversationId, dto));
       }
     }
     final pendingMessages = <ChatMessage>[];
     for (final dto in pending.reversed) {
-      if (knownIds.add(dto.clientMessageId)) {
+      if (knownClientIds.add(dto.clientMessageId) &&
+          !knownIds.contains(dto.clientMessageId)) {
         pendingMessages.add(_mapPending(dto));
       }
     }
@@ -647,7 +802,7 @@ class BridgeChatRepository implements ChatRepository {
   ) {
     return ChatMessage(
       id: dto.id,
-      clientMessageId: dto.id,
+      clientMessageId: dto.clientMessageId,
       conversationId: conversationId,
       senderIsMe: dto.senderIsSelf,
       text: dto.parked ? null : dto.body,

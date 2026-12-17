@@ -3,7 +3,10 @@ use super::ports::{
     EmailCodePurpose, EmailCodeRepository, EmailCodeRow, NewEmailCode, NewSession, ResendWindow,
     RotateOutcome, RotatedSession, SessionRepository,
 };
-use super::{AuthError, AuthPorts, AuthService, PasswordHasherPool, SessionKicker, TokenKeyring};
+use super::{
+    AuthError, AuthPorts, AuthService, PasswordHasherPool, SessionFamily, SessionKicker,
+    TokenKeyring,
+};
 use crate::modules::devices::{
     DeviceRepository, DeviceService, DeviceSessionRevoker, DevicesError,
 };
@@ -58,6 +61,7 @@ struct State {
     codes: Vec<Code>,
     sessions: Vec<Session>,
     kicked_sessions: Vec<SessionId>,
+    kicked_families: Vec<SessionFamily>,
     kicked_users: Vec<UserId>,
     kicked_devices: Vec<DeviceId>,
     fail_reads: bool,
@@ -395,7 +399,9 @@ impl SessionRepository<TxFake> for Fake {
                     s.revoked = true;
                 }
             }
-            return Ok(RotateOutcome::TokenReused);
+            return Ok(RotateOutcome::TokenReused {
+                family: SessionFamily(old.session.family_id),
+            });
         }
         if old.revoked || old.session.expires_at <= now {
             return Ok(RotateOutcome::Invalid);
@@ -466,10 +472,21 @@ impl SessionRepository<TxFake> for Fake {
                     .any(|other| other.session.family_id == s.session.family_id && other.revoked)
         }))
     }
+    async fn family_of(&self, id: SessionId) -> Result<Option<SessionFamily>, AuthError> {
+        let state = self.0.lock().unwrap();
+        Ok(state
+            .sessions
+            .iter()
+            .find(|s| s.session.id == id)
+            .map(|s| SessionFamily(s.session.family_id)))
+    }
 }
 impl SessionKicker for Fake {
     fn kick_session(&self, id: SessionId) {
         self.0.lock().unwrap().kicked_sessions.push(id);
+    }
+    fn kick_family(&self, family: SessionFamily) {
+        self.0.lock().unwrap().kicked_families.push(family);
     }
     fn kick_device(&self, id: DeviceId) {
         self.0.lock().unwrap().kicked_devices.push(id);
@@ -580,6 +597,9 @@ impl Fake {
     }
     pub fn kicked_devices(&self) -> Vec<DeviceId> {
         self.0.lock().unwrap().kicked_devices.clone()
+    }
+    pub fn kicked_families(&self) -> Vec<SessionFamily> {
+        self.0.lock().unwrap().kicked_families.clone()
     }
     pub fn kicked_users(&self) -> Vec<UserId> {
         self.0.lock().unwrap().kicked_users.clone()

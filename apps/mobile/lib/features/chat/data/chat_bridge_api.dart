@@ -10,6 +10,9 @@ abstract class ChatBridgeApi {
   /// is idempotent for the same pair (CE-020).
   Future<void> configure({required String dataDir, required List<int> dbKey});
 
+  /// Storage open/recovery outcome for the active signed-in store (CE-025).
+  Future<bridge_chat.ChatOpenOutcome> openOutcome();
+
   Future<List<bridge_chat.ChatSummary>> conversations();
 
   /// One local conversation summary; null when it isn't stored.
@@ -76,6 +79,11 @@ class FrbChatBridgeApi implements ChatBridgeApi {
   @override
   Future<void> configure({required String dataDir, required List<int> dbKey}) {
     return bridge_chat.chatConfigure(dataDir: dataDir, dbKey: dbKey);
+  }
+
+  @override
+  Future<bridge_chat.ChatOpenOutcome> openOutcome() {
+    return bridge_chat.chatOpenOutcome();
   }
 
   @override

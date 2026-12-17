@@ -1,5 +1,8 @@
 # Relay server
 
+`GET /healthz` reports process liveness. `GET /readyz` returns 200 when
+PostgreSQL answers a query and 503 when it does not (OPS-015, OPS-016).
+
 | Folder | Responsibility |
 |---|---|
 | `src/modules/` | Application use cases and repository ports by table owner. |

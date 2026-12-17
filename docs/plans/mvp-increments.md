@@ -1,9 +1,9 @@
 # Relay MVP Delivery Plan — Five Increments
 
-**Status:** Planning document accompanying proposed [ADR-025](../adr/ADR-025-mvp-increments-and-cli-client.md) (owner decision 2026-12-08).  
+**Status:** Planning document accompanying accepted [ADR-025](../adr/ADR-025-mvp-increments-and-cli-client.md) (owner decision 2026-12-08).
 **Rule:** Deliver **one increment at a time**; start the next increment only after the project owner completes the exit check for the current one. Reordering execution does **not** alter, weaken, or waive any `G0`–`G8` gate criterion ([`12_release_gates.md`](../governance/12_release_gates.md), `REL-001`–`REL-048`, `REL-005`, `DEC-032`).
 
-> **Prerequisite (`DEC-001`, `DEC-004`, `DEC-005`):** Implementing `apps/cli` (`relay-cli`) and `crates/relay-network` requires the owner to set [ADR-025](../adr/ADR-025-mvp-increments-and-cli-client.md) to `Accepted` and apply its `deny.toml` / `ARC` / `CE` updates.
+> **Decision (`DEC-001`, `DEC-004`, `DEC-005`):** [ADR-025](../adr/ADR-025-mvp-increments-and-cli-client.md) is accepted and authorizes `apps/cli` (`relay-cli`) and `crates/relay-network`.
 
 ---
 
@@ -23,10 +23,10 @@ Run `relay-server` on the owner's Mac over local loopback or Wi-Fi/LAN with Post
 - **Exit check (manual steps the owner runs):**
   1. Start local PostgreSQL and Mailpit, run migrations, and launch `relay-server`.
   2. Run `relay-cli register` for two handles (e.g., `alice` and `bob`); verify `alice`'s duplicate handle returns `409 handle_taken` and duplicate email returns `202` with no second email in Mailpit.
-  3. Open Mailpit, copy each verification token, and run `relay-cli verify-email`; confirm login fails (`403 email_not_verified`) before verification and succeeds after.
+  3. Open Mailpit, copy each six-digit verification code, and run `relay verify --email <email> <code>`; confirm login fails (`403 email_not_verified`) before verification and succeeds after.
   4. Run `relay-cli lookup bob` (verifying email is absent), `relay-cli devices list`, `relay-cli refresh`, `relay-cli devices revoke <id>`, `relay-cli password-reset` (request + confirm, verifying old sessions fail), and `relay-cli logout`.
 - **Gate criteria moved forward:**
-  - **G2 `REL-014`:** Enforces `ADR-023` handle + password + verified email registration, 24 h verification, and 1 h password reset.
+  - **G2 `REL-014`:** Enforces handle + password + verified email registration, with 30-minute verification codes and 15-minute password reset codes per `ADR-031`.
   - **G2 `REL-015`:** Refresh-token rotation (30-day hashed opaque tokens) and family-reuse revocation tested against real PostgreSQL.
   - **G2 `REL-017`:** Server identity migrations and `SQLX_OFFLINE=true` offline query verification green.
   - **G2 / G4 foundation (`SEC-013`, `REL-024`):** Device listing and DB-level device/session revocation endpoints operational (live WS kick arrives in 1b).

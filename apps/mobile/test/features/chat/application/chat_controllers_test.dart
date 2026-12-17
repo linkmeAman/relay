@@ -416,6 +416,25 @@ void main() {
         );
       });
     });
+
+    test('keeps a server-update resync apart from updating (ADR-029)', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository()
+          ..phase = ConnectionPhase.serverUpdateNeeded;
+        final providers = container(repository);
+        final subscription = providers.listen(
+          connectionStatusProvider,
+          (_, _) {},
+        );
+        addTearDown(subscription.close);
+        async.flushMicrotasks();
+
+        expect(
+          providers.read(connectionStatusProvider).phase,
+          ChatConnection.serverUpdateNeeded,
+        );
+      });
+    });
   });
 
   test('my handle comes from the repository and follows changes', () async {
@@ -467,6 +486,203 @@ void main() {
     expect(item.unreadCount, 3);
     expect(item.lastReadSequence, 9);
   });
+
+  group('storage recovery notice (F11)', () {
+    test('stays null when opened cleanly or unimplemented', () async {
+      for (final unimplemented in [false, true]) {
+        final repository = FakeChatRepository()..unimplemented = unimplemented;
+        final providers = container(repository);
+        final sub = providers.listen(storageRecoveryProvider, (_, _) {});
+        addTearDown(sub.close);
+        await pumpEventQueue();
+        expect(providers.read(storageRecoveryProvider), isNull);
+      }
+    });
+
+    test('surfaces recovery once and dismisses cleanly', () async {
+      final repository = FakeChatRepository()
+        ..outcome = const StorageOpenOutcome(
+          recovered: true,
+          pendingRestored: 1,
+          pendingLost: 2,
+        );
+      final providers = container(repository);
+      final sub = providers.listen(storageRecoveryProvider, (_, _) {});
+      addTearDown(sub.close);
+      await pumpEventQueue();
+
+      expect(
+        providers.read(storageRecoveryProvider),
+        const StorageOpenOutcome(
+          recovered: true,
+          pendingRestored: 1,
+          pendingLost: 2,
+        ),
+      );
+
+      providers.read(storageRecoveryProvider.notifier).dismiss();
+      expect(providers.read(storageRecoveryProvider), isNull);
+      expect(repository.dismissRecoveryCalls, 1);
+
+      // Re-opening the screen in the same session does not re-show it.
+      final second = container(repository);
+      final sub2 = second.listen(storageRecoveryProvider, (_, _) {});
+      addTearDown(sub2.close);
+      await pumpEventQueue();
+      expect(second.read(storageRecoveryProvider), isNull);
+    });
+
+    test(
+      'ignores stale openOutcome from an earlier repository build',
+      () async {
+        final gateA = Completer<StorageOpenOutcome>();
+        final gateB = Completer<StorageOpenOutcome>();
+        final repoA = _DelayedOutcomeChatRepository(gateA);
+        final repoB = _DelayedOutcomeChatRepository(gateB);
+        final providers = ProviderContainer(
+          overrides: [
+            chatRepositoryProvider.overrideWith((ref) {
+              return switch (ref.watch(_testAccountProvider)) {
+                'A' => repoA,
+                _ => repoB,
+              };
+            }),
+          ],
+        );
+        addTearDown(providers.dispose);
+
+        final sub = providers.listen(storageRecoveryProvider, (_, _) {});
+        addTearDown(sub.close);
+        expect(providers.read(storageRecoveryProvider), isNull);
+
+        // Rebuild onto account B while A's openOutcome is still in flight.
+        providers.read(_testAccountProvider.notifier).select('B');
+        expect(providers.read(storageRecoveryProvider), isNull);
+
+        // B finishes first with its own notice; A finishing later must not
+        // overwrite B's notice.
+        const outcomeB = StorageOpenOutcome(
+          recovered: true,
+          pendingRestored: 5,
+          pendingLost: 0,
+        );
+        gateB.complete(outcomeB);
+        await pumpEventQueue();
+        expect(providers.read(storageRecoveryProvider), outcomeB);
+
+        gateA.complete(
+          const StorageOpenOutcome(
+            recovered: true,
+            pendingRestored: 1,
+            pendingLost: 2,
+          ),
+        );
+        await pumpEventQueue();
+        expect(providers.read(storageRecoveryProvider), outcomeB);
+      },
+    );
+
+    test('ignores stale recovered openOutcome when rebuilt repository opens cleanly', () async {
+      final gateA = Completer<StorageOpenOutcome>();
+      final gateB = Completer<StorageOpenOutcome>();
+      final providers = ProviderContainer(
+        overrides: [
+          chatRepositoryProvider.overrideWith((ref) {
+            return switch (ref.watch(_testAccountProvider)) {
+              'A' => _DelayedOutcomeChatRepository(gateA),
+              _ => _DelayedOutcomeChatRepository(gateB),
+            };
+          }),
+        ],
+      );
+      addTearDown(providers.dispose);
+
+      final sub = providers.listen(storageRecoveryProvider, (_, _) {});
+      addTearDown(sub.close);
+
+      providers.read(_testAccountProvider.notifier).select('B');
+      gateB.complete(const StorageOpenOutcome.opened());
+      await pumpEventQueue();
+      expect(providers.read(storageRecoveryProvider), isNull);
+
+      gateA.complete(
+        const StorageOpenOutcome(
+          recovered: true,
+          pendingRestored: 1,
+          pendingLost: 2,
+        ),
+      );
+      await pumpEventQueue();
+      expect(providers.read(storageRecoveryProvider), isNull);
+    });
+
+    test(
+      'delayed openOutcome completing after dismiss stays dismissed',
+      () async {
+        final gate = Completer<StorageOpenOutcome>();
+        final repo = _DelayedOutcomeChatRepository(gate);
+        final providers = container(repo);
+        final sub = providers.listen(storageRecoveryProvider, (_, _) {});
+        addTearDown(sub.close);
+
+        providers.read(storageRecoveryProvider.notifier).dismiss();
+        gate.complete(
+          const StorageOpenOutcome(
+            recovered: true,
+            pendingRestored: 2,
+            pendingLost: 1,
+          ),
+        );
+        await pumpEventQueue();
+
+        expect(providers.read(storageRecoveryProvider), isNull);
+        expect(repo.dismissRecoveryCalls, 1);
+      },
+    );
+
+    test('delayed openOutcome completing after disposal is ignored', () async {
+      final gate = Completer<StorageOpenOutcome>();
+      final providers = ProviderContainer(
+        overrides: [
+          chatRepositoryProvider.overrideWithValue(
+            _DelayedOutcomeChatRepository(gate),
+          ),
+        ],
+      );
+      final sub = providers.listen(storageRecoveryProvider, (_, _) {});
+      sub.close();
+      providers.dispose();
+
+      gate.complete(
+        const StorageOpenOutcome(
+          recovered: true,
+          pendingRestored: 1,
+          pendingLost: 0,
+        ),
+      );
+      await pumpEventQueue();
+    });
+  });
+}
+
+final _testAccountProvider = NotifierProvider<_TestAccountNotifier, String>(
+  _TestAccountNotifier.new,
+);
+
+class _TestAccountNotifier extends Notifier<String> {
+  @override
+  String build() => 'A';
+
+  void select(String account) => state = account;
+}
+
+class _DelayedOutcomeChatRepository extends FakeChatRepository {
+  _DelayedOutcomeChatRepository(this.gate);
+
+  final Completer<StorageOpenOutcome> gate;
+
+  @override
+  Future<StorageOpenOutcome> openOutcome() => gate.future;
 }
 
 class _GatedOpenChatRepository extends FakeChatRepository {

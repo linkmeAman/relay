@@ -79,10 +79,12 @@ impl DriverSupervisor {
         track: impl FnOnce(Forwarder) -> JoinHandle<()>,
     ) -> Option<Arc<DriverControl>> {
         let mut current = self.current();
-        if *self.state.borrow() == SyncState::UpdateRequired
-            || current
-                .as_ref()
-                .is_some_and(|current| !current.control.is_cancelled())
+        if matches!(
+            *self.state.borrow(),
+            SyncState::UpdateRequired | SyncState::ResetRequired
+        ) || current
+            .as_ref()
+            .is_some_and(|current| !current.control.is_cancelled())
         {
             return None;
         }
@@ -105,19 +107,22 @@ impl DriverSupervisor {
     }
 
     /// Cancel before reading the driver's latest state; forwarding may still be pending.
-    /// Update-required stays terminal, otherwise subscribers see offline with no retry.
+    /// Update-required and headless reset stay terminal; other states become offline.
     pub(crate) fn pause(&self) {
         let current = self.current();
-        let update_required = current.as_ref().is_some_and(|current| {
+        let terminal = current.as_ref().and_then(|current| {
             current.control.cancel();
-            *current.state.borrow() == SyncState::UpdateRequired
+            match current.state.borrow().clone() {
+                state @ (SyncState::UpdateRequired | SyncState::ResetRequired) => Some(state),
+                _ => None,
+            }
         });
         self.state.send_if_modified(|state| {
-            if update_required {
-                *state = SyncState::UpdateRequired;
+            if let Some(terminal) = terminal {
+                *state = terminal;
                 return true;
             }
-            if *state == SyncState::UpdateRequired {
+            if matches!(*state, SyncState::UpdateRequired | SyncState::ResetRequired) {
                 return false;
             }
             *state = SyncState::Offline { retry_in_ms: 0 };
@@ -128,6 +133,10 @@ impl DriverSupervisor {
 
 /// Copies one driver's events to the runtime subscribers until the driver closes.
 /// Publication is guarded by the driver's own token, so a cancelled driver is silent.
+/// A driver that ends by itself (4002, a rejected refresh, a session change, a
+/// terminal state) is retired here by cancelling its own control, so `is_live` and
+/// `start` never treat a finished driver as running. Each driver has its own
+/// token, so a finished driver can never cancel its successor.
 async fn forward(
     mut handle: SyncHandle,
     driver: Arc<DriverControl>,
@@ -150,6 +159,8 @@ async fn forward(
             }
         }
     }
+    // The final state is published above; only then is this driver retired.
+    driver.cancel();
 }
 
 #[cfg(test)]
@@ -366,5 +377,128 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        // D1: a finished driver is retired, so it cannot block a replacement.
+        assert!(
+            !sup.is_live(),
+            "completed driver must not block a replacement"
+        );
+        assert!(
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .is_some()
+        );
+        assert!(sup.is_live());
+    }
+
+    /// D1 (CE-043): a driver that signs itself out (close 4002 or a rejected
+    /// refresh) publishes `SignedOut`, then is retired without any cancel or
+    /// pause from the session watcher; the next session's driver starts.
+    #[tokio::test]
+    async fn self_signed_out_driver_is_retired_and_next_session_starts() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let mut state = sup.subscribe_state();
+        let first = sup
+            .start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        drivers.set_state(0, SyncState::Live);
+        wait_for_state(&mut state, SyncState::Live).await;
+        // The driver publishes its final state and ends, dropping its channels.
+        drivers.set_state(0, SyncState::SignedOut);
+        drivers.0.lock().unwrap().clear();
+        tokio::time::timeout(Duration::from_secs(2), sup.take_forwarder().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*state.borrow_and_update(), SyncState::SignedOut);
+        assert!(first.is_cancelled());
+        assert!(!sup.is_live());
+        let next = sup
+            .start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        assert_eq!(drivers.len(), 1);
+        assert!(!next.is_cancelled());
+        assert!(sup.is_live());
+    }
+
+    /// Retirement is identity-safe: an old driver whose forwarder ends after a
+    /// successor started cancels only itself.
+    #[tokio::test]
+    async fn late_finish_of_old_driver_never_cancels_successor() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let (done, mut finished) = mpsc::unbounded_channel();
+        sup.start(
+            CancellationToken::new(),
+            drivers.spawner(),
+            move |forwarder| {
+                tokio::spawn(async move {
+                    forwarder.await;
+                    let _ = done.send(());
+                })
+            },
+        )
+        .unwrap();
+        sup.pause();
+        let successor = sup
+            .start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        // The old driver's channels close only now, after the successor started.
+        let old = drivers.0.lock().unwrap().remove(0);
+        drop(old);
+        tokio::time::timeout(Duration::from_secs(2), finished.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!successor.is_cancelled());
+        assert!(!drivers.token(0).is_cancelled());
+        assert!(sup.is_live());
+    }
+
+    /// A driver that ends in `UpdateRequired` is retired but still blocks restart.
+    #[tokio::test]
+    async fn self_ended_update_required_still_blocks_restart() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let mut state = sup.subscribe_state();
+        sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        drivers.set_state(0, SyncState::UpdateRequired);
+        wait_for_state(&mut state, SyncState::UpdateRequired).await;
+        drivers.0.lock().unwrap().clear();
+        tokio::time::timeout(Duration::from_secs(2), sup.take_forwarder().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!sup.is_live());
+        assert!(
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .is_none()
+        );
+        assert_eq!(*state.borrow(), SyncState::UpdateRequired);
+    }
+    #[tokio::test]
+    async fn headless_reset_survives_pause_and_blocks_restart() {
+        for forward_first in [false, true] {
+            let sup = supervisor();
+            let drivers = Drivers::default();
+            let mut state = sup.subscribe_state();
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .unwrap();
+            drivers.set_state(0, SyncState::ResetRequired);
+            if forward_first {
+                wait_for_state(&mut state, SyncState::ResetRequired).await;
+            }
+            sup.pause();
+            assert_eq!(
+                *state.borrow(),
+                SyncState::ResetRequired,
+                "headless reset must remain distinct across pause"
+            );
+            assert!(
+                sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                    .is_none()
+            );
+            assert_eq!(drivers.len(), 1);
+        }
     }
 }

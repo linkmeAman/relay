@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 use crate::{
     Error,
     args::{Command, EMPTY_BODY_USAGE, SendBody},
-    live,
+    listen, live,
     session::{State, Store, needs_refresh},
 };
 
@@ -36,7 +36,11 @@ Login uses platform android and device name relay-cli (server accepts android|io
 Passwords are read as one stdin line; input from an interactive terminal may echo.
 Dev-only credentials: RELAY_CONFIG_DIR/session.json, otherwise
 $XDG_CONFIG_HOME/relay/session.json or $HOME/.config/relay/session.json.
-The directory is 0700 and the file is 0600 on Unix. Use one CLI command at a time.
+The directory is 0700 and the file is 0600 on Unix. Session updates take a lock
+(session.lock), so commands such as history can run while listen runs.
+The server keeps one WebSocket per device, so send refuses to run while listen
+(connection.lock) runs with the same config directory: send from a second device
+profile instead (another RELAY_CONFIG_DIR, logged in there).
 Plain HTTP is for local development on a trusted LAN; use HTTPS when deployed.";
 
 pub(crate) async fn execute(
@@ -49,8 +53,10 @@ pub(crate) async fn execute(
         Command::Help => println!("{HELP}"),
         Command::Server(url) => {
             ApiClient::new(url.clone())?;
+            let lock = store.lock().await?;
+            *state = store.load()?;
             state.select_server(url);
-            store.persist(state)?;
+            store.persist(&lock, state)?;
             println!("Server saved.");
         }
         Command::Register(handle, email) => {
@@ -76,7 +82,9 @@ pub(crate) async fn execute(
             println!("If that email needs a code, a new one is on its way.");
         }
         Command::Login(handle) => {
-            let api = ApiClient::new(state.server_url.clone())?;
+            let login_server = state.server_url.clone();
+            let initial_session_id = state.session.as_ref().map(|s| s.session_id);
+            let api = ApiClient::new(login_server.clone())?;
             let session = api
                 .login(&LoginRequest {
                     handle,
@@ -87,11 +95,21 @@ pub(crate) async fn execute(
                     },
                 })
                 .await?;
+            let lock = store.lock().await?;
+            let disk = store.load()?;
+            if disk.server_url.trim_end_matches('/') != login_server.trim_end_matches('/')
+                || disk.session.as_ref().map(|s| s.session_id) != initial_session_id
+            {
+                state.session = None;
+                state.event_cursor = None;
+                return Err(Error::SessionChanged);
+            }
+            *state = disk;
             if state.session.as_ref().map(|s| s.user_id) != Some(session.user_id) {
                 state.event_cursor = None;
             }
             state.session = Some(session);
-            store.persist(state)?;
+            store.persist(&lock, state)?;
             println!("Logged in.");
         }
         Command::ForgotPassword(email) => {
@@ -137,18 +155,64 @@ pub(crate) fn render_message_sender_and_body(
     (sender, text)
 }
 
-pub(crate) fn clear_session(store: &Store, state: &mut State) -> Result<(), Error> {
-    state.session = None;
-    state.event_cursor = None;
-    store.persist(state)
+/// Clears the saved session after this process's session ended (revoked, logged out).
+///
+/// Holds the session lock and leaves a different session saved by another command (for
+/// example a fresh `relay login`) untouched (`ADR-025`, `REL-015`).
+pub(crate) async fn clear_session(store: &Store, state: &mut State) -> Result<(), Error> {
+    let lock = store.lock().await?;
+    match store.adopt_newer(&lock, state) {
+        Ok(_) => {
+            state.session = None;
+            state.event_cursor = None;
+            store.persist(&lock, state)
+        }
+        Err(Error::SessionChanged) => {
+            state.session = None;
+            state.event_cursor = None;
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
+/// Rotates the session tokens over HTTP and saves them (`ADR-017`, `REL-015`).
 pub(crate) async fn refresh(
     api: &ApiClient,
     store: &Store,
     state: &mut State,
 ) -> Result<(), Error> {
+    renew(api, store, state, Renewal::Always).await
+}
+
+/// When [`renew`] performs the HTTP rotation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Renewal {
+    /// Rotate even if another command already saved a newer session (`relay refresh`).
+    Always,
+    /// Reuse a newer session another command saved if its access token is still fresh;
+    /// rotate only when it is not (`listen` renewals and `4001` recovery).
+    UnlessNewerOnDisk,
+}
+
+/// Rotates the session under the cross-process lock: re-reads the saved session first and
+/// rotates whichever refresh token is newest, so two commands never present the same refresh
+/// token twice (`ADR-017` family revocation) and the newest pair always survives on disk.
+pub(crate) async fn renew(
+    api: &ApiClient,
+    store: &Store,
+    state: &mut State,
+    mode: Renewal,
+) -> Result<(), Error> {
+    let lock = store.lock().await?;
+    let adopted = store.adopt_newer(&lock, state)?;
     let session = state.session.as_mut().ok_or(Error::SessionRequired)?;
+    if adopted
+        && mode == Renewal::UnlessNewerOnDisk
+        && !needs_refresh(session, OffsetDateTime::now_utc())?
+    {
+        return Ok(());
+    }
     let response = api
         .refresh(&RefreshRequest {
             refresh_token: session.refresh_token.clone(),
@@ -158,7 +222,7 @@ pub(crate) async fn refresh(
     session.refresh_token = response.refresh_token;
     session.access_expires_at = response.access_expires_at;
     // Save rotation before any subsequent call can fail or the process can exit.
-    store.persist(state)
+    store.persist(&lock, state)
 }
 
 async fn execute_authenticated(
@@ -168,6 +232,13 @@ async fn execute_authenticated(
     state: &mut State,
 ) -> Result<(), Error> {
     let session = state.session.as_ref().ok_or(Error::SessionRequired)?;
+    // Claimed before any request, so a refused command opens no socket (see
+    // `Store::try_lock_connection`); held until the command returns.
+    let _connection = match command {
+        Command::Send(..) => Some(store.try_lock_connection()?.ok_or(Error::ListenerRunning)?),
+        Command::Listen(_) => Some(store.try_lock_connection()?.ok_or(Error::ConnectionInUse)?),
+        _ => None,
+    };
     let api = ApiClient::new(state.server_url.clone())?;
     if command == Command::Refresh || needs_refresh(session, OffsetDateTime::now_utc())? {
         refresh(&api, store, state).await?;
@@ -201,7 +272,7 @@ async fn execute_authenticated(
         Command::RevokeDevice(id) => {
             api.revoke_device(&session.access_token, id).await?;
             if id == session.device_id {
-                clear_session(store, state)?;
+                clear_session(store, state).await?;
             }
             println!("Device revoked.");
         }
@@ -282,7 +353,7 @@ async fn execute_authenticated(
             live::send(&api, store, state, conversation_id, body).await?;
         }
         Command::Listen(cursor) => {
-            live::listen(&api, store, state, cursor).await?;
+            listen::listen(&api, store, state, cursor).await?;
         }
         Command::Logout => {
             match api
@@ -290,7 +361,7 @@ async fn execute_authenticated(
                 .await
             {
                 Ok(()) => {
-                    clear_session(store, state)?;
+                    clear_session(store, state).await?;
                     println!("Logged out.");
                 }
                 Err(relay_network::Error::Api(api))
@@ -299,7 +370,7 @@ async fn execute_authenticated(
                         HttpErrorCode::Unauthorized | HttpErrorCode::NotFound
                     ) =>
                 {
-                    clear_session(store, state)?;
+                    clear_session(store, state).await?;
                     println!("Logged out (the server had already ended this session).");
                 }
                 Err(error) => return Err(error.into()),

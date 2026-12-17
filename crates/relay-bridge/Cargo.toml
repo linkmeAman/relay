@@ -20,4 +20,5 @@ expect_used = "deny"
 panic = "deny"
 
 [lints.rust]
+missing_docs = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

@@ -78,7 +78,7 @@ Terminal 1 prints `sent` with `#1` / `#2` and the message ID. Terminal 2 prints 
 Press `Ctrl-C` in Terminal 2 to stop `listen`, then run `./target/debug/relay listen` again: it resumes from the saved cursor and prints `caught up at <seq>` without replaying `#1` or `#2`.
 
 > [!NOTE]
-> Use one CLI command at a time per `RELAY_CONFIG_DIR`: stop `listen` with `Ctrl-C` before running `send` or `history` in that same config directory.
+> The server keeps one WebSocket per device, and a `4002` close signs the CLI out. So `send` refuses to run while `listen` runs with the same `RELAY_CONFIG_DIR`: it opens no socket, sends nothing and asks you to use a second device profile. To send while listening on one account, log in again under another `RELAY_CONFIG_DIR` (a second device of the same user) and send from there. Stop `listen` with `Ctrl-C` before running `send` in the listener's config directory.
 
 ### 4. Reply and inspect history
 

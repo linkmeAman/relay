@@ -43,30 +43,79 @@ class SessionController extends Notifier<SessionState> {
   /// Runs [action] after every storage commit already queued, so login and
   /// logout writes never interleave with a restore write still in flight.
   Future<void> _enqueueStorage(Future<void> Function() action) {
-    final next = _storageQueue.then((_) => action());
+    final next = _storageQueue.then((_) {
+      final engine = ref.read(engineServiceProvider);
+      return engine == null ? action() : engine.coordinateSession(action);
+    });
     _storageQueue = next.catchError((Object _) {});
     return next;
+  }
+
+  bool get _unsavedCredentials =>
+      ref.read(engineServiceProvider)?.credentialsUnsaved ??
+      state.credentialsUnsaved;
+
+  bool get _notClearedCredentials =>
+      (ref.read(engineServiceProvider)?.credentialsNotCleared ?? false) ||
+      state.credentialsNotCleared;
+
+  Future<void> _clearSession() {
+    final engine = ref.read(engineServiceProvider);
+    return engine == null
+        ? ref.read(sessionStoreProvider).clearSession()
+        : engine.clearSession();
+  }
+
+  Future<SessionIdentity> _persistSession(
+    StoredSession session,
+    int authRevision,
+  ) async {
+    final engine = ref.read(engineServiceProvider);
+    if (engine != null) {
+      return engine.persistAuthSession(session, afterRevision: authRevision);
+    }
+    await ref.read(sessionStoreProvider).writeSession(session);
+    return session.identity;
   }
 
   @override
   SessionState build() {
     final engine = ref.watch(engineServiceProvider);
     if (engine != null) {
-      final sub = engine.signedOutStream.listen((_) {
-        if (!_loggingOut && state.status == SessionStatus.signedIn) {
+      final sub = engine.signedOutStream.listen((revision) {
+        if (revision == engine.sessionRevision &&
+            !_loggingOut &&
+            state.status == SessionStatus.signedIn) {
           _restoreRun += 1;
           state = SessionState(
             status: SessionStatus.signedOut,
             failure: const RelayFailure(RelayErrorCode.unauthorized),
             serverConfigured: state.serverConfigured,
+            credentialsNotCleared: engine.credentialsNotCleared,
           );
         }
       });
       ref.onDispose(sub.cancel);
+      // A rotated session that secure storage refused is reported, never
+      // swallowed (CE-042, SEC-027).
+      final unsaved = engine.credentialsUnsavedStream.listen((unsaved) {
+        if (state.credentialsUnsaved == unsaved) return;
+        state = state.copyWith(credentialsUnsaved: unsaved);
+      });
+      ref.onDispose(unsaved.cancel);
+      // A signed-out session secure storage would not delete is reported
+      // too; the app stays signed out (CE-043).
+      final notCleared = engine.credentialsNotClearedStream.listen((value) {
+        if (state.credentialsNotCleared == value) return;
+        state = state.copyWith(credentialsNotCleared: value);
+      });
+      ref.onDispose(notCleared.cancel);
     }
     return SessionState(
       status: SessionStatus.unknown,
       serverConfigured: engine?.serverConfigured ?? true,
+      credentialsUnsaved: engine?.credentialsUnsaved ?? false,
+      credentialsNotCleared: engine?.credentialsNotCleared ?? false,
     );
   }
 
@@ -96,12 +145,13 @@ class SessionController extends Notifier<SessionState> {
   /// Rejected credentials clear storage and return to login; transient errors
   /// retain the stored session and expose retry UI.
   ///
-  /// After [restoreTimeout] the session becomes `restoreFailed` with
-  /// `network`; a stale result cannot change storage or state.
+  /// Reads or a refresh exceeding [restoreTimeout] fail with `network`; a
+  /// stale result cannot change storage or state. Storage commits have no
+  /// deadline.
   Future<void> restore() async {
     final run = ++_restoreRun;
     try {
-      await _restore(run).timeout(restoreTimeout);
+      await _restore(run);
     } on TimeoutException {
       if (run != _restoreRun) return;
       _restoreRun += 1;
@@ -109,6 +159,17 @@ class SessionController extends Notifier<SessionState> {
         status: SessionStatus.restoreFailed,
         failure: const RelayFailure(RelayErrorCode.network),
         serverConfigured: state.serverConfigured,
+        credentialsUnsaved: _unsavedCredentials,
+        credentialsNotCleared: _notClearedCredentials,
+      );
+    } on Object {
+      if (run != _restoreRun) return;
+      state = SessionState(
+        status: SessionStatus.restoreFailed,
+        failure: const RelayFailure(RelayErrorCode.internal),
+        serverConfigured: state.serverConfigured,
+        credentialsUnsaved: _unsavedCredentials,
+        credentialsNotCleared: _notClearedCredentials,
       );
     }
   }
@@ -119,12 +180,18 @@ class SessionController extends Notifier<SessionState> {
     }
 
     final store = ref.read(sessionStoreProvider);
-    StoredSession? stored;
-    try {
-      stored = await store.readSession();
-    } on Object {
-      stored = null;
-    }
+    final engine = ref.read(engineServiceProvider);
+    final signOutsSeen = engine?.signOutCount ?? 0;
+    final (stored, savedUrl) = await (() async {
+      StoredSession? session;
+      try {
+        session = await store.readSession();
+      } on Object {
+        session = null;
+      }
+      if (session == null || run != _restoreRun) return (session, null);
+      return (session, await store.readServerUrl());
+    })().timeout(restoreTimeout);
     if (run != _restoreRun) return;
     if (stored == null) {
       emit(state.copyWith(status: SessionStatus.signedOut));
@@ -132,13 +199,12 @@ class SessionController extends Notifier<SessionState> {
     }
     emit(state.copyWith(busy: true, clearFailure: true));
     try {
-      final serverUrl =
-          await store.readServerUrl() ?? SecureSessionStore.defaultServerUrl;
+      final serverUrl = savedUrl ?? SecureSessionStore.defaultServerUrl;
       if (run != _restoreRun) return;
       if (serverUrl.isEmpty) {
         // No server is configured: sign out and let Welcome ask for one
         // (`ADR-033` §2).
-        await _commitStorage(run, store.clearSession);
+        await _commitStorage(run, _clearSession);
         emit(
           const SessionState(
             status: SessionStatus.signedOut,
@@ -151,7 +217,7 @@ class SessionController extends Notifier<SessionState> {
         // A session is only ever sent back to the server that issued it, so a
         // session from another server is cleared locally and never sent there
         // (`ADR-033` §2).
-        await _commitStorage(run, store.clearSession);
+        await _commitStorage(run, _clearSession);
         emit(
           const SessionState(
             status: SessionStatus.signedOut,
@@ -160,25 +226,35 @@ class SessionController extends Notifier<SessionState> {
         );
         return;
       }
+      await engine?.ensureStarted(serverUrl);
+      if (run != _restoreRun) return;
+      final authRevision = engine?.sessionRevision ?? 0;
       final rotated =
           (await ref
                   .read(authRepositoryProvider)
-                  .restore(serverUrl: serverUrl, session: stored))
+                  .restore(serverUrl: serverUrl, session: stored)
+                  .timeout(restoreTimeout))
               .issuedBy(serverUrl);
       if (run != _restoreRun) return;
-      await _commitStorage(run, () => store.writeSession(rotated));
-      emit(
-        SessionState(
-          status: SessionStatus.signedIn,
-          session: rotated,
-          serverConfigured: true,
-        ),
-      );
+      await _commitStorage(run, () async {
+        await _checkRevocation(engine, signOutsSeen);
+        final identity = await _persistSession(rotated, authRevision);
+        await _checkRevocation(engine, signOutsSeen);
+        emit(
+          SessionState(
+            status: SessionStatus.signedIn,
+            identity: identity,
+            serverConfigured: true,
+            credentialsUnsaved: engine?.credentialsUnsaved ?? false,
+            credentialsNotCleared: engine?.credentialsNotCleared ?? false,
+          ),
+        );
+      });
     } on RelayFailure catch (failure) {
       if (run != _restoreRun) return;
       if (_isRejectedCredentials(failure.code)) {
         try {
-          await _commitStorage(run, store.clearSession);
+          await _commitStorage(run, _clearSession);
           emit(
             SessionState(
               status: SessionStatus.signedOut,
@@ -192,27 +268,98 @@ class SessionController extends Notifier<SessionState> {
               status: SessionStatus.restoreFailed,
               failure: const RelayFailure(RelayErrorCode.internal),
               serverConfigured: state.serverConfigured,
+              credentialsUnsaved: _unsavedCredentials,
+              credentialsNotCleared: _notClearedCredentials,
             ),
           );
         }
       } else {
+        final offline = _isTransient(failure.code)
+            ? await _offlineIdentity(stored)
+            : null;
+        if (run != _restoreRun) return;
+        // The engine fires no rotation for a session it kept offline, so it
+        // is registered here; a sign-out the engine reports from now on ends
+        // it like any other. If the engine already signed it out, the app
+        // opens signed out (CE-043, ADR-017). No await between registering
+        // and emitting, so a later sign-out always finds the app signed in.
+        if (offline != null &&
+            engine != null &&
+            !engine.registerRetainedSession(signOutsSeen: signOutsSeen)) {
+          emit(
+            SessionState(
+              status: SessionStatus.signedOut,
+              failure: const RelayFailure(RelayErrorCode.unauthorized),
+              serverConfigured: true,
+              credentialsNotCleared: _notClearedCredentials,
+            ),
+          );
+          return;
+        }
         emit(
-          SessionState(
-            status: SessionStatus.restoreFailed,
-            failure: failure,
-            serverConfigured: state.serverConfigured,
-          ),
+          offline == null
+              ? SessionState(
+                  status: SessionStatus.restoreFailed,
+                  failure: failure,
+                  serverConfigured: state.serverConfigured,
+                  credentialsUnsaved: _unsavedCredentials,
+                  credentialsNotCleared: _notClearedCredentials,
+                )
+              : SessionState(
+                  status: SessionStatus.signedIn,
+                  identity: offline,
+                  serverConfigured: true,
+                  credentialsUnsaved: _unsavedCredentials,
+                  credentialsNotCleared: _notClearedCredentials,
+                ),
         );
       }
+    } on TimeoutException {
+      rethrow;
     } on Object {
       emit(
         SessionState(
           status: SessionStatus.restoreFailed,
           failure: const RelayFailure(RelayErrorCode.internal),
           serverConfigured: state.serverConfigured,
+          credentialsUnsaved: _unsavedCredentials,
+          credentialsNotCleared: _notClearedCredentials,
         ),
       );
     }
+  }
+
+  /// A failure the server or the network may get over: the restore is
+  /// retried by the engine later, and the stored credential stays.
+  static bool _isTransient(RelayErrorCode code) => switch (code) {
+    RelayErrorCode.network ||
+    RelayErrorCode.internal ||
+    RelayErrorCode.unknown => true,
+    _ => false,
+  };
+
+  /// The session the engine kept after a transient restore failure, when it
+  /// is the stored one: the app opens on local chats offline, and the engine
+  /// authenticates once the server is reachable (ADR-010, CE-043). Null when
+  /// the engine holds no session or another one.
+  Future<SessionIdentity?> _offlineIdentity(StoredSession stored) async {
+    final SessionIdentity? held;
+    try {
+      held = await ref.read(authRepositoryProvider).signedInIdentity();
+    } on Object {
+      return null;
+    }
+    if (held == null ||
+        held.userId != stored.userId ||
+        held.deviceId != stored.deviceId) {
+      return null;
+    }
+    return SessionIdentity(
+      userId: held.userId,
+      deviceId: held.deviceId,
+      sessionId: held.sessionId,
+      serverUrl: stored.serverUrl,
+    );
   }
 
   static bool _isRejectedCredentials(RelayErrorCode code) => switch (code) {
@@ -229,9 +376,14 @@ class SessionController extends Notifier<SessionState> {
     required String handle,
     required String password,
   }) async {
-    _restoreRun += 1;
+    final run = ++_restoreRun;
     state = state.copyWith(busy: true, clearFailure: true);
+    final engine = ref.read(engineServiceProvider);
+    final signOutsSeen = engine?.signOutCount ?? 0;
     try {
+      await engine?.ensureStarted(serverUrl);
+      if (run != _restoreRun) return false;
+      final authRevision = engine?.sessionRevision ?? 0;
       final session =
           (await ref
                   .read(authRepositoryProvider)
@@ -243,52 +395,84 @@ class SessionController extends Notifier<SessionState> {
                     deviceName: _deviceName,
                   ))
               .issuedBy(serverUrl);
+      if (run != _restoreRun) return false;
       final store = ref.read(sessionStoreProvider);
+      var committed = false;
       await _enqueueStorage(() async {
+        if (run != _restoreRun) return;
+        await _checkRevocation(engine, signOutsSeen);
         await store.writeServerUrl(serverUrl);
-        await store.writeSession(session);
+        final identity = await _persistSession(session, authRevision);
+        await _checkRevocation(engine, signOutsSeen);
+        if (run != _restoreRun) return;
+        state = SessionState(
+          status: SessionStatus.signedIn,
+          identity: identity,
+          serverConfigured: true,
+          credentialsUnsaved: engine?.credentialsUnsaved ?? false,
+          credentialsNotCleared: engine?.credentialsNotCleared ?? false,
+        );
+        committed = true;
       });
-      state = SessionState(
-        status: SessionStatus.signedIn,
-        session: session,
-        serverConfigured: true,
-      );
-      return true;
+      return committed;
     } on RelayFailure catch (failure) {
+      if (run != _restoreRun) return false;
       state = SessionState(
         status: SessionStatus.signedOut,
         failure: failure,
         serverConfigured: state.serverConfigured,
+        credentialsUnsaved: _unsavedCredentials,
+        credentialsNotCleared: _notClearedCredentials,
       );
       return false;
     } on Object {
+      if (run != _restoreRun) return false;
       state = SessionState(
         status: SessionStatus.signedOut,
         failure: const RelayFailure(RelayErrorCode.internal),
         serverConfigured: state.serverConfigured,
+        credentialsUnsaved: _unsavedCredentials,
+        credentialsNotCleared: _notClearedCredentials,
       );
       return false;
     }
   }
 
-  /// Revokes this device on the server, then always clears local storage.
+  /// A revocation can land while a successful auth result waits for storage.
+  /// Re-query the engine so an old sign-out cannot reject a successor login.
+  Future<void> _checkRevocation(EngineService? engine, int signOutsSeen) async {
+    if (engine == null || engine.signOutCount == signOutsSeen) return;
+    final identity = await ref.read(authRepositoryProvider).signedInIdentity();
+    if (identity == null) {
+      throw const RelayFailure(RelayErrorCode.unauthorized);
+    }
+  }
+
+  /// Revokes this device on the server, then always ends the session on this
+  /// device: secure storage is cleared and the app leaves the signed-in UI
+  /// even when the revoke fails. The engine signs itself out before it
+  /// revokes; if it still holds a session after a failed revoke, it is
+  /// restarted so its in-memory credentials and sync driver are gone too
+  /// (ADR-017, CE-043, UIA-033).
   Future<void> logout() async {
-    _restoreRun += 1;
+    final run = ++_restoreRun;
     _loggingOut = true;
     try {
       final store = ref.read(sessionStoreProvider);
-      // Best-effort lookups: a secure-store read failure must not abort
+      // Best-effort lookup: a secure-store read failure must not abort
       // local clearing, leaving the stored session untouched.
-      StoredSession? session;
-      try {
-        session = state.session ?? await store.readSession();
-      } on Object catch (error) {
-        session = null;
-        debugPrint(
-          'SessionController.logout: readSession failed (${error.runtimeType})',
-        );
+      var hasSession = state.identity != null;
+      if (!hasSession) {
+        try {
+          hasSession = await store.readSession() != null;
+        } on Object catch (error) {
+          debugPrint(
+            'SessionController.logout: readSession failed (${error.runtimeType})',
+          );
+        }
       }
-      if (session != null) {
+      var revoked = !hasSession;
+      if (hasSession) {
         String? serverUrl;
         try {
           serverUrl =
@@ -302,27 +486,61 @@ class SessionController extends Notifier<SessionState> {
         }
         if (serverUrl != null && serverUrl.isNotEmpty) {
           try {
-            await ref
-                .read(authRepositoryProvider)
-                .logout(serverUrl: serverUrl, session: session);
+            await ref.read(authRepositoryProvider).logout(serverUrl: serverUrl);
+            revoked = true;
           } on Object {
             // Local sign-out proceeds even when the server is unreachable.
           }
         }
       }
+      if (!revoked && await _engineHoldsSession()) {
+        try {
+          await ref.read(engineServiceProvider)?.endLocalSession();
+        } on Object catch (error) {
+          debugPrint(
+            'SessionController.logout: endLocalSession failed (${error.runtimeType})',
+          );
+        }
+      }
+      var credentialsNotCleared = false;
+      if (run != _restoreRun) return;
+      // Local/UI sign-out never waits behind a platform credential write.
+      state = SessionState(
+        status: SessionStatus.signedOut,
+        serverConfigured: state.serverConfigured,
+        credentialsNotCleared: state.credentialsNotCleared,
+      );
+      _loggingOut = false;
       try {
-        await _enqueueStorage(store.clearSession);
+        await _enqueueStorage(() async {
+          if (run != _restoreRun) return;
+          await _clearSession();
+        });
       } on Object catch (error) {
+        credentialsNotCleared = true;
         debugPrint(
           'SessionController.logout: clearSession failed (${error.runtimeType})',
         );
       }
+      if (run != _restoreRun) return;
       state = SessionState(
         status: SessionStatus.signedOut,
         serverConfigured: state.serverConfigured,
+        credentialsNotCleared: credentialsNotCleared,
       );
     } finally {
       _loggingOut = false;
+    }
+  }
+
+  /// Whether the engine still holds a session after a failed revoke. The
+  /// engine signs out locally before it revokes, so this is normally false;
+  /// when it can't be read, the engine is treated as still signed in.
+  Future<bool> _engineHoldsSession() async {
+    try {
+      return await ref.read(authRepositoryProvider).signedInIdentity() != null;
+    } on Object {
+      return true;
     }
   }
 

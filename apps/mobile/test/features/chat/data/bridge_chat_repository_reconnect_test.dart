@@ -86,6 +86,16 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
+  Future<bridge_chat.ChatOpenOutcome> openOutcome() async {
+    _requireConfiguration();
+    return bridge_chat.ChatOpenOutcome(
+      recovered: false,
+      pendingRestored: BigInt.zero,
+      pendingLost: BigInt.zero,
+    );
+  }
+
+  @override
   Future<List<bridge_chat.ChatSummary>> conversations() async {
     _requireConfiguration();
     return summaries;
@@ -226,6 +236,12 @@ class _RetryDelay {
   }
 }
 
+/// The timeline's messages alone, for tests about what a window holds.
+extension on BridgeChatRepository {
+  Stream<List<ChatMessage>> watchMessageList(String conversationId) =>
+      watchMessages(conversationId).map((window) => window.messages);
+}
+
 void main() {
   late _FakeChatBridgeApi api;
   late _FakeKeyStore keyStore;
@@ -299,7 +315,9 @@ void main() {
 
   test('watchMessages reloads its window after a restart', () async {
     final messages = <List<ChatMessage>>[];
-    final subscription = repository.watchMessages('c-1').listen(messages.add);
+    final subscription = repository
+        .watchMessageList('c-1')
+        .listen(messages.add);
     await pumpEventQueue();
     expect(messages, hasLength(1));
     expect(api.configureCalls, 1);

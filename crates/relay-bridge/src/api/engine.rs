@@ -8,8 +8,11 @@ use relay_core::EngineRuntime;
 /// Configuration provided by the app's platform/bootstrap service.
 #[derive(Clone)]
 pub struct EngineConfig {
+    /// Base URL of the Relay server, including the scheme.
     pub server_url: String,
+    /// `android` or `ios`; selects the platform-specific transport roots.
     pub platform: String,
+    /// Human-readable device name shown in the device list.
     pub device_name: Option<String>,
 }
 

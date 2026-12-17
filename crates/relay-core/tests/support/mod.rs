@@ -4,6 +4,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use tokio::sync::{mpsc, oneshot};
+
 pub fn stored(refresh: &str) -> StoredSession {
     StoredSession {
         user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
@@ -25,7 +27,7 @@ pub fn login_response() -> LoginResponse {
         session_id: session.session_id,
         access_token: "access-secret".into(),
         refresh_token: session.refresh_token,
-        access_expires_at: "2026-12-08T00:15:00Z".into(),
+        access_expires_at: "2099-01-01T00:00:00Z".into(),
     }
 }
 
@@ -38,6 +40,14 @@ struct State {
     devices: VecDeque<CoreError>,
     revoke: Option<CoreError>,
     refresh: Option<CoreError>,
+    refresh_response: Option<RefreshResponse>,
+    refresh_gate: Option<RefreshGate>,
+    me: VecDeque<CoreError>,
+}
+
+struct RefreshGate {
+    accepted: mpsc::UnboundedSender<String>,
+    release: oneshot::Receiver<()>,
 }
 
 impl Fake {
@@ -52,6 +62,19 @@ impl Fake {
     }
     pub fn refresh_error(&self, error: CoreError) {
         self.0.lock().unwrap().refresh = Some(error);
+    }
+    pub fn me_errors(&self, errors: impl IntoIterator<Item = CoreError>) {
+        self.0.lock().unwrap().me = errors.into_iter().collect();
+    }
+    pub fn refresh_response(&self, response: RefreshResponse) {
+        self.0.lock().unwrap().refresh_response = Some(response);
+    }
+    #[allow(dead_code)]
+    pub fn gate_refresh(&self) -> (mpsc::UnboundedReceiver<String>, oneshot::Sender<()>) {
+        let (accepted, accepted_rx) = mpsc::unbounded_channel();
+        let (release_tx, release) = oneshot::channel();
+        self.0.lock().unwrap().refresh_gate = Some(RefreshGate { accepted, release });
+        (accepted_rx, release_tx)
     }
     fn record(&self, call: impl Into<String>) {
         self.0.lock().unwrap().calls.push(call.into());
@@ -79,6 +102,9 @@ impl AccountApi for Fake {
     }
     async fn me(&self, access: String) -> Result<MeResponse, CoreError> {
         self.record(format!("me:{access}"));
+        if let Some(error) = self.0.lock().unwrap().me.pop_front() {
+            return Err(error);
+        }
         Ok(MeResponse {
             user_id: stored("").user_id,
             handle: "alice".into(),
@@ -97,14 +123,23 @@ impl AccountApi for Fake {
     }
     async fn refresh(&self, body: RefreshRequest) -> Result<RefreshResponse, CoreError> {
         self.record(format!("refresh:{}", body.refresh_token));
-        tokio::task::yield_now().await;
+        let gate = self.0.lock().unwrap().refresh_gate.take();
+        if let Some(gate) = gate {
+            let _ = gate.accepted.send(body.refresh_token);
+            let _ = gate.release.await;
+        } else {
+            tokio::task::yield_now().await;
+        }
         if let Some(error) = self.0.lock().unwrap().refresh.take() {
             return Err(error);
+        }
+        if let Some(response) = self.0.lock().unwrap().refresh_response.clone() {
+            return Ok(response);
         }
         Ok(RefreshResponse {
             access_token: "rotated-access".into(),
             refresh_token: "rotated-refresh".into(),
-            access_expires_at: "2026-12-08T00:15:00Z".into(),
+            access_expires_at: "2099-01-01T00:00:00Z".into(),
         })
     }
     async fn list_devices(&self, access: String) -> Result<DeviceListResponse, CoreError> {

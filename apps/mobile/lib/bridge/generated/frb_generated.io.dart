@@ -54,6 +54,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected ChatMessage dco_decode_chat_message(dynamic raw);
 
+@protected ChatOpenOutcome dco_decode_chat_open_outcome(dynamic raw);
+
 @protected ChatSummary dco_decode_chat_summary(dynamic raw);
 
 @protected ChatSyncState dco_decode_chat_sync_state(dynamic raw);
@@ -136,6 +138,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected ChatMessage sse_decode_chat_message(SseDeserializer deserializer);
 
+@protected ChatOpenOutcome sse_decode_chat_open_outcome(SseDeserializer deserializer);
+
 @protected ChatSummary sse_decode_chat_summary(SseDeserializer deserializer);
 
 @protected ChatSyncState sse_decode_chat_sync_state(SseDeserializer deserializer);
@@ -217,6 +221,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_chat_change_event(ChatChangeEvent self, SseSerializer serializer);
 
 @protected void sse_encode_chat_message(ChatMessage self, SseSerializer serializer);
+
+@protected void sse_encode_chat_open_outcome(ChatOpenOutcome self, SseSerializer serializer);
 
 @protected void sse_encode_chat_summary(ChatSummary self, SseSerializer serializer);
 

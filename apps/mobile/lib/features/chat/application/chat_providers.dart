@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/errors/relay_failure.dart';
+import '../data/chat_models.dart';
 import '../data/chat_repository.dart';
 import 'chat_items.dart';
 
@@ -18,13 +19,37 @@ final conversationsProvider =
       );
     });
 
-/// Messages of one conversation, newest first (the list is reversed, UID-027).
-final messagesProvider = StreamProvider.autoDispose
-    .family<List<MessageItem>, String>((ref, conversationId) {
+/// The loaded window of one conversation: its messages and whether the last
+/// history read failed (UID-017, ADR-010). Invalidating it reads again.
+final messageWindowProvider = StreamProvider.autoDispose
+    .family<MessageWindowItems, String>((ref, conversationId) {
       final repository = ref.watch(chatRepositoryProvider);
       return repository
           .watchMessages(conversationId)
-          .map((items) => items.map(MessageItem.fromData).toList());
+          .map(
+            (window) => MessageWindowItems(
+              items: window.messages.map(MessageItem.fromData).toList(),
+              historyFailure: window.historyFailure,
+            ),
+          );
+    });
+
+/// Messages of one conversation, newest first (the list is reversed, UID-027).
+final messagesProvider = Provider.autoDispose
+    .family<AsyncValue<List<MessageItem>>, String>((ref, conversationId) {
+      return ref
+          .watch(messageWindowProvider(conversationId))
+          .whenData((window) => window.items);
+    });
+
+/// Why the last history read of a chat failed, or null; the chat keeps
+/// showing what it has and offers a retry (UID-017).
+final historyFailureProvider = Provider.autoDispose
+    .family<RelayFailure?, String>((ref, conversationId) {
+      return ref.watch(
+        messageWindowProvider(conversationId)
+            .select((window) => window.value?.historyFailure),
+      );
     });
 
 /// The signed-in account's own handle from the engine cache; null until it
@@ -33,9 +58,55 @@ final myHandleProvider = StreamProvider.autoDispose<String?>((ref) {
   return ref.watch(chatRepositoryProvider).watchMyHandle();
 });
 
+/// One-time non-blocking storage recovery notice from the engine's
+/// `open_outcome` (CE-025). Null when opened cleanly, unavailable, or dismissed.
+final storageRecoveryProvider =
+    NotifierProvider.autoDispose<
+      StorageRecoveryController,
+      StorageOpenOutcome?
+    >(StorageRecoveryController.new);
+
+class StorageRecoveryController extends Notifier<StorageOpenOutcome?> {
+  bool _dismissed = false;
+  int _generation = 0;
+
+  @override
+  StorageOpenOutcome? build() {
+    _dismissed = false;
+    final generation = ++_generation;
+    ref.onDispose(() => _generation += 1);
+    final repository = ref.watch(chatRepositoryProvider);
+    unawaited(_load(repository, generation));
+    return null;
+  }
+
+  Future<void> _load(ChatRepository repository, int generation) async {
+    try {
+      final outcome = await repository.openOutcome();
+      if (!ref.mounted || _dismissed || generation != _generation) return;
+      state = outcome.recovered ? outcome : null;
+    } on Object {
+      // Non-blocking notice: unavailable or failed storage is surfaced by the
+      // primary screen state.
+    }
+  }
+
+  /// Dismisses the recovery notice once acknowledged (CE-025).
+  void dismiss() {
+    _dismissed = true;
+    state = null;
+    try {
+      ref.read(chatRepositoryProvider).dismissRecoveryNotice();
+    } on UnimplementedError {
+      // Nothing to acknowledge before the engine is wired.
+    }
+  }
+}
+
 /// The connection phases the banner shows; `updateRequired` drives the router
-/// instead and never reaches the banner (`design/14` §0).
-enum ChatConnection { live, connecting, updating, offline }
+/// instead and never reaches the banner (`design/14` §0). `serverUpdateNeeded`
+/// is a resync only a server update can finish (ADR-029).
+enum ChatConnection { live, connecting, updating, offline, serverUpdateNeeded }
 
 /// Connection state for the banner (UID-018): the phase, and how long it has
 /// not been live, which only ever reads zero or [bannerThreshold].
@@ -93,6 +164,7 @@ class ConnectionStatusController extends Notifier<ConnectionStatus> {
       ConnectionPhase.connecting => ChatConnection.connecting,
       ConnectionPhase.updating => ChatConnection.updating,
       ConnectionPhase.offline => ChatConnection.offline,
+      ConnectionPhase.serverUpdateNeeded => ChatConnection.serverUpdateNeeded,
       // The router blocks on the update screen; the banner ignores it.
       ConnectionPhase.updateRequired => null,
     };

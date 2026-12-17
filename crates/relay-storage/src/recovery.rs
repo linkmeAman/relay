@@ -6,7 +6,7 @@ use std::{
 };
 
 /// Whether opening required rebuilding the synced cache (CE-025).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenOutcome {
     /// The database opened without recovery.
     Opened,
@@ -15,7 +15,9 @@ pub enum OpenOutcome {
     /// `pending_lost` counts undecodable rows skipped during export; the caller
     /// can report this count through structured observability.
     Recovered {
+        /// Pending sends carried over from the damaged database.
         pending_restored: usize,
+        /// Rows skipped because they could not be decoded; encrypted `.corrupt` originals remain.
         pending_lost: usize,
     },
 }
@@ -25,6 +27,8 @@ pub enum OpenOutcome {
 /// Unreadable/newer databases and an unreadable pending table are left in place.
 /// An interrupted file swap restores the retained .corrupt file set before opening.
 /// Stale .recovering* files are removed before opening or retrying recovery.
+/// Partial salvage retains `.corrupt` originals; a later recovery replaces a retained
+/// backup only after scanning it and finding no pending rows, and otherwise refuses.
 pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcome), StorageError> {
     let backup = database_files(path).remove(0).1;
     if !path.try_exists().map_err(|_| StorageError::Database)?
@@ -49,6 +53,15 @@ pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcom
         Ok(rows) => rows,
         Err(_) => return Err(original),
     };
+    // A previous partial salvage may still own retained originals. They are discarded
+    // only after a successful scan proves they hold no pending rows; an unreadable or
+    // unscannable backup is kept byte for byte and this recovery is refused (CE-025).
+    if retained_backup_exists(path)? {
+        match export_pending(&backup, key) {
+            Ok((retained, 0)) if retained.is_empty() => discard_backups(path)?,
+            _ => return Err(original),
+        }
+    }
     let files = move_aside(path)?;
     let rebuilt = replace_store(path, key, &pending);
     let store = match rebuilt {
@@ -61,9 +74,11 @@ pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcom
             return Err(error);
         }
     };
-    // Only committed pending rows make it safe to discard the old synced cache.
-    for (_, backup) in database_files(path) {
-        let _ = fs::remove_file(backup);
+    // Undecodable rows may still contain recoverable user data in the originals.
+    if pending_lost == 0 {
+        for (_, backup) in database_files(path) {
+            let _ = fs::remove_file(backup);
+        }
     }
     Ok((
         store,
@@ -145,6 +160,35 @@ fn database_files(path: &Path) -> Vec<(PathBuf, PathBuf)> {
             (source.into(), backup.into())
         })
         .collect()
+}
+
+/// Whether any retained `.corrupt` file (database, WAL or SHM) exists. Directories are
+/// not backups: renaming over them fails and is reported by [`move_aside`].
+fn retained_backup_exists(path: &Path) -> Result<bool, StorageError> {
+    for (_, backup) in database_files(path) {
+        match fs::symlink_metadata(&backup) {
+            Ok(metadata) if !metadata.is_dir() => return Ok(true),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(StorageError::Database),
+        }
+    }
+    Ok(false)
+}
+
+/// Removes retained backups that a scan proved hold no pending rows.
+fn discard_backups(path: &Path) -> Result<(), StorageError> {
+    for (_, backup) in database_files(path) {
+        match fs::symlink_metadata(&backup) {
+            Ok(metadata) if !metadata.is_dir() => {
+                fs::remove_file(&backup).map_err(|_| StorageError::Database)?;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(StorageError::Database),
+        }
+    }
+    Ok(())
 }
 
 fn move_aside(path: &Path) -> Result<Vec<(PathBuf, PathBuf)>, StorageError> {

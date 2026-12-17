@@ -23,15 +23,17 @@ import '../../application/technical_details_controller.dart';
 /// and the expandable technical ids. [serverUrl] is injected by the router
 /// because the session belongs to the auth feature (UIA-010).
 class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key, this.serverUrl});
+  const SettingsScreen({super.key, this.serverUrl, this.topBanner});
 
   final String? serverUrl;
+  final Widget? topBanner;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     return RelayScaffold(
       title: l10n.settingsTitle,
+      topBanner: topBanner,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

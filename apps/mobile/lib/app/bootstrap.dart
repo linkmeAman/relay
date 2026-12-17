@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../features/auth/application/session_controller.dart';
 import '../features/auth/data/auth_repository.dart';
 import '../features/auth/data/bridge_auth_repository.dart';
 import '../features/chat/data/bridge_chat_repository.dart';
@@ -40,10 +43,17 @@ class AppServices {
       settingsRepositoryProvider.overrideWithValue(
         const BridgeSettingsRepository(),
       ),
-      chatRepositoryProvider.overrideWith(
-        (ref) =>
-            BridgeChatRepository(keyStore: ref.watch(databaseKeyStoreProvider)),
-      ),
+      chatRepositoryProvider.overrideWith((ref) {
+        ref.watch(
+          sessionControllerProvider.select(
+            (session) =>
+                (session.identity?.serverUrl, session.identity?.userId),
+          ),
+        );
+        return BridgeChatRepository(
+          keyStore: ref.watch(databaseKeyStoreProvider),
+        );
+      }),
     ],
     child: child,
   );
@@ -65,6 +75,11 @@ Future<AppServices> bootstrap({
     platform: platform,
     deviceName: deviceName,
   );
-  await engineService.ensureStarted();
+  try {
+    await engineService.ensureStarted();
+  } on Object {
+    unawaited(engineService.dispose());
+    rethrow;
+  }
   return AppServices(sessionStore: sessionStore, engineService: engineService);
 }

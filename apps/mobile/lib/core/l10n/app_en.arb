@@ -386,6 +386,10 @@
   "@connectionOffline": {
     "description": "Connection banner while offline (design/12 §5)."
   },
+  "connectionServerUpdateNeeded": "This server needs an update to finish syncing. Ask its owner to update it.",
+  "@connectionServerUpdateNeeded": {
+    "description": "Connection banner while the engine waits on a server that can't finish a resync until it is updated (ADR-029)."
+  },
   "newChatSearchHint": "friend_username",
   "@newChatSearchHint": {
     "description": "Hint of the New chat search field, after the @ prefix (design/14 §2)."
@@ -437,6 +441,10 @@
   "conversationLoading": "Loading messages",
   "@conversationLoading": {
     "description": "Loading state of a chat (design/14 §3.2)."
+  },
+  "conversationHistoryUnavailable": "Couldn't load the message history. Showing what's on this device.",
+  "@conversationHistoryUnavailable": {
+    "description": "Non-blocking notice above a chat whose history read failed; cached and pending messages still show (UID-017, ADR-010)."
   },
   "conversationEmptyTitle": "Say hi to @{handle}",
   "@conversationEmptyTitle": {
@@ -927,5 +935,31 @@
   "startupErrorBody": "Something went wrong while opening the app. Try again, and if it keeps happening, reinstall the app.",
   "@startupErrorBody": {"description": "Recovery guidance when app startup fails."},
   "startupErrorRetry": "Try again",
-  "@startupErrorRetry": {"description": "Action to retry app startup."}
+  "@startupErrorRetry": {"description": "Action to retry app startup."},
+  "bannerCredentialsUnsaved": "Your sign-in could not be saved on this device; you may need to sign in again next time.",
+  "@bannerCredentialsUnsaved": {
+    "description": "Non-blocking warning on signed-in screens when rotated session credentials failed to write to secure storage (CE-042, SEC-027)."
+  },
+  "bannerCredentialsNotCleared": "Your previous sign-in could not be cleared from this device.",
+  "@bannerCredentialsNotCleared": {
+    "description": "Non-blocking warning after sign-out when stored credentials could not be deleted from secure storage (CE-043, SEC-027)."
+  },
+  "actionDismiss": "Dismiss",
+  "@actionDismiss": {
+    "description": "Button that dismisses a non-blocking notice banner."
+  },
+  "bannerStorageRecovered": "Local chat storage was repaired and your chats are syncing from the server.",
+  "@bannerStorageRecovered": {
+    "description": "One-time non-blocking notice when local encrypted storage was rebuilt without losing pending sends (CE-025)."
+  },
+  "bannerStorageRecoveredLost": "{count, plural, =1{Local chat storage was rebuilt. 1 unsent message couldn't be recovered; an encrypted backup (.corrupt) was kept on this device.} other{Local chat storage was rebuilt. {count} unsent messages couldn't be recovered; an encrypted backup (.corrupt) was kept on this device.}}",
+  "@bannerStorageRecoveredLost": {
+    "description": "One-time non-blocking notice when local encrypted storage was rebuilt with undecodable pending sends left in the .corrupt backup (CE-025, UID-016).",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "2"
+      }
+    }
+  }
 }

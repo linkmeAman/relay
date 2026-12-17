@@ -1,0 +1,26 @@
+{
+  "branch": "main",
+  "required_pull_request_reviews": true,
+  "enforce_admins": true,
+  "required_linear_history": true,
+  "allow_force_pushes": false,
+  "allow_deletions": false,
+  "allow_squash_merge": true,
+  "allow_merge_commit": false,
+  "allow_rebase_merge": false,
+  "required_contexts": [
+    "Format, Clippy, and Test",
+    "PostgreSQL Migrations and SQLx Offline Check",
+    "Governance rules format and checker tests",
+    "Rust crate architecture and cargo-deny",
+    "Dart layer and import architecture",
+    "Governance conformance report",
+    "Branch protection",
+    "Supply-chain and vulnerability audit",
+    "pr-label-check (WF-010) and pr-label-compat (PRO-005)",
+    "Flutter (Linux)",
+    "Rust mobile cross-compile",
+    "Rust mobile cross-compile (macOS)",
+    "Bridge codegen drift"
+  ]
+}

@@ -22,9 +22,10 @@ import '../../application/profile_controller.dart';
 /// [onSignOut] is injected by the router because sign-out belongs to the auth
 /// feature (UIA-010); the guard then moves to Welcome.
 class YouScreen extends ConsumerWidget {
-  const YouScreen({super.key, this.onSignOut});
+  const YouScreen({super.key, this.onSignOut, this.topBanner});
 
   final VoidCallback? onSignOut;
+  final Widget? topBanner;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -33,6 +34,7 @@ class YouScreen extends ConsumerWidget {
     final onSignOut = this.onSignOut;
     return RelayScaffold(
       title: l10n.youTitle,
+      topBanner: topBanner,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

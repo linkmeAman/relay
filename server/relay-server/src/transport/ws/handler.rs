@@ -399,7 +399,7 @@ where
             }
         };
 
-        if envelope.version != PROTOCOL_VERSION {
+        if !relay_protocol::is_supported_version(envelope.version) {
             let err = error_frame(
                 envelope.request_id,
                 ErrorCode::UnsupportedVersion,
@@ -714,6 +714,7 @@ mod tests {
                 user_id: UserId(Uuid::from_u128(1)),
                 device_id: DeviceId(Uuid::from_u128(2)),
                 session_id: SessionId(Uuid::from_u128(3)),
+                family: None,
             };
             let messaging = Arc::new(FakeMessaging::default());
             let sync = Arc::new(FakeSync::default());
@@ -1253,6 +1254,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn protocol_version_negotiation_accepts_current_and_rejects_future() {
+        let mut h = Harness::start();
+        h.send_json(json!({
+            "version": PROTOCOL_VERSION,
+            "type": "sync.hello",
+            "request_id": Uuid::now_v7(),
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+        assert_eq!(h.recv_json().await["type"], "sync.caught_up");
+        let request = Uuid::now_v7();
+        h.send_json(json!({
+            "version": PROTOCOL_VERSION + 1,
+            "type": "sync.hello",
+            "request_id": request,
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+        let error = h.recv_json().await;
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["request_id"], request.to_string());
+        assert_eq!(error["payload"]["code"], "unsupported_version");
+        assert_eq!(h.recv_close().await, Some(4003));
+        while let Some(result) = h.tasks.join_next().await {
+            result.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn ws_oversize_frame_ws_unsupported_version_malformed_unknown_and_unsupported_version_frames()
      {
         let mut h = Harness::start();
@@ -1324,6 +1354,7 @@ mod tests {
             user_id: UserId(Uuid::from_u128(1)),
             device_id: DeviceId(Uuid::from_u128(2)),
             session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
         };
         let (in_tx, in_rx) = mpsc::channel(8);
         let (out_tx, mut out_rx) = mpsc::channel(16);
@@ -1466,6 +1497,7 @@ mod tests {
             user_id: caller,
             device_id: DeviceId(Uuid::from_u128(2)),
             session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
         };
         let (in_tx, in_rx) = mpsc::channel(16);
         let (out_tx, mut out_rx) = mpsc::channel(32);

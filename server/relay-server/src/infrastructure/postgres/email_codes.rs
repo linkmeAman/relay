@@ -10,22 +10,15 @@ use sqlx::{PgPool, types::Uuid};
 use time::{Duration, OffsetDateTime};
 
 use crate::{
-    infrastructure::postgres::PgTx,
-    modules::{
-        auth::{
-            AuthError,
-            ports::{
-                EmailCodePurpose, EmailCodeRepository, EmailCodeRetention, EmailCodeRow,
-                NewEmailCode, ResendWindow,
-            },
+    infrastructure::postgres::{PgTx, failure::storage_error},
+    modules::auth::{
+        AuthError,
+        ports::{
+            EmailCodePurpose, EmailCodeRepository, EmailCodeRetention, EmailCodeRow, NewEmailCode,
+            ResendWindow,
         },
-        uow::StorageError,
     },
 };
-
-fn storage_err(_: sqlx::Error) -> AuthError {
-    StorageError.into()
-}
 
 /// PostgreSQL implementation of `EmailCodeRepository` and `EmailCodeRetention`.
 #[derive(Clone)]
@@ -55,7 +48,7 @@ impl PgEmailCodeRepository {
         )
         .execute(&self.pool)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_error("email_codes.prune"))?;
         Ok(result.rows_affected())
     }
 }
@@ -85,7 +78,7 @@ impl EmailCodeRepository<PgTx> for PgEmailCodeRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_error("email_codes.issue_burn"))?;
 
         sqlx::query!(
             "INSERT INTO email_codes (id, user_id, purpose, code_hash, expires_at, created_at)
@@ -99,7 +92,7 @@ impl EmailCodeRepository<PgTx> for PgEmailCodeRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_error("email_codes.issue_insert"))?;
         Ok(())
     }
 
@@ -122,7 +115,7 @@ impl EmailCodeRepository<PgTx> for PgEmailCodeRepository {
         )
         .fetch_one(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_error("email_codes.resend_window"))?;
 
         Ok(ResendWindow {
             since_last: row.newest.map(|at| (now - at).max(Duration::ZERO)),
@@ -153,7 +146,7 @@ impl EmailCodeRepository<PgTx> for PgEmailCodeRepository {
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_error("email_codes.lock_newest"))?;
 
         Ok(row.map(|row| EmailCodeRow {
             id: row.id,
@@ -180,7 +173,7 @@ impl EmailCodeRepository<PgTx> for PgEmailCodeRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_error("email_codes.record_failure"))?;
         Ok(())
     }
 
@@ -194,7 +187,7 @@ impl EmailCodeRepository<PgTx> for PgEmailCodeRepository {
         )
         .execute(&mut **tx)
         .await
-        .map_err(storage_err)?;
+        .map_err(storage_error("email_codes.consume"))?;
         Ok(())
     }
 }

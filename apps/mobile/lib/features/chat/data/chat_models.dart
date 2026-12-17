@@ -1,3 +1,5 @@
+import '../../../core/errors/relay_failure.dart';
+
 /// Who sent the newest item a chat-list row previews (ADR-032 §2).
 enum PreviewKind {
   /// The conversation has no messages yet.
@@ -121,4 +123,48 @@ final class UserIsSelf extends UserLookupResult {
 /// No account holds the handle.
 final class UserNotFound extends UserLookupResult {
   const UserNotFound();
+}
+
+/// One emission of a conversation timeline (UID-017, ADR-010): the messages,
+/// newest first, plus [historyFailure] when the engine could not complete a
+/// history read. Pending sends and the history loaded so far still render,
+/// so a failed backfill is a non-blocking notice, never an error screen.
+class MessageWindow {
+  const MessageWindow(this.messages, {this.historyFailure});
+
+  final List<ChatMessage> messages;
+
+  /// Why the last history read failed; null when it succeeded. Only history
+  /// reads land here: a failed pending read still fails the stream.
+  final RelayFailure? historyFailure;
+}
+
+/// Whether opening the local encrypted chat store required rebuilding the
+/// synced cache and whether any undecodable pending sends were left in the
+/// retained `.corrupt` backup (CE-025).
+class StorageOpenOutcome {
+  const StorageOpenOutcome({
+    required this.recovered,
+    this.pendingRestored = 0,
+    this.pendingLost = 0,
+  });
+
+  const StorageOpenOutcome.opened()
+    : recovered = false,
+      pendingRestored = 0,
+      pendingLost = 0;
+
+  final bool recovered;
+  final int pendingRestored;
+  final int pendingLost;
+
+  @override
+  bool operator ==(Object other) =>
+      other is StorageOpenOutcome &&
+      other.recovered == recovered &&
+      other.pendingRestored == pendingRestored &&
+      other.pendingLost == pendingLost;
+
+  @override
+  int get hashCode => Object.hash(recovered, pendingRestored, pendingLost);
 }

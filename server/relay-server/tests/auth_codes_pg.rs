@@ -91,6 +91,8 @@ impl SessionKicker for RecordingKicker {
         self.sessions.lock().unwrap().push(session_id);
     }
 
+    fn kick_family(&self, _: relay_server::modules::auth::SessionFamily) {}
+
     fn kick_device(&self, device_id: DeviceId) {
         self.devices.lock().unwrap().push(device_id);
     }

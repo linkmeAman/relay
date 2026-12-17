@@ -199,6 +199,13 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
           children: [
             RelayStepHeader(title: l10n.signInTitle, body: l10n.signInBody),
             const SizedBox(height: RelaySpacing.xl),
+            if (session.credentialsNotCleared) ...[
+              RelayBanner(
+                message: l10n.bannerCredentialsNotCleared,
+                kind: RelayBannerKind.warning,
+              ),
+              const SizedBox(height: RelaySpacing.lg),
+            ],
             if (widget.verified && failure == null) ...[
               RelayBanner(
                 message: l10n.bannerVerifiedSignIn,

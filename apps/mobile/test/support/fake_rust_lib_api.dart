@@ -1,4 +1,5 @@
 import 'package:relay/bridge/generated/api/account.dart';
+import 'package:relay/bridge/generated/api/chat.dart';
 import 'package:relay/bridge/generated/frb_generated.dart';
 
 class FakeRustLibApi implements RustLibApi {
@@ -30,6 +31,7 @@ class FakeRustLibApi implements RustLibApi {
   Future<List<Device>> Function()? onListDevices;
   Future<void> Function({required String id})? onRevokeDevice;
   Future<User> Function({required String handle})? onLookup;
+  Future<ChatOpenOutcome> Function()? onChatOpenOutcome;
 
   @override
   Future<void> crateApiAccountAccountForgotPassword({required String email}) =>
@@ -90,6 +92,9 @@ class FakeRustLibApi implements RustLibApi {
 
   @override
   Future<Identity> crateApiAccountAccountWhoami() => onWhoami!();
+
+  @override
+  Future<ChatOpenOutcome> crateApiChatChatOpenOutcome() => onChatOpenOutcome!();
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

@@ -13,22 +13,39 @@ const REDACTED: &str = "[REDACTED]";
 pub mod paths {
     use relay_domain::ConversationId;
 
+    /// Registration: creates the account and sends a verification code.
     pub const REGISTER: &str = "/v1/auth/register";
+    /// Verification: confirms the email with the mailed code.
     pub const VERIFY_EMAIL: &str = "/v1/auth/verify-email";
+    /// Verification resend: always answers `202`.
     pub const VERIFY_EMAIL_RESEND: &str = "/v1/auth/verify-email/resend";
+    /// Login: exchanges a password for access and refresh tokens.
     pub const LOGIN: &str = "/v1/auth/login";
+    /// Refresh: rotates the refresh token family.
     pub const REFRESH: &str = "/v1/auth/refresh";
+    /// Logout: revokes the calling session.
     pub const LOGOUT: &str = "/v1/auth/logout";
+    /// Password reset request: sends a reset code.
     pub const PASSWORD_RESET_REQUEST: &str = "/v1/auth/password-reset/request";
+    /// Password reset confirm: sets a new password with the code.
     pub const PASSWORD_RESET_CONFIRM: &str = "/v1/auth/password-reset/confirm";
+    /// Own identity of the bearer.
     pub const ME: &str = "/v1/me";
+    /// Active devices of the bearer.
     pub const DEVICES: &str = "/v1/devices";
+    /// Device prefix; revoking is `DELETE {prefix}{id}`.
     pub const DEVICE_PREFIX: &str = "/v1/devices/";
+    /// Verified handle lookup; emails are never returned.
     pub const USER_BY_HANDLE: &str = "/v1/users/by-handle/";
+    /// Opens or reuses a direct conversation.
     pub const DIRECT_CONVERSATIONS: &str = "/v1/conversations/direct";
+    /// Conversation list with cursors.
     pub const CONVERSATIONS: &str = "/v1/conversations";
+    /// Conversation prefix for per-conversation routes.
     pub const CONVERSATION_PREFIX: &str = "/v1/conversations/";
+    /// History suffix appended to a conversation path.
     pub const CONVERSATION_MESSAGES_SUFFIX: &str = "/messages";
+    /// Authenticated WebSocket upgrade.
     pub const WS: &str = "/v1/ws";
 
     /// Builds the history path `/v1/conversations/{id}/messages`.
@@ -40,8 +57,11 @@ pub mod paths {
 /// Request body for `POST /v1/auth/register`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisterRequest {
+    /// Requested handle; unique and lowercased by the server.
     pub handle: String,
+    /// Account email; the verification code is sent here.
     pub email: String,
+    /// Chosen password; only its Argon2 hash is stored.
     pub password: String,
 }
 
@@ -58,7 +78,9 @@ impl fmt::Debug for RegisterRequest {
 /// Request body for `POST /v1/auth/verify-email` (ADR-031: `{email, code}`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyEmailRequest {
+    /// Email the code was sent to.
     pub email: String,
+    /// Code from the verification message.
     pub code: String,
 }
 
@@ -74,6 +96,7 @@ impl fmt::Debug for VerifyEmailRequest {
 /// Request body for `POST /v1/auth/verify-email/resend` (ADR-031).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyEmailResendRequest {
+    /// Email to send a fresh code to.
     pub email: String,
 }
 
@@ -88,7 +111,9 @@ impl fmt::Debug for VerifyEmailResendRequest {
 /// Device metadata supplied during login.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
+    /// `android` or `ios`.
     pub platform: String,
+    /// Human-readable device name, when the platform supplies one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
@@ -96,8 +121,11 @@ pub struct DeviceInfo {
 /// Request body for `POST /v1/auth/login`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginRequest {
+    /// Handle being signed in.
     pub handle: String,
+    /// Password being verified.
     pub password: String,
+    /// Device metadata registered for this login.
     pub device: DeviceInfo,
 }
 
@@ -114,11 +142,17 @@ impl fmt::Debug for LoginRequest {
 /// Response body for `POST /v1/auth/login`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginResponse {
+    /// Bearer token for HTTP and WebSocket calls.
     pub access_token: String,
+    /// Opaque rotating token for `POST /v1/auth/refresh`.
     pub refresh_token: String,
+    /// Account the session belongs to.
     pub user_id: UserId,
+    /// Device the session was issued for.
     pub device_id: DeviceId,
+    /// Session the refresh token is bound to.
     pub session_id: SessionId,
+    /// Expiry of the access token, as RFC 3339.
     pub access_expires_at: String,
 }
 
@@ -138,6 +172,7 @@ impl fmt::Debug for LoginResponse {
 /// Request body for `POST /v1/auth/refresh`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefreshRequest {
+    /// Refresh token from the previous login or refresh.
     pub refresh_token: String,
 }
 
@@ -152,8 +187,11 @@ impl fmt::Debug for RefreshRequest {
 /// Response body for `POST /v1/auth/refresh`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefreshResponse {
+    /// Replacement bearer token.
     pub access_token: String,
+    /// New rotating refresh token; the previous one is now invalid.
     pub refresh_token: String,
+    /// Expiry of the replacement access token, as RFC 3339.
     pub access_expires_at: String,
 }
 
@@ -170,6 +208,7 @@ impl fmt::Debug for RefreshResponse {
 /// Request body for `POST /v1/auth/password-reset/request`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasswordResetRequest {
+    /// Email to send the password reset code to.
     pub email: String,
 }
 
@@ -184,8 +223,11 @@ impl fmt::Debug for PasswordResetRequest {
 /// Request body for `POST /v1/auth/password-reset/confirm`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasswordResetConfirm {
+    /// Email the reset code was sent to.
     pub email: String,
+    /// Code from the reset message.
     pub code: String,
+    /// Replacement password.
     pub new_password: String,
 }
 
@@ -202,11 +244,16 @@ impl fmt::Debug for PasswordResetConfirm {
 /// Response body for `GET /v1/me` (ADR-031), read with the bearer's own identity.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MeResponse {
+    /// Account UUID.
     pub user_id: UserId,
+    /// Verified handle.
     pub handle: String,
+    /// Verified email address.
     pub email: String,
+    /// Verification time, as RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email_verified_at: Option<String>,
+    /// Registration time, as RFC 3339.
     pub created_at: String,
 }
 
@@ -225,26 +272,35 @@ impl fmt::Debug for MeResponse {
 /// Summary of an active device returned by `GET /v1/devices`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSummary {
+    /// Device UUID.
     pub id: DeviceId,
+    /// `android` or `ios`.
     pub platform: String,
+    /// Human-readable device name, when one was supplied.
     #[serde(default)]
     pub name: Option<String>,
+    /// Registration time, as RFC 3339.
     pub created_at: String,
+    /// Latest successful login or refresh timestamp for the device, as RFC 3339.
     #[serde(default)]
     pub last_seen_at: Option<String>,
+    /// Whether this device is the caller.
     pub current: bool,
 }
 
 /// Response body for `GET /v1/devices`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceListResponse {
+    /// Active devices of the signed-in user.
     pub devices: Vec<DeviceSummary>,
 }
 
 /// Response body for `GET /v1/users/by-handle/{handle}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserLookupResponse {
+    /// Matched account UUID.
     pub user_id: UserId,
+    /// Verified handle the lookup matched.
     pub handle: String,
 }
 
@@ -263,8 +319,10 @@ pub const HISTORY_MAX_LIMIT: u32 = 100;
 /// Query parameters for `GET /v1/conversations`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationListQuery {
+    /// Page size, capped at [`CONVERSATION_LIST_MAX_LIMIT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Opaque cursor from the previous page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
@@ -272,8 +330,10 @@ pub struct ConversationListQuery {
 /// Query parameters for `GET /v1/conversations/{id}/messages`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryQuery {
+    /// Return messages older than this sequence number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<SequenceNumber>,
+    /// Page size, capped at [`HISTORY_MAX_LIMIT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }
@@ -283,7 +343,9 @@ pub struct HistoryQuery {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ConversationKind {
+    /// One-to-one conversation between two users.
     Direct,
+    /// Kind this version does not model, tolerated for compatibility.
     #[serde(other)]
     Unknown,
 }
@@ -291,36 +353,47 @@ pub enum ConversationKind {
 /// Request body for `POST /v1/conversations/direct`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectConversationRequest {
+    /// Verified handle to open a direct conversation with.
     pub handle: String,
 }
 
 /// Peer identity summary embedded in a direct `ConversationSummary`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationPeer {
+    /// Peer account UUID.
     pub user_id: UserId,
+    /// Peer verified handle.
     pub handle: String,
 }
 
 /// Conversation summary returned by direct-open and list endpoints (ADR-027 §6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationSummary {
+    /// Conversation UUID.
     pub id: ConversationId,
+    /// Conversation kind; only direct conversations exist in the MVP.
     pub kind: ConversationKind,
+    /// Identity of the other participant.
     pub peer: ConversationPeer,
+    /// Newest sequence number committed in this conversation.
     pub last_sequence: SequenceNumber,
+    /// Creation time, as RFC 3339.
     pub created_at: String,
 }
 
 /// Response body for `POST /v1/conversations/direct` (`200` and `201`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectConversationResponse {
+    /// The existing or newly created direct conversation.
     pub conversation: ConversationSummary,
 }
 
 /// Response body for `GET /v1/conversations`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationListResponse {
+    /// One page of summaries, newest activity first.
     pub conversations: Vec<ConversationSummary>,
+    /// Cursor for the next page; absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
@@ -328,15 +401,24 @@ pub struct ConversationListResponse {
 /// Message history entry returned by `GET /v1/conversations/{id}/messages` (ADR-027 §6).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageSummary {
+    /// Server message UUID.
     pub id: MessageId,
+    /// Per-conversation sequence number.
     pub sequence_number: SequenceNumber,
+    /// Author account UUID.
     pub sender_id: UserId,
+    /// Device the author sent from.
     pub sender_device_id: DeviceId,
+    /// Idempotency key the author generated.
     pub client_message_id: ClientMessageId,
+    /// Media type of the body.
     pub content_type: String,
+    /// Message text; absent when the body is parked (ADR-022).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// Acceptance time, as RFC 3339.
     pub created_at: String,
+    /// Whether this message is parked, so the body is withheld (ADR-022).
     pub parked: bool,
 }
 
@@ -359,7 +441,9 @@ impl fmt::Debug for MessageSummary {
 /// Response body for `GET /v1/conversations/{id}/messages`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationMessagesResponse {
+    /// One page of confirmed messages, newest first.
     pub messages: Vec<MessageSummary>,
+    /// Pass as `before` to fetch the next page; absent at the oldest message.
     #[serde(default)]
     pub next_before: Option<SequenceNumber>,
 }
@@ -369,16 +453,27 @@ pub struct ConversationMessagesResponse {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum HttpErrorCode {
+    /// Generic malformed or invalid request; returns a fixed sanitized message.
     InvalidRequest,
+    /// The bearer token is malformed, expired or revoked.
     InvalidToken,
+    /// The email or reset code is wrong or expired.
     InvalidCode,
+    /// The handle and password pair does not match.
     InvalidCredentials,
+    /// Authentication is required or no longer valid.
     Unauthorized,
+    /// A rotated refresh token was replayed; the family is revoked.
     TokenReused,
+    /// The account exists but the email is not verified yet.
     EmailNotVerified,
+    /// The addressed resource does not exist or is not visible to the caller.
     NotFound,
+    /// The requested handle is already registered.
     HandleTaken,
+    /// The account already has the maximum active devices.
     DeviceLimit,
+    /// An unexpected server failure; details stay in server logs.
     Internal,
 }
 
@@ -422,7 +517,9 @@ impl HttpErrorCode {
 /// Standard JSON HTTP error response body (`{ "code", "message" }`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {
+    /// Catalogued `snake_case` code from `docs/protocol/http-errors.md`.
     pub code: String,
+    /// User-safe diagnostic text; never a stack trace or secret.
     pub message: String,
 }
 

@@ -46,7 +46,10 @@ The caller owns I/O and executes `handle(Input) -> Vec<Action>` effects in order
    `Connected` only for the replacement. There are no same-connection internal
    retries. Only the three CE-037 terminal message errors emit `MarkFailed`;
    auth/version errors suspend sends until caller intervention. Uncorrelated
-   errors never fail arbitrary pending rows.
+   errors never fail arbitrary pending rows. After the user explicitly requeues a
+   failed row in storage, feed `UserRetry { client_message_id }` before its next
+   `LocalSend`. This clears only the failed-ID guard; confirmed IDs remain final,
+   and the resend keeps the original ID (CE-034/037, ADR-032).
 8. Unknown frames do nothing. Unknown event types still participate in atomic
    cursor advancement; their effects are ignored by the caller's event reducer.
 

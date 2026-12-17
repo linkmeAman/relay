@@ -1,9 +1,12 @@
+//! Shared identifier, sequence and clock primitives for the Relay client and server.
+#![warn(missing_docs)]
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr, time::SystemTime};
 use uuid::Uuid;
 
 macro_rules! ids {
     ($($name:ident),+ $(,)?) => {$ (
+        #[doc = concat!("Strongly typed UUID identifier for a `", stringify!($name), "`.")]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(pub Uuid);
@@ -33,19 +36,23 @@ ids!(
     ClientMessageId
 );
 
+/// Violations of a domain invariant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DomainError {
+    /// A sequence number was advanced past `u64::MAX`.
     #[error("sequence number overflow")]
     SequenceOverflow,
 }
 
 macro_rules! sequences {
     ($($name:ident),+ $(,)?) => {$ (
+        #[doc = concat!("Monotonic `", stringify!($name), "` position in a per-conversation or per-user order.")]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(pub u64);
 
         impl $name {
+            /// Returns the next value, or [`DomainError::SequenceOverflow`] at `u64::MAX`.
             pub fn next(self) -> Result<Self, DomainError> {
                 self.0.checked_add(1).map(Self).ok_or(DomainError::SequenceOverflow)
             }
@@ -55,17 +62,23 @@ macro_rules! sequences {
 
 sequences!(SequenceNumber, EventSeq);
 
+/// Wall-clock reading, injected so time-dependent services stay deterministic in tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timestamp(pub SystemTime);
 
+/// Supplies the current time instead of reading the system clock directly.
 pub trait Clock {
+    /// Returns the current time.
     fn now(&self) -> Timestamp;
 }
 
+/// Supplies entity identifiers instead of generating them inside a use case.
 pub trait IdGenerator {
+    /// Returns a fresh identifier.
     fn new_id(&self) -> Uuid;
 }
 
+/// Production [`Clock`] backed by the system clock.
 pub struct SystemClock;
 
 impl Clock for SystemClock {
@@ -74,6 +87,7 @@ impl Clock for SystemClock {
     }
 }
 
+/// Production [`IdGenerator`] issuing time-ordered UUIDv7 values (BE-038).
 pub struct UuidV7Generator;
 
 impl IdGenerator for UuidV7Generator {
@@ -83,10 +97,12 @@ impl IdGenerator for UuidV7Generator {
 }
 
 #[cfg(any(test, feature = "testing"))]
+/// Deterministic [`Clock`] and [`IdGenerator`] doubles for tests and dev shells.
 pub mod testing {
     use super::{Clock, IdGenerator, Timestamp, Uuid};
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    /// [`Clock`] that always reports the same instant.
     pub struct FixedClock(pub Timestamp);
 
     impl Clock for FixedClock {
@@ -95,9 +111,11 @@ pub mod testing {
         }
     }
 
+    /// [`IdGenerator`] counting up from a chosen value so tests can assert IDs.
     pub struct SequentialIdGenerator(AtomicU64);
 
     impl SequentialIdGenerator {
+        /// Starts at `first`; the next call returns exactly that value.
         pub fn new(first: u64) -> Self {
             Self(AtomicU64::new(first))
         }

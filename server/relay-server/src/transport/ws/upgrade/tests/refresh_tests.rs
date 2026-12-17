@@ -2,6 +2,7 @@ use super::*;
 use crate::transport::ws::{
     InboundHandler,
     authentication::{AuthenticatedHandler, REFRESH_GRACE},
+    spawn_with,
 };
 use relay_protocol::{AuthRefresh, Envelope, FrameType};
 use std::{sync::atomic::Ordering, time::Duration};
@@ -37,6 +38,7 @@ impl Fixture {
             user_id: claims.user_id,
             device_id: claims.device_id,
             session_id: claims.session_id,
+            family: Some(FAMILY),
         };
         let registry = ConnectionRegistry::default();
         let mut tasks = JoinSet::new();
@@ -60,6 +62,7 @@ impl Fixture {
                     ),
                     state.auth,
                     claims,
+                    FAMILY,
                     grace,
                 );
                 deadline = handler.auth_deadline();
@@ -182,6 +185,51 @@ async fn ws_auth_refresh_extends_connection_past_expiry() {
     assert!(f.registry.is_empty());
 }
 
+/// `POST /v1/auth/refresh` rotates into a new session of the same family, so the
+/// in-band token names the successor session; the socket must accept it (ADR-017).
+#[tokio::test(start_paused = true)]
+async fn ws_auth_refresh_accepts_rotated_session_in_same_family() {
+    let (state, keys, claims, _) = refresh_state();
+    let mut f = Fixture::new(state, near_expiry(&claims), REFRESH_GRACE).await;
+    let mut rotated = claims.clone();
+    rotated.session_id = SessionId(Uuid::from_u128(4));
+    f.refresh(&keys.issue(&rotated).unwrap()).await;
+    // A second refresh from the successor chain keeps working too.
+    rotated.session_id = SessionId(Uuid::from_u128(3));
+    f.refresh(&keys.issue(&rotated).unwrap()).await;
+    advance(f.deadline - Instant::now() + Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(f.registry.len(), 1);
+    while let Ok(frame) = f.output.try_recv() {
+        assert!(matches!(frame, WsFrame::Ping(_)));
+    }
+    f.input.send(Ok(WsFrame::Close(Some(1000)))).await.unwrap();
+    assert_eq!(f.output.recv().await, Some(WsFrame::Close(Some(1000))));
+    f.tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(f.registry.is_empty());
+}
+
+/// Revoking the family closes the socket with 4002 after it moved to a successor session.
+#[tokio::test(start_paused = true)]
+async fn ws_family_revocation_closes_socket_after_in_band_refresh() {
+    let (state, keys, claims, _) = refresh_state();
+    let mut f = Fixture::new(state, claims.clone(), REFRESH_GRACE).await;
+    let mut rotated = claims.clone();
+    rotated.session_id = SessionId(Uuid::from_u128(4));
+    f.refresh(&keys.issue(&rotated).unwrap()).await;
+    f.registry
+        .revoke_family(SessionFamily(Uuid::from_u128(200)));
+    tokio::task::yield_now().await;
+    assert!(f.output.try_recv().is_err());
+    f.registry.revoke_family(FAMILY);
+    assert_eq!(
+        recv_skipping_heartbeats(&mut f.output).await,
+        WsFrame::Close(Some(4002))
+    );
+    f.tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(f.registry.is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn websocket_refresh_grace_closes_4001_after_grace() {
     assert_eq!(REFRESH_GRACE, Duration::from_secs(30));
@@ -199,12 +247,13 @@ async fn websocket_refresh_grace_closes_4001_after_grace() {
 
 #[tokio::test(start_paused = true)]
 async fn ws_auth_refresh_rejects_other_session_token() {
-    for field in ["session", "device", "user"] {
+    for field in ["session", "family", "device", "user"] {
         let (state, keys, claims, _) = refresh_state();
         let f = Fixture::new(state, claims.clone(), REFRESH_GRACE).await;
         let mut other = claims;
         match field {
             "session" => other.session_id = SessionId(Uuid::from_u128(99)),
+            "family" => other.session_id = SessionId(Uuid::from_u128(5)),
             "device" => other.device_id = DeviceId(Uuid::from_u128(99)),
             _ => other.user_id = UserId(Uuid::from_u128(99)),
         }

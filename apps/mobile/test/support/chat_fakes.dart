@@ -72,6 +72,8 @@ class FakeChatRepository implements ChatRepository {
   /// When set, `lookup` waits for it, so a test can hold a lookup in flight.
   final Map<String, Completer<void>> lookupGates = {};
   String? myHandle = 'me';
+  StorageOpenOutcome outcome = const StorageOpenOutcome.opened();
+  int dismissRecoveryCalls = 0;
   final Map<String, RelayFailure> failures = {};
   ConnectionPhase phase = ConnectionPhase.live;
   bool unimplemented = false;
@@ -95,12 +97,22 @@ class FakeChatRepository implements ChatRepository {
     yield* _conversations.stream.map((_) => conversations);
   }
 
+  /// A history failure per conversation, reported next to its messages.
+  final Map<String, RelayFailure> historyFailures = {};
+
+  MessageWindow _window(String conversationId) => MessageWindow(
+    messages[conversationId] ?? const [],
+    historyFailure: historyFailures[conversationId],
+  );
+
+  /// How often a timeline subscribed; a retry subscribes again.
+  int watchMessagesCalls = 0;
+
   @override
-  Stream<List<ChatMessage>> watchMessages(String conversationId) async* {
-    yield messages[conversationId] ?? const [];
-    yield* _messages.stream
-        .where((id) => id == conversationId)
-        .map((id) => messages[id] ?? const []);
+  Stream<MessageWindow> watchMessages(String conversationId) async* {
+    watchMessagesCalls += 1;
+    yield _window(conversationId);
+    yield* _messages.stream.where((id) => id == conversationId).map(_window);
   }
 
   @override
@@ -128,6 +140,18 @@ class FakeChatRepository implements ChatRepository {
   Stream<String?> watchMyHandle() async* {
     yield myHandle;
     yield* _myHandle.stream.map((_) => myHandle);
+  }
+
+  @override
+  Future<StorageOpenOutcome> openOutcome() async {
+    _throwIfUnimplemented();
+    return outcome;
+  }
+
+  @override
+  void dismissRecoveryNotice() {
+    dismissRecoveryCalls += 1;
+    outcome = const StorageOpenOutcome.opened();
   }
 
   void setMyHandle(String? value) {

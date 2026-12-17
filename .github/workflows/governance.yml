@@ -5,6 +5,8 @@
 name: Governance
 
 on:
+  schedule:
+    - cron: '0 7 * * 1'
   pull_request:
     types: [opened, edited, synchronize, reopened]
   workflow_call:
@@ -158,7 +160,8 @@ jobs:
   conformance:
     name: Governance conformance report
     runs-on: ubuntu-latest
-    continue-on-error: true
+    # Report-generation failures block CI; heuristic findings still require review
+    # (for example, PRO-019 remains DEFER-OWNER pending ADR-040).
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -174,7 +177,47 @@ jobs:
         run: python3 docs/governance/enforcement/scripts/conformance_report.py --output docs/governance/CONFORMANCE.md
 
       - name: Upload conformance report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: governance-conformance-report
           path: docs/governance/CONFORMANCE.md
+          if-no-files-found: ignore
+
+  branch-protection:
+    name: Branch protection
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check branch-protection gate manifest (WF-011)
+        run: python3 docs/governance/enforcement/scripts/check_branch_protection.py
+
+      - name: Report live branch-protection verification
+        if: github.event_name != 'schedule'
+        run: echo "::warning::Live branch protection is not checked on this run. Owner must configure and verify main protection and BRANCH_PROTECTION_TOKEN; see docs/governance/enforcement/branch-protection.md. Do not merge with unresolved MUST violations."
+
+      - name: Check live branch-protection settings (WF-002, WF-003, WF-011)
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::WF-002: BRANCH_PROTECTION_TOKEN is required for the scheduled live audit; see docs/governance/enforcement/branch-protection.md"
+            exit 1
+          fi
+          if ! gh api "repos/$REPO/branches/main/protection" > "$RUNNER_TEMP/protection.json"; then
+            echo "::error::WF-002: main branch protection is missing or unreadable"
+            exit 1
+          fi
+          if ! gh api "repos/$REPO" > "$RUNNER_TEMP/repository.json"; then
+            echo "::error::WF-003: repository merge settings are unreadable"
+            exit 1
+          fi
+          python3 docs/governance/enforcement/scripts/check_branch_protection.py --live \
+            --protection "$RUNNER_TEMP/protection.json" --repository "$RUNNER_TEMP/repository.json"

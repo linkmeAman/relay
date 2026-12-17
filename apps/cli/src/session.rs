@@ -1,8 +1,9 @@
 use std::{
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::Write,
     path::PathBuf,
+    time::Duration,
 };
 
 #[cfg(unix)]
@@ -16,6 +17,20 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use crate::Error;
 
 pub(crate) const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
+/// Longest wait for another command's session update; covers one 10 s refresh request.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+const LOCK_POLL: Duration = Duration::from_millis(20);
+
+/// Held advisory lock on `session.lock`; dropping it releases the lock.
+pub(crate) struct SessionLock {
+    _file: File,
+}
+
+/// Held advisory lock on `connection.lock`: this process owns the login's one WebSocket.
+/// Dropping it (or the process exiting, even by a crash) releases the lock.
+pub(crate) struct ConnectionLock {
+    _file: File,
+}
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct State {
@@ -103,13 +118,109 @@ impl Store {
         serde_json::from_slice(&bytes).map_err(|_| Error::Storage)
     }
 
-    pub(crate) fn persist(&self, state: &State) -> Result<(), Error> {
+    /// Persists `state` while holding [`Store::lock`].
+    pub(crate) fn persist(&self, _lock: &SessionLock, state: &State) -> Result<(), Error> {
         let contents = serde_json::to_string(state).map_err(|_| Error::Storage)?;
         self.save(&contents)
     }
 
-    pub(crate) fn save(&self, contents: &str) -> Result<(), Error> {
-        // shortcut: commands run one at a time, add process locking before concurrent CLI use.
+    /// Takes the cross-process session lock (`ADR-025`, `REL-015`).
+    ///
+    /// Every read-compare-write of the saved state (server selection, login, token rotation,
+    /// cursor commits, clearing) holds this advisory OS lock on `session.lock`, so a
+    /// long-running `listen` and one-shot commands never rotate the same refresh token or
+    /// overwrite each other's newer server or session (`ADR-017`: reusing a rotated refresh
+    /// token revokes the whole family). The lock is released when the returned guard drops.
+    pub(crate) async fn lock(&self) -> Result<SessionLock, Error> {
+        let file = self.open_lock_file("session.lock")?;
+        let deadline = tokio::time::Instant::now() + LOCK_TIMEOUT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(SessionLock { _file: file }),
+                Err(TryLockError::WouldBlock) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(LOCK_POLL).await;
+                }
+                Err(_) => return Err(Error::Storage),
+            }
+        }
+    }
+
+    /// Claims this login's one WebSocket connection without waiting (`CE-043`, `PRO-020`).
+    ///
+    /// The server keeps one WebSocket per user and device and closes the older socket with
+    /// `4002` when a newer one connects. `4002` signs the client out, so two commands of one
+    /// login must never be connected at once: `listen` holds this advisory OS lock on
+    /// `connection.lock` for as long as it runs and `send` for its one exchange. Returns
+    /// `None` when another process holds it. The OS releases the lock when the holder exits,
+    /// so a crashed listener never leaves a stale lock behind.
+    pub(crate) fn try_lock_connection(&self) -> Result<Option<ConnectionLock>, Error> {
+        let file = self.open_lock_file("connection.lock")?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(ConnectionLock { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(_) => Err(Error::Storage),
+        }
+    }
+
+    fn open_lock_file(&self, name: &str) -> Result<File, Error> {
+        self.ensure_dir()?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        options
+            .open(self.dir.join(name))
+            .map_err(|_| Error::Storage)
+    }
+
+    /// Re-reads the saved state while the caller holds [`Store::lock`] and reconciles it
+    /// with this process's copy: the current on-disk server URL and cursor are adopted, a newer
+    /// token rotation of the same session is adopted (returns `true`), an unchanged token is
+    /// kept (`false`), and a session replaced, removed, or moved to another server by another
+    /// command is reported as [`Error::SessionChanged`] without writing anything.
+    pub(crate) fn adopt_newer(
+        &self,
+        _lock: &SessionLock,
+        state: &mut State,
+    ) -> Result<bool, Error> {
+        let disk = self.load()?;
+        let (Some(saved), Some(mine)) = (disk.session, state.session.as_mut()) else {
+            state.session = None;
+            state.event_cursor = None;
+            return Err(Error::SessionChanged);
+        };
+        if disk.server_url.trim_end_matches('/') != state.server_url.trim_end_matches('/')
+            || saved.session_id != mine.session_id
+        {
+            state.session = None;
+            state.event_cursor = None;
+            return Err(Error::SessionChanged);
+        }
+        state.server_url = disk.server_url;
+        state.event_cursor = disk.event_cursor;
+        if saved.refresh_token == mine.refresh_token {
+            return Ok(false);
+        }
+        *mine = saved;
+        Ok(true)
+    }
+
+    /// Saves `cursor` without overwriting a newer session saved by another command
+    /// (compare-and-swap on the refresh token under [`Store::lock`]). Returns `true` when a
+    /// newer on-disk rotation was adopted, so the caller can renew its live socket.
+    pub(crate) async fn commit_cursor(
+        &self,
+        state: &mut State,
+        cursor: EventSeq,
+    ) -> Result<bool, Error> {
+        let lock = self.lock().await?;
+        let adopted = self.adopt_newer(&lock, state)?;
+        state.event_cursor = Some(cursor);
+        self.persist(&lock, state)?;
+        Ok(adopted)
+    }
+
+    fn ensure_dir(&self) -> Result<(), Error> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
@@ -124,6 +235,13 @@ impl Store {
         #[cfg(unix)]
         fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))
             .map_err(|_| Error::Storage)?;
+        Ok(())
+    }
+
+    /// Atomically replaces `session.json`; production callers go through [`Store::persist`]
+    /// while holding [`Store::lock`].
+    fn save(&self, contents: &str) -> Result<(), Error> {
+        self.ensure_dir()?;
         let temp = self.dir.join(format!("session-{}.tmp", std::process::id()));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -177,6 +295,28 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn connection_lock_is_exclusive_and_released_on_drop() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../.scratch/n1-connection-lock-{}",
+            std::process::id()
+        ));
+        let store = Store { dir: dir.clone() };
+        let held = store.try_lock_connection().unwrap().unwrap();
+        assert!(store.try_lock_connection().unwrap().is_none());
+        assert_eq!(
+            fs::metadata(dir.join("connection.lock"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        drop(held);
+        assert!(store.try_lock_connection().unwrap().is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     fn login() -> LoginResponse {
         serde_json::from_str(include_str!(
             "../../../docs/protocol/fixtures/http/login_response.json"
@@ -214,8 +354,8 @@ mod tests {
         assert!(state.event_cursor.is_none());
     }
 
-    #[test]
-    fn round_trips_and_rejects_insecure_files_and_symlinks() {
+    #[tokio::test]
+    async fn round_trips_and_rejects_insecure_files_and_symlinks() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
             "../../.scratch/n1-roundtrip-{}",
             std::process::id()
@@ -229,7 +369,9 @@ mod tests {
             session: Some(login()),
             event_cursor: Some(EventSeq(17)),
         };
-        store.persist(&state).unwrap();
+        let lock = store.lock().await.unwrap();
+        store.persist(&lock, &state).unwrap();
+        drop(lock);
         let loaded = store.load().unwrap();
         assert_eq!(loaded.session, state.session);
         assert_eq!(loaded.event_cursor, Some(EventSeq(17)));

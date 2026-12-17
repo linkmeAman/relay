@@ -73,7 +73,8 @@ fn storage_recovery_preserves_pending_sends_and_resets_cursor() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let rows = broken_migration(&path);
-    std::fs::write(dir.path().join("store.db.corrupt"), b"previous backup").unwrap();
+    // A retained backup that scans cleanly with no pending rows may be replaced (CE-025).
+    drop(Store::open(dir.path().join("store.db.corrupt"), &KEY).unwrap());
     let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
     assert_eq!(
         outcome,
@@ -154,6 +155,7 @@ fn undecodable_pending_row_does_not_hide_later_rows() {
             [],
         )
         .unwrap();
+    let original = std::fs::read(&path).unwrap();
     let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
     assert_eq!(
         outcome,
@@ -165,6 +167,42 @@ fn undecodable_pending_row_does_not_hide_later_rows() {
     assert_eq!(
         store.list_in_creation_order().unwrap(),
         vec![rows[1].clone()]
+    );
+    let backup = dir.path().join("store.db.corrupt");
+    assert_eq!(
+        std::fs::read(&backup).unwrap(),
+        original,
+        "partial recovery must retain encrypted originals"
+    );
+    assert_ne!(&original[..16], b"SQLite format 3\0");
+    let raw: Vec<u8> = connection(&backup)
+        .query_row(
+            "SELECT body FROM pending_sends WHERE client_message_id = 'invalid'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, rows[0].body);
+    drop(store);
+    let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
+    assert_eq!(outcome, OpenOutcome::Opened);
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+    assert_eq!(
+        store.list_in_creation_order().unwrap(),
+        vec![rows[1].clone()]
+    );
+    drop(store);
+    connection(&path)
+        .pragma_update(None, "user_version", 0)
+        .unwrap();
+    assert!(matches!(
+        open_or_recover(&path, &KEY),
+        Err(StorageError::Migration)
+    ));
+    assert_eq!(
+        std::fs::read(&backup).unwrap(),
+        original,
+        "another recovery must not overwrite lost rows"
     );
 }
 
@@ -333,4 +371,38 @@ fn failed_rebuild_restores_original_database() {
             .unwrap(),
         rows
     );
+}
+
+/// CE-025: a retained `.corrupt` original that cannot be opened or scanned may still hold
+/// pending sends, so a later recovery keeps its exact bytes and refuses instead of
+/// overwriting or deleting it.
+#[test]
+fn unreadable_retained_backup_survives_a_later_recovery_byte_for_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    broken_migration(&path);
+    let backup = dir.path().join("store.db.corrupt");
+    let wal = dir.path().join("store.db.corrupt-wal");
+    let retained = b"retained original that cannot be decrypted".to_vec();
+    std::fs::write(&backup, &retained).unwrap();
+    std::fs::write(&wal, b"retained wal").unwrap();
+    let before = std::fs::read(&path).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            open_or_recover(&path, &KEY),
+            Err(StorageError::Migration)
+        ));
+        assert_eq!(std::fs::read(&backup).unwrap(), retained);
+        assert_eq!(std::fs::read(&wal).unwrap(), b"retained wal");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    // Only the WAL of an earlier backup is left: it cannot be scanned, so it is kept too.
+    std::fs::remove_file(&backup).unwrap();
+    assert!(matches!(
+        open_or_recover(&path, &KEY),
+        Err(StorageError::Migration)
+    ));
+    assert_eq!(std::fs::read(&wal).unwrap(), b"retained wal");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }

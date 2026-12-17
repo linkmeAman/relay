@@ -23,13 +23,16 @@ import '../../application/devices_controller.dart';
 /// then the others, each of which can be signed out after a confirmation.
 /// This device has no sign-out here; that lives on You.
 class DevicesScreen extends ConsumerWidget {
-  const DevicesScreen({super.key});
+  const DevicesScreen({super.key, this.topBanner});
+
+  final Widget? topBanner;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final devices = ref.watch(devicesControllerProvider);
     return RelayScaffold(
+      topBanner: topBanner,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

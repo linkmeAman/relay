@@ -2,7 +2,10 @@
 use crate::{
     AccountApi, AccountService, ChatService, CoreError, EngineRuntime, NetworkAccountApi,
     NetworkChatApi, SessionEvent, SessionIdentity, StoreHandle,
-    chat::{Me, sync_driver::ChatChange},
+    chat::{
+        Me,
+        sync_driver::{CHAT_CHANGE_CAPACITY, ChatChange},
+    },
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -38,8 +41,8 @@ impl DriverControl {
 
 // Re-export storage values for bridge mapping without a second storage dependency (ARC-009).
 pub use relay_storage::{
-    ConfirmedMessage, ConversationOverview, ConversationRow, PendingSend, PendingStatus,
-    PreviewKind, PreviewState,
+    ConfirmedMessage, ConversationOverview, ConversationRow, OpenOutcome, PendingSend,
+    PendingStatus, PreviewKind, PreviewState,
 };
 
 #[derive(PartialEq, Eq)]
@@ -60,7 +63,7 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
 
 impl<B: AccountApi> Default for ChatRuntime<B> {
     fn default() -> Self {
-        Self::with_changes(tokio::sync::broadcast::channel(64).0)
+        Self::with_changes(tokio::sync::broadcast::channel(CHAT_CHANGE_CAPACITY).0)
     }
 }
 
@@ -173,25 +176,21 @@ impl<B: AccountApi> ChatRuntime<B> {
         self.stop_driver();
         let config = self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
         self.service = None;
-        let path = config
+        let recovery_path = config
             .data_dir
             .join(format!("relay-{}.db", identity.user_id));
-        let recovery_path = path.clone();
         let key = config.key;
         let exclusive = self.recovery.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || {
+        let (store, outcome) = tokio::task::spawn_blocking(move || {
             // Recovery cannot be aborted; retain serialization after caller cancellation.
             let _exclusive = exclusive;
             std::fs::create_dir_all(recovery_path.parent().ok_or(CoreError::InvalidInput)?)
                 .map_err(|_| CoreError::Storage)?;
-            // shortcut: recovery reopens the DB; use StoreHandle::open_or_recover once its owner exposes it.
-            relay_storage::open_or_recover(&recovery_path, &key)
-                .map(drop)
-                .map_err(CoreError::from)
+            relay_storage::open_or_recover(&recovery_path, &key).map_err(CoreError::from)
         })
         .await
         .map_err(|_| CoreError::Internal)??;
-        let store = StoreHandle::open(path, key).await?;
+        let store = StoreHandle::from_opened(store, outcome);
         if account.whoami().await? != identity {
             return Err(CoreError::NotSignedIn);
         }
@@ -261,12 +260,14 @@ impl EngineRuntime {
         }
     }
 
+    /// Subscribe to bounded chat invalidations instead of polling local state (CE-016).
     pub fn chat_changes(
         &self,
     ) -> tokio::sync::broadcast::Receiver<crate::chat::sync_driver::ChatChange> {
         self.chat_supervisor.subscribe_changes()
     }
 
+    /// Subscribe to the current sync state; each value supersedes the previous one.
     pub fn chat_state(&self) -> tokio::sync::watch::Receiver<crate::chat::sync_driver::SyncState> {
         self.chat_supervisor.subscribe_state()
     }
@@ -434,6 +435,23 @@ mod tests {
         assert!(chat.service.is_none());
     }
 
+    /// CE-016: the engine stream the bridge forwards to Dart holds at most
+    /// `CHAT_CHANGE_CAPACITY` changes; a listener that falls further behind lags (and
+    /// the bridge turns that into one resync) instead of queueing every invalidation.
+    #[test]
+    fn bridge_stream_backpressure_engine_chat_changes_are_bounded() {
+        let engine = EngineRuntime::global().unwrap();
+        let mut changes = engine.chat_changes();
+        let publisher = engine.chat.blocking_lock().changes.clone();
+        for _ in 0..=CHAT_CHANGE_CAPACITY {
+            publisher.send(ChatChange::ConversationsChanged).unwrap();
+        }
+        assert_eq!(
+            changes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(1))
+        );
+    }
+
     #[tokio::test]
     async fn me_cache_survives_restart_changes_only_on_change_and_clears_on_sign_out() {
         let dir = tempfile::tempdir().unwrap();
@@ -599,6 +617,23 @@ mod tests {
         ));
         let first = account.restore(stored("refresh")).await.unwrap();
         let service = chat.get(account.clone(), api()).await.unwrap();
+        assert_eq!(service.open_outcome(), &relay_storage::OpenOutcome::Opened);
+        let recovered_store = StoreHandle::from_opened(
+            relay_storage::Store::open(dir.path().join("recovered-test.db"), &[7; 32]).unwrap(),
+            OpenOutcome::Recovered {
+                pending_restored: 2,
+                pending_lost: 1,
+            },
+        );
+        let recovered_service =
+            ChatService::new(api(), account.clone(), first.user_id, recovered_store);
+        assert_eq!(
+            recovered_service.open_outcome(),
+            &OpenOutcome::Recovered {
+                pending_restored: 2,
+                pending_lost: 1,
+            }
+        );
         assert!(
             dir.path()
                 .join(format!("relay-{}.db", first.user_id))

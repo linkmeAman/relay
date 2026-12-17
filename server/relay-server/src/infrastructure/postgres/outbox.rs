@@ -1,10 +1,7 @@
 //! PostgreSQL outbox: caller-owned inserts and worker-owned locked claim transactions.
-use super::PgTx;
-use crate::{
-    infrastructure::outbox::{
-        ClaimedRow, OutboxError, OutboxRow, OutboxStore, OutboxWriter, Topic,
-    },
-    modules::uow::StorageError,
+use super::{PgTx, failure::storage_error};
+use crate::infrastructure::outbox::{
+    ClaimedRow, OutboxError, OutboxRow, OutboxStore, OutboxWriter, Topic,
 };
 use relay_domain::UserId;
 use sqlx::PgPool;
@@ -26,7 +23,7 @@ impl OutboxWriter<PgTx> for PgOutboxWriter {
                 "INSERT INTO outbox_events (topic, user_id, payload) VALUES ($1, $2, jsonb_build_object('event_head', $3::bigint))",
                 topic, row.user_id.0, event_head
             )
-            .execute(&mut **tx).await.map_err(|_| StorageError)?;
+            .execute(&mut **tx).await.map_err(storage_error("outbox_insert"))?;
         }
         Ok(())
     }
@@ -58,19 +55,24 @@ impl PgOutboxStore {
 
     async fn settle(
         &mut self,
+        operation: &'static str,
         ids: &[i64],
         result: Result<(), sqlx::Error>,
     ) -> Result<(), OutboxError> {
-        if result.is_err() {
+        if let Err(err) = result {
             self.claim = None;
-            return Err(StorageError.into());
+            return Err(storage_error(operation)(err).into());
         }
         let claim = self.claim.as_mut().ok_or(OutboxError::InvalidClaim)?;
         claim.pending.retain(|id| !ids.contains(id));
         if claim.pending.is_empty() {
             // Release locks only after every outcome is recorded (BE-017, BE-018).
             let claim = self.claim.take().ok_or(OutboxError::InvalidClaim)?;
-            claim.tx.commit().await.map_err(|_| StorageError)?;
+            claim
+                .tx
+                .commit()
+                .await
+                .map_err(storage_error("outbox_claim_commit"))?;
         }
         Ok(())
     }
@@ -83,7 +85,7 @@ impl OutboxStore for PgOutboxStore {
         )
         .fetch_one(&self.pool)
         .await
-        .map_err(|_| StorageError)?;
+        .map_err(storage_error("outbox_lag"))?;
         Ok(std::time::Duration::from_millis(
             u64::try_from(row.lag_ms).unwrap_or_default(),
         ))
@@ -94,7 +96,11 @@ impl OutboxStore for PgOutboxStore {
             return Err(OutboxError::InvalidClaim);
         }
         let limit = i64::from(limit.min(100));
-        let mut tx = self.pool.begin().await.map_err(|_| StorageError)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(storage_error("outbox_claim_begin"))?;
         let rows = sqlx::query!(
             r#"SELECT id, topic, user_id, payload::text AS "payload!", attempts
 FROM outbox_events
@@ -104,7 +110,7 @@ ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
         )
         .fetch_all(&mut *tx)
         .await
-        .map_err(|_| StorageError)?;
+        .map_err(storage_error("outbox_claim"))?;
         let mut claimed = Vec::with_capacity(rows.len());
         for row in rows {
             claimed.push(ClaimedRow {
@@ -120,7 +126,9 @@ ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
             });
         }
         if claimed.is_empty() {
-            tx.commit().await.map_err(|_| StorageError)?;
+            tx.commit()
+                .await
+                .map_err(storage_error("outbox_claim_commit"))?;
         } else {
             self.claim = Some(Claim {
                 tx,
@@ -142,7 +150,7 @@ ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
         .execute(&mut **tx)
         .await
         .map(|_| ());
-        self.settle(ids, result).await
+        self.settle("outbox_mark_published", ids, result).await
     }
 
     async fn mark_failed(
@@ -159,7 +167,7 @@ ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
         .execute(&mut **tx)
         .await
         .map(|_| ());
-        self.settle(&[id], result).await
+        self.settle("outbox_mark_failed", &[id], result).await
     }
 
     async fn mark_dead(&mut self, id: i64) -> Result<(), OutboxError> {
@@ -171,7 +179,7 @@ ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
         .execute(&mut **tx)
         .await
         .map(|_| ());
-        self.settle(&[id], result).await
+        self.settle("outbox_mark_dead", &[id], result).await
     }
 
     async fn delete_published_batch(
@@ -182,7 +190,7 @@ ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
         let result = sqlx::query!("DELETE FROM outbox_events WHERE id IN (SELECT id FROM outbox_events WHERE published_at < $1 AND NOT dead ORDER BY published_at LIMIT $2)", cutoff, i64::from(limit))
             .execute(&self.pool)
             .await
-            .map_err(|_| StorageError)?;
+            .map_err(storage_error("outbox_purge"))?;
         Ok(result.rows_affected())
     }
 }

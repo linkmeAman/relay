@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,7 @@ import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_app_bar.dart';
 import '../../../../core/ui/components/relay_avatar.dart';
 import '../../../../core/ui/components/relay_badge.dart';
+import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_error_view.dart';
@@ -34,6 +36,7 @@ import '../../application/conversation_controller.dart';
 import '../../application/timeline_builder.dart';
 import '../widgets/chat_connection_banner.dart';
 import '../widgets/composer.dart';
+import '../widgets/credentials_unsaved_banner.dart';
 
 /// Scroll offset under which the newest message counts as in view, so the
 /// chat is marked read (`design/14` §3.2).
@@ -46,9 +49,14 @@ const double _loadOlderExtent = 600;
 /// the timeline with date chips and the unread divider, jump-to-latest and the
 /// composer (UID-019, UID-020, UID-027, UIA-029).
 class ConversationScreen extends ConsumerStatefulWidget {
-  const ConversationScreen({super.key, required this.conversationId});
+  const ConversationScreen({
+    super.key,
+    required this.conversationId,
+    this.credentialsUnsaved,
+  });
 
   final String conversationId;
+  final ValueListenable<bool>? credentialsUnsaved;
 
   @override
   ConsumerState<ConversationScreen> createState() => _ConversationScreenState();
@@ -205,6 +213,12 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SafeArea(bottom: false, child: ChatConnectionBanner()),
+          SafeArea(
+            top: false,
+            bottom: false,
+            child: CredentialsUnsavedBanner(unsaved: widget.credentialsUnsaved),
+          ),
+          _HistoryNotice(conversationId: widget.conversationId),
           Expanded(
             child: Stack(
               children: [
@@ -326,7 +340,7 @@ class _Body extends ConsumerWidget {
             child: RelayErrorView(
               message: relayFailureText(l10n, failure),
               onRetry: relayFailureRetryable(failure)
-                  ? () => ref.invalidate(messagesProvider(conversationId))
+                  ? () => ref.invalidate(messageWindowProvider(conversationId))
                   : null,
             ),
           ),
@@ -343,6 +357,48 @@ class _Body extends ConsumerWidget {
               onRegisterConfirmed: onRegisterConfirmed,
               onUnregisterConfirmed: onUnregisterConfirmed,
             ),
+    );
+  }
+}
+
+/// A failed history read, shown above the messages that did load: cached
+/// and pending messages stay usable, and Retry reads again when the failure
+/// is retryable (UID-017, UID-041, ADR-010).
+class _HistoryNotice extends ConsumerWidget {
+  const _HistoryNotice({required this.conversationId});
+
+  final String conversationId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final failure = ref.watch(historyFailureProvider(conversationId));
+    if (failure == null) return const SizedBox.shrink();
+    final l10n = AppLocalizations.of(context);
+    return SafeArea(
+      top: false,
+      bottom: false,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: RelayLayout.listWidth),
+          child: Padding(
+            padding: const EdgeInsets.only(
+              left: RelaySpacing.lg,
+              top: RelaySpacing.sm,
+              right: RelaySpacing.lg,
+            ),
+            child: RelayBanner(
+              kind: RelayBannerKind.warning,
+              message: l10n.conversationHistoryUnavailable,
+              actionLabel: relayFailureRetryable(failure)
+                  ? l10n.actionRetry
+                  : null,
+              onAction: relayFailureRetryable(failure)
+                  ? () => ref.invalidate(messageWindowProvider(conversationId))
+                  : null,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

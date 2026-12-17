@@ -5,7 +5,15 @@ import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
 
 /// What the engine connection is doing, as far as the banner cares.
-enum RelayConnectionPhase { live, connecting, updating, offline }
+/// [serverUpdateNeeded] is a resync that waits for a server update, which the
+/// user can act on, so it never reads as a transient "Updating…" (ADR-029).
+enum RelayConnectionPhase {
+  live,
+  connecting,
+  updating,
+  offline,
+  serverUpdateNeeded,
+}
 
 /// Slim strip under the app bar while the engine is not live, shown only once
 /// that has lasted at least [threshold] so fast reconnects never flash it
@@ -26,6 +34,7 @@ class RelayConnectionBanner extends StatelessWidget {
     String? connectingLabel,
     this.updatingLabel,
     this.offlineLabel,
+    this.serverUpdateLabel,
     @Deprecated('v2: use phase') bool? connected,
     @Deprecated('v2: use notLiveFor') Duration? offlineFor,
     @Deprecated('v2: use connectingLabel') String? message,
@@ -49,6 +58,9 @@ class RelayConnectionBanner extends StatelessWidget {
   final String _connectingLabel;
   final String? updatingLabel;
   final String? offlineLabel;
+
+  /// The label of [RelayConnectionPhase.serverUpdateNeeded].
+  final String? serverUpdateLabel;
   final Duration threshold;
 
   RelayConnectionPhase get phase =>
@@ -65,6 +77,8 @@ class RelayConnectionBanner extends StatelessWidget {
   String get label => switch (phase) {
     RelayConnectionPhase.updating => updatingLabel ?? _connectingLabel,
     RelayConnectionPhase.offline => offlineLabel ?? _connectingLabel,
+    RelayConnectionPhase.serverUpdateNeeded =>
+      serverUpdateLabel ?? _connectingLabel,
     _ => _connectingLabel,
   };
 
@@ -88,7 +102,11 @@ class RelayConnectionBanner extends StatelessWidget {
   Widget _strip(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final offline = phase == RelayConnectionPhase.offline;
+    final icon = switch (phase) {
+      RelayConnectionPhase.offline => Icons.cloud_off_rounded,
+      RelayConnectionPhase.serverUpdateNeeded => Icons.dns_rounded,
+      _ => Icons.sync_rounded,
+    };
     return Semantics(
       liveRegion: true,
       container: true,
@@ -106,7 +124,7 @@ class RelayConnectionBanner extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
-              offline ? Icons.cloud_off_rounded : Icons.sync_rounded,
+              icon,
               size: RelaySize.iconStatus,
               color: scheme.onSecondaryContainer,
             ),

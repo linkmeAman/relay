@@ -10,17 +10,34 @@ pub mod session;
 
 use crate::CoreError;
 use ports::AccountApi;
-use relay_domain::DeviceId;
+use relay_domain::{Clock, DeviceId, SystemClock};
 use relay_protocol::http::*;
 use session::{Session, SessionEvent, SessionIdentity, StoredSession};
 use std::{fmt, future::Future};
 use tokio::sync::{Mutex, watch};
+use tokio_util::sync::CancellationToken;
+
+/// Runs a future unless `cancel` fires first, returning `None` on cancellation.
+async fn run_cancellable<T, F: Future<Output = T>>(
+    cancel: Option<&CancellationToken>,
+    future: F,
+) -> Option<T> {
+    match cancel {
+        Some(token) => tokio::select! {
+            biased;
+            _ = token.cancelled() => None,
+            value = future => Some(value),
+        },
+        None => Some(future.await),
+    }
+}
 
 /// Account use cases. Access credentials never leave this service's memory.
 pub struct AccountService<A: AccountApi> {
     api: A,
     session: Mutex<Option<Session>>,
     events: watch::Sender<SessionEvent>,
+    clock: Box<dyn Clock + Send + Sync>,
 }
 
 impl<A: AccountApi> fmt::Debug for AccountService<A> {
@@ -32,11 +49,17 @@ impl<A: AccountApi> fmt::Debug for AccountService<A> {
 impl<A: AccountApi> AccountService<A> {
     /// Inject an adapter (or fake). No runtime or network tasks are created here.
     pub fn new(api: A) -> Self {
+        Self::with_clock(api, SystemClock)
+    }
+
+    /// Inject the wall clock used to translate server expiry into a monotonic deadline.
+    pub fn with_clock(api: A, clock: impl Clock + Send + Sync + 'static) -> Self {
         let (events, _) = watch::channel(SessionEvent::SignedOut);
         Self {
             api,
             session: Mutex::new(None),
             events,
+            clock: Box::new(clock),
         }
     }
 
@@ -90,7 +113,7 @@ impl<A: AccountApi> AccountService<A> {
             return Err(CoreError::InvalidInput);
         }
         let mut session = self.session.lock().await;
-        let next: Session = self
+        let response = self
             .api
             .login(LoginRequest {
                 handle,
@@ -100,8 +123,8 @@ impl<A: AccountApi> AccountService<A> {
                     name: device_name,
                 },
             })
-            .await?
-            .into();
+            .await?;
+        let next = Session::new(response, self.clock.now().0);
         let stored = next.stored.clone();
         *session = Some(next);
         self.events
@@ -118,6 +141,8 @@ impl<A: AccountApi> AccountService<A> {
         let mut session = self.session.lock().await;
         *session = Some(Session {
             access_token: String::new(),
+            access_expires_at: String::new(),
+            refresh_at: None,
             stored,
         });
         self.refresh(&mut session).await?;
@@ -158,25 +183,39 @@ impl<A: AccountApi> AccountService<A> {
         })
         .await
     }
-    /// Revoke the current device; already revoked or absent still signs out locally.
+    /// Sign out locally before attempting remote revocation, even if it fails.
     pub async fn logout(&self) -> Result<(), CoreError> {
         let mut session = self.session.lock().await;
-        let Some(current) = session.as_ref() else {
-            self.sign_out(&mut session);
+        let current = session.take();
+        self.sign_out(&mut session);
+        drop(session);
+        let Some(current) = current else {
             return Ok(());
         };
-        let id = current.stored.device_id;
-        let result = self
-            .authenticated(&mut session, |access| self.api.revoke_device(access, id))
-            .await;
+        let device = current.stored.device_id;
+        let mut result = self.api.revoke_device(current.access_token, device).await;
+        if result == Err(CoreError::Api(HttpErrorCode::Unauthorized)) {
+            // Expired access: rotate once privately. The new credentials are never
+            // published, so the platform cannot persist a signed-out session.
+            result = match self
+                .api
+                .refresh(RefreshRequest {
+                    refresh_token: current.stored.refresh_token,
+                })
+                .await
+            {
+                Ok(next) => self.api.revoke_device(next.access_token, device).await,
+                Err(error) => Err(error),
+            };
+        }
         match result {
             Ok(())
             | Err(CoreError::Api(
-                HttpErrorCode::Unauthorized | HttpErrorCode::NotFound | HttpErrorCode::TokenReused,
-            )) => {
-                self.sign_out(&mut session);
-                Ok(())
-            }
+                HttpErrorCode::Unauthorized
+                | HttpErrorCode::NotFound
+                | HttpErrorCode::TokenReused
+                | HttpErrorCode::InvalidToken,
+            )) => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -214,6 +253,18 @@ impl<A: AccountApi> AccountService<A> {
         Ok(current.access_token.clone())
     }
 
+    pub(crate) async fn refresh_at(
+        &self,
+        identity: SessionIdentity,
+    ) -> Result<Option<tokio::time::Instant>, CoreError> {
+        let session = self.session.lock().await;
+        Ok(session
+            .as_ref()
+            .filter(|s| s.stored.identity() == identity)
+            .ok_or(CoreError::NotSignedIn)?
+            .refresh_at)
+    }
+
     pub(crate) async fn force_refresh(&self, identity: SessionIdentity) -> Result<(), CoreError> {
         let mut session = self.session.lock().await;
         if !session
@@ -235,19 +286,40 @@ impl<A: AccountApi> AccountService<A> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn with_session_access<T, F: Future<Output = Result<T, CoreError>>>(
         &self,
         identity: SessionIdentity,
         operation: impl Fn(String) -> F,
     ) -> Result<T, CoreError> {
-        let mut session = self.session.lock().await;
+        self.with_session_access_cancellable(identity, None, operation)
+            .await?
+            .ok_or(CoreError::Internal)
+    }
+
+    pub(crate) async fn with_session_access_cancellable<
+        T,
+        F: Future<Output = Result<T, CoreError>>,
+    >(
+        &self,
+        identity: SessionIdentity,
+        cancel: Option<&CancellationToken>,
+        operation: impl Fn(String) -> F,
+    ) -> Result<Option<T>, CoreError> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Ok(None);
+        }
+        let Some(mut session) = run_cancellable(cancel, self.session.lock()).await else {
+            return Ok(None);
+        };
         if !session
             .as_ref()
             .is_some_and(|s| s.stored.identity() == identity)
         {
             return Err(CoreError::NotSignedIn);
         }
-        self.authenticated(&mut session, operation).await
+        self.authenticated_inner(&mut session, cancel, operation)
+            .await
     }
 
     pub(crate) async fn with_access<T, F: Future<Output = Result<T, CoreError>>>(
@@ -263,22 +335,47 @@ impl<A: AccountApi> AccountService<A> {
         session: &mut Option<Session>,
         operation: impl Fn(String) -> F,
     ) -> Result<T, CoreError> {
+        self.authenticated_inner(session, None, operation)
+            .await?
+            .ok_or(CoreError::Internal)
+    }
+
+    async fn authenticated_inner<T, F: Future<Output = Result<T, CoreError>>>(
+        &self,
+        session: &mut Option<Session>,
+        cancel: Option<&CancellationToken>,
+        operation: impl Fn(String) -> F,
+    ) -> Result<Option<T>, CoreError> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Ok(None);
+        }
         let access = session
             .as_ref()
             .ok_or(CoreError::NotSignedIn)?
             .access_token
             .clone();
-        let mut result = operation(access).await;
+        let Some(mut result) = run_cancellable(cancel, operation(access)).await else {
+            return Ok(None);
+        };
         if result.as_ref().err() == Some(&CoreError::Api(HttpErrorCode::Unauthorized)) {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Ok(None);
+            }
+            // Complete an already-started single-use refresh so replacement credentials
+            // commit and publish before cancellation stops further requests.
             self.refresh(session).await?;
-            result = operation(
-                session
-                    .as_ref()
-                    .ok_or(CoreError::NotSignedIn)?
-                    .access_token
-                    .clone(),
-            )
-            .await;
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Ok(None);
+            }
+            let access = session
+                .as_ref()
+                .ok_or(CoreError::NotSignedIn)?
+                .access_token
+                .clone();
+            let Some(retried) = run_cancellable(cancel, operation(access)).await else {
+                return Ok(None);
+            };
+            result = retried;
         }
         if matches!(
             result,
@@ -288,7 +385,7 @@ impl<A: AccountApi> AccountService<A> {
         ) {
             self.sign_out(session);
         }
-        result
+        result.map(Some)
     }
 
     async fn refresh(&self, session: &mut Option<Session>) -> Result<(), CoreError> {
@@ -304,6 +401,9 @@ impl<A: AccountApi> AccountService<A> {
                 let current = session.as_mut().ok_or(CoreError::Internal)?;
                 current.access_token = next.access_token;
                 current.stored.refresh_token = next.refresh_token;
+                current.access_expires_at = next.access_expires_at;
+                current.refresh_at =
+                    session::refresh_deadline(&current.access_expires_at, self.clock.now().0);
                 self.events
                     .send_replace(SessionEvent::Rotated(current.stored.clone()));
                 Ok(())

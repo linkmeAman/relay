@@ -61,11 +61,17 @@ Stream<SessionEvent>  sessionStream() => RustLib.instance.api.crateApiAccountSes
 
             /// Active-device information returned by the server.
 class Device  {
-                final String id;
+                /// Device UUID issued for this login; a fresh login registers a new device.
+final String id;
+/// `android` or `ios`.
 final String platform;
+/// Operator-visible label, when the client supplied one.
 final String? name;
+/// Server timestamp of device registration.
 final String createdAt;
+/// Server timestamp of the latest successful login or refresh for the device.
 final String? lastSeenAt;
+/// Whether this device is the caller.
 final bool current;
 
                 const Device({required this.id ,required this.platform ,this.name ,required this.createdAt ,this.lastSeenAt ,required this.current ,});
@@ -90,8 +96,11 @@ final bool current;
 
 /// Credential-free identity returned by whoami.
 class Identity  {
-                final String userId;
+                /// Owning user, as a UUID string.
+final String userId;
+/// Device the caller authenticated as.
 final String deviceId;
+/// Session the caller authenticated as.
 final String sessionId;
 
                 const Identity({required this.userId ,required this.deviceId ,required this.sessionId ,});
@@ -116,8 +125,11 @@ final String sessionId;
 
 /// The signed-in user's own identity from `GET /v1/me` (ADR-031).
 class Me  {
-                final String userId;
+                /// User UUID.
+final String userId;
+/// Verified, lowercased handle without the leading `@`.
 final String handle;
+/// Verified email address; excluded from `Debug` output (SEC-001).
 final String email;
 
                 const Me({required this.userId ,required this.handle ,required this.email ,});
@@ -142,7 +154,9 @@ final String email;
 
 /// Latest secure-storage state; the stream coalesces to one pending value.
 class SessionEvent  {
-                final SessionEventKind kind;
+                /// Which transition produced this event.
+final SessionEventKind kind;
+/// Current credentials; absent after sign-out.
 final StoredSession? session;
 
                 const SessionEvent({required this.kind ,this.session ,});
@@ -167,7 +181,9 @@ final StoredSession? session;
 
 /// Discriminant for the flat DTO; avoids an additional Dart codegen dependency.
 enum SessionEventKind {
-                    rotated,
+                    /// The refresh token family rotated; replace stored credentials.
+rotated,
+/// The session ended; clear stored credentials.
 signedOut,
                     ;
                     
@@ -175,9 +191,13 @@ signedOut,
 
 /// Persistent credential DTO. Never include it in UI providers or diagnostics.
 class StoredSession  {
-                final String userId;
+                /// Owning user, as a UUID string.
+final String userId;
+/// Device this session belongs to.
 final String deviceId;
+/// Session the refresh token was issued for.
 final String sessionId;
+/// Opaque refresh token; store only in platform secure storage (SEC-001).
 final String refreshToken;
 
                 const StoredSession({required this.userId ,required this.deviceId ,required this.sessionId ,required this.refreshToken ,});
@@ -202,7 +222,9 @@ final String refreshToken;
 
 /// Verified handle lookup; email is deliberately absent.
 class User  {
-                final String userId;
+                /// User UUID of the matched account.
+final String userId;
+/// Verified handle the lookup matched.
 final String handle;
 
                 const User({required this.userId ,required this.handle ,});

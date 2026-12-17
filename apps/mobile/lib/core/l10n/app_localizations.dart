@@ -564,6 +564,12 @@ abstract class AppLocalizations {
   /// **'Waiting for network…'**
   String get connectionOffline;
 
+  /// Connection banner while the engine waits on a server that can't finish a resync until it is updated (ADR-029).
+  ///
+  /// In en, this message translates to:
+  /// **'This server needs an update to finish syncing. Ask its owner to update it.'**
+  String get connectionServerUpdateNeeded;
+
   /// Hint of the New chat search field, after the @ prefix (design/14 §2).
   ///
   /// In en, this message translates to:
@@ -623,6 +629,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Loading messages'**
   String get conversationLoading;
+
+  /// Non-blocking notice above a chat whose history read failed; cached and pending messages still show (UID-017, ADR-010).
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t load the message history. Showing what\'s on this device.'**
+  String get conversationHistoryUnavailable;
 
   /// Empty chat title (design/14 §3.2).
   ///
@@ -1259,6 +1271,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Try again'**
   String get startupErrorRetry;
+
+  /// Non-blocking warning on signed-in screens when rotated session credentials failed to write to secure storage (CE-042, SEC-027).
+  ///
+  /// In en, this message translates to:
+  /// **'Your sign-in could not be saved on this device; you may need to sign in again next time.'**
+  String get bannerCredentialsUnsaved;
+
+  /// Non-blocking warning after sign-out when stored credentials could not be deleted from secure storage (CE-043, SEC-027).
+  ///
+  /// In en, this message translates to:
+  /// **'Your previous sign-in could not be cleared from this device.'**
+  String get bannerCredentialsNotCleared;
+
+  /// Button that dismisses a non-blocking notice banner.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get actionDismiss;
+
+  /// One-time non-blocking notice when local encrypted storage was rebuilt without losing pending sends (CE-025).
+  ///
+  /// In en, this message translates to:
+  /// **'Local chat storage was repaired and your chats are syncing from the server.'**
+  String get bannerStorageRecovered;
+
+  /// One-time non-blocking notice when local encrypted storage was rebuilt with undecodable pending sends left in the .corrupt backup (CE-025, UID-016).
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Local chat storage was rebuilt. 1 unsent message couldn\'t be recovered; an encrypted backup (.corrupt) was kept on this device.} other{Local chat storage was rebuilt. {count} unsent messages couldn\'t be recovered; an encrypted backup (.corrupt) was kept on this device.}}'**
+  String bannerStorageRecoveredLost(int count);
 }
 
 class _AppLocalizationsDelegate

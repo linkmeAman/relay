@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -28,6 +29,8 @@ import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 import '../widgets/chat_connection_banner.dart';
+import '../widgets/credentials_unsaved_banner.dart';
+import '../widgets/storage_recovery_banner.dart';
 
 /// Height of the wordmark in the Chats app bar (`design/14` §1).
 const double _wordmarkHeight = 22;
@@ -36,10 +39,13 @@ const double _wordmarkHeight = 22;
 /// under the connection banner, the avatar that opens You and the New chat
 /// FAB (UIA-039). It is the root, so back exits the app.
 class ChatsScreen extends ConsumerStatefulWidget {
-  const ChatsScreen({super.key, this.onSignOut});
+  const ChatsScreen({super.key, this.onSignOut, this.credentialsUnsaved});
 
   /// Offered next to a local storage error, which only signing out fixes.
   final VoidCallback? onSignOut;
+
+  /// Non-blocking warning flag when rotated credentials failed to persist.
+  final ValueListenable<bool>? credentialsUnsaved;
 
   @override
   ConsumerState<ChatsScreen> createState() => _ChatsScreenState();
@@ -96,6 +102,8 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const ChatConnectionBanner(),
+            CredentialsUnsavedBanner(unsaved: widget.credentialsUnsaved),
+            const StorageRecoveryBanner(),
             Expanded(
               child: count.when(
                 loading: () => RelayLoadingView(label: l10n.chatsLoading),

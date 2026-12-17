@@ -233,6 +233,30 @@ void main() {
     expect(find.text('Updating…'), findsOneWidget);
   });
 
+  // A resync only a server update can finish is named as such, never as
+  // "Updating…" (ADR-029, F12).
+  testWidgets('the banner asks for a server update on reset_required', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()
+      ..phase = ConnectionPhase.serverUpdateNeeded;
+    await tester.pumpWidget(
+      relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+
+    expect(
+      find.text(
+        'This server needs an update to finish syncing. '
+        'Ask its owner to update it.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Updating…'), findsNothing);
+    expect(find.byIcon(Icons.dns_rounded), findsOneWidget);
+  });
+
   // Ported unchanged.
   testWidgets('chat transport errors offer a retry', (tester) async {
     await pumpChats(tester, _FailingChatRepository(), onSignOut: () {});
@@ -376,6 +400,104 @@ void main() {
 
     expect(find.byType(ChatsScreen), findsOneWidget);
     expect(find.text('Username copied.'), findsOneWidget);
+  });
+
+  testWidgets('shows and clears non-blocking credentialsUnsaved warning (F8)', (
+    tester,
+  ) async {
+    final unsaved = ValueNotifier<bool>(true);
+    addTearDown(unsaved.dispose);
+
+    await tester.pumpWidget(
+      relayTestApp(
+        ChatsScreen(credentialsUnsaved: unsaved),
+        overrides: overrides(FakeChatRepository()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const warning =
+        'Your sign-in could not be saved on this device; '
+        'you may need to sign in again next time.';
+    expect(find.text(warning), findsOneWidget);
+    // Non-blocking: conversations remain visible.
+    expect(find.text('@alice'), findsOneWidget);
+
+    unsaved.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text(warning), findsNothing);
+    expect(find.text('@alice'), findsOneWidget);
+  });
+
+  group('storage recovery notice (F11)', () {
+    testWidgets(
+      'shows one-time non-blocking notice when rows were lost and dismisses',
+      (tester) async {
+        final repository = FakeChatRepository()
+          ..outcome = const StorageOpenOutcome(
+            recovered: true,
+            pendingRestored: 1,
+            pendingLost: 2,
+          );
+        await pumpChats(tester, repository);
+
+        const notice =
+            "Local chat storage was rebuilt. 2 unsent messages couldn't be "
+            'recovered; an encrypted backup (.corrupt) was kept on this device.';
+        expect(find.text(notice), findsOneWidget);
+        // Non-blocking: conversations remain visible.
+        expect(find.text('@alice'), findsOneWidget);
+
+        await tester.tap(find.text('Dismiss'));
+        await tester.pumpAndSettle();
+
+        expect(find.text(notice), findsNothing);
+        expect(find.text('@alice'), findsOneWidget);
+        expect(repository.dismissRecoveryCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'uses singular plural form for 1 lost row and survives 200% text',
+      (tester) async {
+        final repository = FakeChatRepository()
+          ..outcome = const StorageOpenOutcome(
+            recovered: true,
+            pendingRestored: 0,
+            pendingLost: 1,
+          );
+        await pumpChats(tester, repository, textScaler: doubleTextScaler);
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.text(
+            "Local chat storage was rebuilt. 1 unsent message couldn't be "
+            'recovered; an encrypted backup (.corrupt) was kept on this device.',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('shows info notice when rebuilt without lost pending rows', (
+      tester,
+    ) async {
+      final repository = FakeChatRepository()
+        ..outcome = const StorageOpenOutcome(
+          recovered: true,
+          pendingRestored: 3,
+          pendingLost: 0,
+        );
+      await pumpChats(tester, repository);
+
+      expect(
+        find.text(
+          'Local chat storage was repaired and your chats are syncing from the server.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('@alice'), findsOneWidget);
+    });
   });
 }
 

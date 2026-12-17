@@ -1,27 +1,38 @@
 //! ADR-029 reset: fetch everything before atomically replacing synced state.
 use super::{ports::ChatApi, store::StoreHandle, sync_driver::ChatChange};
-use crate::{AccountApi, AccountService, CoreError};
+use crate::{AccountApi, AccountService, CoreError, SessionIdentity};
 use relay_domain::EventSeq;
 use relay_protocol::http::{HISTORY_DEFAULT_LIMIT, HistoryQuery};
 use relay_storage::{ConfirmedMessage, ConversationRow, Snapshot};
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 
 pub(super) async fn reset<A: ChatApi, B: AccountApi>(
     api: &A,
     account: &AccountService<B>,
+    identity: SessionIdentity,
+    cancel: &CancellationToken,
     store: &StoreHandle,
     head: EventSeq,
     changes: &broadcast::Sender<ChatChange>,
-) -> Result<(), CoreError> {
+) -> Result<Option<()>, CoreError> {
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
     let mut snapshot = Snapshot {
         conversations: Vec::new(),
         messages: Vec::new(),
     };
     let mut cursor = None;
     loop {
-        let page = account
-            .with_access(|access| api.list_conversations(access, cursor.clone()))
-            .await?;
+        let Some(page) = account
+            .with_session_access_cancellable(identity, Some(cancel), |access| {
+                api.list_conversations(access, cursor.clone())
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
         snapshot
             .conversations
             .extend(
@@ -41,8 +52,8 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
         }
     }
     for conversation in &snapshot.conversations {
-        let page = account
-            .with_access(|access| {
+        let Some(page) = account
+            .with_session_access_cancellable(identity, Some(cancel), |access| {
                 api.history(
                     access,
                     conversation.id,
@@ -53,7 +64,10 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
                     },
                 )
             })
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         for message in page.messages {
             snapshot.messages.push(ConfirmedMessage {
                 id: message.id,
@@ -71,13 +85,19 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
             });
         }
     }
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
     let conversations: Vec<_> = snapshot.conversations.iter().map(|c| c.id).collect();
     store
         .run(move |s| s.reset_snapshot(&snapshot, head))
         .await?;
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
     let _ = changes.send(ChatChange::ConversationsChanged);
     for id in conversations {
         let _ = changes.send(ChatChange::MessagesChanged(id));
     }
-    Ok(())
+    Ok(Some(()))
 }

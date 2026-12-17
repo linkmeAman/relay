@@ -1,7 +1,9 @@
 //! Axum `/v1/ws` WebSocket upgrade route and socket adapter (`SEC-008`, `SEC-009`, `BE-031`, `BE-034`, `PRO-021`, `PRO-031`).
 
 use std::{
+    future::Future,
     io,
+    pin::Pin,
     sync::{Arc, Mutex},
 };
 
@@ -11,7 +13,7 @@ use axum::{
         State, WebSocketUpgrade,
         ws::{CloseFrame, Message, Utf8Bytes, WebSocket},
     },
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use relay_protocol::{CloseCode, http::paths, limits::MAX_FRAME_BYTES};
@@ -23,17 +25,33 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     infrastructure::outbox::WakeBus,
-    modules::auth::{AccessClaims, AuthPorts, AuthService},
-    transport::http::state::AppState,
+    modules::auth::{AccessClaims, AuthPorts, AuthService, AuthServiceError, SessionFamily},
+    transport::http::{error::ApiError, state::AppState},
 };
 
 use super::{
     ConnectionIdentity, ConnectionRegistry, EventSyncer, FrameSink, FrameSource, MessageSender,
-    WsFrame, WsHandler, spawn_with,
+    WsFrame, WsHandler, connection::spawn_reserved, registry::PendingConnection,
 };
 
 const INBOUND_CHANNEL_CAPACITY: usize = 16;
 const OUTBOUND_CHANNEL_CAPACITY: usize = 16;
+
+/// Fixed points of a `/v1/ws` upgrade at which an [`UpgradeHook`] is awaited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UpgradeStage {
+    /// The access extractor accepted the token and found the session active; the
+    /// connection is not yet known to the registry.
+    Authenticated,
+    /// The HTTP upgrade completed; the connection is not yet live in the registry.
+    Upgraded,
+}
+
+/// Test seam awaited at each [`UpgradeStage`], so tests can interleave revocation
+/// with an upgrade deterministically. Production composition roots never set one.
+pub type UpgradeHook =
+    Arc<dyn Fn(UpgradeStage) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Shared state for WebSocket upgrades, connection tracking, and graceful shutdown.
 pub struct WsState<M, S, W> {
@@ -43,6 +61,7 @@ pub struct WsState<M, S, W> {
     registry: ConnectionRegistry,
     drain: CancellationToken,
     tasks: Arc<Mutex<JoinSet<io::Result<()>>>>,
+    hook: Option<UpgradeHook>,
 }
 
 impl<M, S, W> Clone for WsState<M, S, W> {
@@ -54,6 +73,7 @@ impl<M, S, W> Clone for WsState<M, S, W> {
             registry: self.registry.clone(),
             drain: self.drain.clone(),
             tasks: Arc::clone(&self.tasks),
+            hook: self.hook.clone(),
         }
     }
 }
@@ -79,6 +99,19 @@ where
             registry,
             drain,
             tasks: Arc::new(Mutex::new(JoinSet::new())),
+            hook: None,
+        }
+    }
+
+    /// Installs a test seam awaited at each [`UpgradeStage`] of every upgrade.
+    pub fn with_upgrade_hook(mut self, hook: UpgradeHook) -> Self {
+        self.hook = Some(hook);
+        self
+    }
+
+    async fn pause_at(&self, stage: UpgradeStage) {
+        if let Some(hook) = &self.hook {
+            hook(stage).await;
         }
     }
 
@@ -104,14 +137,13 @@ where
     async fn serve_socket<P: AuthPorts>(
         &self,
         caller: AccessClaims,
+        family: SessionFamily,
+        pending: PendingConnection,
         auth: Arc<AuthService<P>>,
         mut socket: WebSocket,
     ) {
-        let identity = ConnectionIdentity {
-            user_id: caller.user_id,
-            device_id: caller.device_id,
-            session_id: caller.session_id,
-        };
+        self.pause_at(UpgradeStage::Upgraded).await;
+        let identity = pending.identity();
         tracing::info!(
             user_id = %identity.user_id,
             device_id = %identity.device_id,
@@ -135,10 +167,9 @@ where
             let messaging = Arc::clone(&self.messaging);
             let sync = Arc::clone(&self.sync);
             let wake_bus = Arc::clone(&self.wake_bus);
-            spawn_with(
+            spawn_reserved(
                 &mut guard,
-                self.registry.clone(),
-                identity,
+                pending,
                 AxumSource(in_rx),
                 AxumSink(out_tx),
                 move |handle| {
@@ -146,6 +177,7 @@ where
                         WsHandler::new(identity, messaging, sync, wake_bus, handle),
                         auth,
                         caller,
+                        family,
                         super::authentication::REFRESH_GRACE,
                     )
                 },
@@ -295,11 +327,52 @@ where
     S: EventSyncer,
     W: WakeBus + 'static,
 {
+    ws_state.pause_at(UpgradeStage::Authenticated).await;
+    // Bind the socket to its refresh-token family so in-band refreshes from rotated
+    // sessions are accepted and family revocation still reaches it (ADR-017).
+    let family = match state.auth.session_family(caller.session_id).await {
+        Ok(family) => family,
+        Err(err) => return refuse(&caller, "session_family", err),
+    };
+    // SEC-011, PRO-033: the extractor checked the session before the registry knew
+    // this connection, so a revocation since then kicked nothing. Reserve first, then
+    // re-read: a revocation committed before the re-read is refused here, and one
+    // committed after it finds the reservation, which then closes with 4002 and never
+    // displaces the device's live connection.
+    let pending = ws_state.registry.reserve(ConnectionIdentity {
+        user_id: caller.user_id,
+        device_id: caller.device_id,
+        session_id: caller.session_id,
+        family: Some(family),
+    });
+    if let Err(err) = state.auth.session_active(caller.session_id).await {
+        return refuse(&caller, "session_recheck", err);
+    }
     ws.max_frame_size(MAX_FRAME_BYTES)
         .max_message_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
-            ws_state.serve_socket(caller, state.auth, socket).await;
+            ws_state
+                .serve_socket(caller, family, pending, state.auth, socket)
+                .await;
         })
+}
+
+/// Maps a refused upgrade to its unchanged HTTP error, logging the failed `stage` of an
+/// internal failure with connection IDs only; the storage cause is logged under
+/// `relay::storage` (OPS-008, SEC-001).
+fn refuse(caller: &AccessClaims, stage: &'static str, err: AuthServiceError) -> Response {
+    let error = ApiError::from(err);
+    if error == ApiError::Internal {
+        tracing::warn!(
+            stage,
+            error = error.code(),
+            user_id = %caller.user_id,
+            device_id = %caller.device_id,
+            session_id = %caller.session_id,
+            "websocket upgrade failed"
+        );
+    }
+    error.into_response()
 }
 
 #[cfg(test)]
@@ -346,6 +419,142 @@ mod tests {
         async fn page(&self, _: UserId, _: EventSeq, _: usize) -> Result<EventPage, SyncError> {
             Err(SyncError::ResetRequired { head: EventSeq(0) })
         }
+    }
+
+    // Exercise the production coordinator and WsState task ownership without network I/O.
+    async fn assert_server_completion_preserves_drain(early: bool, fail: bool) {
+        struct Pending;
+        impl FrameSource for Pending {
+            async fn next(&mut self) -> io::Result<Option<WsFrame>> {
+                std::future::pending().await
+            }
+        }
+        impl super::super::InboundHandler for Pending {
+            async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
+                unreachable!()
+            }
+        }
+        struct HeldClose {
+            entered: Arc<tokio::sync::Notify>,
+            release: Option<oneshot::Receiver<()>>,
+            closed: Option<oneshot::Sender<u16>>,
+        }
+        impl FrameSink for HeldClose {
+            async fn send(&mut self, _: WsFrame) -> io::Result<()> {
+                unreachable!()
+            }
+            async fn close(&mut self, code: CloseCode) -> io::Result<()> {
+                self.entered.notify_one();
+                self.release.take().unwrap().await.unwrap();
+                self.closed.take().unwrap().send(code.as_u16()).unwrap();
+                Ok(())
+            }
+        }
+
+        let registry = ConnectionRegistry::default();
+        let drain = CancellationToken::new();
+        let ws = WsState::new(
+            Arc::new(UnusedSender),
+            Arc::new(UnusedSyncer),
+            Arc::new(InProcessWakeBus::default()),
+            registry.clone(),
+            drain.clone(),
+        );
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let (release_tx, release_rx) = oneshot::channel();
+        let (closed_tx, closed_rx) = oneshot::channel();
+        super::super::spawn(
+            &mut ws.tasks.lock().unwrap(),
+            registry.clone(),
+            ConnectionIdentity {
+                user_id: UserId(Uuid::from_u128(1)),
+                device_id: relay_domain::DeviceId(Uuid::from_u128(2)),
+                session_id: SessionId(Uuid::from_u128(3)),
+                family: None,
+            },
+            Pending,
+            HeldClose {
+                entered: entered.clone(),
+                release: Some(release_rx),
+                closed: Some(closed_tx),
+            },
+            Pending,
+            drain,
+        );
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/relay")
+            .unwrap();
+        let readiness = crate::transport::http::ReadinessState::new(pool);
+        let accept = CancellationToken::new();
+        let (server_tx, server_rx) = oneshot::channel();
+        let (finished_tx, finished_rx) = oneshot::channel();
+        let server = async {
+            server_rx.await.unwrap();
+            finished_tx.send(()).unwrap();
+            if fail {
+                Err(io::Error::other("test server failure"))
+            } else {
+                Ok(())
+            }
+        };
+        let shutdown = async {
+            if early {
+                std::future::pending::<()>().await;
+            }
+        };
+        let coordinator = crate::bootstrap::finish_ordered_drain(
+            server,
+            readiness.clone(),
+            accept.clone(),
+            shutdown,
+            async || {},
+            ws.shutdown(),
+        );
+        tokio::pin!(coordinator);
+        let mut server_tx = Some(server_tx);
+        if early {
+            server_tx.take().unwrap().send(()).unwrap();
+        }
+        assert!(futures_util::poll!(&mut coordinator).is_pending());
+        entered.notified().await;
+        assert!(!readiness.is_ready());
+        assert!(accept.is_cancelled());
+        assert_eq!(registry.len(), 1, "tracked socket is held inside close");
+        assert!(
+            ws.tasks.lock().unwrap().is_empty(),
+            "drain owns the task set"
+        );
+        if let Some(tx) = server_tx {
+            tx.send(()).unwrap();
+        }
+        // Poll the server to completion while the tracked socket still cannot finish.
+        assert!(futures_util::poll!(&mut coordinator).is_pending());
+        finished_rx.await.unwrap();
+        assert_eq!(registry.len(), 1);
+        release_tx.send(()).unwrap();
+        let result = coordinator.await;
+        assert_eq!(result.is_err(), fail);
+        if let Err(err) = result {
+            assert_eq!(err.to_string(), "test server failure");
+        }
+        assert_eq!(closed_rx.await.unwrap(), 4010);
+        assert!(registry.is_empty(), "tracked connection task completed");
+        assert!(ws.tasks.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn http_completion_does_not_cancel_tracked_socket_drain() {
+        assert_server_completion_preserves_drain(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn http_error_does_not_cancel_tracked_socket_drain() {
+        assert_server_completion_preserves_drain(false, true).await;
+    }
+
+    #[tokio::test]
+    async fn early_http_error_still_completes_tracked_socket_drain() {
+        assert_server_completion_preserves_drain(true, true).await;
     }
 
     #[tokio::test]
@@ -411,7 +620,17 @@ mod tests {
         async fn is_active(&self, _: SessionId, _: OffsetDateTime) -> Result<bool, AuthError> {
             Ok(self.0.load(std::sync::atomic::Ordering::SeqCst))
         }
+        /// Sessions 3 and 4 share [`FAMILY`] (4 is 3's rotation successor); 5 is another family.
+        async fn family_of(&self, id: SessionId) -> Result<Option<SessionFamily>, AuthError> {
+            Ok(match id.0.as_u128() {
+                3 | 4 => Some(FAMILY),
+                5 => Some(SessionFamily(Uuid::from_u128(200))),
+                _ => None,
+            })
+        }
     }
+
+    const FAMILY: SessionFamily = SessionFamily(Uuid::from_u128(100));
 
     struct Ports {
         fake: Fake,

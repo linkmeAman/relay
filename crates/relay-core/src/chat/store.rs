@@ -1,5 +1,5 @@
 use crate::CoreError;
-use relay_storage::{StorageError, Store};
+use relay_storage::{OpenOutcome, StorageError, Store};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -19,14 +19,24 @@ impl From<StorageError> for CoreError {
 
 /// Encrypted SQLite store, with every operation off the async worker threads.
 #[derive(Clone)]
-pub struct StoreHandle(Arc<Mutex<Store>>);
+pub struct StoreHandle(Arc<Mutex<Store>>, OpenOutcome);
 
 impl StoreHandle {
+    /// Opens the encrypted database, running blocking SQLite work off the async pool.
     pub async fn open(path: PathBuf, key: [u8; 32]) -> Result<Self, CoreError> {
         let store = tokio::task::spawn_blocking(move || Store::open(path, &key))
             .await
             .map_err(|_| CoreError::Internal)??;
-        Ok(Self(Arc::new(Mutex::new(store))))
+        Ok(Self::from_opened(store, OpenOutcome::Opened))
+    }
+
+    pub(crate) fn from_opened(store: Store, outcome: OpenOutcome) -> Self {
+        Self(Arc::new(Mutex::new(store)), outcome)
+    }
+
+    /// Recovery result for this open, including any rows retained in encrypted originals.
+    pub fn open_outcome(&self) -> &OpenOutcome {
+        &self.1
     }
 
     pub(crate) async fn run<T: Send + 'static>(

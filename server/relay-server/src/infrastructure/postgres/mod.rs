@@ -52,19 +52,20 @@ impl crate::modules::uow::UnitOfWork for PgUnitOfWork {
         self.pool
             .begin()
             .await
-            .map_err(|_| crate::modules::uow::StorageError)
+            .map_err(failure::storage_error("uow_begin"))
     }
 
     async fn commit(&self, tx: PgTx) -> Result<(), crate::modules::uow::StorageError> {
         tx.commit()
             .await
-            .map_err(|_| crate::modules::uow::StorageError)
+            .map_err(failure::storage_error("uow_commit"))
     }
 }
 
 pub mod auth;
 pub mod devices;
 pub mod email_codes;
+pub mod failure;
 pub mod ports;
 pub mod users;
 

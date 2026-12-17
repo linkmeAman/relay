@@ -17,6 +17,7 @@ import '../../features/auth/presentation/screens/welcome_screen.dart';
 import '../../features/chat/presentation/screens/chats_screen.dart';
 import '../../features/chat/presentation/screens/conversation_screen.dart';
 import '../../features/chat/presentation/screens/new_chat_screen.dart';
+import '../../features/chat/presentation/widgets/credentials_unsaved_banner.dart';
 import '../../features/devices/presentation/screens/devices_screen.dart';
 import '../../features/profile/presentation/screens/you_screen.dart';
 import '../../features/settings/presentation/screens/licenses_screen.dart';
@@ -120,13 +121,20 @@ String? _email(GoRouterState state) =>
 /// injects them into You and Settings (`design/12` §6, UIA-010).
 final appRouterProvider = Provider<GoRouter>((ref) {
   final refresh = ValueNotifier<int>(0);
+  final credentialsUnsaved = ValueNotifier<bool>(
+    ref.read(sessionControllerProvider).credentialsUnsaved,
+  );
   ref.listen(sessionControllerProvider, (previous, next) {
     refresh.value += 1;
+    if (credentialsUnsaved.value != next.credentialsUnsaved) {
+      credentialsUnsaved.value = next.credentialsUnsaved;
+    }
   });
   ref.listen(updateRequiredProvider, (previous, next) {
     refresh.value += 1;
   });
   ref.onDispose(refresh.dispose);
+  ref.onDispose(credentialsUnsaved.dispose);
 
   final router = GoRouter(
     initialLocation: AppRoutes.boot,
@@ -204,14 +212,21 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           ChatsScreen(
             onSignOut: () =>
                 ref.read(sessionControllerProvider.notifier).logout(),
+            credentialsUnsaved: credentialsUnsaved,
           ),
         ),
         routes: [
           GoRoute(
             path: AppRoutes.newChatSegment,
             name: AppRoutes.newChatName,
-            pageBuilder: (context, state) =>
-                _drillDown(state, const NewChatScreen()),
+            pageBuilder: (context, state) => _drillDown(
+              state,
+              NewChatScreen(
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -223,6 +238,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           ConversationScreen(
             conversationId:
                 state.pathParameters[AppRoutes.conversationIdParam] ?? '',
+            credentialsUnsaved: credentialsUnsaved,
           ),
         ),
       ),
@@ -234,14 +250,21 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           YouScreen(
             onSignOut: () =>
                 ref.read(sessionControllerProvider.notifier).logout(),
+            topBanner: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
           ),
         ),
         routes: [
           GoRoute(
             path: AppRoutes.devicesSegment,
             name: AppRoutes.devicesName,
-            pageBuilder: (context, state) =>
-                _drillDown(state, const DevicesScreen()),
+            pageBuilder: (context, state) => _drillDown(
+              state,
+              DevicesScreen(
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
+                ),
+              ),
+            ),
           ),
           GoRoute(
             path: AppRoutes.settingsSegment,
@@ -251,16 +274,26 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               SettingsScreen(
                 serverUrl: ref
                     .read(sessionControllerProvider)
-                    .session
+                    .identity
                     ?.serverUrl,
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
+                ),
               ),
             ),
             routes: [
               GoRoute(
                 path: AppRoutes.licensesSegment,
                 name: AppRoutes.licensesName,
-                pageBuilder: (context, state) =>
-                    _drillDown(state, const LicensesScreen()),
+                pageBuilder: (context, state) => _drillDown(
+                  state,
+                  LicensesScreen(
+                    topBanner: CredentialsUnsavedBanner(
+                      unsaved: credentialsUnsaved,
+                    ),
+                    showTopBanner: credentialsUnsaved,
+                  ),
+                ),
               ),
             ],
           ),

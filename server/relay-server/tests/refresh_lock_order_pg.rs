@@ -85,6 +85,7 @@ struct NoopKicker;
 
 impl SessionKicker for NoopKicker {
     fn kick_session(&self, _session_id: SessionId) {}
+    fn kick_family(&self, _: relay_server::modules::auth::SessionFamily) {}
     fn kick_device(&self, _device_id: DeviceId) {}
     fn kick_user(&self, _user_id: UserId) {}
 }

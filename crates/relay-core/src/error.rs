@@ -4,28 +4,40 @@ use relay_protocol::http::HttpErrorCode;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CoreError {
+    /// The server answered with a catalogued error status.
     #[error("the server rejected the request")]
     Api(HttpErrorCode),
+    /// No HTTP response: DNS, TLS, timeout or connection failure.
     #[error("could not contact the server; check the server URL and connection")]
     Network,
+    /// A signed-in session is required for this call.
     #[error("sign in to continue")]
     NotSignedIn,
+    /// Chat storage must be configured before chat commands run.
     #[error("configure chat storage to continue")]
     ChatNotConfigured,
+    /// A supplied value failed validation.
     #[error("check the supplied input")]
     InvalidInput,
+    /// The lifecycle transition is not allowed in the current state.
     #[error("the engine cannot perform this lifecycle transition")]
     InvalidState,
+    /// The local database could not be opened.
     #[error("database is unreadable")]
     StorageUnreadable,
+    /// The local schema is newer than this build supports.
     #[error("database schema is newer than supported")]
     StorageNewerSchema,
+    /// The local database failed an integrity check.
     #[error("database is corrupt")]
     StorageCorrupt,
+    /// A local schema migration failed.
     #[error("database migration failed")]
     StorageMigration,
+    /// Another local storage operation failed.
     #[error("storage operation failed")]
     Storage,
+    /// An unexpected internal failure; details are never exposed.
     #[error("an internal error occurred")]
     Internal,
 }

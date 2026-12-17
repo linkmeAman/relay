@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 
             // These functions are ignored because they are not marked as `pub`: `from_row`, `next_change`, `with_chat`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`, `from`, `from`, `from`, `from`, `from`
 
 
             /// Subscribe to bounded chat invalidations until shutdown or listener disposal.
@@ -20,6 +20,9 @@ Stream<ChatSyncState>  chatStateStream() => RustLib.instance.api.crateApiChatCha
 
 /// Supply the platform's private storage directory and exactly 32 key bytes.
 Future<void>  chatConfigure({required String dataDir , required List<int> dbKey }) => RustLib.instance.api.crateApiChatChatConfigure(dataDir: dataDir, dbKey: dbKey);
+
+/// Read the storage open/recovery outcome for the active signed-in chat store (CE-025).
+Future<ChatOpenOutcome>  chatOpenOutcome() => RustLib.instance.api.crateApiChatChatOpenOutcome();
 
 /// Read local conversation summaries.
 Future<List<ChatSummary>>  chatConversations() => RustLib.instance.api.crateApiChatChatConversations();
@@ -57,7 +60,9 @@ Future<void>  chatDiscard({required String conversationId , required String clie
 /// `pending` event names its conversation; without one it means every
 /// conversation (ADR-032 §3).
 class ChatChangeEvent  {
-                final String kind;
+                /// `conversations`, `messages`, `pending`, `me` or `resync_all`.
+final String kind;
+/// Conversation named by a `messages` event; absent means all conversations.
 final String? conversationId;
 
                 const ChatChangeEvent({required this.kind ,this.conversationId ,});
@@ -82,21 +87,29 @@ final String? conversationId;
 
 /// Confirmed message; parked bodies are empty and never exposed to Dart.
 class ChatMessage  {
-                final String id;
+                /// Server message UUID; stable across devices.
+final String id;
+/// Client-generated idempotency key chosen when the send was queued.
+final String clientMessageId;
+/// Per-conversation sequence number assigned by the server.
 final BigInt sequence;
+/// Whether the signed-in user sent this message.
 final bool senderIsSelf;
+/// Message text; empty for parked messages.
 final String body;
+/// Server acceptance time as an RFC 3339 UTC timestamp; format in the device locale and time zone for display (`PRO-010`, `UID-015`).
 final String createdAt;
+/// Whether this message is parked, so the body is withheld (ADR-022).
 final bool parked;
 
-                const ChatMessage({required this.id ,required this.sequence ,required this.senderIsSelf ,required this.body ,required this.createdAt ,required this.parked ,});
+                const ChatMessage({required this.id ,required this.clientMessageId ,required this.sequence ,required this.senderIsSelf ,required this.body ,required this.createdAt ,required this.parked ,});
 
 
 
 
 
         @override
-        int get hashCode => id.hashCode^sequence.hashCode^senderIsSelf.hashCode^body.hashCode^createdAt.hashCode^parked.hashCode;
+        int get hashCode => id.hashCode^clientMessageId.hashCode^sequence.hashCode^senderIsSelf.hashCode^body.hashCode^createdAt.hashCode^parked.hashCode;
 
 
 
@@ -105,16 +118,50 @@ final bool parked;
             identical(this, other) ||
             other is ChatMessage &&
                 runtimeType == other.runtimeType
-                && id == other.id&& sequence == other.sequence&& senderIsSelf == other.senderIsSelf&& body == other.body&& createdAt == other.createdAt&& parked == other.parked;
+                && id == other.id&& clientMessageId == other.clientMessageId&& sequence == other.sequence&& senderIsSelf == other.senderIsSelf&& body == other.body&& createdAt == other.createdAt&& parked == other.parked;
+
+            }
+
+/// Result of opening or recovering the local encrypted chat store (CE-025).
+class ChatOpenOutcome  {
+                /// Whether opening had to rebuild the local store from a damaged database.
+final bool recovered;
+/// Pending sends carried over from the damaged database.
+final BigInt pendingRestored;
+/// Pending rows skipped because they could not be decoded; encrypted `.corrupt` originals remain.
+final BigInt pendingLost;
+
+                const ChatOpenOutcome({required this.recovered ,required this.pendingRestored ,required this.pendingLost ,});
+
+
+
+
+
+        @override
+        int get hashCode => recovered.hashCode^pendingRestored.hashCode^pendingLost.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is ChatOpenOutcome &&
+                runtimeType == other.runtimeType
+                && recovered == other.recovered&& pendingRestored == other.pendingRestored&& pendingLost == other.pendingLost;
 
             }
 
 /// Local conversation summary, ordered by the core's last-activity query (ADR-032 §2).
 class ChatSummary  {
-                final String id;
+                /// Conversation UUID.
+final String id;
+/// The other participant's user UUID.
 final String peerUserId;
+/// The other participant's verified handle.
 final String peerHandle;
+/// Server sequence number of the newest confirmed message.
 final BigInt lastSequence;
+/// Sort key for the chat list: local time of the newest activity.
 final String lastActivity;
 /// Newest pending send, else newest confirmed message; `None` when empty or parked.
 final String? lastMessagePreview;
@@ -149,7 +196,10 @@ final BigInt lastReadSequence;
 
 /// Current sync state and, when offline, its next retry delay.
 class ChatSyncState  {
-                final String state;
+                /// `connecting`, `catching_up`, `live`, `offline`, `reset_required`,
+/// `update_required` or `signed_out`.
+final String state;
+/// Delay until the next reconnect attempt while `offline`.
 final BigInt? retryInMs;
 
                 const ChatSyncState({required this.state ,this.retryInMs ,});
@@ -174,11 +224,17 @@ final BigInt? retryInMs;
 
 /// Durable outbound row; status is exactly `pending` or `failed`.
 class PendingMessage  {
-                final String clientMessageId;
+                /// Client-generated idempotency key chosen when the send was queued.
+final String clientMessageId;
+/// Conversation the message belongs to.
 final String conversationId;
+/// Message text, lossily decoded from the stored bytes.
 final String body;
+/// Device queue time encoded as an RFC 3339 UTC timestamp (ADR-032 §4); format in the device locale and time zone for display.
 final String createdAt;
+/// Terminal or current state: `pending` or `failed`.
 final String status;
+/// Machine-readable failure reason while `failed`.
 final String? lastError;
 
                 const PendingMessage({required this.clientMessageId ,required this.conversationId ,required this.body ,required this.createdAt ,required this.status ,this.lastError ,});

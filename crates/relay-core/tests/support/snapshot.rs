@@ -84,6 +84,9 @@ impl SyncSender for SnapshotSender {
         self.sent.send(message).unwrap();
         Ok(request)
     }
+    async fn send_auth_refresh(&self, _: relay_protocol::AuthRefresh) -> Result<(), WsError> {
+        unreachable!("long-lived fixture must not refresh during this test")
+    }
     async fn close(&self) -> Result<(), WsError> {
         Ok(())
     }

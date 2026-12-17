@@ -1,6 +1,7 @@
 import '../../../bridge/generated/api.dart' as bridge;
 import '../../../bridge/generated/api/account.dart' as bridge_account;
 import '../../../core/errors/bridge_error_mapper.dart';
+import '../../../core/errors/relay_failure.dart';
 import '../../../services/engine/engine_service.dart';
 import '../../../services/secure_storage/session_store.dart';
 import 'auth_repository.dart';
@@ -141,10 +142,25 @@ class BridgeAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<void> logout({
-    required String serverUrl,
-    required StoredSession session,
-  }) async {
+  Future<SessionIdentity?> signedInIdentity() async {
+    try {
+      final identity = await guardBridgeCall(
+        bridge_account.accountWhoami,
+        unwrapBridgeError: _unwrapBridgeError,
+      );
+      return SessionIdentity(
+        userId: identity.userId,
+        deviceId: identity.deviceId,
+        sessionId: identity.sessionId,
+      );
+    } on RelayFailure catch (failure) {
+      if (failure.code == RelayErrorCode.notSignedIn) return null;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> logout({required String serverUrl}) async {
     await _engineService.ensureStarted(serverUrl);
     await guardBridgeCall(
       () => bridge_account.accountLogout(),

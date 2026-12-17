@@ -258,7 +258,8 @@ mod tests {
     }
     use crate::modules::{
         auth::{
-            self, AccessClaims, AuthError, AuthService, PasswordHasherPool, TokenKeyring,
+            self, AccessClaims, AuthError, AuthService, PasswordHasherPool, SessionFamily,
+            TokenKeyring,
             email::RecordingEmailSender,
             ports::{NewSession, RotateOutcome, RotatedSession, SessionRepository},
             testing::{Fake as AuthFake, TxFake},
@@ -310,6 +311,9 @@ mod tests {
         }
         async fn is_active(&self, _: SessionId, _: OffsetDateTime) -> Result<bool, AuthError> {
             Ok(!self.revoked.load(Ordering::SeqCst) && !self.deleted.load(Ordering::SeqCst))
+        }
+        async fn family_of(&self, _: SessionId) -> Result<Option<SessionFamily>, AuthError> {
+            Err(StorageError.into())
         }
     }
     struct Ports {

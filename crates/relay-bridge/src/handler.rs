@@ -102,7 +102,12 @@ fn unavailable<C: BaseCodec>(info: TaskInfo) {
 #[frb(ignore)]
 pub type EngineHandler = SimpleHandler<EngineExecutor, NoOpErrorListener>;
 
+// The macro also expands a hidden support struct that callers never name, so the
+// generated item is exempt from `missing_docs` (WF-030); the public static below
+// documents itself.
 flutter_rust_bridge::for_generated::lazy_static! {
+    /// The one FRB handler for this library, owning the engine's async pool.
+    #[allow(missing_docs)]
     pub static ref FLUTTER_RUST_BRIDGE_HANDLER: EngineHandler = SimpleHandler::new(
         EngineExecutor(OnceLock::new()), NoOpErrorListener,
     );

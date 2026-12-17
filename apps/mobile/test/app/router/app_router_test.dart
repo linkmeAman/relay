@@ -10,6 +10,8 @@ import 'package:relay/app/router/routes.dart';
 import 'package:relay/app/screens/boot_screen.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_avatar_button.dart';
+import 'package:relay/core/ui/components/relay_banner.dart';
+import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/auth/presentation/screens/forgot_password_screen.dart';
@@ -471,6 +473,28 @@ void main() {
       },
     );
 
+    testWidgets(
+      'an offline restore the engine kept opens local chats, not restore',
+      (tester) async {
+        final stored = sampleSession();
+        final auth = FakeAuthRepository()
+          ..failures['restore'] = failure(RelayErrorCode.network)
+          ..engineIdentity = SessionIdentity(
+            userId: stored.userId,
+            deviceId: stored.deviceId,
+            sessionId: stored.sessionId,
+          );
+        final app = _App(
+          auth: auth,
+          store: FakeSessionStore()..session = stored,
+        );
+        await app.pump(tester);
+
+        expect(app.location, AppRoutes.chats);
+        expect(app.store.session, stored);
+      },
+    );
+
     testWidgets('sign-in replaces the stack with chats', (tester) async {
       final app = _App();
       await app.pump(tester);
@@ -630,4 +654,382 @@ void main() {
 
     expect(bridge.calls, containsAllInOrder(['pause', 'resume']));
   });
+
+  group('D1: lifecycle around sign-out and sign-in (UIA-037, CE-047)', () {
+    late FakeEngineBridge bridge;
+    late FakeSessionStore store;
+    late EngineService engine;
+    late _App app;
+
+    Future<void> setUpApp(WidgetTester tester) async {
+      bridge = FakeEngineBridge();
+      store = FakeSessionStore();
+      engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      app = _App(store: store, engine: engine);
+      await app.pump(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      expect(app.location, AppRoutes.welcome);
+    }
+
+    void background(WidgetTester tester) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    }
+
+    void foreground(WidgetTester tester) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+
+    Future<void> signIn(WidgetTester tester) async {
+      final ok = await app.container
+          .read(sessionControllerProvider.notifier)
+          .login(
+            serverUrl: 'http://127.0.0.1:8080',
+            handle: 'alice',
+            password: 'password123',
+          );
+      expect(ok, isTrue);
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.chats);
+    }
+
+    List<String> lifecycleCalls() => bridge.calls
+        .where((call) => call == 'pause' || call == 'resume')
+        .toList();
+
+    testWidgets('a pause while signed out is resumed in the foreground', (
+      tester,
+    ) async {
+      await setUpApp(tester);
+      background(tester);
+      foreground(tester);
+      expect(lifecycleCalls(), ['pause', 'resume']);
+      await signIn(tester);
+      // Nothing was held, so signing in sends no further lifecycle call.
+      expect(lifecycleCalls(), ['pause', 'resume']);
+    });
+
+    testWidgets('a sign-in in the foreground resumes a pause still held', (
+      tester,
+    ) async {
+      await setUpApp(tester);
+      // The engine still holds a pause although the app is in the foreground,
+      // as when a resume never reached it.
+      engine.pause();
+      expect(lifecycleCalls(), ['pause']);
+      await signIn(tester);
+      expect(lifecycleCalls(), ['pause', 'resume']);
+    });
+
+    testWidgets('a sign-in in the background keeps the pause', (tester) async {
+      await setUpApp(tester);
+      background(tester);
+      await signIn(tester);
+      expect(lifecycleCalls(), ['pause']);
+      foreground(tester);
+      expect(lifecycleCalls(), ['pause', 'resume']);
+    });
+  });
+
+  group('credential persistence warnings (F8)', () {
+    testWidgets(
+      'shows non-blocking warning on chats when rotated write fails and clears '
+      'once storage succeeds',
+      (tester) async {
+        final bridge = FakeEngineBridge();
+        final store = _FailingSessionStore()..session = sampleSession();
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+          retryDelay: (_) async {},
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+        expect(app.location, AppRoutes.chats);
+
+        store.failWrite = true;
+        bridge.emit(
+          EngineSessionEvent.rotated(
+            sampleSession(refreshToken: 'rotated-unsaved'),
+          ),
+        );
+        await engine.flushEvents();
+        await tester.pumpAndSettle();
+
+        const warning =
+            'Your sign-in could not be saved on this device; '
+            'you may need to sign in again next time.';
+        expect(app.location, AppRoutes.chats);
+        expect(find.text(warning), findsOneWidget);
+
+        for (final route in _signedInRoutes) {
+          app.router.go(route);
+          await tester.pumpAndSettle();
+          expect(find.text(warning), findsOneWidget, reason: route);
+        }
+
+        store.failWrite = false;
+        bridge.emit(
+          EngineSessionEvent.rotated(
+            sampleSession(refreshToken: 'rotated-saved'),
+          ),
+        );
+        await engine.flushEvents();
+        await tester.pumpAndSettle();
+
+        expect(find.text(warning), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'shows non-blocking warning on welcome and sign-in when sign-out clear '
+      'fails',
+      (tester) async {
+        final bridge = FakeEngineBridge();
+        final store = _FailingSessionStore()..session = sampleSession();
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+          retryDelay: (_) async {},
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+        expect(app.location, AppRoutes.chats);
+
+        bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+        await engine.flushEvents();
+        await tester.pump();
+
+        store.failClear = true;
+        bridge.emit(const EngineSessionEvent.signedOut());
+        await engine.flushEvents();
+        await tester.pumpAndSettle();
+
+        const warning =
+            'Your previous sign-in could not be cleared from this device.';
+        expect(app.location, AppRoutes.welcome);
+        expect(find.text(warning), findsOneWidget);
+
+        await tester.tap(find.text('I already have an account'));
+        await tester.pumpAndSettle();
+        expect(app.location, AppRoutes.signIn);
+        expect(find.text(warning), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'places credentials warning below app bar with one status inset, '
+      'survives 200% text scale, toggles in place, and navigates back on all '
+      'five secondary routes',
+      (tester) async {
+        final dpr = tester.view.devicePixelRatio;
+        tester.view.padding = FakeViewPadding(top: 44 * dpr);
+        tester.view.viewPadding = FakeViewPadding(top: 44 * dpr);
+        tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+        addTearDown(tester.view.resetPadding);
+        addTearDown(tester.view.resetViewPadding);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+        final bridge = FakeEngineBridge();
+        final store = _FailingSessionStore()..session = sampleSession();
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+          retryDelay: (_) async {},
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+        expect(app.location, AppRoutes.chats);
+
+        store.failWrite = true;
+        bridge.emit(
+          EngineSessionEvent.rotated(
+            sampleSession(refreshToken: 'rotated-unsaved'),
+          ),
+        );
+        await engine.flushEvents();
+        await tester.pumpAndSettle();
+
+        const warning =
+            'Your sign-in could not be saved on this device; '
+            'you may need to sign in again next time.';
+
+        Future<void> verifyRoute({
+          required String route,
+          required Type screenType,
+          required String backRoute,
+          required Future<void> Function() open,
+        }) async {
+          await open();
+          expect(app.location, route);
+          expect(find.byType(screenType), findsOneWidget);
+
+          final appBarRect = tester.getRect(find.byType(AppBar));
+          final bannerRect = tester.getRect(
+            find.ancestor(
+              of: find.text(warning),
+              matching: find.byType(RelayBanner),
+            ),
+          );
+          expect(appBarRect.top, 0, reason: '$route app bar owns top edge');
+          expect(
+            bannerRect.top,
+            greaterThanOrEqualTo(appBarRect.bottom),
+            reason: '$route warning sits below app bar',
+          );
+          expect(
+            bannerRect.top - appBarRect.bottom,
+            lessThan(44.0),
+            reason: '$route must not add a second top status inset',
+          );
+          expect(tester.takeException(), isNull, reason: '$route 200% scale');
+
+          // Toggling the notifier removes and restores the warning in place
+          // without replacing the route or screen element.
+          final beforeElement = tester.element(find.byType(screenType));
+          store.failWrite = false;
+          bridge.emit(
+            EngineSessionEvent.rotated(
+              sampleSession(refreshToken: 'rotated-saved'),
+            ),
+          );
+          await engine.flushEvents();
+          await tester.pumpAndSettle();
+          expect(app.location, route);
+          expect(find.text(warning), findsNothing);
+          expect(
+            identical(tester.element(find.byType(screenType)), beforeElement),
+            isTrue,
+            reason: '$route must update without route replacement',
+          );
+
+          store.failWrite = true;
+          bridge.emit(
+            EngineSessionEvent.rotated(
+              sampleSession(refreshToken: 'rotated-unsaved-again'),
+            ),
+          );
+          await engine.flushEvents();
+          await tester.pumpAndSettle();
+          expect(app.location, route);
+          expect(find.text(warning), findsOneWidget);
+          expect(
+            identical(tester.element(find.byType(screenType)), beforeElement),
+            isTrue,
+            reason: '$route must restore without route replacement',
+          );
+          expect(tester.takeException(), isNull, reason: '$route restore');
+
+          await tester.tap(find.byTooltip('Back'));
+          await tester.pumpAndSettle();
+          expect(app.location, backRoute);
+        }
+
+        // 1. New chat (from Chats).
+        await verifyRoute(
+          route: AppRoutes.newChat,
+          screenType: NewChatScreen,
+          backRoute: AppRoutes.chats,
+          open: () async {
+            await tester.tap(find.text('New chat'));
+            await tester.pumpAndSettle();
+          },
+        );
+
+        // 2. You (from Chats).
+        await verifyRoute(
+          route: AppRoutes.you,
+          screenType: YouScreen,
+          backRoute: AppRoutes.chats,
+          open: () async {
+            await tester.tap(find.byType(RelayAvatarButton));
+            await tester.pumpAndSettle();
+          },
+        );
+
+        // 3. Devices (from You).
+        await tester.tap(find.byType(RelayAvatarButton));
+        await tester.pumpAndSettle();
+        await verifyRoute(
+          route: AppRoutes.devices,
+          screenType: DevicesScreen,
+          backRoute: AppRoutes.you,
+          open: () async {
+            await tester.ensureVisible(find.text('Devices'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Devices'));
+            await tester.pumpAndSettle();
+          },
+        );
+
+        // 4. Settings (from You).
+        await verifyRoute(
+          route: AppRoutes.settings,
+          screenType: SettingsScreen,
+          backRoute: AppRoutes.you,
+          open: () async {
+            await tester.ensureVisible(find.text('Settings'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Settings'));
+            await tester.pumpAndSettle();
+          },
+        );
+
+        // 5. Licenses (from Settings).
+        await tester.ensureVisible(find.text('Settings'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        await verifyRoute(
+          route: AppRoutes.licenses,
+          screenType: LicensesScreen,
+          backRoute: AppRoutes.settings,
+          open: () async {
+            await tester.ensureVisible(find.text('Open-source licenses'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Open-source licenses'));
+            await tester.pumpAndSettle();
+          },
+        );
+      },
+    );
+  });
+}
+
+class _FailingSessionStore extends FakeSessionStore {
+  bool failWrite = false;
+  bool failClear = false;
+
+  @override
+  Future<void> writeSession(StoredSession value) async {
+    if (failWrite) throw StateError('keychain write failed');
+    await super.writeSession(value);
+  }
+
+  @override
+  Future<void> clearSession() async {
+    if (failClear) throw StateError('keychain delete failed');
+    await super.clearSession();
+  }
 }

@@ -177,12 +177,19 @@ class FakeAuthRepository implements AuthRepository {
     if (failure != null) throw failure;
   }
 
+  /// What the engine reports from `whoami`; null when it holds no session.
+  SessionIdentity? engineIdentity;
+
+  /// Runs as `logout` starts, before any configured failure is thrown.
+  void Function()? onLogout;
+
   @override
-  Future<void> logout({
-    required String serverUrl,
-    required StoredSession session,
-  }) async {
+  Future<SessionIdentity?> signedInIdentity() async => engineIdentity;
+
+  @override
+  Future<void> logout({required String serverUrl}) async {
     logoutCalls += 1;
+    onLogout?.call();
     final failure = _failure('logout');
     if (failure != null) throw failure;
   }

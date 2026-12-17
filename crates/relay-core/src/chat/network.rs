@@ -48,6 +48,7 @@ impl ChatApi for NetworkChatApi {
 pub struct NetworkSyncTransport(String);
 
 impl NetworkSyncTransport {
+    /// Targets `base_url`; each connect performs its own upgrade handshake.
     pub fn new(base_url: String) -> Self {
         Self(base_url)
     }
@@ -84,6 +85,12 @@ impl super::ports::SyncSender for relay_network::ws::WsSender {
         ack: relay_protocol::SyncAck,
     ) -> Result<(), relay_network::ws::WsError> {
         self.send_sync_ack(ack).await.map(|_| ())
+    }
+    async fn send_auth_refresh(
+        &self,
+        refresh: relay_protocol::AuthRefresh,
+    ) -> Result<(), relay_network::ws::WsError> {
+        self.send_auth_refresh(refresh).await.map(|_| ())
     }
     async fn close(&self) -> Result<(), relay_network::ws::WsError> {
         self.close().await

@@ -284,6 +284,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get connectionOffline => 'Waiting for network…';
 
   @override
+  String get connectionServerUpdateNeeded =>
+      'This server needs an update to finish syncing. Ask its owner to update it.';
+
+  @override
   String get newChatSearchHint => 'friend_username';
 
   @override
@@ -318,6 +322,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get conversationLoading => 'Loading messages';
+
+  @override
+  String get conversationHistoryUnavailable =>
+      'Couldn\'t load the message history. Showing what\'s on this device.';
 
   @override
   String conversationEmptyTitle(String handle) {
@@ -696,4 +704,31 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get startupErrorRetry => 'Try again';
+
+  @override
+  String get bannerCredentialsUnsaved =>
+      'Your sign-in could not be saved on this device; you may need to sign in again next time.';
+
+  @override
+  String get bannerCredentialsNotCleared =>
+      'Your previous sign-in could not be cleared from this device.';
+
+  @override
+  String get actionDismiss => 'Dismiss';
+
+  @override
+  String get bannerStorageRecovered =>
+      'Local chat storage was repaired and your chats are syncing from the server.';
+
+  @override
+  String bannerStorageRecoveredLost(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'Local chat storage was rebuilt. $count unsent messages couldn\'t be recovered; an encrypted backup (.corrupt) was kept on this device.',
+      one: 'Local chat storage was rebuilt. 1 unsent message couldn\'t be recovered; an encrypted backup (.corrupt) was kept on this device.',
+    );
+    return '$_temp0';
+  }
 }

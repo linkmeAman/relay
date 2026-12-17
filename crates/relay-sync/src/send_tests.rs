@@ -206,3 +206,33 @@ fn live_events_arriving_while_catchup_is_applying_do_not_stall_pending_sends() {
         [Action::SendAck { .. }, Action::SendMessage { .. }]
     ));
 }
+
+#[test]
+fn user_retry_allows_failed_but_never_confirmed_ids() {
+    for code in [
+        ErrorCode::Forbidden,
+        ErrorCode::InvalidFrame,
+        ErrorCode::IdempotencyConflict,
+    ] {
+        let mut m = SyncMachine::new(EventSeq(0));
+        m.handle(send(1));
+        m.handle(Input::Connected);
+        m.handle(caught(0));
+        m.handle(Input::Frame(ServerFrame::Error {
+            client_message_id: Some(id(1)),
+            payload: ErrorFrame::new(code, "ignored"),
+        }));
+        assert!(m.handle(send(1)).is_empty());
+        m.handle(Input::UserRetry {
+            client_message_id: id(1),
+        });
+        assert!(
+            matches!(m.handle(send(1)).as_slice(), [Action::SendMessage { client_message_id, .. }] if *client_message_id == id(1))
+        );
+        m.handle(accepted(1, 1));
+        m.handle(Input::UserRetry {
+            client_message_id: id(1),
+        });
+        assert!(m.handle(send(1)).is_empty());
+    }
+}
