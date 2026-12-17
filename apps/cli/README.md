@@ -47,16 +47,19 @@ Sessions live at `$RELAY_CONFIG_DIR/session.json` when overridden, otherwise
 `$HOME/.config/relay/session.json`. Unix directories are 0700 and files are 0600;
 insecure existing files/directories and session-file symlinks are rejected.
 Writes replace the file atomically. Changing servers clears saved credentials.
-Commands that may race a running `listen` (token refresh, cursor saves, clearing
-the session) hold an advisory OS lock on `session.lock` in the same directory,
-re-read `session.json`, and write only if its refresh token is still the one this
-process last saw. Otherwise they adopt the newer on-disk tokens first, so a
-running `listen` never puts back a rotated refresh token (reusing one revokes the
-whole token family, `ADR-017`). If another command replaced or removed the
-session (`login`, `logout`, `server`), `listen` stops instead of overwriting it.
-`listen` can therefore run in one terminal while `send`, `history` or `refresh`
-run in another. A crash or disk failure after server-side rotation but before
-persistence can require another login.
+Commands that may race a running `listen` (server selection, login, token refresh,
+cursor saves, clearing the session) hold an advisory OS lock on `session.lock` in
+the same directory, re-read `session.json`, and reconcile against the current
+on-disk server and session before writing. Refresh and cursor saves keep the
+newest tokens and cursor, so a running `listen` never puts back a rotated refresh
+token (reusing one revokes the whole token family, `ADR-017`). If another command
+replaced or removed the session (`login`, `logout`, `server`), `listen` stops
+instead of overwriting it. `listen` can therefore run in one terminal while
+HTTP-only commands such as `chats`, `history`, or `refresh` run in another
+(for `send`, use a second `RELAY_CONFIG_DIR` device profile, because
+`connection.lock` below refuses `send` on the listener's own profile). A crash or
+disk failure after server-side rotation but before persistence can require
+another login.
 
 Authenticated commands refresh access within 60 seconds of expiry and save the
 new tokens before proceeding. Explicit `refresh` always rotates once. `whoami`

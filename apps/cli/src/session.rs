@@ -118,18 +118,19 @@ impl Store {
         serde_json::from_slice(&bytes).map_err(|_| Error::Storage)
     }
 
-    pub(crate) fn persist(&self, state: &State) -> Result<(), Error> {
+    /// Persists `state` while holding [`Store::lock`].
+    pub(crate) fn persist(&self, _lock: &SessionLock, state: &State) -> Result<(), Error> {
         let contents = serde_json::to_string(state).map_err(|_| Error::Storage)?;
         self.save(&contents)
     }
 
     /// Takes the cross-process session lock (`ADR-025`, `REL-015`).
     ///
-    /// Every read-compare-write of the saved session (token rotation, cursor commits, clearing)
-    /// holds this advisory OS lock on `session.lock`, so a long-running `listen` and a one-shot
-    /// command never rotate the same refresh token or overwrite each other's newer session
-    /// (`ADR-017`: reusing a rotated refresh token revokes the whole family). The lock is
-    /// released when the returned guard drops.
+    /// Every read-compare-write of the saved state (server selection, login, token rotation,
+    /// cursor commits, clearing) holds this advisory OS lock on `session.lock`, so a
+    /// long-running `listen` and one-shot commands never rotate the same refresh token or
+    /// overwrite each other's newer server or session (`ADR-017`: reusing a rotated refresh
+    /// token revokes the whole family). The lock is released when the returned guard drops.
     pub(crate) async fn lock(&self) -> Result<SessionLock, Error> {
         let file = self.open_lock_file("session.lock")?;
         let deadline = tokio::time::Instant::now() + LOCK_TIMEOUT;
@@ -172,10 +173,11 @@ impl Store {
             .map_err(|_| Error::Storage)
     }
 
-    /// Re-reads the saved session while the caller holds [`Store::lock`] and reconciles it
-    /// with this process's copy: a newer rotation of the same session is adopted (returns
-    /// `true`), an unchanged one is kept (`false`), and a session replaced or removed by
-    /// another command is reported as [`Error::SessionChanged`] without writing anything.
+    /// Re-reads the saved state while the caller holds [`Store::lock`] and reconciles it
+    /// with this process's copy: the current on-disk server URL and cursor are adopted, a newer
+    /// token rotation of the same session is adopted (returns `true`), an unchanged token is
+    /// kept (`false`), and a session replaced, removed, or moved to another server by another
+    /// command is reported as [`Error::SessionChanged`] without writing anything.
     pub(crate) fn adopt_newer(
         &self,
         _lock: &SessionLock,
@@ -183,11 +185,19 @@ impl Store {
     ) -> Result<bool, Error> {
         let disk = self.load()?;
         let (Some(saved), Some(mine)) = (disk.session, state.session.as_mut()) else {
+            state.session = None;
+            state.event_cursor = None;
             return Err(Error::SessionChanged);
         };
-        if disk.server_url != state.server_url || saved.session_id != mine.session_id {
+        if disk.server_url.trim_end_matches('/') != state.server_url.trim_end_matches('/')
+            || saved.session_id != mine.session_id
+        {
+            state.session = None;
+            state.event_cursor = None;
             return Err(Error::SessionChanged);
         }
+        state.server_url = disk.server_url;
+        state.event_cursor = disk.event_cursor;
         if saved.refresh_token == mine.refresh_token {
             return Ok(false);
         }
@@ -206,7 +216,7 @@ impl Store {
         let lock = self.lock().await?;
         let adopted = self.adopt_newer(&lock, state)?;
         state.event_cursor = Some(cursor);
-        self.persist(state)?;
+        self.persist(&lock, state)?;
         Ok(adopted)
     }
 
@@ -228,9 +238,9 @@ impl Store {
         Ok(())
     }
 
-    /// Atomically replaces `session.json`; callers that may race another command hold
-    /// [`Store::lock`] and reconcile first.
-    pub(crate) fn save(&self, contents: &str) -> Result<(), Error> {
+    /// Atomically replaces `session.json`; production callers go through [`Store::persist`]
+    /// while holding [`Store::lock`].
+    fn save(&self, contents: &str) -> Result<(), Error> {
         self.ensure_dir()?;
         let temp = self.dir.join(format!("session-{}.tmp", std::process::id()));
         let mut options = OpenOptions::new();
@@ -344,8 +354,8 @@ mod tests {
         assert!(state.event_cursor.is_none());
     }
 
-    #[test]
-    fn round_trips_and_rejects_insecure_files_and_symlinks() {
+    #[tokio::test]
+    async fn round_trips_and_rejects_insecure_files_and_symlinks() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
             "../../.scratch/n1-roundtrip-{}",
             std::process::id()
@@ -359,7 +369,9 @@ mod tests {
             session: Some(login()),
             event_cursor: Some(EventSeq(17)),
         };
-        store.persist(&state).unwrap();
+        let lock = store.lock().await.unwrap();
+        store.persist(&lock, &state).unwrap();
+        drop(lock);
         let loaded = store.load().unwrap();
         assert_eq!(loaded.session, state.session);
         assert_eq!(loaded.event_cursor, Some(EventSeq(17)));

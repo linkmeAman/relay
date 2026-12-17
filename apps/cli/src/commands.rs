@@ -53,8 +53,10 @@ pub(crate) async fn execute(
         Command::Help => println!("{HELP}"),
         Command::Server(url) => {
             ApiClient::new(url.clone())?;
+            let lock = store.lock().await?;
+            *state = store.load()?;
             state.select_server(url);
-            store.persist(state)?;
+            store.persist(&lock, state)?;
             println!("Server saved.");
         }
         Command::Register(handle, email) => {
@@ -80,7 +82,9 @@ pub(crate) async fn execute(
             println!("If that email needs a code, a new one is on its way.");
         }
         Command::Login(handle) => {
-            let api = ApiClient::new(state.server_url.clone())?;
+            let login_server = state.server_url.clone();
+            let initial_session_id = state.session.as_ref().map(|s| s.session_id);
+            let api = ApiClient::new(login_server.clone())?;
             let session = api
                 .login(&LoginRequest {
                     handle,
@@ -91,11 +95,21 @@ pub(crate) async fn execute(
                     },
                 })
                 .await?;
+            let lock = store.lock().await?;
+            let disk = store.load()?;
+            if disk.server_url.trim_end_matches('/') != login_server.trim_end_matches('/')
+                || disk.session.as_ref().map(|s| s.session_id) != initial_session_id
+            {
+                state.session = None;
+                state.event_cursor = None;
+                return Err(Error::SessionChanged);
+            }
+            *state = disk;
             if state.session.as_ref().map(|s| s.user_id) != Some(session.user_id) {
                 state.event_cursor = None;
             }
             state.session = Some(session);
-            store.persist(state)?;
+            store.persist(&lock, state)?;
             println!("Logged in.");
         }
         Command::ForgotPassword(email) => {
@@ -147,17 +161,19 @@ pub(crate) fn render_message_sender_and_body(
 /// example a fresh `relay login`) untouched (`ADR-025`, `REL-015`).
 pub(crate) async fn clear_session(store: &Store, state: &mut State) -> Result<(), Error> {
     let lock = store.lock().await?;
-    let replaced = match store.adopt_newer(&lock, state) {
-        Ok(_) => false,
-        Err(Error::SessionChanged) => true,
-        Err(error) => return Err(error),
-    };
-    state.session = None;
-    state.event_cursor = None;
-    if replaced {
-        return Ok(());
+    match store.adopt_newer(&lock, state) {
+        Ok(_) => {
+            state.session = None;
+            state.event_cursor = None;
+            store.persist(&lock, state)
+        }
+        Err(Error::SessionChanged) => {
+            state.session = None;
+            state.event_cursor = None;
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
-    store.persist(state)
 }
 
 /// Rotates the session tokens over HTTP and saves them (`ADR-017`, `REL-015`).
@@ -206,7 +222,7 @@ pub(crate) async fn renew(
     session.refresh_token = response.refresh_token;
     session.access_expires_at = response.access_expires_at;
     // Save rotation before any subsequent call can fail or the process can exit.
-    store.persist(state)
+    store.persist(&lock, state)
 }
 
 async fn execute_authenticated(
