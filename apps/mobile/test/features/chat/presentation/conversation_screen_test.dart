@@ -6,9 +6,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_badge.dart';
+import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/components/relay_message_bubble.dart';
 import 'package:relay/core/ui/components/relay_unread_divider.dart';
 import 'package:relay/core/ui/motion/relay_enter.dart';
+import 'package:relay/core/ui/tokens/relay_layout.dart';
+import 'package:relay/core/ui/tokens/relay_spacing.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
@@ -789,6 +792,68 @@ void main() {
     unsaved.value = false;
     await tester.pumpAndSettle();
     expect(find.text(warning), findsNothing);
+  });
+
+  testWidgets('history notice matches credentials warning width, centering and '
+      'gutters on wide viewports and survives 200% text', (tester) async {
+    final dpr = tester.view.devicePixelRatio;
+    tester.view.physicalSize = Size(1200 * dpr, 800 * dpr);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final repository = FakeChatRepository()
+      ..historyFailures['c-1'] = const RelayFailure(RelayErrorCode.network);
+    final unsaved = ValueNotifier<bool>(true);
+    addTearDown(unsaved.dispose);
+
+    await tester.pumpWidget(
+      relayTestApp(
+        ConversationScreen(conversationId: 'c-1', credentialsUnsaved: unsaved),
+        overrides: overrides(repository),
+        textScaler: doubleTextScaler,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+
+    const historyText =
+        "Couldn't load the message history. Showing what's on this device.";
+    const credentialsText =
+        'Your sign-in could not be saved on this device; '
+        'you may need to sign in again next time.';
+
+    final historyBanner = tester.getRect(
+      find.ancestor(
+        of: find.text(historyText),
+        matching: find.byType(RelayBanner),
+      ),
+    );
+    final credentialsBanner = tester.getRect(
+      find.ancestor(
+        of: find.text(credentialsText),
+        matching: find.byType(RelayBanner),
+      ),
+    );
+    final historyConstraint = tester.getRect(
+      find
+          .ancestor(
+            of: find.text(historyText),
+            matching: find.byType(ConstrainedBox),
+          )
+          .first,
+    );
+
+    expect(historyConstraint.width, lessThanOrEqualTo(RelayLayout.listWidth));
+    expect(historyBanner.left, credentialsBanner.left);
+    expect(historyBanner.right, credentialsBanner.right);
+    expect((historyBanner.center.dx - 600).abs(), lessThanOrEqualTo(0.5));
+    expect(historyConstraint.width - historyBanner.width, RelaySpacing.lg * 2);
+
+    repository.historyFailures.clear();
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(repository.watchMessagesCalls, 2);
+    expect(find.text(historyText), findsNothing);
   });
 }
 

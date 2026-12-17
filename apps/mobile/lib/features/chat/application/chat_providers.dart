@@ -68,19 +68,22 @@ final storageRecoveryProvider =
 
 class StorageRecoveryController extends Notifier<StorageOpenOutcome?> {
   bool _dismissed = false;
+  int _generation = 0;
 
   @override
   StorageOpenOutcome? build() {
     _dismissed = false;
+    final generation = ++_generation;
+    ref.onDispose(() => _generation += 1);
     final repository = ref.watch(chatRepositoryProvider);
-    unawaited(_load(repository));
+    unawaited(_load(repository, generation));
     return null;
   }
 
-  Future<void> _load(ChatRepository repository) async {
+  Future<void> _load(ChatRepository repository, int generation) async {
     try {
       final outcome = await repository.openOutcome();
-      if (!ref.mounted || _dismissed) return;
+      if (!ref.mounted || _dismissed || generation != _generation) return;
       state = outcome.recovered ? outcome : null;
     } on Object {
       // Non-blocking notice: unavailable or failed storage is surfaced by the

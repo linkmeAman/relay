@@ -10,6 +10,7 @@ import 'package:relay/app/router/routes.dart';
 import 'package:relay/app/screens/boot_screen.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_avatar_button.dart';
+import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
@@ -830,6 +831,187 @@ void main() {
         await tester.pumpAndSettle();
         expect(app.location, AppRoutes.signIn);
         expect(find.text(warning), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'places credentials warning below app bar with one status inset, '
+      'survives 200% text scale, toggles in place, and navigates back on all '
+      'five secondary routes',
+      (tester) async {
+        final dpr = tester.view.devicePixelRatio;
+        tester.view.padding = FakeViewPadding(top: 44 * dpr);
+        tester.view.viewPadding = FakeViewPadding(top: 44 * dpr);
+        tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+        addTearDown(tester.view.resetPadding);
+        addTearDown(tester.view.resetViewPadding);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+        final bridge = FakeEngineBridge();
+        final store = _FailingSessionStore()..session = sampleSession();
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+          retryDelay: (_) async {},
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+        expect(app.location, AppRoutes.chats);
+
+        store.failWrite = true;
+        bridge.emit(
+          EngineSessionEvent.rotated(
+            sampleSession(refreshToken: 'rotated-unsaved'),
+          ),
+        );
+        await engine.flushEvents();
+        await tester.pumpAndSettle();
+
+        const warning =
+            'Your sign-in could not be saved on this device; '
+            'you may need to sign in again next time.';
+
+        Future<void> verifyRoute({
+          required String route,
+          required Type screenType,
+          required String backRoute,
+          required Future<void> Function() open,
+        }) async {
+          await open();
+          expect(app.location, route);
+          expect(find.byType(screenType), findsOneWidget);
+
+          final appBarRect = tester.getRect(find.byType(AppBar));
+          final bannerRect = tester.getRect(
+            find.ancestor(
+              of: find.text(warning),
+              matching: find.byType(RelayBanner),
+            ),
+          );
+          expect(appBarRect.top, 0, reason: '$route app bar owns top edge');
+          expect(
+            bannerRect.top,
+            greaterThanOrEqualTo(appBarRect.bottom),
+            reason: '$route warning sits below app bar',
+          );
+          expect(
+            bannerRect.top - appBarRect.bottom,
+            lessThan(44.0),
+            reason: '$route must not add a second top status inset',
+          );
+          expect(tester.takeException(), isNull, reason: '$route 200% scale');
+
+          // Toggling the notifier removes and restores the warning in place
+          // without replacing the route or screen element.
+          final beforeElement = tester.element(find.byType(screenType));
+          store.failWrite = false;
+          bridge.emit(
+            EngineSessionEvent.rotated(
+              sampleSession(refreshToken: 'rotated-saved'),
+            ),
+          );
+          await engine.flushEvents();
+          await tester.pumpAndSettle();
+          expect(app.location, route);
+          expect(find.text(warning), findsNothing);
+          expect(
+            identical(tester.element(find.byType(screenType)), beforeElement),
+            isTrue,
+            reason: '$route must update without route replacement',
+          );
+
+          store.failWrite = true;
+          bridge.emit(
+            EngineSessionEvent.rotated(
+              sampleSession(refreshToken: 'rotated-unsaved-again'),
+            ),
+          );
+          await engine.flushEvents();
+          await tester.pumpAndSettle();
+          expect(app.location, route);
+          expect(find.text(warning), findsOneWidget);
+          expect(
+            identical(tester.element(find.byType(screenType)), beforeElement),
+            isTrue,
+            reason: '$route must restore without route replacement',
+          );
+          expect(tester.takeException(), isNull, reason: '$route restore');
+
+          await tester.tap(find.byTooltip('Back'));
+          await tester.pumpAndSettle();
+          expect(app.location, backRoute);
+        }
+
+        // 1. New chat (from Chats).
+        await verifyRoute(
+          route: AppRoutes.newChat,
+          screenType: NewChatScreen,
+          backRoute: AppRoutes.chats,
+          open: () async {
+            await tester.tap(find.text('New chat'));
+            await tester.pumpAndSettle();
+          },
+        );
+
+        // 2. You (from Chats).
+        await verifyRoute(
+          route: AppRoutes.you,
+          screenType: YouScreen,
+          backRoute: AppRoutes.chats,
+          open: () async {
+            await tester.tap(find.byType(RelayAvatarButton));
+            await tester.pumpAndSettle();
+          },
+        );
+
+        // 3. Devices (from You).
+        await tester.tap(find.byType(RelayAvatarButton));
+        await tester.pumpAndSettle();
+        await verifyRoute(
+          route: AppRoutes.devices,
+          screenType: DevicesScreen,
+          backRoute: AppRoutes.you,
+          open: () async {
+            await tester.ensureVisible(find.text('Devices'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Devices'));
+            await tester.pumpAndSettle();
+          },
+        );
+
+        // 4. Settings (from You).
+        await verifyRoute(
+          route: AppRoutes.settings,
+          screenType: SettingsScreen,
+          backRoute: AppRoutes.you,
+          open: () async {
+            await tester.ensureVisible(find.text('Settings'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Settings'));
+            await tester.pumpAndSettle();
+          },
+        );
+
+        // 5. Licenses (from Settings).
+        await tester.ensureVisible(find.text('Settings'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        await verifyRoute(
+          route: AppRoutes.licenses,
+          screenType: LicensesScreen,
+          backRoute: AppRoutes.settings,
+          open: () async {
+            await tester.ensureVisible(find.text('Open-source licenses'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Open-source licenses'));
+            await tester.pumpAndSettle();
+          },
+        );
       },
     );
   });

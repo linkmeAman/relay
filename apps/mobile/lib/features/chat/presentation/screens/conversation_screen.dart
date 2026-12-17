@@ -374,13 +374,31 @@ class _HistoryNotice extends ConsumerWidget {
     final failure = ref.watch(historyFailureProvider(conversationId));
     if (failure == null) return const SizedBox.shrink();
     final l10n = AppLocalizations.of(context);
-    return RelayBanner(
-      kind: RelayBannerKind.warning,
-      message: l10n.conversationHistoryUnavailable,
-      actionLabel: relayFailureRetryable(failure) ? l10n.actionRetry : null,
-      onAction: relayFailureRetryable(failure)
-          ? () => ref.invalidate(messageWindowProvider(conversationId))
-          : null,
+    return SafeArea(
+      top: false,
+      bottom: false,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: RelayLayout.listWidth),
+          child: Padding(
+            padding: const EdgeInsets.only(
+              left: RelaySpacing.lg,
+              top: RelaySpacing.sm,
+              right: RelaySpacing.lg,
+            ),
+            child: RelayBanner(
+              kind: RelayBannerKind.warning,
+              message: l10n.conversationHistoryUnavailable,
+              actionLabel: relayFailureRetryable(failure)
+                  ? l10n.actionRetry
+                  : null,
+              onAction: relayFailureRetryable(failure)
+                  ? () => ref.invalidate(messageWindowProvider(conversationId))
+                  : null,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

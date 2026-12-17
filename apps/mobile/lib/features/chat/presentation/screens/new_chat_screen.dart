@@ -20,7 +20,9 @@ import '../../application/new_chat_controller.dart';
 /// New chat (`design/14` §2): finds a friend by exact username as you type,
 /// then opens the chat in place of this screen (UIA-039).
 class NewChatScreen extends ConsumerStatefulWidget {
-  const NewChatScreen({super.key});
+  const NewChatScreen({super.key, this.topBanner});
+
+  final Widget? topBanner;
 
   @override
   ConsumerState<NewChatScreen> createState() => _NewChatScreenState();
@@ -76,6 +78,7 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
     return RelayScaffold(
       title: l10n.newChatTitle,
       width: RelayContentWidth.list,
+      topBanner: widget.topBanner,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

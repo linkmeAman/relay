@@ -136,23 +136,6 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   ref.onDispose(refresh.dispose);
   ref.onDispose(credentialsUnsaved.dispose);
 
-  Widget withCredentialsWarning(Widget child) => Column(
-    children: [
-      ValueListenableBuilder<bool>(
-        valueListenable: credentialsUnsaved,
-        builder: (context, show, _) => show
-            ? Material(
-                child: SafeArea(
-                  bottom: false,
-                  child: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
-                ),
-              )
-            : const SizedBox.shrink(),
-      ),
-      Expanded(child: child),
-    ],
-  );
-
   final router = GoRouter(
     initialLocation: AppRoutes.boot,
     refreshListenable: refresh,
@@ -238,7 +221,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             name: AppRoutes.newChatName,
             pageBuilder: (context, state) => _drillDown(
               state,
-              withCredentialsWarning(const NewChatScreen()),
+              NewChatScreen(
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
+                ),
+              ),
             ),
           ),
         ],
@@ -260,11 +247,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: AppRoutes.youName,
         pageBuilder: (context, state) => _drillDown(
           state,
-          withCredentialsWarning(
-            YouScreen(
-              onSignOut: () =>
-                  ref.read(sessionControllerProvider.notifier).logout(),
-            ),
+          YouScreen(
+            onSignOut: () =>
+                ref.read(sessionControllerProvider.notifier).logout(),
+            topBanner: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
           ),
         ),
         routes: [
@@ -273,7 +259,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             name: AppRoutes.devicesName,
             pageBuilder: (context, state) => _drillDown(
               state,
-              withCredentialsWarning(const DevicesScreen()),
+              DevicesScreen(
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
+                ),
+              ),
             ),
           ),
           GoRoute(
@@ -281,12 +271,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             name: AppRoutes.settingsName,
             pageBuilder: (context, state) => _drillDown(
               state,
-              withCredentialsWarning(
-                SettingsScreen(
-                  serverUrl: ref
-                      .read(sessionControllerProvider)
-                      .identity
-                      ?.serverUrl,
+              SettingsScreen(
+                serverUrl: ref
+                    .read(sessionControllerProvider)
+                    .identity
+                    ?.serverUrl,
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
                 ),
               ),
             ),
@@ -296,7 +287,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 name: AppRoutes.licensesName,
                 pageBuilder: (context, state) => _drillDown(
                   state,
-                  withCredentialsWarning(const LicensesScreen()),
+                  LicensesScreen(
+                    topBanner: CredentialsUnsavedBanner(
+                      unsaved: credentialsUnsaved,
+                    ),
+                    showTopBanner: credentialsUnsaved,
+                  ),
                 ),
               ),
             ],
