@@ -375,6 +375,56 @@ void main() {
       expect(state.credentialsUnsaved, isFalse);
     });
 
+    test('login adopts newer rotation arriving during a failing write and clears warnings once persisted (4957842739)', () async {
+      final failingStore = FailingSessionStore()
+        ..serverUrl = 'http://127.0.0.1:8080';
+      final replacement = sampleSession(refreshToken: 'rotated-during-retry');
+      var rotated = false;
+      final retryingEngine = EngineService(
+        bridge: bridge,
+        sessionStore: failingStore,
+        platform: 'android',
+        retryDelay: (_) async {
+          if (!rotated) {
+            rotated = true;
+            failingStore.failWrites = false;
+            bridge.emit(EngineSessionEvent.rotated(replacement));
+            await _tick();
+          }
+        },
+      );
+      addTearDown(retryingEngine.dispose);
+      await retryingEngine.ensureStarted();
+      final retryingContainer = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(auth),
+          sessionStoreProvider.overrideWithValue(failingStore),
+          engineServiceProvider.overrideWithValue(retryingEngine),
+        ],
+      );
+      addTearDown(retryingContainer.dispose);
+
+      failingStore.failWrites = true;
+      auth.emitLoginRotation = false;
+      final ok = await retryingContainer
+          .read(sessionControllerProvider.notifier)
+          .login(
+            serverUrl: 'http://127.0.0.1:8080',
+            handle: 'alice',
+            password: 'password123',
+          );
+      await retryingEngine.flushEvents();
+      await _tick();
+
+      expect(ok, isTrue);
+      final state = retryingContainer.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedIn);
+      expect(state.identity, replacement.identity);
+      expect(state.credentialsUnsaved, isFalse);
+      expect(state.credentialsNotCleared, isFalse);
+      expect(failingStore.session, replacement);
+    });
+
     test('a closed initial stream fails startup and can be retried', () async {
       final firstRead = Completer<void>();
       addTearDown(() {

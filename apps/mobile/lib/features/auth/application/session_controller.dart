@@ -51,6 +51,14 @@ class SessionController extends Notifier<SessionState> {
     return next;
   }
 
+  bool get _unsavedCredentials =>
+      ref.read(engineServiceProvider)?.credentialsUnsaved ??
+      state.credentialsUnsaved;
+
+  bool get _notClearedCredentials =>
+      (ref.read(engineServiceProvider)?.credentialsNotCleared ?? false) ||
+      state.credentialsNotCleared;
+
   Future<void> _clearSession() {
     final engine = ref.read(engineServiceProvider);
     return engine == null
@@ -151,6 +159,8 @@ class SessionController extends Notifier<SessionState> {
         status: SessionStatus.restoreFailed,
         failure: const RelayFailure(RelayErrorCode.network),
         serverConfigured: state.serverConfigured,
+        credentialsUnsaved: _unsavedCredentials,
+        credentialsNotCleared: _notClearedCredentials,
       );
     } on Object {
       if (run != _restoreRun) return;
@@ -158,6 +168,8 @@ class SessionController extends Notifier<SessionState> {
         status: SessionStatus.restoreFailed,
         failure: const RelayFailure(RelayErrorCode.internal),
         serverConfigured: state.serverConfigured,
+        credentialsUnsaved: _unsavedCredentials,
+        credentialsNotCleared: _notClearedCredentials,
       );
     }
   }
@@ -234,6 +246,7 @@ class SessionController extends Notifier<SessionState> {
             identity: identity,
             serverConfigured: true,
             credentialsUnsaved: engine?.credentialsUnsaved ?? false,
+            credentialsNotCleared: engine?.credentialsNotCleared ?? false,
           ),
         );
       });
@@ -255,6 +268,8 @@ class SessionController extends Notifier<SessionState> {
               status: SessionStatus.restoreFailed,
               failure: const RelayFailure(RelayErrorCode.internal),
               serverConfigured: state.serverConfigured,
+              credentialsUnsaved: _unsavedCredentials,
+              credentialsNotCleared: _notClearedCredentials,
             ),
           );
         }
@@ -276,7 +291,7 @@ class SessionController extends Notifier<SessionState> {
               status: SessionStatus.signedOut,
               failure: const RelayFailure(RelayErrorCode.unauthorized),
               serverConfigured: true,
-              credentialsNotCleared: engine.credentialsNotCleared,
+              credentialsNotCleared: _notClearedCredentials,
             ),
           );
           return;
@@ -287,11 +302,15 @@ class SessionController extends Notifier<SessionState> {
                   status: SessionStatus.restoreFailed,
                   failure: failure,
                   serverConfigured: state.serverConfigured,
+                  credentialsUnsaved: _unsavedCredentials,
+                  credentialsNotCleared: _notClearedCredentials,
                 )
               : SessionState(
                   status: SessionStatus.signedIn,
                   identity: offline,
                   serverConfigured: true,
+                  credentialsUnsaved: _unsavedCredentials,
+                  credentialsNotCleared: _notClearedCredentials,
                 ),
         );
       }
@@ -303,6 +322,8 @@ class SessionController extends Notifier<SessionState> {
           status: SessionStatus.restoreFailed,
           failure: const RelayFailure(RelayErrorCode.internal),
           serverConfigured: state.serverConfigured,
+          credentialsUnsaved: _unsavedCredentials,
+          credentialsNotCleared: _notClearedCredentials,
         ),
       );
     }
@@ -389,6 +410,7 @@ class SessionController extends Notifier<SessionState> {
           identity: identity,
           serverConfigured: true,
           credentialsUnsaved: engine?.credentialsUnsaved ?? false,
+          credentialsNotCleared: engine?.credentialsNotCleared ?? false,
         );
         committed = true;
       });
@@ -399,7 +421,8 @@ class SessionController extends Notifier<SessionState> {
         status: SessionStatus.signedOut,
         failure: failure,
         serverConfigured: state.serverConfigured,
-        credentialsNotCleared: state.credentialsNotCleared,
+        credentialsUnsaved: _unsavedCredentials,
+        credentialsNotCleared: _notClearedCredentials,
       );
       return false;
     } on Object {
@@ -408,7 +431,8 @@ class SessionController extends Notifier<SessionState> {
         status: SessionStatus.signedOut,
         failure: const RelayFailure(RelayErrorCode.internal),
         serverConfigured: state.serverConfigured,
-        credentialsNotCleared: state.credentialsNotCleared,
+        credentialsUnsaved: _unsavedCredentials,
+        credentialsNotCleared: _notClearedCredentials,
       );
       return false;
     }
@@ -484,6 +508,7 @@ class SessionController extends Notifier<SessionState> {
       state = SessionState(
         status: SessionStatus.signedOut,
         serverConfigured: state.serverConfigured,
+        credentialsNotCleared: state.credentialsNotCleared,
       );
       _loggingOut = false;
       try {

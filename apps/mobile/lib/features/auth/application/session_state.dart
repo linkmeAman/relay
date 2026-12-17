@@ -30,14 +30,15 @@ class SessionState {
   final bool serverConfigured;
 
   /// Secure storage refused the newest rotated session. The engine keeps it
-  /// in memory and retries, and the stale stored copy is dropped, so the next
-  /// start asks to sign in instead of replaying a used token (CE-042,
-  /// SEC-027).
+  /// in memory and retries, and attempts to drop the stale stored copy so
+  /// the next start asks to sign in instead of replaying a used token
+  /// (CE-042, SEC-027).
   final bool credentialsUnsaved;
 
-  /// Secure storage would not delete a session the engine signed out. The app
-  /// is signed out anyway; the server rejects the stale copy on the next
-  /// start (CE-043, SEC-027).
+  /// Secure storage failed to delete a stale or signed-out session. Local
+  /// state is signed out anyway, and the credential may still remain on this
+  /// device; remote rejection on the next start is not guaranteed if
+  /// revocation did not reach the server (CE-043, SEC-027).
   final bool credentialsNotCleared;
 
   SessionState copyWith({

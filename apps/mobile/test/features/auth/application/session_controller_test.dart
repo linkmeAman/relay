@@ -1150,6 +1150,330 @@ void _sessionStorageRegressions() {
       );
     },
   );
+
+  test('login and restore observe credentialsUnsaved and credentialsNotCleared when engine persistence fails (4957842739)', () async {
+    final bridge = FakeEngineBridge();
+    final store = FailingSessionStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession(refreshToken: 'stale-token')
+      ..failWrites = true
+      ..failClears = true;
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+      retryDelay: (_) async {},
+    );
+    addTearDown(engine.dispose);
+    await engine.ensureStarted();
+
+    final auth = FakeAuthRepository()
+      ..loginResult = sampleSession(refreshToken: 'login-newest')
+      ..restoreResult = sampleSession(refreshToken: 'restore-newest');
+    final container = _container(auth, store, engine: engine);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    expect(
+      await controller.login(
+        serverUrl: 'http://127.0.0.1:8080',
+        handle: 'alice',
+        password: 'password123',
+      ),
+      isTrue,
+    );
+    final afterLogin = container.read(sessionControllerProvider);
+    expect(afterLogin.status, SessionStatus.signedIn);
+    expect(afterLogin.credentialsUnsaved, isTrue);
+    expect(afterLogin.credentialsNotCleared, isTrue);
+    expect(store.session?.refreshToken, 'stale-token');
+
+    // Recovery on retry clears both warnings and persists newest login token.
+    store
+      ..failWrites = false
+      ..failClears = false;
+    await engine.retryUnsavedCredentials();
+    await Future<void>.delayed(Duration.zero);
+
+    final recovered = container.read(sessionControllerProvider);
+    expect(recovered.credentialsUnsaved, isFalse);
+    expect(recovered.credentialsNotCleared, isFalse);
+    expect(store.session?.refreshToken, 'login-newest');
+
+    // Now fail writes (with cleanup allowed) during restore.
+    store.failWrites = true;
+    await controller.restore();
+    final afterRestore = container.read(sessionControllerProvider);
+    expect(afterRestore.status, SessionStatus.signedIn);
+    expect(afterRestore.credentialsUnsaved, isTrue);
+    expect(afterRestore.credentialsNotCleared, isFalse);
+    expect(store.session, isNull);
+
+    store.failWrites = false;
+    await engine.retryUnsavedCredentials();
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      container.read(sessionControllerProvider).credentialsUnsaved,
+      isFalse,
+    );
+    expect(store.session?.refreshToken, 'restore-newest');
+  });
+
+  test('failed login and failed restore preserve credentialsUnsaved until a subsequent write succeeds (4957842774)', () async {
+    final bridge = FakeEngineBridge();
+    final store = FailingSessionStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession(refreshToken: 'stored-token');
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+      retryDelay: (_) async {},
+    );
+    addTearDown(engine.dispose);
+    await engine.ensureStarted();
+
+    final auth = FakeAuthRepository();
+    final container = _container(auth, store, engine: engine);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    expect(
+      await controller.login(
+        serverUrl: 'http://127.0.0.1:8080',
+        handle: 'alice',
+        password: 'password123',
+      ),
+      isTrue,
+    );
+    // Fail a rotation write while retaining storage so restore can run next.
+    store
+      ..failWrites = true
+      ..failClears = true;
+    bridge.emit(
+      EngineSessionEvent.rotated(sampleSession(refreshToken: 'unsaved-token')),
+    );
+    await Future<void>.delayed(Duration.zero);
+    await engine.flushEvents();
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      container.read(sessionControllerProvider).credentialsUnsaved,
+      isTrue,
+    );
+
+    // Failed login (RelayFailure and unexpected error) preserves credentialsUnsaved.
+    auth.failures['login'] = failure(RelayErrorCode.invalidCredentials);
+    expect(
+      await controller.login(
+        serverUrl: 'http://127.0.0.1:8080',
+        handle: 'alice',
+        password: 'wrong',
+      ),
+      isFalse,
+    );
+    expect(
+      container.read(sessionControllerProvider).credentialsUnsaved,
+      isTrue,
+    );
+
+    // Failed restore (non-transient failure -> restoreFailed) preserves credentialsUnsaved.
+    auth.failures['restore'] = failure(RelayErrorCode.invalidRequest);
+    await controller.restore();
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.restoreFailed,
+    );
+    expect(
+      container.read(sessionControllerProvider).credentialsUnsaved,
+      isTrue,
+    );
+
+    // Failed restore (network with no engine session -> restoreFailed) preserves credentialsUnsaved.
+    auth.failures['restore'] = failure(RelayErrorCode.network);
+    await controller.restore();
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.restoreFailed,
+    );
+    expect(
+      container.read(sessionControllerProvider).credentialsUnsaved,
+      isTrue,
+    );
+
+    // Subsequent successful write clears the warning.
+    store
+      ..failWrites = false
+      ..failClears = false;
+    await engine.retryUnsavedCredentials();
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      container.read(sessionControllerProvider).credentialsUnsaved,
+      isFalse,
+    );
+    expect(store.session?.refreshToken, 'unsaved-token');
+  });
+
+  test('failed restore preserves credentialsNotCleared until a subsequent delete or write succeeds (4957842774)', () async {
+    final bridge = FakeEngineBridge();
+    final store = FailingSessionStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession(refreshToken: 'stuck-token');
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+      retryDelay: (_) async {},
+    );
+    addTearDown(engine.dispose);
+    await engine.ensureStarted();
+
+    final auth = FakeAuthRepository();
+    final container = _container(auth, store, engine: engine);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    store.failClears = true;
+    await controller.logout();
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isTrue,
+    );
+
+    // Non-transient restore failure must preserve credentialsNotCleared.
+    auth.failures['restore'] = failure(RelayErrorCode.invalidRequest);
+    await controller.restore();
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.restoreFailed,
+    );
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isTrue,
+    );
+
+    // Rejected credentials whose storage clear also throws must preserve it.
+    auth.failures['restore'] = failure(RelayErrorCode.unauthorized);
+    await controller.restore();
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.restoreFailed,
+    );
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isTrue,
+    );
+
+    // Subsequent successful delete clears the warning.
+    store.failClears = false;
+    await controller.logout();
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isFalse,
+    );
+    expect(store.session, isNull);
+  });
+
+  test('logout combining remote revocation failure and storage delete failure stays signed out with credentialsNotCleared (4957842856)', () async {
+    final bridge = FakeEngineBridge();
+    final store = FailingSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+      retryDelay: (_) async {},
+    );
+    addTearDown(engine.dispose);
+    await engine.ensureStarted();
+
+    final auth = FakeAuthRepository()
+      ..engineIdentity = sampleSession().identity;
+    final container = _container(auth, store, engine: engine);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    await controller.login(
+      serverUrl: 'http://127.0.0.1:8080',
+      handle: 'alice',
+      password: 'password123',
+    );
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedIn,
+    );
+
+    auth.failures['logout'] = failure(RelayErrorCode.network);
+    store.failClears = true;
+    await controller.logout();
+
+    final state = container.read(sessionControllerProvider);
+    expect(auth.logoutCalls, 1);
+    expect(state.status, SessionStatus.signedOut);
+    expect(state.identity, isNull);
+    expect(state.credentialsNotCleared, isTrue);
+    expect(store.session, isNotNull);
+    expect(bridge.calls, contains('shutdown'));
+  });
+
+  testWidgets(
+    'restore timeout preserves credentialsUnsaved and credentialsNotCleared (4957842774)',
+    (tester) async {
+      final bridge = FakeEngineBridge();
+      final store = FailingSessionStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = sampleSession(refreshToken: 'stuck-token');
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+        retryDelay: (_) async {},
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      await tester.pump();
+
+      final auth = FakeAuthRepository();
+      final container = _container(auth, store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+
+      expect(
+        await controller.login(
+          serverUrl: 'http://127.0.0.1:8080',
+          handle: 'alice',
+          password: 'password123',
+        ),
+        isTrue,
+      );
+      store
+        ..failWrites = true
+        ..failClears = true;
+      bridge.emit(
+        EngineSessionEvent.rotated(
+          sampleSession(refreshToken: 'unsaved-token'),
+        ),
+      );
+      await tester.pump();
+      await engine.flushEvents();
+      await tester.pump();
+      expect(
+        container.read(sessionControllerProvider).credentialsUnsaved,
+        isTrue,
+      );
+      expect(
+        container.read(sessionControllerProvider).credentialsNotCleared,
+        isTrue,
+      );
+
+      final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
+      auth.restoreGate = gate;
+      unawaited(controller.restore());
+      await tester.pump(SessionController.restoreTimeout);
+
+      final timedOut = container.read(sessionControllerProvider);
+      expect(timedOut.status, SessionStatus.restoreFailed);
+      expect(timedOut.failure?.code, RelayErrorCode.network);
+      expect(timedOut.credentialsUnsaved, isTrue);
+      expect(timedOut.credentialsNotCleared, isTrue);
+    },
+  );
 }
 
 /// Reports the session the engine held, then lets the engine sign it out

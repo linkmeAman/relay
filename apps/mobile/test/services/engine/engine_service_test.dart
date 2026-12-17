@@ -109,11 +109,14 @@ class _ShutdownGatedBridge extends FakeEngineBridge {
   }
 }
 
-/// A store whose session writes fail while [failWrites] is set, as a locked
+/// A store whose session writes and deletes can fail or gate, as a locked
 /// keystore can.
-class _FailingWriteStore extends FakeSessionStore {
+class FailingSessionStore extends FakeSessionStore {
   bool failWrites = false;
+  bool failClears = false;
   int failedWrites = 0;
+  int clearAttempts = 0;
+  Completer<void>? clearGate;
 
   @override
   Future<void> writeSession(StoredSession value) async {
@@ -122,6 +125,16 @@ class _FailingWriteStore extends FakeSessionStore {
       throw StateError('keystore write failed');
     }
     await super.writeSession(value);
+  }
+
+  @override
+  Future<void> clearSession() async {
+    clearAttempts += 1;
+    final gate = clearGate;
+    clearGate = null;
+    if (gate != null) await gate.future;
+    if (failClears) throw StateError('keystore delete failed');
+    await super.clearSession();
   }
 }
 
@@ -429,7 +442,7 @@ void main() {
 
   group('a rotated session secure storage refuses is not swallowed (F8)', () {
     late FakeEngineBridge bridge;
-    late _FailingWriteStore store;
+    late FailingSessionStore store;
     late EngineService service;
     late List<Duration> waits;
     late List<bool> reports;
@@ -443,7 +456,7 @@ void main() {
 
     setUp(() async {
       bridge = FakeEngineBridge();
-      store = _FailingWriteStore()
+      store = FailingSessionStore()
         ..serverUrl = 'http://127.0.0.1:8080'
         ..session = sampleSession(refreshToken: 'stored-refresh');
       waits = [];
@@ -501,7 +514,279 @@ void main() {
       expect(store.session?.refreshToken, 'rotated-2');
       expect(service.credentialsUnsaved, isFalse);
     });
+
+    test('reports both warnings when exhausted writes and cleanup delete fail, then clears both on retry (4957842662)', () async {
+      final notClearedReports = <bool>[];
+      final notClearedSub = service.credentialsNotClearedStream.listen(
+        notClearedReports.add,
+      );
+      addTearDown(notClearedSub.cancel);
+
+      store
+        ..failWrites = true
+        ..failClears = true;
+
+      await rotate(sampleSession(refreshToken: 'newest-1'));
+
+      expect(store.failedWrites, EngineService.persistRetryDelays.length + 1);
+      expect(store.clearAttempts, 1);
+      expect(store.session?.refreshToken, 'stored-refresh');
+      expect(service.credentialsUnsaved, isTrue);
+      expect(service.credentialsNotCleared, isTrue);
+      expect(reports, [true]);
+      expect(notClearedReports, [true]);
+
+      store
+        ..failWrites = false
+        ..failClears = false;
+      await service.retryUnsavedCredentials();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(store.session?.refreshToken, 'newest-1');
+      expect(service.credentialsUnsaved, isFalse);
+      expect(service.credentialsNotCleared, isFalse);
+      expect(reports, [true, false]);
+      expect(notClearedReports, [true, false]);
+    });
+
+    test('newer rotation arriving during exhausted-write cleanup prevents obsolete result from setting or clearing warnings (4957842662)', () async {
+      final clearGate = Completer<void>();
+      final writeGate = Completer<void>();
+      addTearDown(() {
+        if (!clearGate.isCompleted) clearGate.complete();
+        if (!writeGate.isCompleted) writeGate.complete();
+      });
+      store
+        ..failWrites = true
+        ..failClears = true
+        ..clearGate = clearGate;
+
+      bridge.emit(
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'rotated-1')),
+      );
+      while (store.clearAttempts == 0) {
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      // A newer rotation arrives while the obsolete cleanup is still running.
+      store
+        ..failWrites = false
+        ..failClears = false
+        ..writeSessionGate = writeGate;
+      bridge.emit(
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'rotated-2')),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      // The obsolete cleanup fails, but must not set either warning for the
+      // newer rotation.
+      clearGate.completeError(StateError('obsolete cleanup failed'));
+      await Future<void>.delayed(Duration.zero);
+
+      expect(service.credentialsNotCleared, isFalse);
+      expect(service.credentialsUnsaved, isFalse);
+
+      writeGate.complete();
+      await service.flushEvents();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(store.session?.refreshToken, 'rotated-2');
+      expect(service.credentialsUnsaved, isFalse);
+      expect(service.credentialsNotCleared, isFalse);
+    });
+
+    test('obsolete succeeding cleanup during a newer rotation cannot clear active warnings (4957842662)', () async {
+      // Seed both warnings as true from a prior exhausted write + failed clear.
+      store
+        ..failWrites = true
+        ..failClears = true;
+      await rotate(sampleSession(refreshToken: 'rotated-1'));
+      expect(service.credentialsUnsaved, isTrue);
+      expect(service.credentialsNotCleared, isTrue);
+
+      // Next rotation fails writes and enters cleanup; allow cleanup to succeed
+      // only after a third rotation has already arrived.
+      final clearGate = Completer<void>();
+      final writeGate = Completer<void>();
+      addTearDown(() {
+        if (!clearGate.isCompleted) clearGate.complete();
+        if (!writeGate.isCompleted) writeGate.complete();
+      });
+      store
+        ..failWrites = true
+        ..failClears = false
+        ..clearGate = clearGate;
+      final clearsBefore = store.clearAttempts;
+      bridge.emit(
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'rotated-2')),
+      );
+      while (store.clearAttempts == clearsBefore) {
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      store
+        ..failWrites = false
+        ..writeSessionGate = writeGate;
+      bridge.emit(
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'rotated-3')),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      clearGate.complete();
+      await Future<void>.delayed(Duration.zero);
+
+      // The obsolete cleanup succeeded, but a newer event is active so it
+      // must not clear warnings before the newer write finishes.
+      expect(service.credentialsNotCleared, isTrue);
+      expect(service.credentialsUnsaved, isTrue);
+
+      writeGate.complete();
+      await service.flushEvents();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(store.session?.refreshToken, 'rotated-3');
+      expect(service.credentialsUnsaved, isFalse);
+      expect(service.credentialsNotCleared, isFalse);
+    });
   });
+
+  group(
+    'persistAuthSession shares persistence and failure reporting (4957842739)',
+    () {
+      test('retries, cleans up stale token, retains newest session, and recovers on retry', () async {
+        final bridge = FakeEngineBridge();
+        final store = FailingSessionStore()
+          ..serverUrl = 'http://127.0.0.1:8080'
+          ..session = sampleSession(refreshToken: 'stale-token');
+        final waits = <Duration>[];
+        final service = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+          retryDelay: (delay) async => waits.add(delay),
+        );
+        addTearDown(service.dispose);
+        await service.ensureStarted();
+
+        store.failWrites = true;
+        final newest = sampleSession(refreshToken: 'auth-newest');
+        late SessionIdentity identity;
+        await service.coordinateSession(() async {
+          identity = await service.persistAuthSession(
+            newest,
+            afterRevision: service.sessionRevision,
+          );
+        });
+
+        expect(identity, newest.identity);
+        expect(store.failedWrites, EngineService.persistRetryDelays.length + 1);
+        expect(waits, EngineService.persistRetryDelays);
+        expect(store.clearAttempts, 1);
+        expect(store.session, isNull);
+        expect(service.credentialsUnsaved, isTrue);
+        expect(service.credentialsNotCleared, isFalse);
+
+        store.failWrites = false;
+        await service.retryUnsavedCredentials();
+
+        expect(store.session, newest);
+        expect(service.credentialsUnsaved, isFalse);
+        expect(service.credentialsNotCleared, isFalse);
+      });
+
+      test(
+        'adopts a newer rotation arriving during a failing auth write',
+        () async {
+          final bridge = FakeEngineBridge();
+          final store = FailingSessionStore()
+            ..serverUrl = 'http://127.0.0.1:8080';
+          late EngineService service;
+          final replacement = sampleSession(
+            refreshToken: 'rotated-during-write',
+          );
+          var emitted = false;
+          service = EngineService(
+            bridge: bridge,
+            sessionStore: store,
+            platform: 'android',
+            retryDelay: (_) async {
+              if (!emitted) {
+                emitted = true;
+                store.failWrites = false;
+                bridge.emit(EngineSessionEvent.rotated(replacement));
+                await Future<void>.delayed(Duration.zero);
+              }
+            },
+          );
+          addTearDown(service.dispose);
+          await service.ensureStarted();
+
+          store.failWrites = true;
+          final authSession = sampleSession(refreshToken: 'auth-initial');
+          late SessionIdentity identity;
+          await service.coordinateSession(() async {
+            identity = await service.persistAuthSession(
+              authSession,
+              afterRevision: service.sessionRevision,
+            );
+          });
+          await service.flushEvents();
+
+          expect(identity, replacement.identity);
+          expect(store.session, replacement);
+          expect(service.credentialsUnsaved, isFalse);
+          expect(service.credentialsNotCleared, isFalse);
+        },
+      );
+
+      test(
+        'rejects an auth write when sign-out arrives during retry',
+        () async {
+          final bridge = FakeEngineBridge();
+          final store = FailingSessionStore()
+            ..serverUrl = 'http://127.0.0.1:8080'
+            ..session = sampleSession(refreshToken: 'stale-token');
+          var emitted = false;
+          final service = EngineService(
+            bridge: bridge,
+            sessionStore: store,
+            platform: 'android',
+            retryDelay: (_) async {
+              if (!emitted) {
+                emitted = true;
+                bridge.emit(const EngineSessionEvent.signedOut());
+                await Future<void>.delayed(Duration.zero);
+              }
+            },
+          );
+          addTearDown(service.dispose);
+          await service.ensureStarted();
+
+          store.failWrites = true;
+          await expectLater(
+            service.coordinateSession(
+              () => service.persistAuthSession(
+                sampleSession(refreshToken: 'auth-initial'),
+                afterRevision: service.sessionRevision,
+              ),
+            ),
+            throwsA(
+              isA<RelayFailure>().having(
+                (f) => f.code,
+                'code',
+                RelayErrorCode.unauthorized,
+              ),
+            ),
+          );
+          await service.flushEvents();
+
+          expect(store.session, isNull);
+          expect(service.credentialsUnsaved, isFalse);
+          expect(service.credentialsNotCleared, isFalse);
+        },
+      );
+    },
+  );
 
   group('sign-outs after the initial state (CE-043)', () {
     late FakeEngineBridge bridge;

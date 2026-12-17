@@ -52,8 +52,9 @@ Future<void> _wait(Duration delay) => Future<void>.delayed(delay);
 /// It is the only place a rotated session crosses from the engine into
 /// secure storage. A write that keeps failing is never swallowed: the newest
 /// session stays in memory and is written again on the next rotation and on
-/// resume, the stale stored copy is dropped so the next start asks to sign in
-/// instead of replaying a used refresh token, and [credentialsUnsaved]
+/// resume, storage attempts to drop the stale stored copy so the next start
+/// asks to sign in instead of replaying a used refresh token, and
+/// [credentialsUnsaved] (plus [credentialsNotCleared] if cleanup also fails)
 /// reports it (CE-042, ADR-017, SEC-027).
 ///
 /// The engine's session stream first replays its current state, then every
@@ -150,9 +151,10 @@ class EngineService {
   /// Every change of [credentialsUnsaved].
   Stream<bool> get credentialsUnsavedStream => _unsavedController.stream;
 
-  /// Whether secure storage still holds a session the engine signed out,
-  /// because deleting it kept failing. The app is signed out regardless; the
-  /// stale copy is rejected by the server on the next start (CE-043).
+  /// Whether secure storage still holds a stale or signed-out session because
+  /// deleting it failed. Local state is signed out regardless; remote rejection
+  /// on the next start is not guaranteed if revocation did not reach the server
+  /// (CE-042, CE-043, SEC-027).
   bool get credentialsNotCleared => _credentialsNotCleared;
 
   /// Every change of [credentialsNotCleared].
@@ -401,10 +403,11 @@ class EngineService {
   }
 
   /// Writes the newest rotated session, retrying after each
-  /// [persistRetryDelays] entry. When every attempt fails, the stored session
-  /// is older than the one the server now expects; replaying it on the next
-  /// start would trip refresh-token reuse detection, so it is dropped and the
-  /// failure reported, while the newest session stays in memory for the next
+  /// [persistRetryDelays] entry. When every attempt fails, it attempts to
+  /// delete the stale stored copy (which is older than the one the server now
+  /// expects, so replaying it on the next start could trip refresh-token reuse
+  /// detection), reports [credentialsUnsaved] (and [credentialsNotCleared] if
+  /// cleanup also fails), and keeps the newest session in memory for the next
   /// try (CE-042, SEC-027).
   Future<void> _persistNewest(int generation, int revision) async {
     for (var attempt = 0; ; attempt++) {
@@ -446,12 +449,21 @@ class EngineService {
         _unpersisted == null) {
       return;
     }
+    var cleared = false;
     try {
       await _sessionStore.clearSession();
-    } on Object {
-      // Storage refuses everything; the warning below still stands.
+      cleared = true;
+    } on Object catch (error) {
+      // The type only: storage errors may echo stored values (SEC-001).
+      debugPrint(
+        'EngineService: clearing the stale session failed '
+        '(${error.runtimeType})',
+      );
     }
-    if (generation == _sessionGeneration && revision == _receivedEvents) {
+    if (generation == _sessionGeneration &&
+        revision == _receivedEvents &&
+        _unpersisted != null) {
+      _setCredentialsNotCleared(!cleared);
       _setCredentialsUnsaved(true);
     }
   }
@@ -489,17 +501,17 @@ class EngineService {
       _latestSession = session;
       _retainedSession = false;
     }
+    final generation = _sessionGeneration;
     final revision = _receivedEvents;
     _unpersisted = session;
-    await _sessionStore.writeSession(session);
-    if (_receivedEvents == revision) {
-      _unpersisted = null;
-      _setCredentialsUnsaved(false);
-      _setCredentialsNotCleared(false);
-    } else if (_latestSession == null) {
+    await _persistNewest(generation, revision);
+    final current = _latestSession;
+    if (generation != _sessionGeneration ||
+        current == null ||
+        current.identity != session.identity) {
       throw const RelayFailure(RelayErrorCode.unauthorized);
     }
-    return (_latestSession ?? session).identity;
+    return current.identity;
   }
 
   /// Called inside [coordinateSession]; superseded logout commits are skipped
@@ -509,7 +521,14 @@ class EngineService {
     _latestSession = null;
     _unpersisted = null;
     _setCredentialsUnsaved(false);
-    await _sessionStore.clearSession();
+    try {
+      await _sessionStore.clearSession();
+    } on Object {
+      if (_latestSession == null && !_retainedSession) {
+        _setCredentialsNotCleared(true);
+      }
+      rethrow;
+    }
     if (_latestSession == null && !_retainedSession) {
       _setCredentialsNotCleared(false);
     }
