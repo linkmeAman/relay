@@ -88,11 +88,13 @@
 
 ### SEC-011 — Revocation control
 - **Level:** MUST
-- **Rule:** Device or session revocation MUST set `revoked_at`, publish a control message on `user:{id}`, and immediately close matching gateway connections with 4002.
+- **Rule:** Device or session revocation MUST set `revoked_at` and publish a control message on `user:{id}`; on notification gateways MUST immediately stop work on matching connections and initiate closure, attempting `4002` when the sink remains usable. Delivery is best effort: gateways MUST drop the socket and remove registry/closing-set ownership within ADR-052's single 2-second deadline from the earliest close trigger or closing-set entry (normal scheduling latency excluded), forcing transport drop on expiry without restarting the deadline, and reject revoked credentials on subsequent authentication or refresh.
 - **Why:** Revocation reaches active connections.
-- **Source:** ADR-017
-- **Enforced by:** test:session_revocation_control
+- **Source:** ADR-017; ADR-052
+- **Enforced by:** test:session_revocation_control; review:Are Redis publication on `user:{id}` and the multi-instance revocation test implemented (neither exists yet, both outstanding)?; review:Does P2 provide ADR-052 blocked-sink forced-drop and registry/closing-set cleanup tests within the single 2-second deadline (coverage outstanding)?
 - **Gate:** G2
+
+The existing `session_revocation_control` tests cover only in-process writable-sink revocation and credential rejection; Redis publication on `user:{id}` and the multi-instance revocation test do not exist yet and remain outstanding, as does ADR-052 blocked-sink deadline/ownership-cleanup coverage in P2.
 
 ### SEC-012 — Redis outage revocation
 - **Level:** MUST

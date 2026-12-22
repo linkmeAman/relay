@@ -280,10 +280,10 @@
 
 ### BE-034 — Drain connections on shutdown
 - **Level:** MUST
-- **Rule:** A draining server MUST stop accepting new work, close existing WebSocket connections with `4010` and complete the tracked-task shutdown path.
-- **Why:** Rolling deployment gives clients an explicit reconnect signal.
-- **Source:** doc 02 §6 (prj-docs/02_architecture_and_decisions.md:321); doc 03 §3 (prj-docs/03_technology_stack.md:164); GOV
-- **Enforced by:** review:Does shutdown reject new work, close existing sockets with 4010 and await owned tasks?
+- **Rule:** A draining server MUST stop accepting new work, attempt `4010` delivery when the sink remains usable, and await both the tracked WebSocket actor and socket-owner tasks. Every server WebSocket closure MUST use ADR-052's single 2-second deadline from the earliest close trigger or closing-set entry (normal scheduling latency excluded), stop inbound work and outbound scheduling immediately, interrupt pending writes, discard unsent queued items, and drop the socket/remove registry and closing-set ownership within that deadline without waiting for a peer response or restarting the deadline; forced transport drop satisfies closure when best-effort frame delivery cannot finish.
+- **Why:** Bounds stalled-socket retention and drain while preserving best-effort reconnect guidance.
+- **Source:** doc 02 §6 (prj-docs/02_architecture_and_decisions.md:321); doc 03 §3 (prj-docs/03_technology_stack.md:164); ADR-052; GOV
+- **Enforced by:** review:Does shutdown reject new work, attempt 4010 when writable, enforce the shared 2-second closure deadline through socket-owner cleanup, and await both owned tasks?
 - **Gate:** G2
 
 ## Data access and module boundaries
@@ -348,10 +348,10 @@
 
 ### BE-042 — Preserve the previous release during schema changes
 - **Level:** MUST
-- **Rule:** Migrations MUST remain compatible with the previous release (N-1); destructive changes MUST use expand/contract across two releases.
+- **Rule:** Migrations MUST remain compatible with the previous release (N-1), and destructive changes MUST use expand/contract across two releases, except for the single ADR-050/051 combined auth/schema cutover. That exception MUST close live auth admission and drain auth/email tasks before installing client C on the owner phone and every used Mac executable, record installed builds/revisions and server revision and confirm exactly those installations, apply the forward migration/start the combined server once and smoke-test both installations before reopening; missing evidence or additional installations postpones reopening, failures require repair forward with auth unavailable (no old-server/global-uniqueness rollback), and fresh/N-1-schema forward migration tests remain required.
 - **Why:** Old and new server processes coexist during rolling deployment.
-- **Source:** doc 02 §6 (prj-docs/02_architecture_and_decisions.md:321); GOV
-- **Enforced by:** review:Can the previous release run on the migrated schema and does each destructive change show a two-release expand/contract plan?
+- **Source:** doc 02 §6 (prj-docs/02_architecture_and_decisions.md:321); ADR-050; ADR-051; GOV
+- **Enforced by:** review:Can N-1 run on the migrated schema with a two-release expand/contract plan, or does this single cutover meet all ADR-050/051 installation, auth-closure, evidence, migration-test and forward-repair conditions?
 - **Gate:** G2
 
 ### BE-043 — Exercise both migration starting points in CI
@@ -424,7 +424,7 @@
 - **BE-037:** Prohibits all OFFSET history pagination, making the documented cursor approach mandatory even for small pages.
 - **BE-039:** Applies the shared contract's table ownership, transaction-handle ports and receipts exception through the ARC rules without restating its ownership matrix.
 - **BE-041:** Requires forward-only immutable applied migrations to keep upgrade history reproducible.
-- **BE-042:** Requires N-1 compatibility and two-release expand/contract so rolling deployment remains safe.
+- **BE-042:** Requires N-1 compatibility and two-release expand/contract except for the bounded single ADR-050/051 auth/schema cutover.
 - **BE-044:** Fixes `thiserror`/`anyhow` boundaries so module errors remain typed.
 - **BE-045:** Denies the three panic-related Clippy lints in non-test code so errors remain recoverable.
 - **BE-047:** Rejects missing or invalid required secrets without defaults so startup cannot hide unsafe configuration.

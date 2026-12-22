@@ -182,12 +182,12 @@
 - **Enforced by:** review:Are actual weekly hours and scaled milestone dates recorded by the owner?; gate-review:G0
 - **Gate:** G0
 
-### DEC-022 — Open Question 1 resolved by ADR-023; verify email-verified registration by Gate G2
+### DEC-022 — Verify the resolved registration identity under ADR-050/051 by Gate G2
 - **Level:** MUST
-- **Rule:** Open Question 1 (registration identity) is resolved by `Accepted` `ADR-023` (handle + password + verified email, with 6-digit single-use codes: 30 min verification, 15 min reset, 5 attempts, resend limits (ADR-031)); before Gate `G2` closes, backend authentication implementation MUST enforce `ADR-023` registration, email verification, and password-reset rules, carrying production SMTP provider selection into `G7` and email PII GDPR review into `G8`.
-- **Why:** Records Open Question 1 as resolved by `ADR-023` while ensuring Gate `G2` auth implementation, `G4` email rate limits, `G7` SMTP provider selection, and `G8` GDPR review remain tracked.
-- **Source:** doc 01 §11; ADR-023; ADR-031; GOV
-- **Enforced by:** review:Is Open Question 1 resolved by Accepted ADR-023 and does Gate G2 auth implementation enforce ADR-023?; gate-review:G2
+- **Rule:** Open Question 1 (registration identity) is resolved by ADR-023/031 as partially superseded by ADR-050/051; before Gate `G2` closes, backend authentication implementation MUST enforce their registration, verification and reset requirements: handles exclusive only among verified/nondeleted users and claimed at verification, verified/nondeleted-only login with uniform `401 invalid_credentials` for pending/absent handles (no `email_not_verified` outcome), and verification requiring `{email, code, new_password, handle?}` with atomic password replacement, handle claim, verification, proof consumption, invalidation of every other unused verification or reset code and device/session revocation. The retained six-digit code budgets (30-minute verification, 15-minute reset, five wrong attempts and resend limits), independent `G4` email/IP rate-limit tracking, `G7` production SMTP provider selection and `G8` email PII GDPR review MUST remain tracked.
+- **Why:** Records the resolved identity decision while requiring the superseding handle-claim and mailbox-holder password rules at G2 and retaining independent G4 rate-limit tracking.
+- **Source:** doc 01 §11; ADR-023; ADR-031; ADR-050; ADR-051; GOV
+- **Enforced by:** review:Is Open Question 1 resolved by ADR-023/031 as partially superseded by ADR-050/051 and does Gate G2 auth implementation enforce those requirements, including atomic invalidation of every other unused verification or reset code?; gate-review:G2
 - **Gate:** G2
 
 ### DEC-023 — Resolve Open Question 4 (hosting and budget) by Gate G4
@@ -295,7 +295,7 @@
 - **DEC-015:** Prohibits waivers for security `MUST`/`MUST NOT` rules and data-loss rules, and blocks gates on expired waivers.
 - **DEC-016:** Requires reviewing every `Accepted` ADR's `Revisit when` trigger at every gate (`G0`–`G8`).
 - **DEC-021:** Binds Open Question 5 (weekly hours) specifically as a Gate `G0` blocker.
-- **DEC-022:** Records Open Question 1 as resolved by `ADR-023` (handle + password + verified email) and binds Gate `G2` auth implementation verification (with `G7` SMTP provider selection and `G8` GDPR review).
+- **DEC-022:** Records Open Question 1 as resolved by `ADR-023/031`, partially superseded by `ADR-050/051` and binds Gate `G2` auth implementation verification (with `G7` SMTP provider selection and `G8` GDPR review).
 - **DEC-023:** Binds Open Question 4 (hosting and budget) specifically as a Gate `G4` blocker.
 - **DEC-024:** Records Open Question 2 as resolved at `G0` by `ADR-022` (parked deletion) and binds Gate `G7` verification of `ADR-019` retained schedules and `ADR-022` behavior (with `G8` GDPR/erasure review).
 - **DEC-025:** Binds `ADR-013` confirmation and Open Question 3 E2EE re-evaluation specifically as a Gate `G8` blocker.
