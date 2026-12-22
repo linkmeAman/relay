@@ -28,13 +28,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String get fieldNewPassword => 'New password';
 
   @override
+  String get fieldChoosePassword => 'Choose your password';
+
+  @override
+  String get verifyPasswordNote =>
+      'Choose the password you will use to sign in. This replaces any password entered before email verification.';
+
+  @override
+  String get verifyHandleNote =>
+      'Your handle is secured only after verification.';
+
+  @override
   String get actionSignIn => 'Sign in';
 
   @override
   String get actionCreateAccount => 'Create account';
 
   @override
-  String get actionVerify => 'Verify';
+  String get actionVerifyEmailSetPassword => 'Verify email and set password';
 
   @override
   String get actionSetNewPassword => 'Set new password';
@@ -101,9 +112,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorInvalidCredentials => 'Wrong username or password.';
-
-  @override
-  String get errorEmailNotVerified => 'Verify your email to finish signing up.';
 
   @override
   String errorHandleTaken(String handle) {
@@ -500,6 +508,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorUsernameTaken => 'That username is taken. Try another.';
 
   @override
+  String get errorVerifyHandleTaken =>
+      'That handle is taken. Choose another; your password will be set when verification succeeds.';
+
+  @override
   String get signUpEmailTitle => 'What\'s your email?';
 
   @override
@@ -569,9 +581,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get startOverTitle => 'Start over?';
 
   @override
-  String startOverBody(String handle) {
-    return '@$handle stays reserved for the email you entered, so you\'ll pick a new username.';
-  }
+  String get startOverBody => 'Your handle is secured only after verification.';
 
   @override
   String get startOverConfirm => 'Start over';
@@ -581,7 +591,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get verifyLaterBody =>
-      'Your account is created. You can enter a code later from Sign in.';
+      'You can enter a code and choose your sign-in password later from Sign in. Your handle is secured only after verification.';
 
   @override
   String get verifyLaterConfirm => 'Verify later';
@@ -602,13 +612,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get signInCreateAccount => 'New here? Create account';
 
   @override
-  String get signInHaveCode => 'Have a code? Verify email';
+  String get signInEnterCode => 'Enter email code';
 
   @override
   String get bannerVerifiedSignIn => 'Email verified. Sign in to continue.';
 
   @override
-  String get actionEnterCode => 'Enter code';
+  String get bannerVerifiedChosenPassword =>
+      'Email verified. Sign in with the password you just chose.';
 
   @override
   String get actionResetPassword => 'Reset password';
@@ -646,7 +657,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get resetDoneBody =>
-      'You\'ve been signed out everywhere. Sign in with your new password.';
+      'Password updated. If you haven\'t verified your email, enter a verification code and choose your sign-in password to finish.';
 
   @override
   String get restoreTitle => 'Couldn\'t reach your account';

@@ -120,6 +120,30 @@ Finder get authCodeInput => find.descendant(
   matching: find.byType(TextField),
 );
 
+/// The copy both verification screens show (ADR-051).
+const String choosePasswordNote =
+    'Choose the password you will use to sign in. This replaces any password '
+    'entered before email verification.';
+const String handleNotSecuredNote =
+    'Your handle is secured only after verification.';
+const String verifyHandleTakenText =
+    'That handle is taken. Choose another; your password will be set when '
+    'verification succeeds.';
+
+/// Taps [finder] after scrolling it into view.
+Future<void> authTap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+/// The `shouldSave` argument of every finished autofill context so far.
+List<Object?> finishedAutofill(WidgetTester tester) => [
+  for (final call in tester.testTextInput.log)
+    if (call.method == 'TextInput.finishAutofillContext') call.arguments,
+];
+
 const String unreachableAtPhone =
     "Can't reach the server at http://192.168.1.20:8080. "
     "Check the address and that you're on the same Wi-Fi.";

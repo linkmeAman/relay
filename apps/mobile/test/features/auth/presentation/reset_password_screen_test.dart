@@ -127,7 +127,8 @@ void main() {
     expect(find.text('Password updated'), findsOneWidget);
     expect(
       find.text(
-        "You've been signed out everywhere. Sign in with your new password.",
+        "Password updated. If you haven't verified your email, enter a "
+        'verification code and choose your sign-in password to finish.',
       ),
       findsOneWidget,
     );
@@ -137,6 +138,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.location, AppRoutes.signIn);
   });
+
+  // ADR-051: a reset never verifies the email, so everyone is offered code
+  // entry, and nothing signs in or carries the password over.
+  testWidgets('success offers email verification to everyone', (tester) async {
+    final app = await _pump(tester);
+    await _fill(tester);
+    await tester.tap(authCta('Set new password'));
+    await tester.pumpAndSettle();
+
+    expect(app.auth.loginCalls, 0);
+    expect(app.auth.verifyCalls, 0);
+    await tester.tap(find.widgetWithText(TextButton, 'Enter email code'));
+    await tester.pumpAndSettle();
+    expect(app.location, '/verify-email?email=alice%40example.com');
+  });
+
+  for (final submit in [true, false]) {
+    testWidgets('no code or password is left after '
+        '${submit ? 'success' : 'leaving'}', (tester) async {
+      final app = await _pump(tester);
+      await _fill(tester);
+      final code = tester.widget<TextField>(authCodeInput).controller!;
+      final password = tester
+          .widget<TextField>(authField('New password'))
+          .controller!;
+      expect(password.text, isNotEmpty);
+      if (submit) {
+        await tester.tap(authCta('Set new password'));
+      } else {
+        app.router.pop();
+      }
+      await tester.pumpAndSettle();
+      expect(code.text, isEmpty);
+      expect(password.text, isEmpty);
+    });
+  }
 
   // Ported from screens_test "reset password shows busy while the call
   // runs".

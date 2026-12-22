@@ -13,11 +13,17 @@ abstract class AuthRepository {
     required String password,
   });
 
-  /// Verifies the email with the six-digit code from the email (ADR-031).
+  /// Verifies the email with the six-digit code from the email and sets
+  /// [newPassword] as the sign-in password in the same step (ADR-051).
+  /// [handle] is the username to claim; without it the server claims the one
+  /// the account asked for. `handle_taken` changes nothing and leaves the
+  /// code usable.
   Future<void> verifyEmail({
     required String serverUrl,
     required String email,
     required String code,
+    required String newPassword,
+    String? handle,
   });
 
   /// Asks for a new code; the server never reveals whether the account exists.

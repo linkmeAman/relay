@@ -150,8 +150,9 @@ void main() {
         l10n.errorInvalidCredentials,
       );
       expect(
+        // ADR-050: the server no longer sends it, so it has no own text.
         text(RelayErrorCode.emailNotVerified, RelayErrorContext.signIn),
-        l10n.errorEmailNotVerified,
+        generic,
       );
       expect(
         text(RelayErrorCode.deviceLimit, RelayErrorContext.signIn),
@@ -166,6 +167,18 @@ void main() {
         unreachable,
       );
       expect(text(RelayErrorCode.internal, RelayErrorContext.signIn), generic);
+    });
+
+    test('code screens: handle_taken asks for another handle', () {
+      expect(
+        text(
+          RelayErrorCode.handleTaken,
+          RelayErrorContext.code,
+          handle: 'alice',
+        ),
+        'That handle is taken. Choose another; your password will be set '
+        'when verification succeeds.',
+      );
     });
 
     test('code screens: invalid_code, network, internal', () {

@@ -24,12 +24,14 @@ import '../widgets/auth_failure_banner.dart';
 import '../widgets/code_focus.dart';
 import '../widgets/password_rule.dart';
 import '../widgets/resend_countdown.dart';
-import '../widgets/sign_up_code_step.dart' show codeLength;
+import '../widgets/verify_email_form.dart' show codeLength;
 
 /// Reset password (`design/13` §8): the emailed code (no auto-submit; the
 /// sixth digit moves to the password), the new password with its length
 /// rule, and the resend cooldown. Success replaces the form with "Password
-/// updated" on the same route. Without `?email=` it asks for the email.
+/// updated" on the same route, which offers email verification to everyone:
+/// a reset never verifies and never says whether that is still needed
+/// (ADR-051). Without `?email=` it asks for the email.
 class ResetPasswordScreen extends ConsumerStatefulWidget {
   const ResetPasswordScreen({
     super.key,
@@ -74,7 +76,9 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen>
 
   @override
   void dispose() {
-    _code.removeListener(_rebuild);
+    _code
+      ..removeListener(_rebuild)
+      ..clear();
     _password
       ..removeListener(_rebuild)
       ..clear();
@@ -123,6 +127,7 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen>
     );
     if (!mounted) return;
     if (ok) {
+      _code.clear();
       _password.clear();
       RelayHaptics.success();
       return;
@@ -137,11 +142,27 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen>
 
   Widget _done(AppLocalizations l10n) {
     return RelayScaffold(
-      bottomBar: RelayButton(
-        label: l10n.actionSignIn,
-        size: RelayButtonSize.large,
-        expand: true,
-        onPressed: () => context.goNamed(AppRoutes.signInName),
+      bottomBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          RelayButton(
+            label: l10n.actionSignIn,
+            size: RelayButtonSize.large,
+            expand: true,
+            onPressed: () => context.goNamed(AppRoutes.signInName),
+          ),
+          const SizedBox(height: RelaySpacing.xs),
+          RelayButton(
+            label: l10n.signInEnterCode,
+            variant: RelayButtonVariant.text,
+            expand: true,
+            onPressed: () => context.pushNamed(
+              AppRoutes.verifyEmailName,
+              queryParameters: {AppRoutes.emailParam: _email.text.trim()},
+            ),
+          ),
+        ],
       ),
       child: Semantics(
         liveRegion: true,

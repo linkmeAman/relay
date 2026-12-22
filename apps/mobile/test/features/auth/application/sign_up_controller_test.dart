@@ -124,14 +124,22 @@ void main() {
     }
   });
 
-  test('verified then signIn logs in with the handle', () async {
+  // ADR-051: the handle the verification sent can differ from the one picked
+  // in step 1, and the registration password is never used again.
+  test('signIn uses exactly the handle and password it is given', () async {
     fillForm();
     await controller().register(_password);
     controller().markVerified();
     expect(state().phase, SignUpPhase.verified);
 
-    expect(await controller().signIn(_password), isTrue);
+    expect(
+      await controller().signIn(handle: 'alice2', password: 'chosen password'),
+      isTrue,
+    );
     expect(auth.loginCalls, 1);
+    expect(auth.lastLoginHandle, 'alice2');
+    expect(auth.lastLoginPassword, 'chosen password');
+    expect(state().toString(), isNot(contains('chosen password')));
     expect(
       container.read(sessionControllerProvider).status,
       SessionStatus.signedIn,
@@ -159,7 +167,10 @@ void main() {
         ..submitHandle('alice')
         ..submitEmail('alice@example.com');
 
-      expect(await throwingController.signIn(_password), isFalse);
+      expect(
+        await throwingController.signIn(handle: 'alice', password: _password),
+        isFalse,
+      );
       expect(auth.loginCalls, 0);
     },
   );
@@ -223,13 +234,14 @@ void main() {
         ..submitHandle('alice')
         ..submitEmail('alice@example.com');
 
-      final pending = ctrl.signIn(_password);
+      final pending = ctrl.signIn(handle: 'alice', password: _password);
       sub.close();
       await gatedContainer.pump();
       gatedStore.serverUrlGate.complete('http://10.0.2.2:8080');
 
       expect(await pending, isTrue);
       expect(auth.loginCalls, 1);
+      expect(auth.lastLoginHandle, 'alice');
     },
   );
 }

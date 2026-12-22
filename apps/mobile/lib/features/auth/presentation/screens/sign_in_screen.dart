@@ -21,9 +21,10 @@ import '../widgets/server_chip.dart';
 import '../widgets/server_sheet.dart';
 
 /// Sign in (`design/13` §5): username and password, the error banner with
-/// its action, and the ways to sign-up, verify and reset. [handle] prefills
-/// the username and [verified] shows the "Email verified" banner; the
-/// password is never carried over.
+/// its action, and the ways to sign-up, verify and reset. Entering or
+/// resending an email code is always offered, whatever the login answered
+/// (ADR-050). [handle] prefills the username and [verified] shows the "Email
+/// verified" banner; the password is never carried over.
 class SignInScreen extends ConsumerStatefulWidget {
   const SignInScreen({
     super.key,
@@ -126,10 +127,6 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
   Widget _failureBanner(AppLocalizations l10n, RelayFailure failure) {
     final address = ref.watch(savedServerUrlProvider).value;
     final (String? label, VoidCallback? action) = switch (failure.code) {
-      RelayErrorCode.emailNotVerified => (
-        l10n.actionEnterCode,
-        () => context.pushNamed(AppRoutes.verifyEmailName),
-      ),
       RelayErrorCode.deviceLimit => (
         l10n.actionResetPassword,
         () => context.pushNamed(AppRoutes.forgotPasswordName),
@@ -182,13 +179,22 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
                 ? null
                 : () => context.pushReplacementNamed(AppRoutes.signUpName),
           ),
-          RelayButton(
-            label: l10n.signInHaveCode,
-            variant: RelayButtonVariant.text,
-            expand: true,
-            onPressed: busy
-                ? null
-                : () => context.pushNamed(AppRoutes.verifyEmailName),
+          // One screen does both; each has its own label (design/13 §5).
+          Wrap(
+            alignment: WrapAlignment.center,
+            children: [
+              for (final label in [
+                l10n.signInEnterCode,
+                l10n.actionSendNewCode,
+              ])
+                RelayButton(
+                  label: label,
+                  variant: RelayButtonVariant.text,
+                  onPressed: busy
+                      ? null
+                      : () => context.pushNamed(AppRoutes.verifyEmailName),
+                ),
+            ],
           ),
           ServerChip(releaseMode: widget.releaseMode, enabled: !busy),
         ],
@@ -208,7 +214,10 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
             ],
             if (widget.verified && failure == null) ...[
               RelayBanner(
-                message: l10n.bannerVerifiedSignIn,
+                // Verify email knows no handle; sign-up always passes one.
+                message: (widget.handle ?? '').isEmpty
+                    ? l10n.bannerVerifiedChosenPassword
+                    : l10n.bannerVerifiedSignIn,
                 kind: RelayBannerKind.success,
               ),
               const SizedBox(height: RelaySpacing.lg),
