@@ -21,6 +21,11 @@ Stream<ChatSyncState>  chatStateStream() => RustLib.instance.api.crateApiChatCha
 /// Supply the platform's private storage directory and exactly 32 key bytes.
 Future<void>  chatConfigure({required String dataDir , required List<int> dbKey }) => RustLib.instance.api.crateApiChatChatConfigure(dataDir: dataDir, dbKey: dbKey);
 
+/// Reconnect after a newer connection of this device replaced this one (close
+/// `4012`, ADR-040). Ordinary chat calls never restart a replaced engine; this
+/// user action does, with the same session, cursor and pending sends.
+Future<void>  chatReconnect() => RustLib.instance.api.crateApiChatChatReconnect();
+
 /// Read the storage open/recovery outcome for the active signed-in chat store (CE-025).
 Future<ChatOpenOutcome>  chatOpenOutcome() => RustLib.instance.api.crateApiChatChatOpenOutcome();
 
@@ -197,7 +202,8 @@ final BigInt lastReadSequence;
 /// Current sync state and, when offline, its next retry delay.
 class ChatSyncState  {
                 /// `connecting`, `catching_up`, `live`, `offline`, `reset_required`,
-/// `update_required` or `signed_out`.
+/// `update_required`, `replaced` or `signed_out`. `replaced` (close `4012`,
+/// ADR-040) keeps the session; only [`chat_reconnect`] or a resume reconnects.
 final String state;
 /// Delay until the next reconnect attempt while `offline`.
 final BigInt? retryInMs;
