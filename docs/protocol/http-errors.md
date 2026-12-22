@@ -40,7 +40,9 @@ account exists, is verified or is inside the resend limits (ADR-031).
     window;
   - login: the longest that applies of the time until the oldest counted attempt leaves the
     window and the failure delay after the latest wrong-credential failure; or 1 s while
-    another login attempt for the same (handle, IP) is still being processed (one at a time).
+    another login attempt for the same (handle, IP) is still being processed (one at a time);
+  - any of them, for a client the server is not yet tracking while its tracking table is full:
+    the time until the next cleanup of expired entries (at most 1 s).
 - Every admitted login attempt counts, whatever its outcome, and unknown handles fail and wait
   exactly like wrong passwords, so neither limit says anything about whether a handle exists.
   A request refused with `rate_limited` is not counted.
