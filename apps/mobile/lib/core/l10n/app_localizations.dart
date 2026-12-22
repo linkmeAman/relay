@@ -295,6 +295,12 @@ abstract class AppLocalizations {
   /// **'You\'re signed in on 5 devices, the most Relay allows. Remove one from another phone (You → Devices), or reset your password to sign out everywhere.'**
   String get errorDeviceLimit;
 
+  /// The server rate-limited the action, such as sign-in (SEC-018).
+  ///
+  /// In en, this message translates to:
+  /// **'Too many attempts. Wait a moment and try again.'**
+  String get errorRateLimited;
+
   /// A lookup or conversation target does not exist.
   ///
   /// In en, this message translates to:

@@ -122,6 +122,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'You\'re signed in on 5 devices, the most Relay allows. Remove one from another phone (You → Devices), or reset your password to sign out everywhere.';
 
   @override
+  String get errorRateLimited =>
+      'Too many attempts. Wait a moment and try again.';
+
+  @override
   String get errorNotFound => 'No user matches that handle.';
 
   @override
