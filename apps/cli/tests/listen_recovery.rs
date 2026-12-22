@@ -930,7 +930,7 @@ fn listen_keeps_session_replaced_by_another_command_before_4001_refresh() {
 fn listen_history_401_has_own_bound_of_three_and_resets_on_caught_up() {
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
-    let (url, _server) = start_server(18, move |idx, info| {
+    let (url, server) = start_stoppable_server(18, move |idx, info| {
         seen.fetch_add(1, Ordering::SeqCst);
         match idx {
             // Socket 4001 #1 (first: refreshes, socket count = 0).
@@ -1035,6 +1035,7 @@ fn listen_history_401_has_own_bound_of_three_and_resets_on_caught_up() {
     let saved = cli.state();
     assert_eq!(saved["session"]["access_token"], "access-6");
     assert_eq!(saved["session"]["refresh_token"], "refresh-6");
+    server.shutdown();
 }
 
 /// Finding 2 (snapshot 401): HTTP snapshot 401s (from `/v1/conversations` or
@@ -1044,7 +1045,7 @@ fn listen_history_401_has_own_bound_of_three_and_resets_on_caught_up() {
 fn listen_snapshot_401_has_own_bound_of_three_and_resets_on_caught_up() {
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
-    let (url, _server) = start_server(14, move |idx, info| {
+    let (url, server) = start_stoppable_server(14, move |idx, info| {
         seen.fetch_add(1, Ordering::SeqCst);
         match idx {
             // Snapshot 401 #1 on list_conversations -> refresh.
@@ -1128,6 +1129,7 @@ fn listen_snapshot_401_has_own_bound_of_three_and_resets_on_caught_up() {
     assert_eq!(saved["session"]["access_token"], "access-3");
     assert_eq!(saved["session"]["refresh_token"], "refresh-3");
     assert_eq!(saved["event_cursor"], 5);
+    server.shutdown();
 }
 
 /// Finding 5 (in-band rotation): if an open socket rotated in-band and is then rejected
@@ -1245,7 +1247,7 @@ fn listen_reconnects_with_externally_rotated_token_before_refreshing_and_counts(
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
 
-    let (url, _server) = start_server(9, move |idx, info| {
+    let (url, server) = start_stoppable_server(9, move |idx, info| {
         seen.fetch_add(1, Ordering::SeqCst);
         match idx {
             0 => {
@@ -1325,6 +1327,7 @@ fn listen_reconnects_with_externally_rotated_token_before_refreshing_and_counts(
     );
     assert_eq!(requests.load(Ordering::SeqCst), 7);
     assert_eq!(cli.state()["session"]["refresh_token"], "refresh-3");
+    server.shutdown();
 }
 
 #[test]

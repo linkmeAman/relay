@@ -22,7 +22,7 @@ use cli_support::{
     CONVERSATION, Cli, DEVICE, MESSAGE, SESSION, USER, assert_no_secrets, send_sigint, stdout_lines,
 };
 use serde_json::{Value, json};
-use ws_support::{ServerAction, WsMsg, start_server};
+use ws_support::{ServerAction, WsMsg, start_server, start_stoppable_server};
 
 #[test]
 fn send_prints_accepted_sequence_and_message_id() {
@@ -521,8 +521,8 @@ fn ws_close(info: &ws_support::RequestInfo, bearer: &str, code: Option<u16>) -> 
 fn listen_stops_after_three_post_refresh_rejections_and_keeps_session() {
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
-    // A ninth step only counts an unexpected request; the server thread is not joined.
-    let (url, _server) = start_server(9, move |idx, info| {
+    // A ninth step only counts an unexpected request; shutdown wakes accept if unused.
+    let (url, server) = start_stoppable_server(9, move |idx, info| {
         seen.fetch_add(1, Ordering::SeqCst);
         match idx {
             // First rejection: refresh only, no count.
@@ -572,6 +572,7 @@ fn listen_stops_after_three_post_refresh_rejections_and_keeps_session() {
     assert_eq!(state["session"]["access_token"], "access-3");
     assert_eq!(state["session"]["refresh_token"], "refresh-3");
     assert_eq!(state["event_cursor"], 15);
+    server.shutdown();
 }
 
 /// ADR-042: `sync.caught_up` resets the count, so a rejection after it is a first
@@ -907,7 +908,7 @@ fn listen_clears_session_on_rejected_refresh() {
 fn listen_retries_transient_refresh_failure_without_counting_or_resetting() {
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
-    let (url, _server) = start_server(10, move |idx, info| {
+    let (url, server) = start_stoppable_server(10, move |idx, info| {
         seen.fetch_add(1, Ordering::SeqCst);
         match idx {
             // First rejection: refresh only, no count. Transient 503 retries refresh.
@@ -948,4 +949,5 @@ fn listen_retries_transient_refresh_failure_without_counting_or_resetting() {
     assert_eq!(state["session"]["access_token"], "access-3");
     assert_eq!(state["session"]["refresh_token"], "refresh-3");
     assert_eq!(state["event_cursor"], 15);
+    server.shutdown();
 }
