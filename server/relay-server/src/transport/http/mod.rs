@@ -87,7 +87,13 @@ async fn readiness_after_probe(
 pub fn router<P: AuthPorts>(state: AppState<P>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route(paths::REGISTER, post(auth_routes::register::<P>))
+        .route(
+            paths::REGISTER,
+            post(auth_routes::register::<P>).route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                rate_limit::registration_limit::<P>,
+            )),
+        )
         .route(paths::VERIFY_EMAIL, post(auth_routes::verify::<P>))
         .route(
             paths::VERIFY_EMAIL_RESEND,
@@ -307,7 +313,6 @@ mod tests {
         let s = state::AppState::new(Arc::new(auth));
         auth_routes::register(
             State(s.clone()),
-            PeerIp::UNKNOWN,
             ApiJson(RegisterRequest {
                 handle: "alice".into(),
                 email: "alice@example.com".into(),
@@ -357,13 +362,13 @@ mod tests {
             password: "valid password".into(),
         };
         assert_eq!(
-            auth_routes::register(State(s.clone()), PeerIp::UNKNOWN, ApiJson(reg()))
+            auth_routes::register(State(s.clone()), ApiJson(reg()))
                 .await
                 .unwrap(),
             StatusCode::ACCEPTED
         );
         assert!(matches!(
-            auth_routes::register(State(s.clone()), PeerIp::UNKNOWN, ApiJson(reg())).await,
+            auth_routes::register(State(s.clone()), ApiJson(reg())).await,
             Err(ApiError::HandleTaken)
         ));
         assert!(matches!(

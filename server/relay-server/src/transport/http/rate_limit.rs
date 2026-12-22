@@ -1,11 +1,10 @@
 //! Per-IP and per-`(handle, IP)` limits on login (`SEC-018`), registration (`SEC-019`)
 //! and WebSocket connects (`SEC-021`).
 //!
-//! Each limit is a token bucket from [`crate::rate_limit`]: `burst` requests at once,
-//! refilled at `burst` per window (one every `window / burst`). It is not a fixed
-//! window: after a burst one request is admitted per refill interval, so a steady
-//! client stays at the documented rate and a client that pauses for a whole window
-//! gets the full burst back.
+//! Each limit is a rolling (sliding-log) window from [`crate::rate_limit`]: a key is
+//! refused while N admissions fall inside the last window, so no window of that
+//! length ever admits more than N, and `Retry-After` is the time until the oldest of
+//! them leaves the window.
 //!
 //! The IP is the TCP peer address from [`ConnectInfo`]; forwarded headers are not
 //! read. Behind a local tunnel every peer is loopback, so these limits then act per
@@ -19,23 +18,25 @@ use std::{
 };
 
 use axum::{
-    extract::{ConnectInfo, FromRequestParts},
+    extract::{ConnectInfo, FromRequestParts, Request, State},
     http::request::Parts,
+    middleware::Next,
+    response::{IntoResponse, Response},
 };
 use tokio::time::Instant;
 
-use super::error::ApiError;
+use super::{error::ApiError, state::AppState};
 use crate::{
-    modules::users::Handle,
-    rate_limit::{KeyedLimiter, Now, Rate},
+    modules::{auth::AuthPorts, users::Handle},
+    rate_limit::{Now, Window, WindowLimiter},
 };
 
-/// `SEC-018`: 10 login attempts per 15 minutes per `(handle, IP)`.
-pub const LOGIN_RATE: Rate = Rate::per_window(10, Duration::from_secs(15 * 60));
-/// `SEC-019`: 5 registrations per hour per IP.
-pub const REGISTRATION_RATE: Rate = Rate::per_window(5, Duration::from_secs(60 * 60));
-/// `SEC-021`: 20 WebSocket connects per minute per IP.
-pub const WS_CONNECT_RATE: Rate = Rate::per_window(20, Duration::from_secs(60));
+/// `SEC-018`: 10 login attempts per rolling 15 minutes per `(handle, IP)`.
+pub const LOGIN_RATE: Window = Window::new(10, Duration::from_secs(15 * 60));
+/// `SEC-019`: 5 registrations per rolling hour per IP.
+pub const REGISTRATION_RATE: Window = Window::new(5, Duration::from_secs(60 * 60));
+/// `SEC-021`: 20 WebSocket connects per rolling minute per IP.
+pub const WS_CONNECT_RATE: Window = Window::new(20, Duration::from_secs(60));
 
 /// Most keys each limit tracks at once; at the bound new keys are refused until a
 /// sweep evicts idle (full) buckets, so memory stays bounded under key floods.
@@ -83,9 +84,9 @@ impl<S: Send + Sync> FromRequestParts<S> for PeerIp {
 /// The process-wide HTTP rate limits held in app state. Clones share their buckets.
 #[derive(Clone, Debug)]
 pub struct HttpRateLimits {
-    login: KeyedLimiter<(Handle, PeerIp)>,
-    registration: KeyedLimiter<PeerIp>,
-    ws_connect: KeyedLimiter<PeerIp>,
+    login: WindowLimiter<(Handle, PeerIp)>,
+    registration: WindowLimiter<PeerIp>,
+    ws_connect: WindowLimiter<PeerIp>,
 }
 
 /// The production limits: [`LOGIN_RATE`], [`REGISTRATION_RATE`], [`WS_CONNECT_RATE`].
@@ -97,22 +98,22 @@ impl Default for HttpRateLimits {
 
 impl HttpRateLimits {
     /// Limits with other rates, for test setup; production uses [`HttpRateLimits::default`].
-    pub fn with_rates(login: Rate, registration: Rate, ws_connect: Rate) -> Self {
+    pub fn with_rates(login: Window, registration: Window, ws_connect: Window) -> Self {
         Self::with_clock(login, registration, ws_connect, Instant::now)
     }
 
     /// Limits reading time from `now`, for tests on a manual clock.
     pub fn with_clock(
-        login: Rate,
-        registration: Rate,
-        ws_connect: Rate,
+        login: Window,
+        registration: Window,
+        ws_connect: Window,
         now: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> Self {
         let now: Now = std::sync::Arc::new(now);
         Self {
-            login: KeyedLimiter::new(login, MAX_TRACKED_KEYS, now.clone()),
-            registration: KeyedLimiter::new(registration, MAX_TRACKED_KEYS, now.clone()),
-            ws_connect: KeyedLimiter::new(ws_connect, MAX_TRACKED_KEYS, now),
+            login: WindowLimiter::new(login, MAX_TRACKED_KEYS, now.clone()),
+            registration: WindowLimiter::new(registration, MAX_TRACKED_KEYS, now.clone()),
+            ws_connect: WindowLimiter::new(ws_connect, MAX_TRACKED_KEYS, now),
         }
     }
 
@@ -131,6 +132,21 @@ impl HttpRateLimits {
     /// Counts one WebSocket connect from `peer`, before any auth work (`SEC-021`).
     pub fn check_ws_connect(&self, peer: PeerIp) -> Result<(), ApiError> {
         self.ws_connect.check(peer).map_err(limited)
+    }
+}
+
+/// `SEC-019` route layer for `POST /v1/auth/register`: runs before body extraction,
+/// so every request from an IP counts, malformed or not, and an exhausted IP gets
+/// `429` whatever it sends.
+pub(super) async fn registration_limit<P: AuthPorts>(
+    State(state): State<AppState<P>>,
+    peer: PeerIp,
+    request: Request,
+    next: Next,
+) -> Response {
+    match state.rate_limits.check_registration(peer) {
+        Ok(()) => next.run(request).await,
+        Err(limited) => limited.into_response(),
     }
 }
 
@@ -190,12 +206,12 @@ mod tests {
 
     #[test]
     fn rates_match_sec_018_019_and_021() {
-        assert_eq!(LOGIN_RATE, Rate::per_window(10, Duration::from_secs(900)));
-        assert_eq!(LOGIN_RATE.interval, Duration::from_secs(90));
-        assert_eq!(REGISTRATION_RATE.burst, 5);
-        assert_eq!(REGISTRATION_RATE.interval, Duration::from_secs(720));
-        assert_eq!(WS_CONNECT_RATE.burst, 20);
-        assert_eq!(WS_CONNECT_RATE.interval, Duration::from_secs(3));
+        assert_eq!(LOGIN_RATE, Window::new(10, Duration::from_secs(900)));
+        assert_eq!(
+            REGISTRATION_RATE,
+            Window::new(5, Duration::from_secs(3_600))
+        );
+        assert_eq!(WS_CONNECT_RATE, Window::new(20, Duration::from_secs(60)));
     }
 
     #[test]
@@ -204,19 +220,22 @@ mod tests {
         for _ in 0..10 {
             limits.check_login(&handle("alice"), ip(1)).unwrap();
         }
-        assert_eq!(retry_after(limits.check_login(&handle("alice"), ip(1))), 90);
+        assert_eq!(
+            retry_after(limits.check_login(&handle("alice"), ip(1))),
+            900
+        );
         // The handle is normalized the way login parses it.
-        assert_eq!(retry_after(limits.check_login(&handle("ALICE"), ip(1))), 90);
+        assert_eq!(
+            retry_after(limits.check_login(&handle("ALICE"), ip(1))),
+            900
+        );
         // Another handle from the same IP, or the same handle from another IP, is unaffected.
         limits.check_login(&handle("bob"), ip(1)).unwrap();
         limits.check_login(&handle("alice"), ip(2)).unwrap();
-        // One attempt refills every 90 s; a quiet 15 minutes refills all ten.
-        clock.store(89, Ordering::SeqCst);
+        // Nothing refills inside the window; all ten return when it has passed.
+        clock.store(899, Ordering::SeqCst);
         assert_eq!(retry_after(limits.check_login(&handle("alice"), ip(1))), 1);
-        clock.store(90, Ordering::SeqCst);
-        limits.check_login(&handle("alice"), ip(1)).unwrap();
-        assert!(limits.check_login(&handle("alice"), ip(1)).is_err());
-        clock.store(90 + 900, Ordering::SeqCst);
+        clock.store(900, Ordering::SeqCst);
         for _ in 0..10 {
             limits.check_login(&handle("alice"), ip(1)).unwrap();
         }
@@ -229,7 +248,7 @@ mod tests {
         for _ in 0..5 {
             limits.check_registration(ip(1)).unwrap();
         }
-        assert_eq!(retry_after(limits.check_registration(ip(1))), 720);
+        assert_eq!(retry_after(limits.check_registration(ip(1))), 3_600);
         limits.check_registration(ip(2)).unwrap();
         clock.store(3_600, Ordering::SeqCst);
         for _ in 0..5 {
@@ -244,7 +263,7 @@ mod tests {
         for _ in 0..20 {
             limits.check_ws_connect(ip(1)).unwrap();
         }
-        assert_eq!(retry_after(limits.check_ws_connect(ip(1))), 3);
+        assert_eq!(retry_after(limits.check_ws_connect(ip(1))), 60);
         limits.check_ws_connect(ip(2)).unwrap();
         clock.store(60, Ordering::SeqCst);
         for _ in 0..20 {
@@ -415,10 +434,10 @@ mod tests {
                 assert_eq!(reply.retry_after, None);
             }
             let reply = post(first, paths::LOGIN, &login_body(handle)).await;
-            assert_rate_limited(&reply, 90);
+            assert_rate_limited(&reply, 900);
         }
         // The limit is per normalized handle: a case variant is the same key.
-        assert_rate_limited(&post(first, paths::LOGIN, &login_body("ALICE")).await, 90);
+        assert_rate_limited(&post(first, paths::LOGIN, &login_body("ALICE")).await, 900);
         // Same handle from another IP, and another handle from the same IP, still reach login.
         assert_eq!(
             post(second, paths::LOGIN, &login_body("alice"))
@@ -430,18 +449,19 @@ mod tests {
             post(first, paths::LOGIN, &login_body("bob")).await.status,
             401
         );
-        // One attempt refills after 90 s.
-        clock.store(90, Ordering::SeqCst);
+        // Refused until the window has passed since the first attempt, then admitted.
+        clock.store(899, Ordering::SeqCst);
+        assert_rate_limited(&post(first, paths::LOGIN, &login_body("alice")).await, 1);
+        clock.store(900, Ordering::SeqCst);
         assert_eq!(
             post(first, paths::LOGIN, &login_body("alice")).await.status,
             401
         );
-        assert_rate_limited(&post(first, paths::LOGIN, &login_body("alice")).await, 90);
         stop.cancel();
     }
 
     #[tokio::test]
-    async fn registration_rate_limit_answers_429_on_the_sixth_request_through_serve() {
+    async fn registration_rate_limit_counts_every_request_and_refuses_the_sixth_through_serve() {
         let (auth, _email, _fake) = harness();
         let (limits, clock) = manual_limits();
         let app = router(AppState::new(std::sync::Arc::new(auth)).with_rate_limits(limits));
@@ -450,26 +470,26 @@ mod tests {
         let stop = CancellationToken::new();
         // The production `serve` supplies the real peer address (loopback here).
         let server = tokio::spawn(serve(listener, app, stop.clone()));
-        for n in 0..5 {
-            assert_eq!(
-                post(address, paths::REGISTER, &register_body(n))
-                    .await
-                    .status,
-                202
-            );
+        for n in 0..3 {
+            let reply = post(address, paths::REGISTER, &register_body(n)).await;
+            assert_eq!(reply.status, 202);
         }
+        // Malformed JSON and an invalid field are refused with 400, and both count:
+        // the limit runs in a route layer before the body is read.
+        let invalid = r#"{"handle":"x","email":"x@example.com","password":"valid password"}"#;
+        assert_eq!(post(address, paths::REGISTER, "{").await.status, 400);
+        assert_eq!(post(address, paths::REGISTER, invalid).await.status, 400);
+        // The budget of five is spent: every body now gets 429, malformed or valid.
+        assert_rate_limited(&post(address, paths::REGISTER, "{").await, 3_600);
         assert_rate_limited(
             &post(address, paths::REGISTER, &register_body(5)).await,
-            720,
+            3_600,
         );
-        // Requests that reach the handler count even when a field is invalid.
-        clock.store(720, Ordering::SeqCst);
-        let invalid = r#"{"handle":"x","email":"x@example.com","password":"valid password"}"#;
-        assert_eq!(post(address, paths::REGISTER, invalid).await.status, 400);
-        assert_rate_limited(
-            &post(address, paths::REGISTER, &register_body(6)).await,
-            720,
-        );
+        clock.store(3_599, Ordering::SeqCst);
+        assert_rate_limited(&post(address, paths::REGISTER, &register_body(5)).await, 1);
+        clock.store(3_600, Ordering::SeqCst);
+        let reply = post(address, paths::REGISTER, &register_body(5)).await;
+        assert_eq!(reply.status, 202);
         stop.cancel();
         server.await.unwrap().unwrap();
     }

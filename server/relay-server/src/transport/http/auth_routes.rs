@@ -12,13 +12,12 @@ fn date(value: OffsetDateTime) -> Result<String, ApiError> {
     value.format(&Rfc3339).map_err(|_| ApiError::Internal)
 }
 
+/// `SEC-019` is enforced by `rate_limit::registration_limit`, a route layer that runs
+/// before this handler reads the body.
 pub async fn register<P: AuthPorts>(
     State(s): State<AppState<P>>,
-    peer: PeerIp,
     ApiJson(r): ApiJson<RegisterRequest>,
 ) -> Result<StatusCode, ApiError> {
-    // Every request that reaches the handler counts, valid or not (SEC-019).
-    s.rate_limits.check_registration(peer)?;
     s.auth
         .register(
             Handle::parse(&r.handle).map_err(|_| ApiError::InvalidRequest)?,

@@ -632,13 +632,13 @@ mod tests {
         );
         let response = refused(tokio_tungstenite::connect_async(request).await);
         assert_eq!(response.status(), 429);
-        // One connect refills every 3 s; the wait is that, less the time the loop took.
+        // The first connect leaves the rolling minute 60 s after it, less the loop time.
         let retry_after: u64 = response.headers()["retry-after"]
             .to_str()
             .unwrap()
             .parse()
             .unwrap();
-        assert!((1..=3).contains(&retry_after), "{retry_after}");
+        assert!((58..=60).contains(&retry_after), "{retry_after}");
         let body: serde_json::Value =
             serde_json::from_slice(response.body().as_deref().unwrap()).unwrap();
         assert_eq!(body["code"], "rate_limited");
