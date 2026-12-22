@@ -206,8 +206,12 @@
 - None.
 
 ### (d) SEC-001 — Tracing/log macro arguments mentioning `token|password|body|secret|key`
-- `server/relay-server/src/telemetry/redact.rs:394: `info!` arguments mention `token``
-- `server/relay-server/tests/telemetry_redaction.rs:210: `info!` arguments mention `password``
+- None.
 
 ### (e) Protected files (`prj-docs/` and generated bridge) changed vs `origin/main`
 - None.
+
+## Verified redaction probes (SEC-001)
+
+- `server/relay-server/src/telemetry/redact.rs:393` (`info!` mentions `token`) — Unit test purposefully logs a token field through RedactingMakeWriter to verify concurrent JSON log lines do not interleave.
+- `server/relay-server/tests/telemetry_redaction.rs:210` (`info!` mentions `password`) — Integration test purposefully logs synthetic secret-shaped fields through RedactingMakeWriter to verify redaction.

@@ -54,6 +54,15 @@ CI_SCRIPT_ENFORCEMENT_MAP = {
 TEST_SCRIPT_ENFORCEMENT_MAP = {
     'check-protocol-fixtures': ('protocol-golden-fixtures',),
 }
+# An entry is allowed only if the call logs fixed literals or lives in a tests/ directory,
+# so moving it cannot leak real data. Fields: path, macro, argument text, reason.
+SEC001_VERIFIED_PROBES = (
+    ('server/relay-server/src/telemetry/redact.rs', 'tracing::info', 'token = "secret-val" , "concurrent_event"',
+     'Unit test purposefully logs a token field through RedactingMakeWriter to verify concurrent JSON log lines do not interleave.'),
+    ('server/relay-server/tests/telemetry_redaction.rs', 'tracing::info',
+     'password = password , access_token = % access_token , authorization = % format ! ( "Bearer {access_token}" ) , body = body , "telemetry_redaction_probe"',
+     'Integration test purposefully logs synthetic secret-shaped fields through RedactingMakeWriter to verify redaction.'),
+)
 
 
 @dataclass(frozen=True)
@@ -599,8 +608,14 @@ def scan_ce003(root: Path) -> list[str]:
     return findings
 
 
-def scan_sec001(root: Path) -> list[str]:
+def scan_sec001(
+    root: Path,
+    verified_probes: list[str] | None = None,
+    stale_errors: list[str] | None = None,
+) -> list[str]:
     """Heuristically scan tracing/log macro calls mentioning sensitive keywords."""
+    probe_map = {(f, ' '.join(args.split())): (macro, reason) for f, macro, args, reason in SEC001_VERIFIED_PROBES}
+    matched: set[tuple[str, str]] = set()
     findings: list[str] = []
     for sub in ('crates', 'server', 'apps'):
         base = root / sub
@@ -609,9 +624,10 @@ def scan_sec001(root: Path) -> list[str]:
         for path in sorted(base.rglob('*.rs')):
             if 'target' in path.parts or path.name == 'frb_generated.rs':
                 continue
-            tokens = [t for t in tokenize_rust(path.read_text(encoding='utf-8', errors='replace'))
-                      if t.kind != 'comment']
+            text = path.read_text(encoding='utf-8', errors='replace')
+            tokens = [t for t in tokenize_rust(text) if t.kind != 'comment']
             rel = path.relative_to(root).as_posix()
+            file_calls: list[tuple[int, str, str, str, str]] = []
             i = 0
             n = len(tokens)
             while i < n:
@@ -624,6 +640,9 @@ def scan_sec001(root: Path) -> list[str]:
                         if i >= 3 and tokens[i - 3].kind == 'word' and tokens[i - 3].value not in ('tracing', 'log'):
                             prefix_ok = False
                     if prefix_ok:
+                        macro_path = tok.value
+                        if i >= 3 and tokens[i - 1].value == tokens[i - 2].value == ':' and tokens[i - 3].kind == 'word':
+                            macro_path = f'{tokens[i - 3].value}::{tok.value}'
                         open_ch = tokens[i + 2].value
                         close_ch = {'(': ')', '[': ']', '{': '}'}[open_ch]
                         depth = 1
@@ -641,12 +660,29 @@ def scan_sec001(root: Path) -> list[str]:
                         arg_text = ' '.join(arg_parts)
                         m = SENSITIVE_RE.search(arg_text)
                         if m:
-                            findings.append(
-                                f'{rel}:{tok.line}: `{tok.value}!` arguments mention `{m.group(1).lower()}`'
-                            )
+                            file_calls.append((tok.line, tok.value, macro_path, m.group(1).lower(), ' '.join(arg_text.split())))
                         i = j
                         continue
                 i += 1
+            arg_counts = Counter(norm_arg for *_, norm_arg in file_calls)
+            for line, macro_name, macro_path, keyword, norm_arg in file_calls:
+                expected_macro, reason = probe_map.get((rel, norm_arg), (None, None))
+                if macro_path == expected_macro and arg_counts[norm_arg] == 1:
+                    matched.add((rel, norm_arg))
+                    if verified_probes is not None:
+                        verified_probes.append(
+                            f'`{rel}:{line}` (`{macro_name}!` mentions `{keyword}`) — {reason}'
+                        )
+                else:
+                    findings.append(
+                        f'{rel}:{line}: `{macro_name}!` arguments mention `{keyword}`'
+                    )
+    if stale_errors is not None:
+        server_exists = (root / 'server' / 'relay-server' / 'Cargo.toml').is_file()
+        for f, _, expected, _ in SEC001_VERIFIED_PROBES:
+            expected_norm = ' '.join(expected.split())
+            if (server_exists or (root / f).is_file()) and (f, expected_norm) not in matched:
+                stale_errors.append(f'stale SEC-001 probe entry: `{f}` (`{expected_norm}`)')
     return findings
 
 
@@ -684,6 +720,7 @@ def render_report(
     base_ref: str,
     scans: dict[str, list[str]],
     git_note: str | None,
+    verified_probes: list[str] | None = None,
 ) -> str:
     """Render docs/governance/CONFORMANCE.md markdown content."""
     gate_num = int(current_gate[1:])
@@ -825,6 +862,10 @@ def render_report(
                 lines.append(f'- `{item}`')
         lines.append('')
 
+    lines.extend(['## Verified redaction probes (SEC-001)', ''])
+    lines.extend([f'- {item}' for item in verified_probes] if verified_probes else ['- None.'])
+    lines.append('')
+
     return '\n'.join(lines).rstrip() + '\n'
 
 
@@ -842,15 +883,17 @@ def run(
     evaluated = evaluate_rules(rules, root)
 
     protected, git_note = scan_protected_diff(root, base_ref)
+    verified_probes: list[str] = []
+    stale_errors: list[str] = []
     scans = {
         'arc022': scan_arc022(root),
         'arc019': scan_arc019(root),
         'ce003': scan_ce003(root),
-        'sec001': scan_sec001(root),
+        'sec001': scan_sec001(root, verified_probes, stale_errors),
         'protected': protected,
     }
 
-    report = render_report(evaluated, gate, base_ref, scans, git_note)
+    report = render_report(evaluated, gate, base_ref, scans, git_note, verified_probes)
     if output is not None:
         if str(output) == '-':
             sys.stdout.write(report)
@@ -877,8 +920,10 @@ def run(
         'review_only': counts['REVIEW-ONLY'],
         'active_must_gaps': active_must_gaps,
         'violations': violation_count,
+        'verified_probes': len(verified_probes),
+        'stale_probe_errors': stale_errors,
     }
-    exit_code = 1 if (strict and (active_must_gaps > 0 or violation_count > 0)) else 0
+    exit_code = 1 if (stale_errors or (strict and (active_must_gaps > 0 or violation_count > 0))) else 0
     return exit_code, report, summary
 
 
@@ -908,13 +953,15 @@ def main() -> int:
         output = args.output
 
     code, _, summary = run(root, gov_dir, output, args.gate, args.base_ref, args.strict)
+    for err in summary['stale_probe_errors']:
+        print(f'error: {err}', file=sys.stderr)
     if str(output) != '-':
         print(
             f"conformance ({args.gate}): {summary['total_rules']} rules "
             f"(active={summary['active_rules']}: enforced={summary['enforced']}, "
             f"partial={summary['partial']}, missing={summary['missing']}, "
             f"review-only={summary['review_only']}; deferred={summary['deferred_rules']}; "
-            f"violations={summary['violations']})"
+            f"violations={summary['violations']}; verified_probes={summary['verified_probes']})"
         )
     return code
 

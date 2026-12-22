@@ -383,15 +383,14 @@ mod tests {
         let dispatch = Arc::new(tracing::Dispatch::new(subscriber));
 
         let start = Arc::new(Barrier::new(2));
-        let handles: Vec<_> = ["event_one", "event_two"]
-            .into_iter()
-            .map(|msg| {
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
                 let dispatch = Arc::clone(&dispatch);
                 let start = Arc::clone(&start);
                 std::thread::spawn(move || {
                     start.wait();
                     tracing::dispatcher::with_default(&dispatch, || {
-                        tracing::info!(token = "secret-val", "{msg}");
+                        tracing::info!(token = "secret-val", "concurrent_event");
                     });
                 })
             })
