@@ -487,6 +487,7 @@ async fn paced_send_with_a_lost_acceptance_reconciles_from_its_event() {
             conversation_id: h.conversation,
             message_id: Some(summary.id),
             sequence_number: Some(summary.sequence_number),
+            actor_id: None,
         })))
         .await
         .unwrap();

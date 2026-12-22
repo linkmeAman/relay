@@ -20,6 +20,7 @@ fn event(n: u64) -> Event {
         conversation_id: conversation(),
         message_id: Some(message(n)),
         sequence_number: Some(SequenceNumber(n)),
+        actor_id: None,
     }
 }
 fn frame(n: u64) -> Input {

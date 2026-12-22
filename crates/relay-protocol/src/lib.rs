@@ -1,6 +1,6 @@
 //! Wire contract shared by the Relay server and clients: frames, events and limits.
 #![warn(missing_docs)]
-use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber};
+use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -130,6 +130,9 @@ pub struct Event {
     /// Per-conversation sequence of that message, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence_number: Option<SequenceNumber>,
+    /// Acting user for receipt events (`message.delivered`, `message.read`), when set (`ADR-053`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_id: Option<UserId>,
 }
 
 /// Payload for client `auth.refresh` frames (`ADR-017`, `PRO-032`).
@@ -357,6 +360,90 @@ mod tests {
         round_trip::<Event>(include_str!(
             "../../../docs/protocol/fixtures/ws/event_conversation_created.json"
         ));
+    }
+
+    #[test]
+    fn receipt_events_round_trip() {
+        round_trip::<Event>(include_str!(
+            "../../../docs/protocol/fixtures/ws/event_message_delivered.json"
+        ));
+        round_trip::<Event>(include_str!(
+            "../../../docs/protocol/fixtures/ws/event_message_read.json"
+        ));
+    }
+
+    #[test]
+    fn event_actor_id_n_minus_one_and_none_omission() {
+        // Older client ignores actor_id on receipt events (PRO-014).
+        #[derive(Debug, Deserialize)]
+        struct LegacyEvent {
+            event_seq: EventSeq,
+            event_type: EventType,
+            conversation_id: ConversationId,
+            #[serde(default)]
+            message_id: Option<MessageId>,
+            #[serde(default)]
+            sequence_number: Option<SequenceNumber>,
+        }
+
+        let expected_conv: ConversationId = "019b0000-0000-7000-8000-000000000003".parse().unwrap();
+        for (fixture, expected_seq, expected_type, has_msg) in [
+            (
+                include_str!("../../../docs/protocol/fixtures/ws/event_message_delivered.json"),
+                EventSeq(1018),
+                EventType::MessageDelivered,
+                true,
+            ),
+            (
+                include_str!("../../../docs/protocol/fixtures/ws/event_message_read.json"),
+                EventSeq(1019),
+                EventType::MessageRead,
+                false,
+            ),
+        ] {
+            let legacy: Envelope<LegacyEvent> = serde_json::from_str(fixture).unwrap();
+            assert_eq!(legacy.version, PROTOCOL_VERSION);
+            assert_eq!(legacy.payload.event_seq, expected_seq);
+            assert_eq!(legacy.payload.event_type, expected_type);
+            assert_eq!(legacy.payload.conversation_id, expected_conv);
+            assert_eq!(legacy.payload.message_id.is_some(), has_msg);
+            assert_eq!(legacy.payload.sequence_number, Some(SequenceNumber(42)));
+
+            let mut with_extra: Value = serde_json::from_str(fixture).unwrap();
+            with_extra["extra"] = json!(true);
+            with_extra["payload"]["extra"] = json!("ignored");
+            let parsed: Envelope<Event> = serde_json::from_value(with_extra).unwrap();
+            assert!(parsed.payload.actor_id.is_some());
+        }
+
+        // New client accepts absence or null as None and omits None when serializing.
+        for old_fixture in [
+            include_str!("../../../docs/protocol/fixtures/event_message_new.json"),
+            include_str!("../../../docs/protocol/fixtures/ws/event_conversation_created.json"),
+        ] {
+            let parsed: Envelope<Event> = serde_json::from_str(old_fixture).unwrap();
+            assert_eq!(parsed.payload.actor_id, None);
+            let serialized = serde_json::to_value(&parsed).unwrap();
+            assert!(serialized["payload"].get("actor_id").is_none());
+            assert_eq!(
+                serialized,
+                serde_json::from_str::<Value>(old_fixture).unwrap()
+            );
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), old_fixture.trim());
+        }
+
+        let mut with_null: Value = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/event_message_new.json"
+        ))
+        .unwrap();
+        with_null["payload"]["actor_id"] = Value::Null;
+        let parsed_null: Envelope<Event> = serde_json::from_value(with_null).unwrap();
+        assert_eq!(parsed_null.payload.actor_id, None);
+        assert!(
+            serde_json::to_value(&parsed_null).unwrap()["payload"]
+                .get("actor_id")
+                .is_none()
+        );
     }
 
     #[test]

@@ -85,3 +85,22 @@ with bounded reconnect backoff without counting or resetting), gives HTTP-read
 `401`s (`history` and `snapshot`) their own consecutive bound of three reset by
 `sync.caught_up`, and prints `connection failed` and exits with status 4 on
 either bound; a new invocation is the explicit retry. No wire format changes.
+
+## Receipt actor and summary cursors (`ADR-053`, `PRO-013`, `PRO-014`)
+
+- **`Event.actor_id`** is an optional field on WebSocket `event` frames
+  (envelope version `1`). On receipt events (`message.delivered`,
+  `message.read`) it names the acting user; other events omit it. The fixtures
+  `fixtures/ws/event_message_delivered.json` and
+  `fixtures/ws/event_message_read.json` show the schema. The server does not
+  populate this field yet.
+- **`ConversationSummary` receipt cursors** are optional HTTP response fields:
+  `last_read_sequence` (the caller's read cursor), `peer_delivered_sequence` and
+  `peer_read_sequence` (the peer's cursors in a direct conversation), shown in
+  `fixtures/http/conversation_list_response_with_cursors.json`. The server does
+  not populate them yet, and clients ignore them for now. An absent cursor means
+  the server did not report it: once clients store cursors, `ADR-053` requires
+  them to keep any previously confirmed value, or use `0` if there is none.
+- **N/N-1 compatibility:** all four fields are additive. Older clients ignore
+  them (`PRO-014`), newer clients read a missing or `null` field as `None`, and
+  `None` is omitted on serialization, so existing wire bytes stay identical.
