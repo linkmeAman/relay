@@ -1,6 +1,6 @@
 # ADR-017: WebSocket authentication and session revocation
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-052](ADR-052-bounded-websocket-close.md) (only the clause that gateways close matching connections with 4002 immediately; the rest stays in force)
 - **Date:** 2026-12-07
 - **Deciders:** project owner (G0 sign-off)
 
