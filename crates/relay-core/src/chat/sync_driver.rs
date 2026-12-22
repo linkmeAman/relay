@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{AccountApi, AccountService, CoreError, SessionIdentity};
 use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber};
-use relay_network::ws::{Reconnector, ServerFrame as WireFrame, WsError};
+use relay_network::ws::{DEAD_CONNECTION_TIMEOUT, Reconnector, ServerFrame as WireFrame, WsError};
 use relay_protocol::{ErrorCode, EventType, MessageSend, SyncAck, SyncHello, http::HistoryQuery};
 use relay_storage::{ConfirmedMessage, ConversationRow, PendingStatus};
 use relay_sync::{Action, Input, ServerFrame, SyncMachine};
@@ -145,11 +145,36 @@ impl SyncDriver {
     }
 }
 
-/// Waits for a scheduled deadline (access rotation or send pause); none waits forever.
+/// Waits for a scheduled deadline; no deadline waits forever.
 async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
+    }
+}
+
+/// End of a `rate_limited` wait. A deadline too far to represent never ends on its own,
+/// so the wait is never shorter than the server's hint (PRO-018).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PauseUntil {
+    At(tokio::time::Instant),
+    Indefinite,
+}
+
+impl PauseUntil {
+    fn after(now: tokio::time::Instant, wait: Duration) -> Self {
+        // Keep 1 ms of headroom: the timer rounds a deadline up to the next millisecond.
+        now.checked_add(wait)
+            .filter(|at| at.checked_add(Duration::from_millis(1)).is_some())
+            .map_or(Self::Indefinite, Self::At)
+    }
+}
+
+/// Waits out a send pause; no pause, or an indefinite one, waits forever.
+async fn sleep_until_resume(pause: Option<PauseUntil>) {
+    match pause {
+        Some(PauseUntil::At(deadline)) => tokio::time::sleep_until(deadline).await,
+        _ => std::future::pending().await,
     }
 }
 
@@ -212,7 +237,7 @@ struct Wakeups<'a> {
     outbound: &'a Notify,
     /// End of the current `rate_limited` wait. It outlives the socket so a reconnect
     /// cannot cut it short (PRO-018).
-    send_pause: Option<tokio::time::Instant>,
+    send_pause: Option<PauseUntil>,
 }
 
 struct Driver<A, B: AccountApi> {
@@ -451,6 +476,9 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut actions: VecDeque<_> = machine.handle(Input::Connected).into();
         let mut publish_live = false;
         let mut snapshot_head = None;
+        // Answer deadline for the paced send in flight, keyed by its attempt (PRO-027's
+        // dead-connection bound; no rule sets a separate send timeout).
+        let mut answer_deadline: Option<((ClientMessageId, u64), tokio::time::Instant)> = None;
         loop {
             while let Some(action) = actions.pop_front() {
                 if self.cancel.is_cancelled() {
@@ -627,11 +655,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     Action::PauseSends { retry_after_ms } => {
                         // Wait out the limit on this socket instead of reconnecting;
                         // overlapping limits keep the latest deadline (PRO-018).
-                        let now = tokio::time::Instant::now();
-                        // Saturate like `tokio::time::sleep` so a hostile hint cannot panic.
-                        let until = now
-                            .checked_add(Duration::from_millis(retry_after_ms))
-                            .unwrap_or(now + Duration::from_secs(86_400 * 365 * 30));
+                        let until = PauseUntil::after(
+                            tokio::time::Instant::now(),
+                            Duration::from_millis(retry_after_ms),
+                        );
                         wakeups.send_pause =
                             Some(wakeups.send_pause.map_or(until, |at| at.max(until)));
                     }
@@ -646,6 +673,15 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             if publish_live {
                 self.state.send_replace(SyncState::Live);
                 publish_live = false;
+            }
+            let watched = machine.paced_send_in_flight();
+            if watched != answer_deadline.map(|(attempt, _)| attempt) {
+                answer_deadline = watched.map(|attempt| {
+                    (
+                        attempt,
+                        tokio::time::Instant::now() + DEAD_CONNECTION_TIMEOUT,
+                    )
+                });
             }
             let frame = tokio::select! {
                 biased;
@@ -682,9 +718,17 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     refresh_at = next;
                     continue;
                 }
-                _ = sleep_until_deadline(wakeups.send_pause) => {
+                _ = sleep_until_resume(wakeups.send_pause) => {
                     wakeups.send_pause = None;
                     actions.extend(machine.handle(Input::SendsResumed));
+                    continue;
+                }
+                _ = sleep_until_deadline(answer_deadline.map(|(_, at)| at)) => {
+                    if let Some(((client_message_id, _), _)) = answer_deadline.take() {
+                        actions.extend(
+                            machine.handle(Input::PacedSendTimedOut { client_message_id }),
+                        );
+                    }
                     continue;
                 }
                 result = receiver.recv() => result?,
@@ -925,6 +969,29 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     return Ok(Some(rows));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PauseUntil;
+    use std::time::Duration;
+
+    #[test]
+    fn unrepresentable_pause_never_ends_before_the_hint() {
+        let now = tokio::time::Instant::now();
+        let wait = Duration::from_millis(200);
+        assert_eq!(PauseUntil::after(now, wait), PauseUntil::At(now + wait));
+        // PRO-018: an overflowing deadline must not shrink to a shorter fallback.
+        assert_eq!(
+            PauseUntil::after(now, Duration::MAX),
+            PauseUntil::Indefinite
+        );
+        assert!(PauseUntil::Indefinite > PauseUntil::At(now + Duration::from_secs(1 << 40)));
+        match PauseUntil::after(now, Duration::from_millis(u64::MAX)) {
+            PauseUntil::At(at) => assert!(at - now >= Duration::from_millis(u64::MAX)),
+            PauseUntil::Indefinite => {}
         }
     }
 }

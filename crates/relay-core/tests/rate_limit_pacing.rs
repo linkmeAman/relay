@@ -10,7 +10,7 @@ use relay_core::chat::{
 };
 use relay_core::{AccountService, ChatApi, ChatService, CoreError, StoreHandle, http::*};
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, SequenceNumber};
-use relay_network::ws::{ServerFrame, WsError};
+use relay_network::ws::{DEAD_CONNECTION_TIMEOUT, ServerFrame, WsError};
 use relay_protocol::{
     ErrorFrame, Event, EventType, MessageAccepted, MessageSend, SyncAck, SyncCaughtUp, SyncHello,
 };
@@ -85,6 +85,7 @@ struct PacedTransport {
     sent: mpsc::UnboundedSender<Sent>,
     connects: Arc<AtomicUsize>,
     requests: Arc<AtomicU64>,
+    connected_at: Arc<std::sync::Mutex<Vec<Instant>>>,
 }
 struct PacedSender {
     sent: mpsc::UnboundedSender<Sent>,
@@ -103,6 +104,7 @@ impl SyncTransport for PacedTransport {
             .pop_front()
             .ok_or(WsError::Transport)?;
         self.connects.fetch_add(1, Ordering::SeqCst);
+        self.connected_at.lock().unwrap().push(Instant::now());
         Ok((
             PacedSender {
                 sent: self.sent.clone(),
@@ -367,6 +369,7 @@ async fn thirty_queued_sends_wait_out_rate_limits_on_one_connection_in_order() {
             sent,
             connects: connects.clone(),
             requests: Arc::default(),
+            connected_at: Arc::default(),
         },
         ServerChat(h.messages.clone()),
         h.account.clone(),
@@ -446,6 +449,7 @@ async fn paced_send_with_a_lost_acceptance_reconciles_from_its_event() {
             sent,
             connects: connects.clone(),
             requests: Arc::default(),
+            connected_at: Arc::default(),
         },
         ServerChat(h.messages.clone()),
         h.account.clone(),
@@ -519,6 +523,7 @@ async fn socket_failure_during_the_pause_reconnects_and_still_honours_the_wait()
             sent,
             connects: connects.clone(),
             requests: Arc::default(),
+            connected_at: Arc::default(),
         },
         ServerChat(h.messages.clone()),
         h.account.clone(),
@@ -586,6 +591,7 @@ async fn frame_flood_rate_limit_without_request_id_pauses_and_resends_unanswered
             sent,
             connects: connects.clone(),
             requests: Arc::default(),
+            connected_at: Arc::default(),
         },
         ServerChat(h.messages.clone()),
         h.account.clone(),
@@ -642,6 +648,7 @@ async fn oversized_retry_hint_pauses_without_panicking_or_reconnecting() {
             sent,
             connects: connects.clone(),
             requests: Arc::default(),
+            connected_at: Arc::default(),
         },
         ServerChat(h.messages.clone()),
         h.account.clone(),
@@ -669,4 +676,112 @@ async fn oversized_retry_hint_pauses_without_panicking_or_reconnecting() {
     assert_eq!(connects.load(Ordering::SeqCst), 1);
     assert_eq!(*handle.state.borrow(), SyncState::Live);
     assert_eq!(h.chat.pending().await.unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rate_limit_during_catch_up_reconnects_after_the_hint() {
+    let h = harness().await;
+    let only = h.chat.send(h.conversation, "only".into()).await.unwrap();
+    // The first socket never reaches sync.caught_up: its hello or ack was refused.
+    let (first_frames, first): (Frames, _) = mpsc::channel(8);
+    let (second_frames, second): (Frames, _) = mpsc::channel(8);
+    second_frames.send(caught_up()).await.unwrap();
+    let (sent, mut sends) = mpsc::unbounded_channel();
+    let connected_at = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut handle = SyncDriver::spawn(
+        PacedTransport {
+            connections: Mutex::new([first, second].into()),
+            sent,
+            connects: Arc::default(),
+            requests: Arc::default(),
+            connected_at: connected_at.clone(),
+        },
+        ServerChat(h.messages.clone()),
+        h.account.clone(),
+        h.store.clone(),
+        identity(),
+        h.chat.outbound_signal(),
+        CancellationToken::new(),
+    );
+    while *handle.state.borrow_and_update() != SyncState::CatchingUp {
+        handle.state.changed().await.unwrap();
+    }
+    let refused_at = Instant::now();
+    first_frames
+        .send(Ok(ServerFrame::Error {
+            request_id: None,
+            payload: ErrorFrame::rate_limited("frame limit", 1_500),
+        }))
+        .await
+        .unwrap();
+    // CE-031: catch-up must complete, so the client resyncs on a fresh socket.
+    let sent = tokio::time::timeout(GUARD, sends.recv())
+        .await
+        .expect("catch-up stalled on the refused socket")
+        .unwrap();
+    assert_eq!(sent.message.client_message_id, only);
+    let connected_at = connected_at.lock().unwrap().clone();
+    assert_eq!(connected_at.len(), 2);
+    assert!(connected_at[1] - refused_at >= Duration::from_millis(1_500));
+    let mut server = FakeServer::new(BURST, h.messages.clone(), h.conversation);
+    second_frames.send(Ok(server.answer(&sent))).await.unwrap();
+    wait_for_pending(&h.chat, &mut handle.changes, 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn unanswered_paced_send_reconnects_after_the_dead_connection_bound() {
+    let h = harness().await;
+    let only = h.chat.send(h.conversation, "only".into()).await.unwrap();
+    let (first_frames, first): (Frames, _) = mpsc::channel(8);
+    let (second_frames, second): (Frames, _) = mpsc::channel(8);
+    first_frames.send(caught_up()).await.unwrap();
+    second_frames.send(caught_up()).await.unwrap();
+    let (sent, mut sends) = mpsc::unbounded_channel();
+    let connected_at = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut handle = SyncDriver::spawn(
+        PacedTransport {
+            connections: Mutex::new([first, second].into()),
+            sent,
+            connects: Arc::default(),
+            requests: Arc::default(),
+            connected_at: connected_at.clone(),
+        },
+        ServerChat(h.messages.clone()),
+        h.account.clone(),
+        h.store.clone(),
+        identity(),
+        h.chat.outbound_signal(),
+        CancellationToken::new(),
+    );
+    let mut server = FakeServer::new(BURST, h.messages.clone(), h.conversation);
+    let sent = sends.recv().await.unwrap();
+    first_frames
+        .send(Ok(server.refuse(&sent, 100)))
+        .await
+        .unwrap();
+    // The paced resend is dropped silently (a SEC-022 streak): no answer, no echo.
+    let dropped = tokio::time::timeout(GUARD, sends.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let dropped_at = Instant::now();
+    assert_eq!(dropped.message.client_message_id, only);
+    assert_eq!(connected_at.lock().unwrap().len(), 1);
+    let resent = tokio::time::timeout(GUARD, sends.recv())
+        .await
+        .expect("an unanswered paced send must not block the queue forever")
+        .unwrap();
+    assert_eq!(
+        resent.message.client_message_id, only,
+        "same idempotency key"
+    );
+    let connected_at = connected_at.lock().unwrap().clone();
+    assert_eq!(connected_at.len(), 2, "fell back to the reconnect path");
+    assert!(connected_at[1] - dropped_at >= DEAD_CONNECTION_TIMEOUT);
+    second_frames
+        .send(Ok(server.answer(&resent)))
+        .await
+        .unwrap();
+    wait_for_pending(&h.chat, &mut handle.changes, 0).await;
+    assert_eq!(confirmed_order(&h.path, h.conversation), [only]);
 }

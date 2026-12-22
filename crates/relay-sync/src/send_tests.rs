@@ -420,3 +420,100 @@ fn paced_terminal_failure_releases_the_next_send_and_missing_hint_reconnects() {
             }]
     );
 }
+
+#[test]
+fn rate_limit_before_catch_up_reconnects_after_the_hint() {
+    // The refused frame may be sync.hello or a catch-up sync.ack (CE-031).
+    let mut m = SyncMachine::new(EventSeq(0));
+    m.handle(send(1));
+    assert!(m.handle(Input::Connected) == hello(0));
+    assert!(
+        m.handle(rate_limited(None, Some(300)))
+            == vec![Action::Reconnect {
+                retry_after_ms: Some(300)
+            }]
+    );
+    assert!(m.handle(Input::Connected) == hello(0));
+    assert_eq!(sent(&m.handle(caught(0))), vec![id(1)]);
+}
+
+#[test]
+fn one_batch_confirming_several_paced_sends_settles_before_sending_the_next() {
+    let (mut m, _) = live(1..=3);
+    for n in 1..=3 {
+        m.handle(rate_limited(Some(n), Some(10)));
+    }
+    assert_eq!(sent(&m.handle(Input::SendsResumed)), vec![id(1)]);
+    // An unrelated event holds the apply slot so the two echoes share the next batch.
+    assert!(matches!(
+        m.handle(frame(1)).as_slice(),
+        [Action::ApplyBatch { .. }]
+    ));
+    for (n, own) in [(2, 1), (3, 2)] {
+        assert!(
+            m.handle(Input::Frame(ServerFrame::Event {
+                event: event(n),
+                own_client_message_id: Some(id(own)),
+            }))
+            .is_empty()
+        );
+    }
+    assert!(matches!(
+        m.handle(Input::BatchApplied { up_to: EventSeq(1) }).as_slice(),
+        [Action::SendAck { .. }, Action::ApplyBatch { events, .. }] if events.len() == 2
+    ));
+    let applied = m.handle(Input::BatchApplied { up_to: EventSeq(3) });
+    let confirmed: Vec<_> = applied
+        .iter()
+        .filter_map(|a| match a {
+            Action::MarkConfirmed {
+                client_message_id, ..
+            } => Some(*client_message_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(confirmed, vec![id(1), id(2)]);
+    assert_eq!(
+        sent(&applied),
+        vec![id(3)],
+        "one send, none already confirmed"
+    );
+    assert_eq!(m.paced_send_in_flight().map(|(id, _)| id), Some(id(3)));
+}
+
+#[test]
+fn unanswered_paced_send_times_out_into_a_reconnect() {
+    let (mut m, _) = live(1..=2);
+    m.handle(rate_limited(None, Some(10)));
+    assert!(
+        m.paced_send_in_flight().is_none(),
+        "nothing in flight while paused"
+    );
+    assert_eq!(sent(&m.handle(Input::SendsResumed)), vec![id(1)]);
+    let (_, attempt) = m.paced_send_in_flight().unwrap();
+    // A stale timeout for another send changes nothing.
+    assert!(
+        m.handle(Input::PacedSendTimedOut {
+            client_message_id: id(2)
+        })
+        .is_empty()
+    );
+    assert!(
+        m.handle(Input::PacedSendTimedOut {
+            client_message_id: id(1)
+        }) == vec![Action::Reconnect {
+            retry_after_ms: None
+        }]
+    );
+    assert!(m.paced_send_in_flight().is_none());
+    m.handle(Input::Connected);
+    assert_eq!(
+        sent(&m.handle(caught(0))),
+        vec![id(1)],
+        "resent after catch-up"
+    );
+    assert!(
+        m.paced_send_in_flight().unwrap().1 > attempt,
+        "a fresh attempt"
+    );
+}

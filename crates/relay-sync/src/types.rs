@@ -70,6 +70,14 @@ pub enum Input {
     SendsPaused,
     /// The `retry_after_ms` wait from [`Action::PauseSends`] elapsed; resume sending.
     SendsResumed,
+    /// The paced send from [`SyncMachine::paced_send_in_flight`] got no acceptance, echo
+    /// or error within the caller's bound; a stale ID is ignored.
+    ///
+    /// [`SyncMachine::paced_send_in_flight`]: crate::SyncMachine::paced_send_in_flight
+    PacedSendTimedOut {
+        /// Idempotency key of the paced send that went unanswered.
+        client_message_id: ClientMessageId,
+    },
     /// Snapshot replacement committed with the pre-fetch head, preserving pending sends.
     SnapshotApplied {
         /// Event head captured before the snapshot was fetched.

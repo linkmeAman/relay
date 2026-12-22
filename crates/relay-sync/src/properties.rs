@@ -165,7 +165,7 @@ proptest! {
     #[test]
     fn proptest_arbitrary_transport_and_apply_crashes_converge(
         head in 1u64..40,
-        operations in prop::collection::vec((0u8..15, any::<u16>()), 0..160),
+        operations in prop::collection::vec((0u8..16, any::<u16>()), 0..160),
     ) {
         let mut client = Client::new(head);
         client.input(Input::Connected);
@@ -185,6 +185,7 @@ proptest! {
                 11 => client.rate_limited(Some(n)),
                 12 => client.rate_limited(None), // frame flood
                 13 => client.resume(),
+                14 => client.input(Input::PacedSendTimedOut { client_message_id: id(n) }),
                 _ => {} // dropped frame
             }
         }
