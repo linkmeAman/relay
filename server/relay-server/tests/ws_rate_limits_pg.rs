@@ -253,9 +253,7 @@ async fn message_send_rate_limit_is_shared_per_user_refills_and_frame_flood_is_i
     )
     .with_send_limiter(limiter);
     let router = http::router_with_chat(
-        AppState {
-            auth: Arc::clone(&auth),
-        },
+        AppState::new(Arc::clone(&auth)),
         conversations,
         ws_state.clone(),
     );

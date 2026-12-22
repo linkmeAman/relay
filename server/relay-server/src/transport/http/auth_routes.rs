@@ -1,6 +1,6 @@
-use super::{error::ApiError, extract::ApiJson, state::AppState};
+use super::{error::ApiError, extract::ApiJson, rate_limit::PeerIp, state::AppState};
 use crate::modules::{
-    auth::{AuthPorts, AuthenticatedCaller},
+    auth::{AuthPorts, AuthServiceError, AuthenticatedCaller},
     devices::{DeviceName, Platform},
     users::{Email, Handle, Password},
 };
@@ -12,6 +12,8 @@ fn date(value: OffsetDateTime) -> Result<String, ApiError> {
     value.format(&Rfc3339).map_err(|_| ApiError::Internal)
 }
 
+/// `SEC-019` is enforced by `rate_limit::registration_limit`, a route layer that runs
+/// before this handler reads the body.
 pub async fn register<P: AuthPorts>(
     State(s): State<AppState<P>>,
     ApiJson(r): ApiJson<RegisterRequest>,
@@ -55,12 +57,17 @@ pub async fn me<P: AuthPorts>(
 }
 pub async fn login<P: AuthPorts>(
     State(s): State<AppState<P>>,
+    peer: PeerIp,
     ApiJson(r): ApiJson<LoginRequest>,
 ) -> Result<Json<LoginResponse>, ApiError> {
-    let v = s
+    let handle = Handle::parse(&r.handle).map_err(|_| ApiError::InvalidRequest)?;
+    // Count before any lookup or password work, for known and unknown handles alike,
+    // so the limit is no account-existence signal (SEC-018, SEC-003).
+    let attempt = s.rate_limits.check_login(&handle, peer)?;
+    let result = s
         .auth
         .login(
-            Handle::parse(&r.handle).map_err(|_| ApiError::InvalidRequest)?,
+            handle,
             Password::parse(&r.password).map_err(|_| ApiError::InvalidRequest)?,
             r.device
                 .platform
@@ -68,7 +75,16 @@ pub async fn login<P: AuthPorts>(
                 .map_err(|_| ApiError::InvalidRequest)?,
             DeviceName::parse(r.device.name.as_deref()).map_err(|_| ApiError::InvalidRequest)?,
         )
-        .await?;
+        .await;
+    // ADR-047: a credential failure gates the next attempt; a success ends the streak.
+    // Unknown handles fail exactly like wrong passwords (SEC-003). Any other path,
+    // including a dropped request, ends the attempt when `attempt` drops.
+    match &result {
+        Ok(_) => attempt.succeed(),
+        Err(AuthServiceError::InvalidCredentials) => attempt.fail(),
+        Err(_) => drop(attempt),
+    }
+    let v = result?;
     Ok(Json(LoginResponse {
         access_token: v.access_token,
         refresh_token: v.refresh_token,

@@ -2,7 +2,8 @@
 //! Messages never echo user input (SEC-001, SEC-003).
 //!
 //! `ApiError` carries exactly the error codes of CONTEXT §8 plus `invalid_code`
-//! (ADR-031). `Internal` carries no payload and its message is \"internal error\".
+//! (ADR-031) and `rate_limited` (doc 03 §3 error codes; `SEC-018`, `SEC-019`,
+//! `SEC-021`). `Internal` carries no payload and its message is \"internal error\".
 
 use axum::{
     Json,
@@ -25,6 +26,11 @@ pub enum ApiError {
     NotFound,
     HandleTaken,
     DeviceLimit,
+    /// Too many requests: `429` with a `Retry-After` header in whole seconds, the
+    /// HTTP carrier of the WebSocket `retry_after_ms` hint.
+    RateLimited {
+        retry_after_secs: u64,
+    },
     Internal,
 }
 
@@ -59,6 +65,7 @@ impl ApiError {
             Self::NotFound => "not_found",
             Self::HandleTaken => "handle_taken",
             Self::DeviceLimit => "device_limit",
+            Self::RateLimited { .. } => "rate_limited",
             Self::Internal => "internal",
         }
     }
@@ -74,6 +81,7 @@ impl ApiError {
             Self::EmailNotVerified => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::HandleTaken | Self::DeviceLimit => StatusCode::CONFLICT,
+            Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -91,6 +99,7 @@ impl ApiError {
             Self::NotFound => "not found",
             Self::HandleTaken => "handle taken",
             Self::DeviceLimit => "device limit",
+            Self::RateLimited { .. } => "too many requests",
             Self::Internal => "internal error",
         }
     }
@@ -110,6 +119,11 @@ impl IntoResponse for ApiError {
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
+        if let Self::RateLimited { retry_after_secs } = self {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
+        }
         response
     }
 }
@@ -196,6 +210,14 @@ mod tests {
             "device limit",
         ),
         (
+            ApiError::RateLimited {
+                retry_after_secs: 90,
+            },
+            "rate_limited",
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many requests",
+        ),
+        (
             ApiError::Internal,
             "internal",
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -220,6 +242,34 @@ mod tests {
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let expected = format!("{{\"code\":\"{}\",\"message\":\"{}\"}}", code, message);
             assert_eq!(body.as_ref(), expected.as_bytes(), "{:?}", error);
+        }
+    }
+
+    #[test]
+    fn http_error_codes_are_the_shared_protocol_catalog() {
+        for (error, code, status, _) in CASES {
+            let shared = relay_protocol::http::HttpErrorCode::from_code(code).unwrap();
+            assert_eq!(shared.as_str(), error.code());
+            assert_eq!(error.status(), *status);
+        }
+    }
+
+    #[test]
+    fn http_rate_limited_sets_retry_after_in_whole_seconds() {
+        let response = ApiError::RateLimited {
+            retry_after_secs: 90,
+        }
+        .into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers().get(header::RETRY_AFTER).unwrap(), "90");
+        for other in [ApiError::Internal, ApiError::InvalidCredentials] {
+            assert!(
+                other
+                    .into_response()
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .is_none()
+            );
         }
     }
 

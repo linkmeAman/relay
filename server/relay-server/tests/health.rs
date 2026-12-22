@@ -229,7 +229,7 @@ async fn drain_marks_readiness_false_before_stopping_acceptance_and_closing_4010
     let accept_token = CancellationToken::new();
     let readiness = http::ReadinessState::new(pool.clone());
     let ws_state = WsState::new(messaging, sync, wake_bus, registry, ws_drain_token);
-    let router = http::router_with_chat(AppState { auth }, conversations, ws_state.clone())
+    let router = http::router_with_chat(AppState::new(auth), conversations, ws_state.clone())
         .merge(http::readiness_router_with_state(readiness.clone()));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

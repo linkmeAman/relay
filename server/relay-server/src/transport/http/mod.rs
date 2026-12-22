@@ -3,6 +3,7 @@ mod bearer;
 mod device_routes;
 pub mod error;
 pub mod extract;
+pub mod rate_limit;
 pub mod state;
 mod user_routes;
 
@@ -86,7 +87,13 @@ async fn readiness_after_probe(
 pub fn router<P: AuthPorts>(state: AppState<P>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route(paths::REGISTER, post(auth_routes::register::<P>))
+        .route(
+            paths::REGISTER,
+            post(auth_routes::register::<P>).route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                rate_limit::registration_limit::<P>,
+            )),
+        )
         .route(paths::VERIFY_EMAIL, post(auth_routes::verify::<P>))
         .route(
             paths::VERIFY_EMAIL_RESEND,
@@ -134,14 +141,19 @@ async fn trace_route(
     response
 }
 
+/// Serves `router` with each connection's peer address, which the rate limits key on
+/// (`SEC-018`, `SEC-019`, `SEC-021`; see [`rate_limit::PeerIp`]).
 pub async fn serve(
     listener: TcpListener,
     router: Router,
     token: CancellationToken,
 ) -> std::io::Result<()> {
-    axum::serve(listener, router)
-        .with_graceful_shutdown(token.cancelled_owned())
-        .await
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(token.cancelled_owned())
+    .await
 }
 
 #[cfg(test)]
@@ -150,7 +162,7 @@ mod tests {
     use super::*;
     use crate::{
         modules::auth::{AuthenticatedCaller, testing::harness},
-        transport::http::{error::ApiError, extract::ApiJson},
+        transport::http::{error::ApiError, extract::ApiJson, rate_limit::PeerIp},
     };
     use axum::{
         extract::{FromRequestParts, Path, State},
@@ -298,9 +310,7 @@ mod tests {
     async fn login_uniformity() {
         use axum::{body::to_bytes, response::IntoResponse};
         let (auth, email, _) = harness();
-        let s = state::AppState {
-            auth: Arc::new(auth),
-        };
+        let s = state::AppState::new(Arc::new(auth));
         auth_routes::register(
             State(s.clone()),
             ApiJson(RegisterRequest {
@@ -319,6 +329,7 @@ mod tests {
         for (handle, password) in [("missing", "valid password"), ("alice", "wrong password")] {
             let error = auth_routes::login(
                 State(s.clone()),
+                PeerIp::UNKNOWN,
                 ApiJson(LoginRequest {
                     handle: handle.into(),
                     password: password.into(),
@@ -344,9 +355,24 @@ mod tests {
     #[tokio::test]
     async fn http_endpoints_and_bearer() {
         let (auth, email, fake) = harness();
-        let s = state::AppState {
-            auth: Arc::new(auth),
-        };
+        // A manual clock for the limits, so the ADR-047 failure delay can pass.
+        let start = tokio::time::Instant::now();
+        let offset = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let limits = rate_limit::HttpRateLimits::with_clock(
+            rate_limit::LOGIN_RATE,
+            rate_limit::REGISTRATION_RATE,
+            rate_limit::WS_CONNECT_RATE,
+            {
+                let offset = offset.clone();
+                move || {
+                    start
+                        + std::time::Duration::from_secs(
+                            offset.load(std::sync::atomic::Ordering::SeqCst),
+                        )
+                }
+            },
+        );
+        let s = state::AppState::new(Arc::new(auth)).with_rate_limits(limits);
         let reg = || RegisterRequest {
             handle: "alice".into(),
             email: "alice@example.com".into(),
@@ -395,13 +421,24 @@ mod tests {
             },
         };
         assert!(matches!(
-            auth_routes::login(State(s.clone()), ApiJson(login("wrong password"))).await,
+            auth_routes::login(
+                State(s.clone()),
+                PeerIp::UNKNOWN,
+                ApiJson(login("wrong password"))
+            )
+            .await,
             Err(ApiError::InvalidCredentials)
         ));
-        let login = auth_routes::login(State(s.clone()), ApiJson(login("valid password")))
-            .await
-            .unwrap()
-            .0;
+        // Wait out the 1 s delay after the first failure (ADR-047).
+        offset.store(1, std::sync::atomic::Ordering::SeqCst);
+        let login = auth_routes::login(
+            State(s.clone()),
+            PeerIp::UNKNOWN,
+            ApiJson(login("valid password")),
+        )
+        .await
+        .unwrap()
+        .0;
         let mut parts = Request::builder().body(()).unwrap().into_parts().0;
         assert!(matches!(
             AuthenticatedCaller::from_request_parts(&mut parts, &s).await,

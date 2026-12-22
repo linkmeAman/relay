@@ -295,7 +295,7 @@ async fn ws_upgrade_pool_timeout_logs_sanitized_cause_and_keeps_500() {
         shutdown.clone(),
     )
     .with_upgrade_hook(hook);
-    let router = http::router_with_chat(AppState { auth }, conversations, ws_state);
+    let router = http::router_with_chat(AppState::new(auth), conversations, ws_state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/v1/ws", listener.local_addr().unwrap());
     tokio::spawn(http::serve(listener, router, shutdown.clone()));

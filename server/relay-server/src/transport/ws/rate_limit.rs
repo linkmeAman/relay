@@ -1,41 +1,21 @@
 //! In-process WebSocket rate limits: a per-user `message.send` bucket shared by all of a
 //! user's connections (`SEC-020`) and a per-connection inbound frame bucket (`SEC-022`).
 //!
-//! Each bucket is a token bucket kept as one "theoretical arrival time" (`tat`), the
-//! GCRA form: a take admits while `tat - now` stays within the burst tolerance, then
-//! moves `tat` one refill interval on. A bucket with `tat <= now` is full, so dropping
-//! it is indistinguishable from a fresh one; idle-bucket eviction relies on that.
-//! Limits are per process; cross-instance counters arrive with Redis (`ADR-008`).
+//! The token buckets (GCRA form) and the bounded, swept per-key map live in
+//! [`crate::rate_limit`], which the HTTP limits (`SEC-018`, `SEC-019`, `SEC-021`) share.
+//! Limits are per process, as ADR-049 allows while one server instance serves traffic;
+//! per-user, per-handle and per-IP counters move to Redis before a second one does.
 
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
+#[cfg(test)]
+use crate::rate_limit::SWEEP_INTERVAL;
+use crate::rate_limit::{Bucket, KeyedBuckets, Now, Rate};
 use relay_domain::UserId;
 use tokio::time::Instant;
-
-/// A token bucket holding `burst` tokens and regaining one every `interval`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Rate {
-    burst: u32,
-    interval: Duration,
-}
-
-impl Rate {
-    const fn per_second(burst: u32, refill_per_second: u64) -> Self {
-        Self {
-            burst,
-            interval: Duration::from_nanos(1_000_000_000 / refill_per_second),
-        }
-    }
-
-    /// How far `tat` may run ahead of now while a take is still admitted.
-    fn tolerance(self) -> Duration {
-        self.interval * self.burst.saturating_sub(1)
-    }
-}
 
 /// `SEC-020`: `message.send` per user, burst 20, refill 5 per second.
 pub(super) const MESSAGE_SEND_RATE: Rate = Rate::per_second(20, 5);
@@ -44,35 +24,6 @@ pub(super) const FRAME_RATE: Rate = Rate::per_second(100, 50);
 
 /// Most users whose send buckets are tracked at once.
 const MAX_TRACKED_USERS: usize = 65_536;
-/// Full (idle) send buckets are swept at most once per interval, whatever the load, so
-/// the whole-map scan under the shared lock is amortised over every call in between.
-const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
-
-#[derive(Clone, Copy, Debug)]
-struct Bucket {
-    tat: Instant,
-}
-
-impl Bucket {
-    fn new(now: Instant) -> Self {
-        Self { tat: now }
-    }
-
-    /// Takes one token, or returns how long until one is available.
-    fn try_take(&mut self, rate: Rate, now: Instant) -> Result<(), Duration> {
-        let tat = self.tat.max(now);
-        let ahead = tat - now;
-        if ahead > rate.tolerance() {
-            return Err(ahead - rate.tolerance());
-        }
-        self.tat = tat + rate.interval;
-        Ok(())
-    }
-
-    fn is_full(&self, now: Instant) -> bool {
-        self.tat <= now
-    }
-}
 
 /// Converts a wait into a protocol `retry_after_ms`, rounded up and at least 1 ms (`PRO-025`).
 pub(super) fn retry_after_ms(wait: Duration) -> u64 {
@@ -81,20 +32,12 @@ pub(super) fn retry_after_ms(wait: Duration) -> u64 {
         .max(1)
 }
 
-type Now = Arc<dyn Fn() -> Instant + Send + Sync>;
-
 /// Per-user `message.send` limiter shared by every connection of the process (`SEC-020`).
 #[derive(Clone)]
 pub struct SendLimiter {
-    users: Arc<Mutex<Users>>,
+    users: Arc<Mutex<KeyedBuckets<UserId>>>,
     now: Now,
     capacity: usize,
-}
-
-struct Users {
-    buckets: HashMap<UserId, Bucket>,
-    next_sweep: Option<Instant>,
-    sweeps: u64,
 }
 
 impl Default for SendLimiter {
@@ -119,11 +62,7 @@ impl SendLimiter {
 
     fn build(now: Now, capacity: usize) -> Self {
         Self {
-            users: Arc::new(Mutex::new(Users {
-                buckets: HashMap::new(),
-                next_sweep: None,
-                sweeps: 0,
-            })),
+            users: Arc::new(Mutex::new(KeyedBuckets::default())),
             now,
             capacity,
         }
@@ -131,35 +70,16 @@ impl SendLimiter {
 
     /// Takes one send token for `user`, or returns how long until one is available.
     ///
-    /// Idle buckets are swept at most once per [`SWEEP_INTERVAL`]; every other call is
-    /// O(1). When the map is full, a user without a bucket is refused until the next
-    /// sweep may free space, so many new users at the bound never trigger extra scans.
+    /// Idle buckets are swept at most once per second; every other call is O(1). When
+    /// the map is full, a user without a bucket is refused until the next sweep may
+    /// free space, so many new users at the bound never trigger extra scans.
     pub fn check(&self, user: UserId) -> Result<(), Duration> {
         let mut users = self.users.lock().unwrap_or_else(PoisonError::into_inner);
         // Read the clock only under the lock: critical sections then see non-decreasing
         // times, so a caller delayed on the lock cannot sweep again with a stale
         // timestamp or overstate `retry_after`.
         let now = (self.now)();
-        let next_sweep = match users.next_sweep {
-            Some(at) if now < at => at,
-            _ => {
-                users.buckets.retain(|_, bucket| !bucket.is_full(now));
-                users.sweeps += 1;
-                let at = now + SWEEP_INTERVAL;
-                users.next_sweep = Some(at);
-                at
-            }
-        };
-        if let Some(bucket) = users.buckets.get_mut(&user) {
-            return bucket.try_take(MESSAGE_SEND_RATE, now);
-        }
-        if users.buckets.len() >= self.capacity {
-            return Err(next_sweep - now);
-        }
-        let mut bucket = Bucket::new(now);
-        let taken = bucket.try_take(MESSAGE_SEND_RATE, now);
-        users.buckets.insert(user, bucket);
-        taken
+        users.check(user, MESSAGE_SEND_RATE, self.capacity, now)
     }
 
     /// Returns `(tracked users, sweeps so far)`.

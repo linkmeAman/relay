@@ -337,9 +337,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
         cancel.clone(),
     );
     let router = http::router_with_chat(
-        AppState {
-            auth: Arc::clone(&auth),
-        },
+        AppState::new(Arc::clone(&auth)),
         Arc::clone(&conversations),
         ws_state.clone(),
     );

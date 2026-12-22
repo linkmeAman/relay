@@ -397,14 +397,12 @@ mod tests {
             })
             .unwrap();
         (
-            AppState {
-                auth: Arc::new(AuthService::new(
-                    ports,
-                    PasswordHasherPool::new(2),
-                    keys,
-                    "https://relay.example".into(),
-                )),
-            },
+            AppState::new(Arc::new(AuthService::new(
+                ports,
+                PasswordHasherPool::new(2),
+                keys,
+                "https://relay.example".into(),
+            ))),
             token,
             sessions,
         )

@@ -66,6 +66,7 @@ struct State {
     kicked_devices: Vec<DeviceId>,
     fail_reads: bool,
     pause_begin: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    pause_find: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 #[derive(Clone, Default)]
 pub struct Fake(Arc<Mutex<State>>);
@@ -115,6 +116,11 @@ impl UserRepository<TxFake> for Fake {
         Ok(CreateUserOutcome::Created)
     }
     async fn find(&self, lookup: UserLookup<'_>) -> Result<Option<UserRecord>, UsersError> {
+        let pause = self.0.lock().unwrap().pause_find.take();
+        if let Some((reached, resume)) = pause {
+            reached.notify_one();
+            resume.notified().await;
+        }
         Ok(self
             .0
             .lock()
@@ -592,6 +598,14 @@ pub fn harness() -> (AuthService<Ports>, TestEmail, Fake) {
 }
 
 impl Fake {
+    /// Holds the next user lookup (login's first step) until `resume` is notified;
+    /// `reached` is notified when it starts waiting.
+    pub fn pause_next_find(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        self.0.lock().unwrap().pause_find = Some((reached.clone(), resume.clone()));
+        (reached, resume)
+    }
     pub fn fail_reads(&self, value: bool) {
         self.0.lock().unwrap().fail_reads = value;
     }
