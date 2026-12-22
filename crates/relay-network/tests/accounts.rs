@@ -259,6 +259,101 @@ async fn lookup_cannot_inject_path_query_or_fragment() {
 }
 
 #[tokio::test]
+async fn verify_email_sends_new_password_and_optional_handle_and_preserves_distinct_errors() {
+    let secret_pw_1 = "chosen-secret-pass-1";
+    let secret_pw_2 = "chosen-secret-pass-2";
+    let req_without_handle = VerifyEmailRequest {
+        email: "alice@example.test".into(),
+        code: "483920".into(),
+        new_password: secret_pw_1.into(),
+        handle: None,
+    };
+    let req_with_handle = VerifyEmailRequest {
+        email: "alice@example.test".into(),
+        code: "483920".into(),
+        new_password: secret_pw_2.into(),
+        handle: Some("alice_2".into()),
+    };
+    let (url, thread) = server(vec![
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!({
+                "email": "alice@example.test",
+                "code": "483920",
+                "new_password": secret_pw_1
+            }),
+            None,
+            204,
+            "",
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!({
+                "email": "alice@example.test",
+                "code": "483920",
+                "new_password": secret_pw_2,
+                "handle": "alice_2"
+            }),
+            None,
+            409,
+            r#"{"code":"handle_taken","message":"secret-body"}"#,
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!({
+                "email": "alice@example.test",
+                "code": "483920",
+                "new_password": secret_pw_2,
+                "handle": "alice_2"
+            }),
+            None,
+            400,
+            r#"{"code":"invalid_code","message":"secret-body"}"#,
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!({
+                "email": "alice@example.test",
+                "code": "483920",
+                "new_password": secret_pw_2,
+                "handle": "alice_2"
+            }),
+            None,
+            400,
+            r#"{"code":"invalid_request","message":"secret-body"}"#,
+        ),
+    ]);
+    let api = ApiClient::new(url).unwrap();
+    api.verify_email(&req_without_handle).await.unwrap();
+    for expected_code in [
+        HttpErrorCode::HandleTaken,
+        HttpErrorCode::InvalidCode,
+        HttpErrorCode::InvalidRequest,
+    ] {
+        let err = api.verify_email(&req_with_handle).await.unwrap_err();
+        let text = format!("{err:?} {err}");
+        assert!(!text.contains(secret_pw_2));
+        assert!(!text.contains("483920"));
+        assert!(!text.contains("alice@example.test"));
+        assert!(!text.contains("secret-body"));
+        let expected_status = if expected_code == HttpErrorCode::HandleTaken {
+            409
+        } else {
+            400
+        };
+        assert!(
+            matches!(err, Error::Api(e) if e.status == expected_status && e.code == expected_code),
+            "unexpected error for {expected_code:?}: {err:?}"
+        );
+    }
+    thread.join().unwrap();
+}
+
+#[tokio::test]
 async fn redirects_are_not_followed_and_transport_errors_are_redacted() {
     use std::{
         io::{BufRead, BufReader, Write},

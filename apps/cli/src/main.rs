@@ -120,7 +120,10 @@ fn run() -> Result<(), Error> {
         return Ok(());
     }
     let stdin_input = match &command {
-        Command::Register(..) | Command::Login(..) | Command::ResetPassword { .. } => {
+        Command::Register(..)
+        | Command::Login(..)
+        | Command::ResetPassword { .. }
+        | Command::Verify { .. } => {
             eprint!("Password (stdin): ");
             io::stderr().flush().map_err(|_| Error::Password)?;
             Some(read_stdin_line().map_err(|_| Error::Password)?)
@@ -231,7 +234,9 @@ fn friendly_error(code: relay_protocol::http::HttpErrorCode) -> &'static str {
         Unauthorized | TokenReused => "Your session is no longer valid; log in again.",
         EmailNotVerified => "Verify your email before logging in.",
         NotFound => "The requested user, device or chat was not found.",
-        HandleTaken => "Choose another handle.",
+        HandleTaken => {
+            "Choose another handle; the code remains usable until it expires. Retry relay verify with --handle <replacement> and enter the password again."
+        }
         DeviceLimit => {
             "Remove a device from another signed-in phone, or run relay forgot-password <email>, then relay reset-password --email <email> <code> to sign out every device and free the slots."
         }

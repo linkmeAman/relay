@@ -16,7 +16,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 Future<void>  accountRegister({required String handle , required String email , required String password }) => RustLib.instance.api.crateApiAccountAccountRegister(handle: handle, email: email, password: password);
 
 /// Verify the email with the six-digit code from the email (ADR-031).
-Future<void>  accountVerifyEmail({required String email , required String code }) => RustLib.instance.api.crateApiAccountAccountVerifyEmail(email: email, code: code);
+Future<void>  accountVerifyEmail({required String email , required String code , required String newPassword , String? handle }) => RustLib.instance.api.crateApiAccountAccountVerifyEmail(email: email, code: code, newPassword: newPassword, handle: handle);
 
 /// Ask for a new verification code; the server never says whether the account exists.
 Future<void>  accountResendVerification({required String email }) => RustLib.instance.api.crateApiAccountAccountResendVerification(email: email);

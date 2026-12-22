@@ -30,7 +30,7 @@ relay refresh
 relay logout
 ```
 
-Register and login read one password line from stdin (LF or CRLF is removed;
+Register, verify and login read one password line from stdin (LF or CRLF is removed;
 other whitespace is preserved). Do not put passwords in arguments. The terminal
 may echo interactive stdin; use a pipe from a secret source when needed.
 Login takes the handle, not the email. `reset-password` reads the new password
@@ -38,7 +38,9 @@ from stdin the same way. `forgot-password` always prints the same message and
 `reset-password` uses the six-digit code from the Mailpit reset email
 (ADR-031). `verify` takes the email and the six-digit code from the
 verification email, and `resend` asks for a new one (it always prints the same
-message). `me` shows the signed-in handle and email from `GET /v1/me`.
+message). Choose the sign-in password at verification. If the handle is taken,
+retry with the same code and `--handle <replacement>`, entering the password again.
+`me` shows the signed-in handle and email from `GET /v1/me`.
 Login sends platform `android` and name `relay-cli`, as required by N1 because
 the server accepts only Android and iOS platforms.
 

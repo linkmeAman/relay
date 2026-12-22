@@ -107,7 +107,7 @@ Future<StoredSession> crateApiAccountAccountRestore({required StoredSession stor
 
 Future<void> crateApiAccountAccountRevokeDevice({required String id });
 
-Future<void> crateApiAccountAccountVerifyEmail({required String email , required String code });
+Future<void> crateApiAccountAccountVerifyEmail({required String email , required String code , required String newPassword , String? handle });
 
 Future<Identity> crateApiAccountAccountWhoami();
 
@@ -468,11 +468,13 @@ sse_encode_String(newPassword, serializer);
         );
         
 
-@override Future<void> crateApiAccountAccountVerifyEmail({required String email , required String code })  { return handler.executeNormal(NormalTask(
+@override Future<void> crateApiAccountAccountVerifyEmail({required String email , required String code , required String newPassword , String? handle })  { return handler.executeNormal(NormalTask(
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(email, serializer);
 sse_encode_String(code, serializer);
+sse_encode_String(newPassword, serializer);
+sse_encode_opt_String(handle, serializer);
             pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13, port: port_);
             
             },
@@ -483,14 +485,14 @@ sse_encode_String(code, serializer);
         )
         ,
             constMeta: kCrateApiAccountAccountVerifyEmailConstMeta,
-            argValues: [email, code],
+            argValues: [email, code, newPassword, handle],
             apiImpl: this,
         )); }
 
 
         TaskConstMeta get kCrateApiAccountAccountVerifyEmailConstMeta => const TaskConstMeta(
             debugName: "account_verify_email",
-            argNames: ["email", "code"],
+            argNames: ["email", "code", "newPassword", "handle"],
         );
         
 

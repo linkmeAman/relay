@@ -146,14 +146,20 @@ impl<A: AccountApi> AccountService<A> {
             })
             .await
     }
-    /// Verify an email with a six-digit code; failures collapse to `invalid_code`.
-    pub async fn verify_email(&self, email: String, code: String) -> Result<(), CoreError> {
+    /// Verify an email and choose a password and optional replacement handle.
+    pub async fn verify_email(
+        &self,
+        email: String,
+        code: String,
+        new_password: String,
+        handle: Option<String>,
+    ) -> Result<(), CoreError> {
         self.api
             .verify_email(VerifyEmailRequest {
                 email,
                 code,
-                new_password: String::new(),
-                handle: None,
+                new_password,
+                handle,
             })
             .await
     }
