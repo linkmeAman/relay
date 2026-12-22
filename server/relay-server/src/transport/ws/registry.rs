@@ -33,6 +33,8 @@ pub struct ConnectionHandle {
     pub(super) overflow: CancellationToken,
     pub(super) protocol_close_token: CancellationToken,
     pub(super) protocol_close: Arc<Mutex<Option<(WsFrame, CloseCode)>>>,
+    pub(super) peer_close_token: CancellationToken,
+    pub(super) peer_close: Arc<Mutex<Option<Option<u16>>>>,
     close_deadline: watch::Sender<Option<(Instant, Instant)>>,
 }
 
@@ -49,6 +51,8 @@ impl ConnectionHandle {
                 overflow: CancellationToken::new(),
                 protocol_close_token: CancellationToken::new(),
                 protocol_close: Arc::new(Mutex::new(None)),
+                peer_close_token: CancellationToken::new(),
+                peer_close: Arc::new(Mutex::new(None)),
                 close_deadline,
             },
             receiver,
@@ -95,6 +99,21 @@ impl ConnectionHandle {
         }
         drop(slot);
         self.protocol_close_token.cancel();
+    }
+
+    /// Initiates a peer-initiated close (`ADR-052`), starting the single 2-second closure
+    /// deadline immediately and preserving the peer's close code for the actor.
+    pub(super) fn trigger_peer_close(&self, code: Option<u16>) {
+        self.trigger_close_deadline();
+        let mut slot = self
+            .peer_close
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(code);
+        }
+        drop(slot);
+        self.peer_close_token.cancel();
     }
 
     fn revoke_target(&self) -> RevokeTarget {
@@ -288,6 +307,11 @@ impl ConnectionRegistry {
     #[cfg(test)]
     pub(super) fn closing_len(&self) -> usize {
         self.lock().closing.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_len(&self) -> usize {
+        self.lock().pending.len()
     }
 }
 

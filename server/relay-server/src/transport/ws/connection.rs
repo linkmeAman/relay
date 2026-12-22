@@ -332,6 +332,15 @@ fn take_protocol_close(handle: &ConnectionHandle) -> CloseAction {
     }
 }
 
+fn take_peer_close(handle: &ConnectionHandle) -> Option<u16> {
+    handle
+        .peer_close
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .flatten()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
     registration: super::registry::Registration,
@@ -370,6 +379,13 @@ async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
             handle.trigger_close_deadline();
             Some(take_protocol_close(&handle))
         }
+        _ = handle.peer_close_token.cancelled() => {
+            handle.trigger_close_deadline();
+            Some(CloseAction::Frame(
+                CloseReason::PeerClosed,
+                WsFrame::Close(take_peer_close(&handle)),
+            ))
+        }
         _ = auth_expired(deadline) => {
             handle.trigger_close_deadline();
             Some(CloseAction::Code(CloseReason::Unauthorized, CloseCode::Unauthorized))
@@ -397,6 +413,12 @@ async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
             } else if handle.protocol_close_token.is_cancelled() {
                 handle.trigger_close_deadline();
                 Some(take_protocol_close(&handle))
+            } else if handle.peer_close_token.is_cancelled() {
+                handle.trigger_close_deadline();
+                Some(CloseAction::Frame(
+                    CloseReason::PeerClosed,
+                    WsFrame::Close(take_peer_close(&handle)),
+                ))
             } else {
                 match result? {
                     ReadExit::Eof => None,
