@@ -44,6 +44,12 @@ void main() {
     }
   });
 
+  test('rate_limited maps to its own code', () {
+    final failure = mapBridgeError(code: 'rate_limited');
+    expect(failure.code, RelayErrorCode.rateLimited);
+    expect(RelayErrorCode.fromWire('rate_limited'), RelayErrorCode.rateLimited);
+  });
+
   test(
     'guardBridgeCall maps extracted bridge errors and unknown objects',
     () async {

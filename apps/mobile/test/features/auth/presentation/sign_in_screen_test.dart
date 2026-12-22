@@ -365,6 +365,31 @@ void main() {
     expect(find.widgetWithText(TextField, 'Server address'), findsOneWidget);
   });
 
+  testWidgets('rate_limited shows its message and keeps the form usable', (
+    tester,
+  ) async {
+    final app = _App(
+      auth: FakeAuthRepository()
+        ..failures['login'] = failure(RelayErrorCode.rateLimited),
+    );
+    await app.pump(tester);
+    await _fill(tester);
+    await _submit(tester);
+
+    expect(
+      find.text('Too many attempts. Wait a moment and try again.'),
+      findsOneWidget,
+    );
+    expect(find.text('Sign out'), findsNothing);
+    expect(app.store.session, isNull);
+    expect(app.auth.loginCalls, 1);
+    expect(tester.widget<TextField>(_username()).enabled, isTrue);
+    expect(tester.widget<TextField>(_password()).enabled, isTrue);
+
+    await _submit(tester);
+    expect(app.auth.loginCalls, 2);
+  });
+
   testWidgets('internal shows the generic text', (tester) async {
     final app = _App(
       auth: FakeAuthRepository()

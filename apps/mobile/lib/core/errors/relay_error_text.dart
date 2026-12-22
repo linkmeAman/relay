@@ -64,6 +64,8 @@ String relayFailureText(
       return l10n.errorInvalidCode;
     case RelayErrorCode.deviceLimit:
       return l10n.errorDeviceLimit;
+    case RelayErrorCode.rateLimited:
+      return l10n.errorRateLimited;
     case RelayErrorCode.notFound:
       return l10n.errorNotFound;
     case RelayErrorCode.unauthorized:
@@ -114,6 +116,7 @@ bool relayFailureRetryable(Object error) {
     RelayErrorCode.chatNotConfigured ||
     RelayErrorCode.storage ||
     RelayErrorCode.internal ||
+    RelayErrorCode.rateLimited ||
     RelayErrorCode.unknown => true,
     _ => false,
   };

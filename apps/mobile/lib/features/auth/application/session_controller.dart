@@ -334,6 +334,7 @@ class SessionController extends Notifier<SessionState> {
   static bool _isTransient(RelayErrorCode code) => switch (code) {
     RelayErrorCode.network ||
     RelayErrorCode.internal ||
+    RelayErrorCode.rateLimited ||
     RelayErrorCode.unknown => true,
     _ => false,
   };

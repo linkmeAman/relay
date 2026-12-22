@@ -710,6 +710,26 @@ void main() {
       );
     });
 
+    test(
+      'a rate_limited restore keeps the stored session and offers retry',
+      () async {
+        final stored = sampleSession(serverUrl: 'http://127.0.0.1:8080');
+        final auth = FakeAuthRepository()
+          ..failures['restore'] = failure(RelayErrorCode.rateLimited);
+        final store = FakeSessionStore()
+          ..serverUrl = 'http://127.0.0.1:8080'
+          ..session = stored;
+        final container = _container(auth, store);
+
+        await container.read(sessionControllerProvider.notifier).restore();
+
+        final state = container.read(sessionControllerProvider);
+        expect(state.status, SessionStatus.restoreFailed);
+        expect(state.failure?.code, RelayErrorCode.rateLimited);
+        expect(store.session, stored);
+      },
+    );
+
     test('an engine holding another account is not trusted', () async {
       final auth = FakeAuthRepository()
         ..failures['restore'] = failure(RelayErrorCode.network)

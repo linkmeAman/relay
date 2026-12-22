@@ -11,6 +11,7 @@ enum RelayErrorCode {
   notFound('not_found'),
   handleTaken('handle_taken'),
   deviceLimit('device_limit'),
+  rateLimited('rate_limited'),
   internal('internal'),
   network('network'),
   notSignedIn('not_signed_in'),

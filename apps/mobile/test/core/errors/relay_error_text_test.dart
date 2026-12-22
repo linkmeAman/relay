@@ -71,6 +71,18 @@ void main() {
     );
   });
 
+  test('rate_limited has its own retryable text', () {
+    expect(RelayErrorCode.fromWire('rate_limited'), RelayErrorCode.rateLimited);
+    expect(
+      relayFailureText(l10n, const RelayFailure(RelayErrorCode.rateLimited)),
+      'Too many attempts. Wait a moment and try again.',
+    );
+    expect(
+      relayFailureRetryable(const RelayFailure(RelayErrorCode.rateLimited)),
+      isTrue,
+    );
+  });
+
   test('retryable is limited to transient failures', () {
     expect(
       relayFailureRetryable(const RelayFailure(RelayErrorCode.network)),

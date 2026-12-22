@@ -148,6 +148,10 @@
   "@errorDeviceLimit": {
     "description": "Signing in would exceed the per-account device limit."
   },
+  "errorRateLimited": "Too many attempts. Wait a moment and try again.",
+  "@errorRateLimited": {
+    "description": "The server rate-limited the action, such as sign-in (SEC-018)."
+  },
   "errorNotFound": "No user matches that handle.",
   "@errorNotFound": {
     "description": "A lookup or conversation target does not exist."
