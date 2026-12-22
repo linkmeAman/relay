@@ -56,6 +56,16 @@ void main() {
     expect(providers.read(updateRequiredProvider), isFalse);
   });
 
+  // ADR-042: a failed connection is not an outdated build.
+  test('a failed connection never sets the flag', () async {
+    final repository = FakeChatRepository();
+    final providers = container(repository);
+
+    repository.setPhase(ConnectionPhase.connectionFailed);
+    await pumpEventQueue();
+    expect(providers.read(updateRequiredProvider), isFalse);
+  });
+
   test('an engine that is not wired never asks for an update', () {
     final providers = ProviderContainer();
     addTearDown(providers.dispose);

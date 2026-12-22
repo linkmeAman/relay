@@ -178,8 +178,10 @@ impl From<ChatChange> for ChatChangeEvent {
 /// Current sync state and, when offline, its next retry delay.
 pub struct ChatSyncState {
     /// `connecting`, `catching_up`, `live`, `offline`, `reset_required`,
-    /// `update_required`, `replaced` or `signed_out`. `replaced` (close `4012`,
-    /// ADR-040) keeps the session; only [`chat_reconnect`] or a resume reconnects.
+    /// `update_required`, `replaced`, `connection_failed` or `signed_out`.
+    /// `replaced` (close `4012`, ADR-040) and `connection_failed` (three rejected
+    /// post-refresh connection attempts, ADR-042) keep the session; only
+    /// [`chat_reconnect`] or a resume reconnects.
     pub state: String,
     /// Delay until the next reconnect attempt while `offline`.
     pub retry_in_ms: Option<u64>,
@@ -195,6 +197,7 @@ impl From<SyncState> for ChatSyncState {
             SyncState::ResetRequired => ("reset_required", None),
             SyncState::UpdateRequired => ("update_required", None),
             SyncState::Replaced => ("replaced", None),
+            SyncState::ConnectionFailed => ("connection_failed", None),
             SyncState::SignedOut => ("signed_out", None),
         };
         Self {
@@ -290,8 +293,9 @@ pub async fn chat_configure(data_dir: String, db_key: Vec<u8>) -> Result<(), Bri
 }
 
 /// Reconnect after a newer connection of this device replaced this one (close
-/// `4012`, ADR-040). Ordinary chat calls never restart a replaced engine; this
-/// user action does, with the same session, cursor and pending sends.
+/// `4012`, ADR-040), or retry after `connection_failed` (ADR-042). Ordinary chat
+/// calls never restart such an engine; this user action does, with the same
+/// session, cursor and pending sends.
 pub async fn chat_reconnect() -> Result<(), BridgeError> {
     guard_async(async {
         let _session = super::ACCOUNT_SWITCH.read().await;
@@ -516,6 +520,7 @@ mod tests {
             (S::SignedOut, "signed_out", None),
             (S::UpdateRequired, "update_required", None),
             (S::Replaced, "replaced", None),
+            (S::ConnectionFailed, "connection_failed", None),
         ] {
             let dto: ChatSyncState = state.into();
             assert_eq!((dto.state.as_str(), dto.retry_in_ms), (name, retry));

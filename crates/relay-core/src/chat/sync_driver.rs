@@ -66,6 +66,12 @@ pub enum SyncState {
     /// credentials, cursor and pending sends; only an explicit reconnect or a
     /// lifecycle resume starts the next one (`CE-043`, `PRO-020`, ADR-040).
     Replaced,
+    /// The server rejected three connection attempts in a row that used a token
+    /// from a completed HTTPS refresh. The driver stops without signing out and
+    /// keeps the credentials, cursor and pending sends; only an explicit retry or
+    /// a lifecycle resume starts the next one (ADR-042, `CE-043`, `PRO-020`,
+    /// `UID-023`).
+    ConnectionFailed,
     /// Signed out; no sync runs and credentials are cleared. Pending rows remain.
     SignedOut,
 }
@@ -236,6 +242,34 @@ impl From<WsError> for Disconnect {
     }
 }
 
+/// Rejected connection attempts after which automatic attempts stop (ADR-042).
+const AUTH_FAILURE_LIMIT: u8 = 3;
+
+/// The ADR-042 count of one driver. A new driver (explicit retry or lifecycle
+/// resume) starts from zero, so a stale count can never stop a successor.
+#[derive(Default)]
+struct AuthFailures {
+    /// An earlier `4001` or upgrade Unauthorized already asked for a refresh. Every
+    /// later attempt then uses a token from a completed HTTPS refresh: the driver's
+    /// own, or an in-band or external rotation that made a refresh unnecessary.
+    refresh_requested: bool,
+    /// Rejected attempts that used such a token.
+    count: u8,
+}
+
+impl AuthFailures {
+    /// Records one rejected attempt. The first only asks for a refresh; returns
+    /// whether the bound is reached.
+    fn reject(&mut self) -> bool {
+        if self.refresh_requested {
+            self.count = self.count.saturating_add(1);
+        } else {
+            self.refresh_requested = true;
+        }
+        self.count >= AUTH_FAILURE_LIMIT
+    }
+}
+
 /// Local wake-ups for a connected loop, besides inbound frames.
 struct Wakeups<'a> {
     /// Signalled when a pending send is queued or requeued.
@@ -246,6 +280,9 @@ struct Wakeups<'a> {
     /// The last socket was still pacing sends; the next one keeps pacing until the
     /// queue drains instead of bursting it again after catch-up.
     paced: bool,
+    /// The socket received `sync.caught_up`, which resets the ADR-042 count. An
+    /// upgrade, a refresh, a send or a timer never does.
+    caught_up: bool,
 }
 
 struct Driver<A, B: AccountApi> {
@@ -266,10 +303,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut refresh_required = false;
         let mut used_access = None;
         let mut sample = 0_u64;
+        let mut auth = AuthFailures::default();
         let mut wakeups = Wakeups {
             outbound: &outbound,
             send_pause: None,
             paced: false,
+            caught_up: false,
         };
         loop {
             self.state.send_replace(SyncState::Connecting);
@@ -296,25 +335,25 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     }
                     if refresh_required {
                         // Complete an already-started HTTPS rotation so the single-use
-                        // replacement token is committed and published before pause exits.
-                        match self.account.force_refresh(self.identity).await {
-                            Ok(()) => {
+                        // replacement token is committed and published before pause exits,
+                        // unless another task already rotated since `used_access` was tried.
+                        match self
+                            .account
+                            .refresh_if_access_unchanged(
+                                self.identity,
+                                used_access.as_deref(),
+                                &self.cancel,
+                            )
+                            .await
+                        {
+                            Ok(Some(access)) => {
                                 refresh_required = false;
                                 if self.cancel.is_cancelled() {
                                     return;
                                 }
-                                match cancellable(
-                                    &self.cancel,
-                                    self.account.access_token(self.identity),
-                                )
-                                .await
-                                {
-                                    Some(result) => {
-                                        result.map(|access| (machine, conversations, access))
-                                    }
-                                    None => return,
-                                }
+                                Ok((machine, conversations, access))
                             }
+                            Ok(None) => return,
                             Err(error) => {
                                 if self.cancel.is_cancelled() {
                                     return;
@@ -358,6 +397,9 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     &access,
                                 )
                                 .await;
+                            if std::mem::take(&mut wakeups.caught_up) {
+                                auth = AuthFailures::default();
+                            }
                             reconnect.maybe_reset_if_healthy(clock.elapsed());
                             reconnect.on_disconnected(clock.elapsed());
                             let _ = tokio::time::timeout(Duration::from_millis(500), async {
@@ -397,9 +439,17 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 }
                 _ if self.cancel.is_cancelled() => return,
                 Disconnect::Socket(WsError::Unauthorized) => {
+                    let current = self.account.access_token(self.identity).await.ok();
+                    // ADR-042: stop at the third rejected attempt that used a refreshed
+                    // token, keeping the session, cursor and pending sends. Transport
+                    // errors never reach this arm. A session that is gone or replaced
+                    // takes the sign-out path below instead.
+                    if current.is_some() && auth.reject() {
+                        self.state.send_replace(SyncState::ConnectionFailed);
+                        return;
+                    }
                     // A token rotated during this connection (in-band refresh) is
                     // tried on reconnect before spending another single-use refresh.
-                    let current = self.account.access_token(self.identity).await.ok();
                     refresh_required = current.is_none() || current == used_access;
                     None
                 }
@@ -823,6 +873,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             actions.extend(machine.handle(Input::Frame(frame)));
             if caught_up {
                 publish_live = true;
+                wakeups.caught_up = true;
             }
         }
     }

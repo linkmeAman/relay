@@ -9,7 +9,8 @@ import '../../application/chat_providers.dart';
 
 /// The connection banner of Chats and a chat: it shows only after the engine
 /// has not been live for 2 s, and never while live (UID-018, `design/12`
-/// §5). After close 4012 it offers a reconnect tap (ADR-040).
+/// §5). After close 4012 it offers a reconnect tap (ADR-040), and after a
+/// connection failure a retry tap (ADR-042, UID-023).
 class ChatConnectionBanner extends ConsumerWidget {
   const ChatConnectionBanner({super.key});
 
@@ -26,6 +27,8 @@ class ChatConnectionBanner extends ConsumerWidget {
         ChatConnection.serverUpdateNeeded =>
           RelayConnectionPhase.serverUpdateNeeded,
         ChatConnection.replaced => RelayConnectionPhase.replaced,
+        ChatConnection.connectionFailed =>
+          RelayConnectionPhase.connectionFailed,
       },
       notLiveFor: status.notLiveFor,
       threshold: ConnectionStatus.bannerThreshold,
@@ -34,8 +37,11 @@ class ChatConnectionBanner extends ConsumerWidget {
       offlineLabel: l10n.connectionOffline,
       serverUpdateLabel: l10n.connectionServerUpdateNeeded,
       replacedLabel: l10n.connectionReplaced,
-      actionHint: l10n.connectionReconnect,
-      // Reconnect only; a replaced connection never signs out (ADR-040).
+      connectionFailedLabel: l10n.connectionFailed,
+      actionHint: status.phase == ChatConnection.connectionFailed
+          ? l10n.connectionRetry
+          : l10n.connectionReconnect,
+      // Reconnect or retry only; neither state signs out (ADR-040, ADR-042).
       onAction: () =>
           unawaited(ref.read(connectionStatusProvider.notifier).reconnect()),
     );

@@ -13,6 +13,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Stopped states that only an explicit reconnect or a lifecycle resume may leave:
+/// close `4012` (ADR-040) and the post-refresh authentication bound (ADR-042).
+pub(crate) fn waits_for_explicit_start(state: &SyncState) -> bool {
+    matches!(state, SyncState::Replaced | SyncState::ConnectionFailed)
+}
+
 /// Forwarding future handed to the caller's task tracker.
 pub(crate) type Forwarder = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
@@ -72,7 +78,8 @@ impl DriverSupervisor {
 
     /// Start a driver unless one is live, which returns `None`. `spawn` builds the
     /// driver from the new token; `track` owns the forwarder task. Ordinary chat
-    /// calls use this, so a replaced driver stays stopped (ADR-040).
+    /// calls use this, so a replaced or connection-failed driver stays stopped
+    /// (ADR-040, ADR-042).
     pub(crate) fn start(
         &self,
         token: CancellationToken,
@@ -83,9 +90,10 @@ impl DriverSupervisor {
     }
 
     /// Like [`Self::start`], for an explicit reconnect or a lifecycle resume: these
-    /// may restart after `4012` (ADR-040, `PRO-030`). A driver that stopped as
-    /// replaced is retired first even if its forwarder has not run yet, so its late
-    /// publication is fenced by its own token and never reaches the successor.
+    /// may restart after `4012` or a connection failure (ADR-040, ADR-042,
+    /// `PRO-030`). A driver that stopped in such a state is retired first even if
+    /// its forwarder has not run yet, so its late publication is fenced by its own
+    /// token and never reaches the successor.
     /// Update-required and headless reset still block.
     pub(crate) fn start_explicit(
         &self,
@@ -96,10 +104,11 @@ impl DriverSupervisor {
         self.start_with(token, spawn, track, true)
     }
 
-    /// Retire the current driver if it stopped as replaced; it has already ended.
+    /// Retire the current driver if it stopped as replaced or connection-failed;
+    /// it has already ended.
     pub(crate) fn retire_replaced(&self) {
         if let Some(current) = self.current().as_ref()
-            && *current.state.borrow() == SyncState::Replaced
+            && waits_for_explicit_start(&current.state.borrow())
         {
             current.control.cancel();
         }
@@ -115,13 +124,13 @@ impl DriverSupervisor {
         let mut current = self.current();
         if explicit
             && let Some(current) = current.as_ref()
-            && *current.state.borrow() == SyncState::Replaced
+            && waits_for_explicit_start(&current.state.borrow())
         {
             current.control.cancel();
         }
         let gated = match *self.state.borrow() {
             SyncState::UpdateRequired | SyncState::ResetRequired => true,
-            SyncState::Replaced => !explicit,
+            ref state if waits_for_explicit_start(state) => !explicit,
             _ => false,
         };
         if gated
@@ -149,22 +158,23 @@ impl DriverSupervisor {
         Some(control)
     }
 
-    /// Lift the `4012` gate when the session identity changed (ADR-040).
+    /// Lift the `4012` or connection-failed gate when the session identity
+    /// changed (ADR-040, ADR-042).
     pub(crate) fn clear_replaced(&self) {
         clear_replaced(&self.state);
     }
 
     /// Cancel before reading the driver's latest state; forwarding may still be pending.
-    /// Update-required, headless reset and replaced stay as they are; other states
-    /// become offline. A resume may still restart a replaced driver (ADR-040).
+    /// Update-required, headless reset, replaced and connection-failed stay as they
+    /// are; other states become offline. A resume may still restart a replaced or
+    /// connection-failed driver (ADR-040, ADR-042).
     pub(crate) fn pause(&self) {
         let current = self.current();
         let terminal = current.as_ref().and_then(|current| {
             current.control.cancel();
             match current.state.borrow().clone() {
-                state @ (SyncState::UpdateRequired
-                | SyncState::ResetRequired
-                | SyncState::Replaced) => Some(state),
+                state @ (SyncState::UpdateRequired | SyncState::ResetRequired) => Some(state),
+                state if waits_for_explicit_start(&state) => Some(state),
                 _ => None,
             }
         });
@@ -173,10 +183,9 @@ impl DriverSupervisor {
                 *state = terminal;
                 return true;
             }
-            if matches!(
-                *state,
-                SyncState::UpdateRequired | SyncState::ResetRequired | SyncState::Replaced
-            ) {
+            if matches!(*state, SyncState::UpdateRequired | SyncState::ResetRequired)
+                || waits_for_explicit_start(state)
+            {
                 return false;
             }
             *state = SyncState::Offline { retry_in_ms: 0 };
@@ -185,11 +194,11 @@ impl DriverSupervisor {
     }
 }
 
-/// Turns a `Replaced` runtime state into `Offline` so an ordinary start may run.
-/// Other states are left as they are.
+/// Turns a `Replaced` or `ConnectionFailed` runtime state into `Offline` so an
+/// ordinary start may run. Other states are left as they are.
 pub(crate) fn clear_replaced(state: &watch::Sender<SyncState>) {
     state.send_if_modified(|state| {
-        if *state != SyncState::Replaced {
+        if !waits_for_explicit_start(state) {
             return false;
         }
         *state = SyncState::Offline { retry_in_ms: 0 };
@@ -727,7 +736,82 @@ mod tests {
         );
     }
 
-    /// Lifting the gate changes only `Replaced`; other states are left alone.
+    /// ADR-042: a connection-failed driver blocks ordinary starts (chat reads,
+    /// sends) and survives a pause; an explicit retry or a resume starts the next
+    /// driver, whose own count starts from zero.
+    #[tokio::test]
+    async fn connection_failed_blocks_ordinary_start_until_retry_or_resume() {
+        for resume in [false, true] {
+            let sup = supervisor();
+            let drivers = Drivers::default();
+            let mut state = sup.subscribe_state();
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .unwrap();
+            drivers.set_state(0, SyncState::ConnectionFailed);
+            wait_for_state(&mut state, SyncState::ConnectionFailed).await;
+            drivers.0.lock().unwrap().clear();
+            tokio::time::timeout(Duration::from_secs(2), sup.take_forwarder().unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!sup.is_live());
+            if resume {
+                sup.pause();
+            }
+            assert_eq!(*state.borrow(), SyncState::ConnectionFailed);
+            for _ in 0..3 {
+                assert!(
+                    sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                        .is_none(),
+                    "an ordinary start must not restart a failed connection"
+                );
+            }
+            assert_eq!(drivers.len(), 0);
+            let next = sup
+                .start_explicit(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .unwrap();
+            assert_eq!(drivers.len(), 1);
+            assert!(!next.is_cancelled());
+            assert_eq!(*state.borrow_and_update(), SyncState::Connecting);
+        }
+    }
+
+    /// ADR-042 session fence: a retry retires a connection-failed driver whose
+    /// forwarder has not run yet, so its late state never reaches the successor.
+    #[tokio::test]
+    async fn stale_connection_failed_driver_cannot_stop_its_successor() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let mut state = sup.subscribe_state();
+        let old = sup
+            .start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        // No await: the current-thread runtime cannot forward this state yet.
+        drivers.set_state(0, SyncState::ConnectionFailed);
+        let successor = sup
+            .start_explicit(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        assert!(old.is_cancelled());
+        drivers.set_state(1, SyncState::Live);
+        wait_for_state(&mut state, SyncState::Live).await;
+        drivers.set_state(0, SyncState::ConnectionFailed);
+        drop(drivers.0.lock().unwrap().remove(0));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(*state.borrow(), SyncState::Live);
+        assert!(!successor.is_cancelled());
+        assert!(sup.is_live());
+    }
+
+    /// A changed session identity lifts the connection-failed gate like `4012`.
+    #[test]
+    fn clear_replaced_lifts_connection_failed() {
+        let (tx, _rx) = watch::channel(SyncState::ConnectionFailed);
+        clear_replaced(&tx);
+        assert_eq!(*tx.borrow(), SyncState::Offline { retry_in_ms: 0 });
+    }
+
+    /// Lifting the gate changes only `Replaced` (and `ConnectionFailed`, above);
+    /// other states are left alone.
     #[test]
     fn clear_replaced_leaves_other_states() {
         for other in [

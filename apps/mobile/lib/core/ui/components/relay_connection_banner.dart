@@ -9,6 +9,8 @@ import '../tokens/relay_spacing.dart';
 /// user can act on, so it never reads as a transient "Updating…" (ADR-029).
 /// [replaced] means a newer connection of this device took over (close 4012):
 /// the engine stays stopped until the user reconnects (ADR-040).
+/// [connectionFailed] means the server kept rejecting refreshed credentials:
+/// the engine stays stopped until the user retries (ADR-042, UID-023).
 enum RelayConnectionPhase {
   live,
   connecting,
@@ -16,6 +18,7 @@ enum RelayConnectionPhase {
   offline,
   serverUpdateNeeded,
   replaced,
+  connectionFailed,
 }
 
 /// Slim strip under the app bar while the engine is not live, shown only once
@@ -39,6 +42,7 @@ class RelayConnectionBanner extends StatelessWidget {
     this.offlineLabel,
     this.serverUpdateLabel,
     this.replacedLabel,
+    this.connectionFailedLabel,
     this.actionHint,
     this.onAction,
     @Deprecated('v2: use phase') bool? connected,
@@ -71,11 +75,15 @@ class RelayConnectionBanner extends StatelessWidget {
   /// The label of [RelayConnectionPhase.replaced]; it names the tap action.
   final String? replacedLabel;
 
+  /// The label of [RelayConnectionPhase.connectionFailed]; it names the retry.
+  final String? connectionFailedLabel;
+
   /// What a tap does, read by screen readers (for example "Reconnect").
   final String? actionHint;
 
-  /// Reconnects after [RelayConnectionPhase.replaced]; the strip becomes a
-  /// button only in that phase (ADR-040, UID-008).
+  /// Reconnects after [RelayConnectionPhase.replaced] or retries after
+  /// [RelayConnectionPhase.connectionFailed]; the strip becomes a button only
+  /// in those phases (ADR-040, ADR-042, UID-008).
   final VoidCallback? onAction;
   final Duration threshold;
 
@@ -96,12 +104,17 @@ class RelayConnectionBanner extends StatelessWidget {
     RelayConnectionPhase.serverUpdateNeeded =>
       serverUpdateLabel ?? _connectingLabel,
     RelayConnectionPhase.replaced => replacedLabel ?? _connectingLabel,
+    RelayConnectionPhase.connectionFailed =>
+      connectionFailedLabel ?? _connectingLabel,
     _ => _connectingLabel,
   };
 
-  /// The tap action, offered only while replaced.
-  VoidCallback? get action =>
-      phase == RelayConnectionPhase.replaced ? onAction : null;
+  /// The tap action, offered only while replaced or connection-failed.
+  VoidCallback? get action => switch (phase) {
+    RelayConnectionPhase.replaced ||
+    RelayConnectionPhase.connectionFailed => onAction,
+    _ => null,
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -127,6 +140,7 @@ class RelayConnectionBanner extends StatelessWidget {
       RelayConnectionPhase.offline => Icons.cloud_off_rounded,
       RelayConnectionPhase.serverUpdateNeeded => Icons.dns_rounded,
       RelayConnectionPhase.replaced => Icons.sync_disabled_rounded,
+      RelayConnectionPhase.connectionFailed => Icons.sync_problem_rounded,
       _ => Icons.sync_rounded,
     };
     final onTap = action;

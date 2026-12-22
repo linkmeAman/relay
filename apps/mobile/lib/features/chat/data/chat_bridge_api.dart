@@ -56,7 +56,8 @@ abstract class ChatBridgeApi {
   /// The current sync state, then every change.
   Stream<bridge_chat.ChatSyncState> states();
 
-  /// Restarts sync after the engine stopped as `replaced` (ADR-040).
+  /// Restarts sync after the engine stopped as `replaced` or
+  /// `connection_failed` (ADR-040, ADR-042).
   Future<void> reconnect();
 
   /// The signed-in account's own user id.

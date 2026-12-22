@@ -299,6 +299,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get connectionReconnect => 'Reconnect';
 
   @override
+  String get connectionFailed => 'Can\'t connect – Retry';
+
+  @override
+  String get connectionRetry => 'Retry';
+
+  @override
   String get newChatSearchHint => 'friend_username';
 
   @override

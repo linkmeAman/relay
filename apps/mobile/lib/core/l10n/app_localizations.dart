@@ -588,6 +588,18 @@ abstract class AppLocalizations {
   /// **'Reconnect'**
   String get connectionReconnect;
 
+  /// Tappable connection banner after the server rejected three connection attempts that used refreshed credentials (ADR-042, UID-023). The session is kept; tapping retries. No sign-out and no modal.
+  ///
+  /// In en, this message translates to:
+  /// **'Can\'t connect – Retry'**
+  String get connectionFailed;
+
+  /// Screen-reader hint for what tapping the can't-connect banner does (ADR-042).
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get connectionRetry;
+
   /// Hint of the New chat search field, after the @ prefix (design/14 §2).
   ///
   /// In en, this message translates to:

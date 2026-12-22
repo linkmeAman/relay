@@ -922,6 +922,27 @@ void main() {
     },
   );
 
+  // ADR-042: `connection_failed` is its own phase, never `offline` or a
+  // sign-out, and only the explicit retry asks the engine to restart.
+  test(
+    'watchConnection maps connection_failed and reconnect retries',
+    () async {
+      final phases = <ConnectionPhase>[];
+      final subscription = repository.watchConnection().listen(phases.add);
+      await pumpEventQueue();
+
+      api.emitState('connection_failed');
+      await pumpEventQueue();
+      expect(phases, [ConnectionPhase.connectionFailed]);
+      expect(api.reconnectCalls, 0);
+
+      await repository.reconnect();
+      expect(api.reconnectCalls, 1);
+
+      await subscription.cancel();
+    },
+  );
+
   test('isSelf compares the handle owner with the signed-in account', () async {
     expect(await repository.isSelf('me'), isTrue);
     expect(await repository.isSelf('alice'), isFalse);

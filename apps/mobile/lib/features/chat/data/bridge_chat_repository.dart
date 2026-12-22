@@ -48,7 +48,8 @@ DateTime _localTimestamp(String value) {
 /// build does not know keeps the last known phase. `reset_required` is the
 /// engine waiting on a server that can't name its snapshot head, which only a
 /// server update resolves (ADR-029), so it never reads as "Updating…".
-/// `replaced` (close 4012) keeps the session and is not a sign-out (ADR-040).
+/// `replaced` (close 4012) and `connection_failed` (ADR-042) keep the session
+/// and are not a sign-out (ADR-040).
 ConnectionPhase? _phase(String state) {
   return switch (state) {
     'live' => ConnectionPhase.live,
@@ -58,6 +59,7 @@ ConnectionPhase? _phase(String state) {
     'offline' || 'signed_out' => ConnectionPhase.offline,
     'update_required' => ConnectionPhase.updateRequired,
     'replaced' => ConnectionPhase.replaced,
+    'connection_failed' => ConnectionPhase.connectionFailed,
     _ => null,
   };
 }

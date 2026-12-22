@@ -41,6 +41,10 @@ pub(crate) enum Error {
         "the server asked for a history reset without an event head; upgrade the server, then run relay listen again (the saved cursor is unchanged)"
     )]
     ResetNeedsServerUpgrade,
+    #[error(
+        "can't connect: the server rejected the refreshed session 3 times in a row; the saved session is kept. Run relay listen again to retry, or relay login if it keeps failing"
+    )]
+    ConnectionFailed,
     #[error("another relay command replaced or removed the saved session; run relay listen again")]
     SessionChanged,
     #[error(
@@ -71,6 +75,10 @@ pub(crate) enum Error {
 /// ADR-040), so scripts can tell it from other failures and reconnect deliberately.
 const EXIT_REPLACED: u8 = 3;
 
+/// Exit status when `listen` stopped after three rejected connection attempts that used
+/// a refreshed token (ADR-042); the saved session is kept, so running it again retries.
+const EXIT_CONNECTION_FAILED: u8 = 4;
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -100,6 +108,7 @@ fn main() -> ExitCode {
 fn exit_code(error: &Error) -> ExitCode {
     match error {
         Error::Ws(WsError::Replaced) => ExitCode::from(EXIT_REPLACED),
+        Error::ConnectionFailed => ExitCode::from(EXIT_CONNECTION_FAILED),
         _ => ExitCode::FAILURE,
     }
 }
@@ -280,6 +289,21 @@ mod tests {
             exit_code(&Error::Ws(WsError::SessionRevoked)),
             ExitCode::FAILURE
         );
+    }
+
+    /// ADR-042: the auth-failure stop keeps the session, says how to retry and has
+    /// its own exit status, distinct from replaced and from generic failures.
+    #[test]
+    fn connection_failed_has_its_own_message_and_exit_status() {
+        let message = Error::ConnectionFailed.to_string();
+        assert!(message.starts_with("can't connect: "), "{message}");
+        assert!(message.contains("session is kept"), "{message}");
+        assert!(message.contains("relay listen again"), "{message}");
+        assert_eq!(
+            exit_code(&Error::ConnectionFailed),
+            ExitCode::from(EXIT_CONNECTION_FAILED)
+        );
+        assert_ne!(EXIT_CONNECTION_FAILED, EXIT_REPLACED);
     }
 
     #[test]

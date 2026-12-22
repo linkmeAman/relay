@@ -476,6 +476,49 @@ void main() {
         );
       });
     });
+
+    // ADR-042, UID-023: connection-failed is its own phase until the user
+    // retries; the retry goes to the repository and nothing else restarts it.
+    test('keeps connection failed until the user retries', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository()
+          ..phase = ConnectionPhase.connectionFailed;
+        final providers = container(repository);
+        final subscription = providers.listen(
+          connectionStatusProvider,
+          (_, _) {},
+        );
+        addTearDown(subscription.close);
+        async.flushMicrotasks();
+
+        expect(
+          providers.read(connectionStatusProvider).phase,
+          ChatConnection.connectionFailed,
+        );
+        async.elapse(const Duration(minutes: 5));
+        expect(
+          providers.read(connectionStatusProvider),
+          const ConnectionStatus(
+            phase: ChatConnection.connectionFailed,
+            notLiveFor: ConnectionStatus.bannerThreshold,
+          ),
+        );
+        expect(repository.reconnectCalls, 0, reason: 'no timer retries');
+
+        unawaited(
+          providers.read(connectionStatusProvider.notifier).reconnect(),
+        );
+        async.flushMicrotasks();
+        expect(repository.reconnectCalls, 1);
+
+        repository.setPhase(ConnectionPhase.live);
+        async.flushMicrotasks();
+        expect(
+          providers.read(connectionStatusProvider),
+          const ConnectionStatus(),
+        );
+      });
+    });
   });
 
   test('my handle comes from the repository and follows changes', () async {
