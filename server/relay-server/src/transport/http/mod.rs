@@ -1075,6 +1075,114 @@ mod tests {
         );
     }
 
+    /// Missing, null and wrong-typed fields fail in JSON extraction on the real
+    /// router: the fixed `invalid_request` body, no port call and no Argon2 job,
+    /// whether or not the account exists (ADR-051).
+    #[tokio::test]
+    async fn verify_and_reset_reject_bad_json_before_any_port_or_argon2_job() {
+        use rate_limit::tests::{post, serve_as};
+        use serde_json::{Value, json};
+        const PW: &str = "chosen verify password";
+        const KNOWN: &str = "pending@example.com";
+        let (auth, email, fake) = harness();
+        let auth = Arc::new(auth);
+        let s = state::AppState::new(auth.clone());
+        auth_routes::register(State(s.clone()), register_body("pending_h", KNOWN, PW))
+            .await
+            .unwrap();
+        auth.flush_email().await;
+        let verify_code = code(&email).await;
+        auth.request_password_reset(KNOWN).await.unwrap();
+        auth.flush_email().await;
+        let reset_code = reset(&email).await;
+        let stop = CancellationToken::new();
+        let address = serve_as(router(s), [192, 0, 2, 1], &stop).await;
+        let invalid_request = json!({"code": "invalid_request", "message": "invalid request"});
+        fake.take_trace();
+
+        for (path, live_code) in [
+            (paths::VERIFY_EMAIL, &verify_code),
+            (paths::PASSWORD_RESET_CONFIRM, &reset_code),
+        ] {
+            for address_in_body in [KNOWN, "absent@example.com"] {
+                // Every other field is valid and the code is live, so a lenient
+                // extractor would go on to the account lookup.
+                let valid = json!({
+                    "email": address_in_body,
+                    "code": live_code,
+                    "new_password": PW,
+                });
+                let number: u64 = live_code.parse().unwrap();
+                let mut bodies = Vec::new();
+                for field in ["email", "code", "new_password"] {
+                    let mut missing = valid.clone();
+                    missing.as_object_mut().unwrap().remove(field);
+                    bodies.push((format!("{field} missing"), missing));
+                    // A numeric code or password would be accepted if coerced.
+                    let numeric = if field == "new_password" {
+                        json!(123_456_789_012_u64)
+                    } else {
+                        json!(number)
+                    };
+                    for wrong in [
+                        Value::Null,
+                        numeric,
+                        json!(true),
+                        json!([valid[field]]),
+                        json!({ "value": valid[field] }),
+                    ] {
+                        let mut body = valid.clone();
+                        body[field] = wrong.clone();
+                        bodies.push((format!("{field}={wrong}"), body));
+                    }
+                }
+                if path == paths::VERIFY_EMAIL {
+                    for wrong in [
+                        json!(12_345),
+                        json!(true),
+                        json!(["free_h"]),
+                        json!({"value": "free_h"}),
+                    ] {
+                        let mut body = valid.clone();
+                        body["handle"] = wrong.clone();
+                        bodies.push((format!("handle={wrong}"), body));
+                    }
+                }
+                for (case, body) in bodies {
+                    let reply = post(address, path, &body.to_string()).await;
+                    let at = format!("{path} {address_in_body} {case}");
+                    assert_eq!(reply.status, 400, "{at}");
+                    assert_eq!(reply.body, invalid_request, "{at}");
+                    assert!(fake.take_trace().is_empty(), "{at}");
+                }
+            }
+        }
+        assert_eq!(fake.attempts(), 0);
+
+        // The optional handle may be omitted: the same request shape reaches
+        // proof, and succeeds for the account that holds the code. Reset goes
+        // first because verification invalidates reset codes.
+        for (path, live_code) in [
+            (paths::PASSWORD_RESET_CONFIRM, &reset_code),
+            (paths::VERIFY_EMAIL, &verify_code),
+        ] {
+            let mut body = json!({
+                "email": "absent@example.com",
+                "code": live_code,
+                "new_password": PW,
+            });
+            let reply = post(address, path, &body.to_string()).await;
+            assert_eq!(reply.status, 400, "{path}");
+            assert_eq!(reply.body["code"], "invalid_code", "{path}");
+            assert_eq!(fake.take_trace(), ["find", "verify_code_dummy"], "{path}");
+            body["email"] = json!(KNOWN);
+            let reply = post(address, path, &body.to_string()).await;
+            assert_eq!(reply.status, 204, "{path}");
+            assert!(fake.take_trace().contains(&"commit"), "{path}");
+        }
+        stop.cancel();
+    }
+
     /// The Argon2 jobs of each step of ADR-050's probe sequence, for one state
     /// of the target email E.
     async fn argon2_jobs_in_world(world: &str) -> Vec<Vec<&'static str>> {

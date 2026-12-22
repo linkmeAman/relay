@@ -3001,6 +3001,71 @@ mod service_tests {
         }
     }
 
+    /// A reset code that expires while confirmation waits for the user lock,
+    /// the code lock, the password hash or the last write before commit answers
+    /// `invalid_code` and changes nothing (ADR-051).
+    #[tokio::test]
+    async fn reset_confirm_expiry_at_every_wait_unit() {
+        use std::sync::atomic::AtomicUsize;
+        for wait_point in ["user", "code", "hash", "last_write"] {
+            let (mut s, _) = pending_with_session("a@example.com", "alice").await;
+            s.request_password_reset("a@example.com").await.unwrap();
+            let code = last_reset_code(&s).await;
+            let jobs = Arc::new(Mutex::new(Vec::new()));
+            s.hasher.trace = Some(jobs.clone());
+            let reached = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            let pause = Some((reached.clone(), resume.clone()));
+            if wait_point == "hash" {
+                // Job 1 checks the code; job 2 hashes the new password.
+                let started = AtomicUsize::new(0);
+                let clock = s.ports.clock.clone();
+                s.hasher.on_start = Some(Arc::new(move || {
+                    if started.fetch_add(1, Ordering::SeqCst) == 1 {
+                        clock.0.fetch_add(30 * 60, Ordering::SeqCst);
+                    }
+                }));
+                // Tripwire: the first write would answer `Internal`, so the
+                // expiry must be caught before anything is written.
+                s.ports.fake.0.lock().unwrap().fail_step = Some("consume");
+            } else {
+                let mut state = s.ports.fake.0.lock().unwrap();
+                match wait_point {
+                    "user" => state.pause_lock_active = pause,
+                    "code" => state.pause_lock_newest = pause,
+                    _ => state.pause_revoke_sessions = pause,
+                }
+            }
+            let s = Arc::new(s);
+            let before = promotion_state(&s);
+            let task = tokio::spawn({
+                let s = s.clone();
+                async move {
+                    s.confirm_password_reset("a@example.com", &code, password("reset-pw-expired"))
+                        .await
+                }
+            });
+            if wait_point != "hash" {
+                reached.notified().await;
+                s.ports.clock.0.fetch_add(30 * 60, Ordering::SeqCst);
+                resume.notify_one();
+            }
+            assert_eq!(
+                task.await.unwrap(),
+                Err(Error::InvalidCode),
+                "wait_point={wait_point}"
+            );
+            assert_eq!(promotion_state(&s), before, "wait_point={wait_point}");
+            // A code that expired during a lock wait is never checked or
+            // hashed for; the one Argon2 job is the dummy verification.
+            let expected: &[&str] = match wait_point {
+                "user" | "code" => &["verify_code_dummy"],
+                _ => &["verify_code", "hash_password"],
+            };
+            assert_eq!(*jobs.lock().unwrap(), expected, "wait_point={wait_point}");
+        }
+    }
+
     /// A login with the registration password is held in its password check
     /// while verification replaces that password. A pending account is never a
     /// login candidate, so this login cannot reach the user lock; the reset
