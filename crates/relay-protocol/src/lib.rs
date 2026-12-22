@@ -296,6 +296,9 @@ pub enum CloseCode {
     RateLimited = 4009,
     /// The server is draining; reconnect with jitter (`PRO-020`, `BE-034`).
     ServerDraining = 4010,
+    /// A newer connection of this device replaced this one: stop automatic
+    /// reconnect and keep the credentials (`PRO-019`, `PRO-020`, `CE-043`, ADR-040).
+    ConnectionReplaced = 4012,
 }
 
 impl CloseCode {
@@ -399,6 +402,7 @@ mod tests {
             (CloseCode::SlowConsumer, 4008),
             (CloseCode::RateLimited, 4009),
             (CloseCode::ServerDraining, 4010),
+            (CloseCode::ConnectionReplaced, 4012),
         ] {
             assert_eq!(code.as_u16(), number);
         }
@@ -416,6 +420,7 @@ mod tests {
                 CloseCode::SlowConsumer => 4008,
                 CloseCode::RateLimited => 4009,
                 CloseCode::ServerDraining => 4010,
+                CloseCode::ConnectionReplaced => 4012,
             }
         }
 
@@ -426,12 +431,17 @@ mod tests {
             CloseCode::SlowConsumer,
             CloseCode::RateLimited,
             CloseCode::ServerDraining,
+            CloseCode::ConnectionReplaced,
         ];
         let mut seen = std::collections::BTreeSet::new();
         for code in all {
             let number = code.as_u16();
             assert_eq!(number, from_table(code));
-            assert!(matches!(number, 4001 | 4002 | 4003 | 4008 | 4009 | 4010));
+            // ADR-040 added 4012 to the table; the allowed set grows by exactly that code.
+            assert!(matches!(
+                number,
+                4001 | 4002 | 4003 | 4008 | 4009 | 4010 | 4012
+            ));
             seen.insert(number);
         }
         assert_eq!(seen.len(), all.len(), "close codes must be distinct");
