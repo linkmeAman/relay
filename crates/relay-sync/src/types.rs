@@ -65,6 +65,22 @@ pub enum Input {
     },
     /// The outstanding transaction rolled back; the durable cursor is unchanged.
     BatchFailed,
+    /// The caller still owes an earlier `retry_after_ms` wait (for example across a
+    /// reconnect); hold every send until [`Input::SendsResumed`].
+    SendsPaused,
+    /// The `retry_after_ms` wait from [`Action::PauseSends`] elapsed; resume sending.
+    SendsResumed,
+    /// An earlier socket was still pacing when it closed: keep sending one at a time,
+    /// without a wait, until the pending queue drains (SEC-020 burst stays spent).
+    PaceSends,
+    /// The paced send from [`SyncMachine::paced_send_in_flight`] got no acceptance, echo
+    /// or error within the caller's bound; a stale ID is ignored.
+    ///
+    /// [`SyncMachine::paced_send_in_flight`]: crate::SyncMachine::paced_send_in_flight
+    PacedSendTimedOut {
+        /// Idempotency key of the paced send that went unanswered.
+        client_message_id: ClientMessageId,
+    },
     /// Snapshot replacement committed with the pre-fetch head, preserving pending sends.
     SnapshotApplied {
         /// Event head captured before the snapshot was fetched.
@@ -119,6 +135,12 @@ pub enum Action {
     },
     /// Replace local state from a snapshot after `sync.reset_required`.
     ResetSnapshot,
+    /// Keep the transport open but send nothing until `retry_after_ms` has elapsed, then
+    /// report [`Input::SendsResumed`]; queued sends then go one at a time (PRO-018).
+    PauseSends {
+        /// Server-requested minimum wait in milliseconds before the next send.
+        retry_after_ms: u64,
+    },
     /// Close the old transport; honor this minimum delay before connecting again.
     Reconnect {
         /// Server-requested delay in milliseconds; `None` uses the default backoff.

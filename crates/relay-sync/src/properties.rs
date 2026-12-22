@@ -10,6 +10,8 @@ struct Client {
     pending: BTreeSet<u64>,
     confirmations: BTreeMap<u64, usize>,
     transaction: Option<(Vec<Event>, EventSeq)>,
+    // The adapter's retry_after_ms timer is running; it outlives the socket (PRO-018).
+    paused: bool,
 }
 
 impl Client {
@@ -21,6 +23,7 @@ impl Client {
             pending: (1..=head).collect(),
             confirmations: BTreeMap::new(),
             transaction: None,
+            paused: false,
         };
         client.restart();
         client
@@ -29,6 +32,9 @@ impl Client {
     fn restart(&mut self) {
         self.transaction = None;
         self.machine = SyncMachine::new(self.cursor);
+        if self.paused {
+            self.input(Input::SendsPaused);
+        }
         for n in self.pending.clone() {
             self.input(send(n));
         }
@@ -47,6 +53,11 @@ impl Client {
                     self.transaction = Some((events, new_cursor));
                 }
                 Action::SendAck { cursor } => assert_eq!(cursor, self.cursor),
+                Action::SendMessage { .. } => {
+                    assert!(!self.paused, "sent before retry_after_ms elapsed");
+                }
+                Action::PauseSends { .. } => self.paused = true,
+                Action::Reconnect { .. } => {}
                 Action::MarkConfirmed {
                     client_message_id,
                     message_id,
@@ -84,7 +95,22 @@ impl Client {
         }));
     }
 
+    fn resume(&mut self) {
+        self.paused = false;
+        self.input(Input::SendsResumed);
+    }
+
+    fn rate_limited(&mut self, n: Option<u64>) {
+        let mut payload = ErrorFrame::new(ErrorCode::RateLimited, "ignored");
+        payload.retry_after_ms = Some(200);
+        self.input(Input::Frame(ServerFrame::Error {
+            client_message_id: n.map(id),
+            payload,
+        }));
+    }
+
     fn finish(&mut self, head: u64) {
+        self.resume();
         self.commit(true);
         self.input(Input::Disconnected);
         // An old transaction must complete before the next hello.
@@ -139,7 +165,7 @@ proptest! {
     #[test]
     fn proptest_arbitrary_transport_and_apply_crashes_converge(
         head in 1u64..40,
-        operations in prop::collection::vec((0u8..12, any::<u16>()), 0..160),
+        operations in prop::collection::vec((0u8..16, any::<u16>()), 0..160),
     ) {
         let mut client = Client::new(head);
         client.input(Input::Connected);
@@ -156,6 +182,10 @@ proptest! {
                 8 => { client.commit(false); client.restart(); } // crash after commit, before callback/ack
                 9 => client.input(accepted(n, n)),
                 10 if client.pending.contains(&n) => client.input(send(n)),
+                11 => client.rate_limited(Some(n)),
+                12 => client.rate_limited(None), // frame flood
+                13 => client.resume(),
+                14 => client.input(Input::PacedSendTimedOut { client_message_id: id(n) }),
                 _ => {} // dropped frame
             }
         }

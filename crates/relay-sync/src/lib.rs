@@ -19,10 +19,25 @@ pub struct SyncMachine {
     buffered: Vec<(Event, Option<ClientMessageId>)>,
     applying: Vec<(Event, Option<ClientMessageId>)>,
     pending: Vec<PendingSend>,
+    pacing: Pacing,
     // shortcut: completed IDs live until drop; use durable lookups if long sessions need bounded caches.
     completed_clients: Vec<ClientMessageId>,
     failed_clients: Vec<ClientMessageId>,
     confirmed_messages: Vec<MessageId>,
+}
+
+/// Send pacing after `rate_limited` (PRO-018): the connection stays open, sends wait out
+/// `retry_after_ms`, then go one at a time in creation order until the queue drains.
+#[derive(Default)]
+struct Pacing {
+    /// A rate limit was seen; send stop-and-wait until no pending send remains.
+    paced: bool,
+    /// The caller is waiting out `retry_after_ms`; no send may leave until resumed.
+    paused: bool,
+    /// The paced send awaiting its acceptance, failure or own-event echo.
+    in_flight: Option<ClientMessageId>,
+    /// Transmissions emitted while paced, so each attempt gets its own answer deadline.
+    attempts: u64,
 }
 
 struct PendingSend {
@@ -54,10 +69,21 @@ impl SyncMachine {
             buffered: Vec::new(),
             applying: Vec::new(),
             pending: Vec::new(),
+            pacing: Pacing::default(),
             completed_clients: Vec::new(),
             failed_clients: Vec::new(),
             confirmed_messages: Vec::new(),
         }
+    }
+    /// The paced send awaiting an answer and its attempt number. The caller bounds the
+    /// wait and reports [`Input::PacedSendTimedOut`] if nothing resolves it in time.
+    pub fn paced_send_in_flight(&self) -> Option<(ClientMessageId, u64)> {
+        self.pacing.in_flight.map(|id| (id, self.pacing.attempts))
+    }
+    /// Whether sends still go one at a time after a rate limit; the caller carries this
+    /// to the next socket with [`Input::PaceSends`] until the queue drains.
+    pub fn is_pacing(&self) -> bool {
+        self.pacing.paced
     }
     /// Last cursor acknowledged by the persistence adapter.
     pub fn cursor(&self) -> EventSeq {
@@ -94,13 +120,38 @@ impl SyncMachine {
                     conversation_id,
                     body,
                 };
-                let actions = if self.live {
-                    vec![pending.action()]
+                self.pending.push(pending);
+                if self.pacing.paced {
+                    self.pump()
+                } else if self.live {
+                    self.pending
+                        .last()
+                        .map(PendingSend::action)
+                        .into_iter()
+                        .collect()
                 } else {
                     Vec::new()
-                };
-                self.pending.push(pending);
-                actions
+                }
+            }
+            Input::SendsPaused => {
+                self.pacing.paced = true;
+                self.pacing.paused = true;
+                Vec::new()
+            }
+            Input::PaceSends => {
+                self.pacing.paced = true;
+                self.pump()
+            }
+            Input::SendsResumed => {
+                self.pacing.paused = false;
+                self.pump()
+            }
+            Input::PacedSendTimedOut { client_message_id }
+                if self.live && self.pacing.in_flight == Some(client_message_id) =>
+            {
+                // The server may have dropped it silently (SEC-022 streaks); resync on a
+                // fresh socket, which resends it after catch-up (CE-034).
+                self.reconnect(None)
             }
             Input::BatchApplied { up_to } => self.applied(up_to),
             Input::BatchFailed if !self.applying.is_empty() => {
@@ -140,6 +191,8 @@ impl SyncMachine {
         self.live = false;
         self.caught_up = None;
         self.buffered.clear();
+        // A pause outlives the socket: the caller still owes the full retry_after_ms.
+        self.pacing.in_flight = None;
         vec![Action::Reconnect { retry_after_ms }]
     }
 
@@ -176,12 +229,16 @@ impl SyncMachine {
             ServerFrame::MessageAccepted {
                 client_message_id,
                 payload,
-            } => self.confirm(
-                client_message_id,
-                payload.conversation_id,
-                payload.message_id,
-                payload.sequence_number,
-            ),
+            } => {
+                let mut actions = self.confirm(
+                    client_message_id,
+                    payload.conversation_id,
+                    payload.message_id,
+                    payload.sequence_number,
+                );
+                actions.extend(self.pump());
+                actions
+            }
             ServerFrame::Error {
                 client_message_id,
                 payload,
@@ -231,6 +288,8 @@ impl SyncMachine {
                 actions.extend(self.confirm(id, event.conversation_id, message, sequence));
             }
         }
+        // Settle the whole batch first, so nothing it confirmed is sent again.
+        actions.extend(self.pump());
         if self.resetting {
             actions.push(Action::ResetSnapshot);
             return actions;
@@ -256,7 +315,34 @@ impl SyncMachine {
             return Vec::new();
         }
         self.live = true;
+        if self.pacing.paced {
+            // Sends from before catch-up are resent here (CE-034), so none is in flight.
+            self.pacing.in_flight = None;
+            return self.pump();
+        }
         self.pending.iter().map(PendingSend::action).collect()
+    }
+
+    /// Emits the oldest pending send while paced, unless one is in flight or paused.
+    fn pump(&mut self) -> Vec<Action> {
+        if !self.pacing.paced || self.pacing.paused || !self.live || self.pacing.in_flight.is_some()
+        {
+            return Vec::new();
+        }
+        let Some(next) = self.pending.first() else {
+            self.pacing.paced = false;
+            return Vec::new();
+        };
+        self.pacing.in_flight = Some(next.client_message_id);
+        self.pacing.attempts += 1;
+        vec![next.action()]
+    }
+
+    /// Frees the paced slot if `id` held it; callers pump once their batch is settled.
+    fn settled(&mut self, id: ClientMessageId) {
+        if self.pacing.in_flight == Some(id) {
+            self.pacing.in_flight = None;
+        }
     }
 
     fn confirm(
@@ -279,6 +365,7 @@ impl SyncMachine {
         self.confirmed_messages.push(message);
         self.pending.remove(index);
         self.completed_clients.push(id);
+        self.settled(id);
         vec![Action::MarkConfirmed {
             client_message_id: id,
             message_id: message,
@@ -287,12 +374,27 @@ impl SyncMachine {
     }
 
     fn error(&mut self, id: Option<ClientMessageId>, error: ErrorFrame) -> Vec<Action> {
+        if error.code == ErrorCode::RateLimited
+            && let Some(retry_after_ms) = error.retry_after_ms
+        {
+            if !self.live {
+                // Before catch-up completes the refused frame may be sync.hello or a
+                // catch-up sync.ack, which nothing would retry on this socket (CE-031):
+                // resync on a fresh one after at least retry_after_ms (PRO-018).
+                return self.reconnect(Some(retry_after_ms));
+            }
+            // Keep the socket (PRO-018, CE-037): the rejected send and any frame the
+            // server dropped in the same streak stay pending and go again after the wait,
+            // reusing their client_message_id, so duplicates are idempotent.
+            self.pacing.paced = true;
+            self.pacing.paused = true;
+            self.pacing.in_flight = None;
+            return vec![Action::PauseSends { retry_after_ms }];
+        }
         if error.code.retryable() {
-            return self.reconnect(if error.code == ErrorCode::RateLimited {
-                error.retry_after_ms
-            } else {
-                None
-            });
+            // `unavailable`, `internal`, and a `rate_limited` frame missing its required
+            // hint (PRO-017) resync on a fresh socket after the default backoff.
+            return self.reconnect(None);
         }
         if matches!(
             error.code,
@@ -304,10 +406,13 @@ impl SyncMachine {
         {
             let pending = self.pending.remove(index);
             self.failed_clients.push(pending.client_message_id);
-            return vec![Action::MarkFailed {
+            let mut actions = vec![Action::MarkFailed {
                 client_message_id: pending.client_message_id,
                 code: error.code,
             }];
+            self.settled(pending.client_message_id);
+            actions.extend(self.pump());
+            return actions;
         }
         if matches!(
             error.code,
