@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from conformance_report import SEC001_VERIFIED_PROBES, tokenize_rust
+
 SCRIPT = Path(__file__).with_name('conformance_report.py')
 
 
@@ -17,6 +19,23 @@ def make_rule(rule_id, level='MUST', enforced_by='review:Checked?', gate='G0', t
         f'- **Enforced by:** {enforced_by}\n'
         f'- **Gate:** {gate}\n\n'
     )
+
+
+def logs_only_fixed_literals(args):
+    """True if each argument is `"literal"` or `field = "literal"` with no format capture."""
+    parts = [[]]
+    for token in tokenize_rust(args):
+        if token.value == ',':
+            parts.append([])
+        else:
+            parts[-1].append(token)
+    for part in parts:
+        if len(part) == 3 and part[0].kind == 'word' and part[1].value == '=':
+            part = part[2:]
+        # `{{` is an escaped brace; any other `{` captures a value.
+        if [t.kind for t in part] != ['string'] or '{' in part[0].value.replace('{{', ''):
+            return False
+    return True
 
 
 class ConformanceReportTests(unittest.TestCase):
@@ -337,6 +356,150 @@ class ConformanceReportTests(unittest.TestCase):
             self.assertNotIn('TST-037', backlog2)
             self.assertNotIn('REL-017', backlog2)
             self.assertNotIn('WF-025', backlog2)
+
+    def _setup_probe_repo(self, root: Path):
+        self.make_repo(root, {
+            '09_security_privacy.md': make_rule('SEC-001', 'MUST NOT', 'review:ok', 'G2'),
+        })
+        (root / 'server' / 'relay-server').mkdir(parents=True, exist_ok=True)
+        (root / 'server' / 'relay-server' / 'Cargo.toml').write_text('[package]\nname = "relay-server"\n', encoding='utf-8')
+        redact = root / 'server' / 'relay-server' / 'src' / 'telemetry' / 'redact.rs'
+        redact.parent.mkdir(parents=True, exist_ok=True)
+        redact.write_text('fn t() {\n    tracing::info!(token = "secret-val", "concurrent_event");\n}\n', encoding='utf-8')
+        integ = root / 'server' / 'relay-server' / 'tests' / 'telemetry_redaction.rs'
+        integ.parent.mkdir(parents=True, exist_ok=True)
+        integ.write_text(
+            'fn t() {\n'
+            '    tracing::info!(\n'
+            '        password = password,\n'
+            '        access_token = %access_token,\n'
+            '        authorization = %format!("Bearer {access_token}"),\n'
+            '        body = body,\n'
+            '        "telemetry_redaction_probe"\n'
+            '    );\n'
+            '}\n',
+            encoding='utf-8',
+        )
+        return redact, integ
+
+    def test_sec001_verified_probes_classified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._setup_probe_repo(root)
+            res, report = self.run_script(root, '--gate', 'G2', '--strict')
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn('- None.', report.split('### (d) SEC-001')[1].split('### (e)')[0])
+            probes_section = report.split('## Verified redaction probes (SEC-001)')[1]
+            self.assertIn('server/relay-server/src/telemetry/redact.rs:2', probes_section)
+            self.assertIn('server/relay-server/tests/telemetry_redaction.rs:2', probes_section)
+
+        repo_root = Path(__file__).resolve().parents[4]
+        res_real = subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(repo_root), '--output', '-', '--gate', 'G2'],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(res_real.returncode, 0, res_real.stderr)
+        real_probes = res_real.stdout.split('## Verified redaction probes (SEC-001)')[1]
+        probe_lines = [line for line in real_probes.strip().splitlines() if line.startswith('- ')]
+        self.assertEqual(len(probe_lines), 2, real_probes)
+        self.assertIn('server/relay-server/src/telemetry/redact.rs:', real_probes)
+        self.assertIn('server/relay-server/tests/telemetry_redaction.rs:', real_probes)
+
+    def test_sec001_probe_with_another_macro_is_violation_and_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            redact, _ = self._setup_probe_repo(root)
+            redact.write_text('fn t() {\n    tracing::warn!(token = "secret-val", "concurrent_event");\n}\n', encoding='utf-8')
+            res, report = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res.returncode, 1)
+            self.assertIn('redact.rs:2:', report.split('### (d) SEC-001')[1].split('### (e)')[0])
+            self.assertIn('stale SEC-001 probe entry', res.stderr)
+
+    def test_sec001_probe_entries_are_literal_only_or_under_tests(self):
+        for path, _, args, _ in SEC001_VERIFIED_PROBES:
+            if '/tests/' not in path:
+                self.assertTrue(logs_only_fixed_literals(args), f'{path}: {args}')
+        self.assertFalse(logs_only_fixed_literals('token = "secret-val" , "{msg}"'))
+
+    def test_sec001_changed_other_file_duplicate_and_stale_caught(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            redact, integ = self._setup_probe_repo(root)
+            # Same line in another file and any new log line stay violations
+            other = root / 'server' / 'relay-server' / 'tests' / 'other.rs'
+            other.write_text('fn x() {\n    tracing::info!(token = "secret-val", "concurrent_event");\n}\n', encoding='utf-8')
+            redact.write_text(
+                'fn t() {\n    tracing::info!(token = "secret-val", "concurrent_event");\n'
+                '    tracing::warn!(secret = "oops", "new");\n}\n',
+                encoding='utf-8',
+            )
+            res_other, report_other = self.run_script(root, '--gate', 'G2', '--strict')
+            self.assertEqual(res_other.returncode, 1)
+            sec_other = report_other.split('### (d) SEC-001')[1].split('### (e)')[0]
+            self.assertIn('tests/other.rs:2:', sec_other)
+            self.assertIn('redact.rs:3:', sec_other)
+            self.assertNotIn('redact.rs:2:', sec_other)
+            self.assertNotIn('other.rs', report_other.split('## Verified redaction probes (SEC-001)')[1])
+            other.unlink()
+
+            # Changed probe text -> violation + stale entry error
+            redact.write_text('fn t() {\n    tracing::info!(token = "changed", "concurrent_event");\n}\n', encoding='utf-8')
+            res_changed, report_changed = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res_changed.returncode, 1)
+            self.assertIn('redact.rs:2:', report_changed.split('### (d) SEC-001')[1].split('### (e)')[0])
+            self.assertIn('stale SEC-001 probe entry', res_changed.stderr)
+
+            # Duplicate line in the same file -> both stay violations + stale entry error
+            redact.write_text(
+                'fn t() {\n    tracing::info!(token = "secret-val", "concurrent_event");\n'
+                '    tracing::info!(token = "secret-val", "concurrent_event");\n}\n',
+                encoding='utf-8',
+            )
+            res_dup, report_dup = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res_dup.returncode, 1)
+            sec_dup = report_dup.split('### (d) SEC-001')[1].split('### (e)')[0]
+            self.assertIn('redact.rs:2:', sec_dup)
+            self.assertIn('redact.rs:3:', sec_dup)
+            self.assertIn('stale SEC-001 probe entry', res_dup.stderr)
+
+            # Stale entry when probe file is missing
+            self._setup_probe_repo(root)
+            integ.unlink()
+            res_stale, _ = self.run_script(root, '--gate', 'G2')
+            self.assertEqual(res_stale.returncode, 1)
+            self.assertIn('telemetry_redaction.rs', res_stale.stderr)
+
+    def test_sec001_multiline_probe_changed_or_added_arg_is_violation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, integ = self._setup_probe_repo(root)
+            for body in (
+                'fn t() {\n'
+                '    tracing::info!(\n'
+                '        password = other_password,\n'
+                '        access_token = %access_token,\n'
+                '        authorization = %format!("Bearer {access_token}"),\n'
+                '        body = body,\n'
+                '        "telemetry_redaction_probe"\n'
+                '    );\n'
+                '}\n',
+                'fn t() {\n'
+                '    tracing::info!(\n'
+                '        password = password,\n'
+                '        access_token = %access_token,\n'
+                '        authorization = %format!("Bearer {access_token}"),\n'
+                '        body = body,\n'
+                '        extra_secret = "x",\n'
+                '        "telemetry_redaction_probe"\n'
+                '    );\n'
+                '}\n',
+            ):
+                integ.write_text(body, encoding='utf-8')
+                res, report = self.run_script(root, '--gate', 'G2')
+                self.assertEqual(res.returncode, 1)
+                self.assertIn('telemetry_redaction.rs:2:', report.split('### (d) SEC-001')[1].split('### (e)')[0])
+                self.assertNotIn('telemetry_redaction.rs', report.split('## Verified redaction probes (SEC-001)')[1])
+                self.assertIn('stale SEC-001 probe entry', res.stderr)
 
 
 if __name__ == '__main__':
