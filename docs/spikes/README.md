@@ -30,7 +30,12 @@ Every spike commit must include written notes with:
 7. Result: PASS / FAIL; run logs and artifacts linked
 8. Facts not verified are marked `verify` — versions, flags, and portal flows are never invented
 
-Per-spike plans: `docs/spikes/bridge-spike.md`, `docs/spikes/push-spike.md`,
-`docs/spikes/build-spike.md`.
+Per-spike plans: [bridge-spike.md](bridge-spike.md), [push-spike.md](push-spike.md), [build-spike.md](build-spike.md).
+
+## Written spike notes (WF-004, DEC-018)
+
+- **Bridge (`origin/spike/bridge@65fcb44`):** [bridge-agent-results.md](notes/bridge-agent-results.md), [bridge-device-run.md](notes/bridge-device-run.md), [bridge-owner-steps.md](notes/bridge-owner-steps.md) (screenshots: `docs/spikes/notes/img/android-01-launch.png` .. `android-05-relaunch.png`)
+- **Build (`origin/spike/build@8708519`):** [build-agent-results.md](notes/build-agent-results.md), [build-owner-steps.md](notes/build-owner-steps.md)
+- **Push (`origin/spike/push@566ca8e`):** [push-agent-results.md](notes/push-agent-results.md), [push-owner-steps.md](notes/push-owner-steps.md)
 
 `verify`: gate G1 review tooling and `docs/gates/G1.md` linkage are captain-owned; not verified here.
