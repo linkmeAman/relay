@@ -79,6 +79,9 @@ credentials, cursor and pending sends. Transport errors neither count nor reset.
 Only `sync.caught_up`, a lifecycle resume or an explicit retry (`chat_reconnect`)
 resets the count; an upgrade, a refresh, a send or a retry timer never does.
 A rejected refresh and `4002` still sign out, and `4003` still asks for an
-update. The CLI `listen` applies the same rule, prints `connection failed` and
-exits with status 4; a new invocation is the explicit retry. No wire format
-changes.
+update. The CLI `listen` applies the same rule to socket rejections (trying an
+already-rotated token before refreshing, and retrying transient refresh failures
+with bounded reconnect backoff without counting or resetting), gives HTTP-read
+`401`s (`history` and `snapshot`) their own consecutive bound of three reset by
+`sync.caught_up`, and prints `connection failed` and exits with status 4 on
+either bound; a new invocation is the explicit retry. No wire format changes.

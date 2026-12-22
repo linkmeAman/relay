@@ -17,9 +17,11 @@ use tokio::time::Instant;
 
 use crate::{
     Error,
-    commands::{Renewal, clear_session, render_message_sender_and_body, renew},
-    live::{access_token, ensure_fresh_session, random_jitter_ms},
-    session::{State, Store},
+    commands::{
+        RenewOutcome, Renewal, clear_session, render_message_sender_and_body, renew_with_outcome,
+    },
+    live::{access_token, random_jitter_ms},
+    session::{State, Store, needs_refresh},
     snapshot,
 };
 
@@ -29,9 +31,11 @@ const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 const HISTORY_MAX_ATTEMPTS: u32 = 4;
 /// Snapshots applied back to back without any event in between before giving up.
 const RESET_MAX_ATTEMPTS: u32 = 2;
-/// Rejected connection attempts that used a refreshed token before `listen` stops
-/// (ADR-042). The first rejection only asks for a refresh and does not count.
+/// Rejected socket attempts that used a refreshed token before `listen` stops (ADR-042).
+/// The first socket rejection only asks for a refresh and does not count.
 const AUTH_FAILURE_LIMIT: u32 = 3;
+/// Consecutive HTTP-read (`history` or `snapshot`) `401` rejections before `listen` stops.
+const HTTP_AUTH_FAILURE_LIMIT: u32 = 3;
 /// Renew this long before access expiry, matching the one-shot commands' 60 s window.
 const RENEW_LEAD: Duration = Duration::from_secs(60);
 /// Pause after a renewal (or a transient renewal failure) before the next attempt.
@@ -96,22 +100,31 @@ pub(crate) async fn listen(
 /// Retry bookkeeping and snapshot deduplication state that survives reconnects.
 #[derive(Default)]
 struct Flags {
-    /// A `4001`/`401` already asked for a refresh since the last `sync.caught_up`, so
-    /// every later attempt uses a refreshed token (ADR-042).
+    /// A `4001`/WS-upgrade `401` already asked for a refresh since the last `sync.caught_up`,
+    /// so every later socket attempt uses a refreshed token (ADR-042).
     refreshed_for_4001: bool,
-    /// Rejected attempts since then that used a refreshed token (ADR-042).
+    /// Rejected socket attempts since then that used a refreshed token (ADR-042).
     auth_failures: u32,
+    /// Consecutive HTTP-read (`history` or `snapshot`) `401` rejections since the last
+    /// `sync.caught_up`. Kept separate from socket rejections.
+    http_auth_failures: u32,
     resets_applied: u32,
     /// Messages already rendered by the active `sync.reset_required` snapshot, keyed by
     /// `(conversation_id, message_id)` so catch-up replay commits and acknowledges them without
     /// printing duplicates (`ADR-029`). Cleared once `sync.caught_up` finishes recovery.
     suppressed_snapshot_messages: HashSet<(ConversationId, MessageId)>,
+    /// True after recovery reused an already-rotated token so the next connect tries that
+    /// token before `ensure_fresh_listen_session` can spend another refresh.
+    try_rotated_token: bool,
 }
 
 enum ListenStep {
     CtrlC,
     Reset(EventSeq),
+    /// Socket rejection (`4001` close or `ErrorCode::Unauthorized` frame).
     Unauthorized,
+    /// HTTP history read returned `401` with the given access token.
+    HttpUnauthorized(String),
     SessionRevoked,
     /// Close `4012`: a newer connection of this device took over (ADR-040).
     Replaced,
@@ -129,16 +142,15 @@ async fn listen_with_schedule(
         .or(state.event_cursor)
         .unwrap_or(EventSeq(0));
     let mut reconnector = Reconnector::new(schedule);
-    let mut flags = Flags {
-        refreshed_for_4001: false,
-        auth_failures: 0,
-        resets_applied: 0,
-        suppressed_snapshot_messages: HashSet::new(),
-    };
+    let mut flags = Flags::default();
     let started = Instant::now();
 
     loop {
-        ensure_fresh_session(api, store, state).await?;
+        if !std::mem::take(&mut flags.try_rotated_token)
+            && !ensure_fresh_listen_session(api, store, state, &mut reconnector).await?
+        {
+            return Ok(());
+        }
         let token = access_token(state)?;
 
         let (sender, mut receiver) = tokio::select! {
@@ -151,7 +163,19 @@ async fn listen_with_schedule(
                 match res {
                     Ok(Ok(pair)) => pair,
                     Ok(Err(WsError::Unauthorized)) => {
-                        recover_unauthorized(api, store, state, &mut flags).await?;
+                        if !recover_auth(
+                            api,
+                            store,
+                            state,
+                            &mut flags,
+                            &mut reconnector,
+                            &token,
+                            AuthFailureKind::Socket,
+                        )
+                        .await?
+                        {
+                            return Ok(());
+                        }
                         continue;
                     }
                     Ok(Err(WsError::SessionRevoked)) => {
@@ -184,6 +208,7 @@ async fn listen_with_schedule(
         };
         let _ = sender.close().await;
         receiver.close().await;
+        reconnector.on_disconnected(started.elapsed());
 
         match step? {
             ListenStep::CtrlC => return Ok(()),
@@ -191,6 +216,7 @@ async fn listen_with_schedule(
                 if flags.resets_applied >= RESET_MAX_ATTEMPTS {
                     return Err(Error::ResetLoop);
                 }
+                let snapshot_token = access_token(state)?;
                 let fetched = tokio::select! {
                     biased;
                     sig = tokio::signal::ctrl_c() => {
@@ -213,10 +239,21 @@ async fn listen_with_schedule(
                         println!("snapshot applied; resuming from event {}", head.0);
                     }
                     Err(FetchError::Unauthorized) => {
-                        recover_unauthorized(api, store, state, &mut flags).await?;
+                        if !recover_auth(
+                            api,
+                            store,
+                            state,
+                            &mut flags,
+                            &mut reconnector,
+                            &snapshot_token,
+                            AuthFailureKind::HttpRead,
+                        )
+                        .await?
+                        {
+                            return Ok(());
+                        }
                     }
                     Err(FetchError::Transient) => {
-                        reconnector.on_disconnected(started.elapsed());
                         if !sleep_reconnect(&mut reconnector).await? {
                             return Ok(());
                         }
@@ -225,7 +262,34 @@ async fn listen_with_schedule(
                 }
             }
             ListenStep::Unauthorized => {
-                recover_unauthorized(api, store, state, &mut flags).await?;
+                if !recover_auth(
+                    api,
+                    store,
+                    state,
+                    &mut flags,
+                    &mut reconnector,
+                    &token,
+                    AuthFailureKind::Socket,
+                )
+                .await?
+                {
+                    return Ok(());
+                }
+            }
+            ListenStep::HttpUnauthorized(http_token) => {
+                if !recover_auth(
+                    api,
+                    store,
+                    state,
+                    &mut flags,
+                    &mut reconnector,
+                    &http_token,
+                    AuthFailureKind::HttpRead,
+                )
+                .await?
+                {
+                    return Ok(());
+                }
             }
             ListenStep::SessionRevoked => {
                 clear_session(store, state).await?;
@@ -239,7 +303,6 @@ async fn listen_with_schedule(
                 return Err(Error::Ws(WsError::Replaced));
             }
             ListenStep::TransientDrop => {
-                reconnector.on_disconnected(started.elapsed());
                 if !sleep_reconnect(&mut reconnector).await? {
                     return Ok(());
                 }
@@ -248,26 +311,95 @@ async fn listen_with_schedule(
     }
 }
 
-/// Refreshes after a `4001`/`401` rejection. The first rejection since `sync.caught_up`
-/// only refreshes; the third later one ends the listener with the saved session kept
-/// instead of looping (ADR-042). Each rejection ends one connection attempt, so it
-/// counts once. A rejected refresh still signs out inside `renew`.
-async fn recover_unauthorized(
+enum AuthFailureKind {
+    Socket,
+    HttpRead,
+}
+
+fn is_transient_refresh_error(error: &Error) -> bool {
+    matches!(error, Error::Network(relay_network::Error::Transport))
+        || matches!(
+            error,
+            Error::Network(relay_network::Error::Api(api))
+                if api.status == 429 || api.status >= 500
+        )
+}
+
+/// Ensures the session is fresh before connecting, retrying transient refresh failures
+/// with the bounded reconnect backoff without counting or resetting auth-failure state.
+async fn ensure_fresh_listen_session(
+    api: &ApiClient,
+    store: &Store,
+    state: &mut State,
+    reconnector: &mut Reconnector,
+) -> Result<bool, Error> {
+    let session = state.session.as_ref().ok_or(Error::SessionRequired)?;
+    if !needs_refresh(session, OffsetDateTime::now_utc())? {
+        return Ok(true);
+    }
+    loop {
+        match renew_with_outcome(api, store, state, Renewal::UnlessNewerOnDisk).await {
+            Ok(_) => return Ok(true),
+            Err(error) if is_transient_refresh_error(&error) => {
+                if !sleep_reconnect(reconnector).await? {
+                    return Ok(false);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Recovers from a socket (`4001`/upgrade `401`) or HTTP-read (`history`/`snapshot` `401`)
+/// rejection. Socket and HTTP-read rejections use separate counters, both reset by
+/// `sync.caught_up`. If the token has already rotated since `used_token` (in-band or by
+/// another command), reconnects with it before refreshing while still counting under M5.
+/// Transient refresh failures retry with bounded backoff and neither count nor reset.
+/// Confirmed refresh rejections clear the matching session inside `renew_with_outcome`.
+async fn recover_auth(
     api: &ApiClient,
     store: &Store,
     state: &mut State,
     flags: &mut Flags,
-) -> Result<(), Error> {
-    if flags.refreshed_for_4001 {
-        flags.auth_failures += 1;
-        if flags.auth_failures >= AUTH_FAILURE_LIMIT {
-            println!("connection failed");
-            return Err(Error::ConnectionFailed);
+    reconnector: &mut Reconnector,
+    used_token: &str,
+    kind: AuthFailureKind,
+) -> Result<bool, Error> {
+    let limit_reached = match kind {
+        AuthFailureKind::Socket => {
+            if flags.refreshed_for_4001 {
+                flags.auth_failures += 1;
+                flags.auth_failures >= AUTH_FAILURE_LIMIT
+            } else {
+                false
+            }
+        }
+        AuthFailureKind::HttpRead => {
+            flags.http_auth_failures += 1;
+            flags.http_auth_failures >= HTTP_AUTH_FAILURE_LIMIT
+        }
+    };
+    if limit_reached {
+        println!("connection failed");
+        return Err(Error::ConnectionFailed);
+    }
+    loop {
+        match renew_with_outcome(api, store, state, Renewal::UnlessRotatedFrom(used_token)).await {
+            Ok(outcome) => {
+                if matches!(kind, AuthFailureKind::Socket) {
+                    flags.refreshed_for_4001 = true;
+                }
+                flags.try_rotated_token = outcome == RenewOutcome::ReusedExisting;
+                return Ok(true);
+            }
+            Err(error) if is_transient_refresh_error(&error) => {
+                if !sleep_reconnect(reconnector).await? {
+                    return Ok(false);
+                }
+            }
+            Err(error) => return Err(error),
         }
     }
-    renew(api, store, state, Renewal::UnlessNewerOnDisk).await?;
-    flags.refreshed_for_4001 = true;
-    Ok(())
 }
 
 trait InBandRenewer {
@@ -284,8 +416,8 @@ impl InBandRenewer for LiveRenewer<'_> {
     /// Rotates the access token before it expires and hands it to the live socket
     /// (`ADR-017`). Returns `false` when the socket is gone.
     async fn renew_in_band(&mut self, state: &mut State) -> Result<bool, Error> {
-        match renew(self.api, self.store, state, Renewal::UnlessNewerOnDisk).await {
-            Ok(()) => Ok(send_auth_refresh(self.sender, state).await.is_ok()),
+        match renew_with_outcome(self.api, self.store, state, Renewal::UnlessNewerOnDisk).await {
+            Ok(_) => Ok(send_auth_refresh(self.sender, state).await.is_ok()),
             Err(Error::Network(error)) => match FetchError::from(error) {
                 // Try again after RENEW_RETRY; the server's grace period covers the gap.
                 FetchError::Transient => Ok(true),
@@ -349,10 +481,11 @@ impl Connection<'_> {
                         }
                     }
                     Ok(ServerFrame::SyncCaughtUp { payload, .. }) => {
-                        // Only caught-up resets the ADR-042 count, never an upgrade,
-                        // an acknowledged event or a refresh.
+                        // Only caught-up resets the ADR-042 and HTTP-read counts, never an
+                        // upgrade, an acknowledged event or a refresh.
                         flags.refreshed_for_4001 = false;
                         flags.auth_failures = 0;
+                        flags.http_auth_failures = 0;
                         flags.resets_applied = 0;
                         flags.suppressed_snapshot_messages.clear();
                         println!("caught up at {}", payload.head.0);
@@ -410,6 +543,7 @@ impl Connection<'_> {
             if event.event_type == EventType::MessageNew
                 && let Some(seq) = event.sequence_number.into_opt()
             {
+                let http_token = access_token(state)?;
                 let fetched = tokio::select! {
                     biased;
                     sig = tokio::signal::ctrl_c() => {
@@ -421,7 +555,9 @@ impl Connection<'_> {
                 match fetched {
                     Ok(line) => body_line = Some(line),
                     Err(FetchError::Transient) => return Ok(Some(ListenStep::TransientDrop)),
-                    Err(FetchError::Unauthorized) => return Ok(Some(ListenStep::Unauthorized)),
+                    Err(FetchError::Unauthorized) => {
+                        return Ok(Some(ListenStep::HttpUnauthorized(http_token)));
+                    }
                     Err(FetchError::Permanent(error)) => return Err(error.into()),
                 }
             }

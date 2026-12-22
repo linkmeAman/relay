@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::ws_support::{ServerAction, WsMsg, start_server};
+use crate::{
+    commands::renew,
+    ws_support::{ServerAction, WsMsg, start_server},
+};
 
 use super::*;
 use relay_domain::{ClientMessageId, ConversationId, DeviceId, MessageId, SessionId, UserId};
@@ -668,5 +671,50 @@ async fn in_band_renewal_waits_full_retry_delay_after_slow_transient_failure() {
     let drive_res = drive_task.await.unwrap();
     assert!(matches!(drive_res, Ok(ListenStep::TransientDrop)));
     ws_thread.join().unwrap();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Finding 6: repeated transient refresh failures exhaust the bounded reconnect backoff.
+#[tokio::test]
+async fn listen_transient_refresh_failures_exhaust_five_backoff_attempts() {
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let refreshes_srv = Arc::clone(&refreshes);
+    // 1 initial WS close(4001) + 1 initial failed refresh + 5 retried refreshes = 7.
+    let (url, thread) = start_server(7, move |idx, info| {
+        if idx == 0 {
+            assert!(info.is_ws_upgrade);
+            return ServerAction::Ws(Box::new(|mut conn| {
+                let _ = conn.recv();
+                conn.send_close(4001);
+                let _ = conn.recv();
+            }));
+        }
+        assert!(!info.is_ws_upgrade);
+        assert_eq!(info.path_and_query, "/v1/auth/refresh");
+        refreshes_srv.fetch_add(1, Ordering::SeqCst);
+        ServerAction::Http {
+            status: 503,
+            body: json!({"code": "internal", "message": "unavailable"}).to_string(),
+        }
+    });
+
+    let dir = scratch_dir("refresh-transient-exhaust");
+    let _ = fs::remove_dir_all(&dir);
+    let store = Store { dir: dir.clone() };
+    let mut state = test_state(url.clone());
+    let setup_lock = store.lock().await.unwrap();
+    store.persist(&setup_lock, &state).unwrap();
+    drop(setup_lock);
+    let api = ApiClient::new(url).unwrap();
+
+    let err = listen_with_schedule(&api, &store, &mut state, None, fast_schedule())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::ReconnectExhausted),
+        "expected ReconnectExhausted, got {err:?}"
+    );
+    thread.join().unwrap();
+    assert_eq!(refreshes.load(Ordering::SeqCst), 6);
     let _ = fs::remove_dir_all(dir);
 }

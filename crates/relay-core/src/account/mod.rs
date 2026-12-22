@@ -276,6 +276,44 @@ impl<A: AccountApi> AccountService<A> {
         self.refresh(&mut session).await
     }
 
+    /// Refreshes `identity` atomically under the session lock only if the current access token
+    /// still matches `used_access` (or `used_access` is `None`). If another task rotated the
+    /// session since `used_access` was read, returns that newer access token without spending
+    /// another refresh. Once the HTTPS refresh starts, it finishes and publishes before
+    /// cancellation exits (`CE-042`).
+    pub(crate) async fn refresh_if_access_unchanged(
+        &self,
+        identity: SessionIdentity,
+        used_access: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, CoreError> {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let Some(mut session) = run_cancellable(Some(cancel), self.session.lock()).await else {
+            return Ok(None);
+        };
+        let current = session
+            .as_ref()
+            .filter(|s| s.stored.identity() == identity)
+            .ok_or(CoreError::NotSignedIn)?;
+        if used_access.is_some_and(|used| used != current.access_token) {
+            return Ok(Some(current.access_token.clone()));
+        }
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        self.refresh(&mut session).await?;
+        Ok(Some(
+            session
+                .as_ref()
+                .filter(|s| s.stored.identity() == identity)
+                .ok_or(CoreError::NotSignedIn)?
+                .access_token
+                .clone(),
+        ))
+    }
+
     pub(crate) async fn clear_if(&self, identity: SessionIdentity) {
         let mut session = self.session.lock().await;
         if session

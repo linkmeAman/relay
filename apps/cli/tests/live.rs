@@ -860,3 +860,92 @@ fn send_keeps_session_on_4012_without_retrying() {
     assert_eq!(requests.load(Ordering::SeqCst), 1, "no retry or refresh");
     assert_eq!(cli.state(), before);
 }
+
+/// Finding 1: a confirmed credential rejection on refresh during `listen` clears the
+/// saved session when it is still the same session, and never counts as `ConnectionFailed`.
+#[test]
+fn listen_clears_session_on_rejected_refresh() {
+    for (name, status, code) in [
+        ("listen-refresh-reused", 401, "token_reused"),
+        ("listen-refresh-invalid-token", 400, "invalid_token"),
+    ] {
+        let (url, thread) = start_server(2, move |idx, info| match idx {
+            0 => ws_close(&info, "test-access", Some(4001)),
+            1 => {
+                assert!(!info.is_ws_upgrade);
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                ServerAction::Http {
+                    status,
+                    body: json!({"code": code, "message": "secret-server-message"}).to_string(),
+                }
+            }
+            _ => panic!("unexpected connection {idx}"),
+        });
+
+        let cli = Cli::new(name);
+        cli.configure(&url, Some(15));
+        let output = cli.run(&["listen"], None);
+        assert!(!output.status.success());
+        assert_ne!(output.status.code(), Some(3));
+        assert_ne!(output.status.code(), Some(4));
+        assert_no_secrets(&output.stdout, &output.stderr);
+        assert!(
+            cli.state()["session"].is_null(),
+            "{code}: rejected refresh must clear the matching saved session"
+        );
+        assert!(
+            cli.state()["event_cursor"].is_null(),
+            "{code}: rejected refresh must clear the saved cursor with the session"
+        );
+        thread.join().unwrap();
+    }
+}
+
+/// Finding 6: a transient refresh failure (`503`, `429`) retries with bounded reconnect
+/// backoff and neither counts toward the three-failure bound nor resets it.
+#[test]
+fn listen_retries_transient_refresh_failure_without_counting_or_resetting() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (url, _server) = start_server(10, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        match idx {
+            // First rejection: refresh only, no count. Transient 503 retries refresh.
+            0 => ws_close(&info, "test-access", Some(4001)),
+            1 => ServerAction::Http {
+                status: 503,
+                body: json!({"code": "internal", "message": "secret-server-message"}).to_string(),
+            },
+            2 => rotate(&info, "test-refresh", 1),
+            // Count 1. Transient 429 retries refresh without resetting or double-counting.
+            3 => ws_close(&info, "access-1", Some(4001)),
+            4 => ServerAction::Http {
+                status: 429,
+                body: json!({"code": "rate_limited", "message": "secret-server-message"})
+                    .to_string(),
+            },
+            5 => rotate(&info, "refresh-1", 2),
+            // Count 2.
+            6 => ws_close(&info, "access-2", Some(4001)),
+            7 => rotate(&info, "refresh-2", 3),
+            // Count 3: stop.
+            8 => ws_close(&info, "access-3", Some(4001)),
+            _ => panic!("unexpected request {idx}: {}", info.path_and_query),
+        }
+    });
+
+    let cli = Cli::new("listen-refresh-transient");
+    cli.configure(&url, Some(15));
+    let output = cli.run(&["listen"], None);
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "connection failed\n"
+    );
+    assert_no_secrets(&output.stdout, &output.stderr);
+    assert_eq!(requests.load(Ordering::SeqCst), 9);
+    let state = cli.state();
+    assert_eq!(state["session"]["access_token"], "access-3");
+    assert_eq!(state["session"]["refresh_token"], "refresh-3");
+    assert_eq!(state["event_cursor"], 15);
+}

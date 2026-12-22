@@ -491,6 +491,62 @@ async fn in_band_and_concurrent_rotations_count_without_extra_refreshes() {
     assert!(signed_in(&h.account));
 }
 
+/// Finding 3: a rotation by another task while the driver is in reconnect backoff
+/// must not make the driver spend a second refresh before trying the new access token.
+#[tokio::test(start_paused = true)]
+async fn rotation_during_backoff_reuses_rotated_token_without_extra_refresh() {
+    let h = harness().await;
+    let mut driver = spawn(
+        &h,
+        vec![
+            Attempt::Reject(WsError::Unauthorized),
+            Attempt::Reject(WsError::Unauthorized),
+            Attempt::Reject(WsError::Unauthorized),
+            Attempt::Reject(WsError::Unauthorized),
+        ],
+        CancellationToken::new(),
+    );
+
+    // Wait until the first Unauthorized entered the backoff window (Offline).
+    loop {
+        if matches!(
+            *driver.handle.state.borrow_and_update(),
+            SyncState::Offline { .. }
+        ) {
+            break;
+        }
+        driver.handle.state.changed().await.unwrap();
+    }
+
+    // Another task rotates the session while the driver is sleeping in backoff.
+    h.api
+        .refresh_response(expired("rotated-during-backoff", "refresh-1"));
+    h.api
+        .device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+    h.account.list_devices().await.unwrap();
+
+    // Subsequent refreshes (after rotated-during-backoff is rejected) issue driver tokens.
+    h.api
+        .refresh_response(expired("driver-after-backoff", "driver-refresh"));
+
+    assert_eq!(driver.final_state().await, SyncState::ConnectionFailed);
+    assert_eq!(
+        driver.accesses(),
+        [
+            "access-0",
+            "rotated-during-backoff",
+            "driver-after-backoff",
+            "driver-after-backoff",
+        ]
+    );
+    assert_eq!(
+        refreshes(&h.api),
+        4,
+        "restore, concurrent rotation during backoff, and two later driver refreshes"
+    );
+    assert!(signed_in(&h.account));
+}
+
 /// Pausing during the refresh that follows the second counted rejection lets the
 /// single-use rotation finish and publish (`CE-042`) without a stop state. The
 /// resumed driver uses the new token and counts from zero.

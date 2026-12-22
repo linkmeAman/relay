@@ -9,7 +9,11 @@ mod cli_support;
 mod ws_support;
 
 use std::{
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -867,4 +871,476 @@ fn harness_omits_raw_output_and_secrets_from_timeout_diagnostics() {
         );
     }
     assert_reaped(&pid3, "after raw-output timeout");
+}
+
+/// Finding 1 (session-change guard): if another command replaced the session before
+/// `listen` handles a `4001`/refresh rejection, `listen` must leave the new session intact.
+#[test]
+fn listen_keeps_session_replaced_by_another_command_before_4001_refresh() {
+    let (hello_tx, hello_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = Arc::new(Mutex::new(go_rx));
+    let new_user = "019b0000-0000-7000-8000-000000000019";
+    let new_device = "019b0000-0000-7000-8000-000000000029";
+    let new_session = "019b0000-0000-7000-8000-000000000039";
+
+    let (url, server) = start_server(2, move |idx, info| match idx {
+        0 => {
+            let (hello_tx, go_rx) = (hello_tx.clone(), Arc::clone(&go_rx));
+            ServerAction::Ws(Box::new(move |mut conn| {
+                let _ = recv_json(&mut conn);
+                hello_tx.send(()).unwrap();
+                go_rx.lock().unwrap().recv().unwrap();
+                conn.send_close(4001);
+                let _ = conn.recv();
+            }))
+        }
+        1 => {
+            assert!(!info.is_ws_upgrade);
+            assert_eq!(info.path_and_query, "/v1/auth/login");
+            http(
+                200,
+                json!({
+                    "access_token": "new-access",
+                    "refresh_token": "new-refresh",
+                    "user_id": new_user,
+                    "device_id": new_device,
+                    "session_id": new_session,
+                    "access_expires_at": "2099-12-08T00:00:00Z"
+                }),
+            )
+        }
+        _ => panic!("unexpected connection {idx}: {}", info.path_and_query),
+    });
+
+    let cli = Cli::new("listen-replaced-session-before-4001");
+    cli.configure(&url, Some(15));
+    let child = cli.spawn(&["listen"], None);
+    hello_rx.recv_timeout(WAIT).unwrap();
+
+    cli.ok(&["login", "bob"], Some("pw\n"));
+    go_tx.send(()).unwrap();
+
+    let output = child.wait_with_output_timeout(WAIT);
+    assert!(!output.status.success());
+    let saved = cli.state();
+    assert_eq!(saved["session"]["session_id"], new_session);
+    assert_eq!(saved["session"]["refresh_token"], "new-refresh");
+    server.join().unwrap();
+}
+
+/// Finding 2 (history 401): HTTP history 401s do not count as socket rejections, have their
+/// own consecutive bound of 3, reset on `sync.caught_up`, and stop with `connection failed`
+/// (exit 4) while keeping the saved session.
+#[test]
+fn listen_history_401_has_own_bound_of_three_and_resets_on_caught_up() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (url, _server) = start_server(18, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        match idx {
+            // Socket 4001 #1 (first: refreshes, socket count = 0).
+            0 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            1 => refresh_reply(&info, "test-refresh", "access-1", "refresh-1"),
+            // History 401 #1 (HTTP count = 1, socket count still 0).
+            2 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-1"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_json(&event(1, "message.new", 10));
+                    let _ = drain_text(&mut conn);
+                }))
+            }
+            3 => http(401, json!({"code": "unauthorized", "message": "expired"})),
+            4 => refresh_reply(&info, "refresh-1", "access-2", "refresh-2"),
+            // History 401 #2 (HTTP count = 2, socket count still 0).
+            5 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-2"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_json(&event(1, "message.new", 10));
+                    let _ = drain_text(&mut conn);
+                }))
+            }
+            6 => http(401, json!({"code": "unauthorized", "message": "expired"})),
+            7 => refresh_reply(&info, "refresh-2", "access-3", "refresh-3"),
+            // Socket 4001 #2 (socket count = 1; must NOT stop here even though 2 HTTP 401s happened).
+            8 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-3"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            9 => refresh_reply(&info, "refresh-3", "access-4", "refresh-4"),
+            // sync.caught_up resets both counters!
+            10 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-4"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_json(&json!({
+                        "version": 1, "type": "sync.caught_up", "payload": {"head": 0}
+                    }));
+                    conn.send_json(&event(1, "message.new", 10));
+                    let _ = drain_text(&mut conn);
+                }))
+            }
+            // Consecutive history 401 #1 after caught_up -> refresh.
+            11 => http(401, json!({"code": "unauthorized", "message": "expired"})),
+            12 => refresh_reply(&info, "refresh-4", "access-5", "refresh-5"),
+            // Consecutive history 401 #2 -> refresh.
+            13 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-5"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_json(&event(1, "message.new", 10));
+                    let _ = drain_text(&mut conn);
+                }))
+            }
+            14 => http(401, json!({"code": "unauthorized", "message": "expired"})),
+            15 => refresh_reply(&info, "refresh-5", "access-6", "refresh-6"),
+            // Consecutive history 401 #3 -> stops with connection failed (exit 4), no refresh.
+            16 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-6"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_json(&event(1, "message.new", 10));
+                    let _ = drain_text(&mut conn);
+                }))
+            }
+            17 => http(401, json!({"code": "unauthorized", "message": "expired"})),
+            _ => panic!("unexpected connection {idx}: {}", info.path_and_query),
+        }
+    });
+
+    let cli = Cli::new("listen-history-401-bound");
+    cli.configure(&url, None);
+    let output = cli.run(&["listen"], None);
+    assert_eq!(output.status.code(), Some(4));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("connection failed\n"),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 18);
+    let saved = cli.state();
+    assert_eq!(saved["session"]["access_token"], "access-6");
+    assert_eq!(saved["session"]["refresh_token"], "refresh-6");
+}
+
+/// Finding 2 (snapshot 401): HTTP snapshot 401s (from `/v1/conversations` or
+/// `/v1/conversations/{id}/messages`) also have a consecutive bound of 3, reset on
+/// `sync.caught_up`, and stop with `connection failed` (exit 4) keeping the session.
+#[test]
+fn listen_snapshot_401_has_own_bound_of_three_and_resets_on_caught_up() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (url, _server) = start_server(14, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        match idx {
+            // Snapshot 401 #1 on list_conversations -> refresh.
+            0 => ServerAction::Ws(Box::new(|mut conn| {
+                let _ = recv_json(&mut conn);
+                conn.send_json(&json!({
+                    "version": 1, "type": "sync.reset_required", "payload": {"head": 50}
+                }));
+                let _ = drain_text(&mut conn);
+            })),
+            1 => http(401, json!({"code": "unauthorized", "message": "expired"})),
+            2 => refresh_reply(&info, "test-refresh", "access-1", "refresh-1"),
+            // Caught up resets snapshot HTTP count, then emits reset_required.
+            3 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-1"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_json(&json!({
+                        "version": 1, "type": "sync.caught_up", "payload": {"head": 50}
+                    }));
+                    conn.send_json(&json!({
+                        "version": 1, "type": "sync.reset_required", "payload": {"head": 50}
+                    }));
+                    let _ = drain_text(&mut conn);
+                }))
+            }
+            // Consecutive snapshot 401 #1 (list_conversations) -> refresh.
+            4 => http(401, json!({"code": "unauthorized", "message": "expired"})),
+            5 => refresh_reply(&info, "refresh-1", "access-2", "refresh-2"),
+            // Consecutive snapshot 401 #2 (messages endpoint inside snapshot) -> refresh.
+            6 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-2"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_json(&json!({
+                        "version": 1, "type": "sync.reset_required", "payload": {"head": 50}
+                    }));
+                    let _ = drain_text(&mut conn);
+                }))
+            }
+            7 => http(
+                200,
+                json!({"conversations": [{
+                    "id": CONVERSATION, "kind": "direct",
+                    "peer": {"user_id": PEER, "handle": "bob"},
+                    "last_sequence": 10, "created_at": "2026-12-08T12:00:00Z"
+                }]}),
+            ),
+            8 => http(401, json!({"code": "unauthorized", "message": "expired"})),
+            9 => refresh_reply(&info, "refresh-2", "access-3", "refresh-3"),
+            // Consecutive snapshot 401 #3 -> stops at 3 with connection failed (exit 4).
+            10 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-3"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_json(&json!({
+                        "version": 1, "type": "sync.reset_required", "payload": {"head": 50}
+                    }));
+                    let _ = drain_text(&mut conn);
+                }))
+            }
+            11 => http(401, json!({"code": "unauthorized", "message": "expired"})),
+            _ => panic!("unexpected connection {idx}: {}", info.path_and_query),
+        }
+    });
+
+    let cli = Cli::new("listen-snapshot-401-bound");
+    cli.configure(&url, Some(5));
+    let output = cli.run(&["listen"], None);
+    assert_eq!(output.status.code(), Some(4));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("connection failed\n"),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 12);
+    let saved = cli.state();
+    assert_eq!(saved["session"]["access_token"], "access-3");
+    assert_eq!(saved["session"]["refresh_token"], "refresh-3");
+    assert_eq!(saved["event_cursor"], 5);
+}
+
+/// Finding 5 (in-band rotation): if an open socket rotated in-band and is then rejected
+/// with `4001`, `listen` reconnects with that rotated token before refreshing, and the
+/// rejection still counts under M5.
+#[test]
+fn listen_reconnects_with_in_band_rotated_token_before_refreshing_and_counts() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (url, _server) = start_server(10, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        match idx {
+            // Startup (`execute_authenticated` + `ensure_fresh_listen_session`) issues a 4s token
+            // so in-band renewal triggers promptly.
+            0 => {
+                assert!(!info.is_ws_upgrade);
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                assert_eq!(info.body, json!({"refresh_token": "test-refresh"}));
+                http(
+                    200,
+                    json!({
+                        "access_token": "setup-access",
+                        "refresh_token": "setup-refresh",
+                        "access_expires_at": rfc3339_in(4)
+                    }),
+                )
+            }
+            1 => {
+                assert!(!info.is_ws_upgrade);
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                assert_eq!(info.body, json!({"refresh_token": "setup-refresh"}));
+                http(
+                    200,
+                    json!({
+                        "access_token": "short-access",
+                        "refresh_token": "short-refresh",
+                        "access_expires_at": rfc3339_in(4)
+                    }),
+                )
+            }
+            // Socket 0 connects with short-access, waits for auth.refresh("inband-access"), then sends 4001.
+            2 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer short-access"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    let renewed = recv_json(&mut conn);
+                    assert_eq!(renewed["type"], "auth.refresh");
+                    assert_eq!(renewed["payload"]["access_token"], "inband-access");
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            // In-band renewal rotates short-refresh -> inband-access (short-lived too, to ensure
+            // ensure_fresh_listen_session does not spend it before trying it on the next socket!).
+            3 => {
+                assert!(!info.is_ws_upgrade);
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                assert_eq!(info.body, json!({"refresh_token": "short-refresh"}));
+                http(
+                    200,
+                    json!({
+                        "access_token": "inband-access",
+                        "refresh_token": "inband-refresh",
+                        "access_expires_at": rfc3339_in(30)
+                    }),
+                )
+            }
+            // Must reconnect directly with Bearer inband-access without refreshing first!
+            // That previous rejection counted as the first (refresh_requested=true, count=0);
+            // this rejection is count 1 -> refresh.
+            4 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer inband-access"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            5 => refresh_reply(&info, "inband-refresh", "access-2", "refresh-2"),
+            // Count 2 -> refresh.
+            6 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-2"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            7 => refresh_reply(&info, "refresh-2", "access-3", "refresh-3"),
+            // Count 3 -> stops with connection failed (exit 4).
+            8 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-3"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            _ => panic!("unexpected connection {idx}: {}", info.path_and_query),
+        }
+    });
+
+    let cli = Cli::new("listen-inband-rotated-4001");
+    cli.configure_expiring(&url, Some(15), &rfc3339_in(30));
+    let output = cli.run(&["listen"], None);
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "connection failed\n"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 9);
+    assert_eq!(cli.state()["session"]["refresh_token"], "refresh-3");
+}
+
+/// Finding 5 (external rotation): if another command rotated the session while `listen`
+/// was connected, a `4001` rejection tries that rotated token before refreshing and still
+/// counts as a rejection under M5.
+#[test]
+fn listen_reconnects_with_externally_rotated_token_before_refreshing_and_counts() {
+    let (hello_tx, hello_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = Arc::new(Mutex::new(go_rx));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+
+    let (url, _server) = start_server(9, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        match idx {
+            0 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
+                let (hello_tx, go_rx) = (hello_tx.clone(), Arc::clone(&go_rx));
+                ServerAction::Ws(Box::new(move |mut conn| {
+                    let _ = recv_json(&mut conn);
+                    hello_tx.send(()).unwrap();
+                    go_rx.lock().unwrap().recv().unwrap();
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            // External `relay refresh` rotates to a token with <60s remaining (30s).
+            1 => {
+                assert!(!info.is_ws_upgrade);
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                assert_eq!(info.body, json!({"refresh_token": "test-refresh"}));
+                http(
+                    200,
+                    json!({
+                        "access_token": "ext-access",
+                        "refresh_token": "ext-refresh",
+                        "access_expires_at": rfc3339_in(30)
+                    }),
+                )
+            }
+            // Must try Bearer ext-access before refreshing! Rejection is count 1.
+            2 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer ext-access"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            3 => refresh_reply(&info, "ext-refresh", "access-2", "refresh-2"),
+            // Count 2.
+            4 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-2"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            5 => refresh_reply(&info, "refresh-2", "access-3", "refresh-3"),
+            // Count 3 -> stop.
+            6 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-3"));
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            _ => panic!("unexpected connection {idx}: {}", info.path_and_query),
+        }
+    });
+
+    let cli = Cli::new("listen-external-rotated-4001");
+    cli.configure(&url, Some(15));
+    let child = cli.spawn(&["listen"], None);
+    hello_rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(cli.ok(&["refresh"], None), "Session refreshed.\n");
+    go_tx.send(()).unwrap();
+
+    let output = child.wait_with_output_timeout(WAIT);
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "connection failed\n"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 7);
+    assert_eq!(cli.state()["session"]["refresh_token"], "refresh-3");
 }

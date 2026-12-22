@@ -7,7 +7,7 @@ use crate::{
     Error,
     args::{Command, EMPTY_BODY_USAGE, SendBody},
     listen, live,
-    session::{State, Store, needs_refresh},
+    session::{SessionLock, State, Store, needs_refresh},
 };
 
 pub(crate) const HELP: &str = "Relay development account client
@@ -160,17 +160,26 @@ pub(crate) fn render_message_sender_and_body(
     (sender, text)
 }
 
-/// Clears the saved session after this process's session ended (revoked, logged out).
+/// Clears the saved session after this process's session ended (revoked, logged out, or
+/// refresh rejected).
 ///
 /// Holds the session lock and leaves a different session saved by another command (for
-/// example a fresh `relay login`) untouched (`ADR-025`, `REL-015`).
+/// example a fresh `relay login`) untouched (`ADR-025`, `REL-015`, `CE-043`).
 pub(crate) async fn clear_session(store: &Store, state: &mut State) -> Result<(), Error> {
     let lock = store.lock().await?;
-    match store.adopt_newer(&lock, state) {
+    clear_matching_session(store, &lock, state)
+}
+
+fn clear_matching_session(
+    store: &Store,
+    lock: &SessionLock,
+    state: &mut State,
+) -> Result<(), Error> {
+    match store.adopt_newer(lock, state) {
         Ok(_) => {
             state.session = None;
             state.event_cursor = None;
-            store.persist(&lock, state)
+            store.persist(lock, state)
         }
         Err(Error::SessionChanged) => {
             state.session = None;
@@ -179,6 +188,19 @@ pub(crate) async fn clear_session(store: &Store, state: &mut State) -> Result<()
         }
         Err(error) => Err(error),
     }
+}
+
+fn is_credential_rejection(error: &relay_network::Error) -> bool {
+    matches!(
+        error,
+        relay_network::Error::Api(api)
+            if matches!(
+                api.code,
+                HttpErrorCode::Unauthorized
+                    | HttpErrorCode::TokenReused
+                    | HttpErrorCode::InvalidToken
+            )
+    )
 }
 
 /// Rotates the session tokens over HTTP and saves them (`ADR-017`, `REL-015`).
@@ -192,42 +214,79 @@ pub(crate) async fn refresh(
 
 /// When [`renew`] performs the HTTP rotation.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Renewal {
+pub(crate) enum Renewal<'a> {
     /// Rotate even if another command already saved a newer session (`relay refresh`).
     Always,
     /// Reuse a newer session another command saved if its access token is still fresh;
-    /// rotate only when it is not (`listen` renewals and `4001` recovery).
+    /// rotate only when it is not (`listen` renewals).
     UnlessNewerOnDisk,
+    /// Reuse a session whose access token already changed since the given token was used,
+    /// even if it is close to expiry (`listen` recovery after in-band or external rotation).
+    UnlessRotatedFrom(&'a str),
+}
+
+/// Whether [`renew_with_outcome`] rotated over HTTP or reused an already-rotated token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenewOutcome {
+    Refreshed,
+    ReusedExisting,
 }
 
 /// Rotates the session under the cross-process lock: re-reads the saved session first and
 /// rotates whichever refresh token is newest, so two commands never present the same refresh
 /// token twice (`ADR-017` family revocation) and the newest pair always survives on disk.
+/// Confirmed credential rejections clear the saved session only if it is still the same one.
 pub(crate) async fn renew(
     api: &ApiClient,
     store: &Store,
     state: &mut State,
-    mode: Renewal,
+    mode: Renewal<'_>,
 ) -> Result<(), Error> {
+    renew_with_outcome(api, store, state, mode)
+        .await
+        .map(|_| ())
+}
+
+pub(crate) async fn renew_with_outcome(
+    api: &ApiClient,
+    store: &Store,
+    state: &mut State,
+    mode: Renewal<'_>,
+) -> Result<RenewOutcome, Error> {
     let lock = store.lock().await?;
     let adopted = store.adopt_newer(&lock, state)?;
     let session = state.session.as_mut().ok_or(Error::SessionRequired)?;
-    if adopted
-        && mode == Renewal::UnlessNewerOnDisk
-        && !needs_refresh(session, OffsetDateTime::now_utc())?
-    {
-        return Ok(());
+    let reuse = match mode {
+        Renewal::Always => false,
+        Renewal::UnlessNewerOnDisk => {
+            adopted && !needs_refresh(session, OffsetDateTime::now_utc())?
+        }
+        Renewal::UnlessRotatedFrom(used_access) => session.access_token != used_access,
+    };
+    if reuse {
+        return Ok(RenewOutcome::ReusedExisting);
     }
-    let response = api
+    let response = match api
         .refresh(&RefreshRequest {
             refresh_token: session.refresh_token.clone(),
         })
-        .await?;
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            if is_credential_rejection(&error) {
+                clear_matching_session(store, &lock, state)?;
+            }
+            return Err(error.into());
+        }
+    };
+    let session = state.session.as_mut().ok_or(Error::SessionRequired)?;
     session.access_token = response.access_token;
     session.refresh_token = response.refresh_token;
     session.access_expires_at = response.access_expires_at;
     // Save rotation before any subsequent call can fail or the process can exit.
-    store.persist(&lock, state)
+    store.persist(&lock, state)?;
+    Ok(RenewOutcome::Refreshed)
 }
 
 async fn execute_authenticated(

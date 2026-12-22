@@ -335,25 +335,25 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     }
                     if refresh_required {
                         // Complete an already-started HTTPS rotation so the single-use
-                        // replacement token is committed and published before pause exits.
-                        match self.account.force_refresh(self.identity).await {
-                            Ok(()) => {
+                        // replacement token is committed and published before pause exits,
+                        // unless another task already rotated since `used_access` was tried.
+                        match self
+                            .account
+                            .refresh_if_access_unchanged(
+                                self.identity,
+                                used_access.as_deref(),
+                                &self.cancel,
+                            )
+                            .await
+                        {
+                            Ok(Some(access)) => {
                                 refresh_required = false;
                                 if self.cancel.is_cancelled() {
                                     return;
                                 }
-                                match cancellable(
-                                    &self.cancel,
-                                    self.account.access_token(self.identity),
-                                )
-                                .await
-                                {
-                                    Some(result) => {
-                                        result.map(|access| (machine, conversations, access))
-                                    }
-                                    None => return,
-                                }
+                                Ok((machine, conversations, access))
                             }
+                            Ok(None) => return,
                             Err(error) => {
                                 if self.cancel.is_cancelled() {
                                     return;
