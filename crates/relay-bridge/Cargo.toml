@@ -14,6 +14,9 @@ relay-core.workspace = true
 flutter_rust_bridge.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
