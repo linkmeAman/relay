@@ -19,6 +19,7 @@ Relay HTTP responses use a fixed error body shape:
 | `not_found` | 404 | The referenced device does not exist | `DELETE /v1/devices/{id}` |
 | `handle_taken` | 409 | The handle is already registered | `POST /v1/auth/register` |
 | `device_limit` | 409 | The user already has the maximum number of active devices | `POST /v1/auth/login` |
+| `rate_limited` | 429 | Too many requests from this client: 10 login attempts per 15 minutes per (handle, IP) (`SEC-018`), 5 registrations per hour per IP (`SEC-019`), 20 WebSocket connects per minute per IP (`SEC-021`). Carries a `Retry-After` header. | `POST /v1/auth/login`, `POST /v1/auth/register`, `GET /v1/ws` (refused before the upgrade and before the token check) |
 | `internal` | 500 | Unexpected server error | Any endpoint |
 
 `POST /v1/auth/verify-email/resend` always answers `202`, whether or not the
@@ -32,6 +33,10 @@ account exists, is verified or is inside the resend limits (ADR-031).
   time. **Clients must branch on `code`, never on `message`.**
 - `internal` carries no payload beyond its fixed "internal error" message; the failure cause is
   logged server-side only and never returned to the client.
+- `rate_limited` always comes with a standard `Retry-After` header: whole seconds, rounded up,
+  at least 1. It is the HTTP carrier of the WebSocket `retry_after_ms` hint; clients wait at
+  least that long before retrying. Every login attempt counts, whatever its outcome, so the
+  limit says nothing about whether a handle exists.
 
 This catalogue is implemented by `relay_server::transport::http::error::ApiError` and the
 `ApiJson` extractor (`transport::http::extract`), which maps every body-parsing rejection to

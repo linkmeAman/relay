@@ -202,7 +202,7 @@ async fn start(
     let drain = CancellationToken::new();
     let server = tokio::spawn(http::serve(
         listener,
-        http::router(AppState { auth }),
+        http::router(AppState::new(auth)),
         drain.clone(),
     ));
     (address, drain, server)

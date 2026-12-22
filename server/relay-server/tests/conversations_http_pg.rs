@@ -382,9 +382,7 @@ async fn full_http_checks(
         keys,
         "http://127.0.0.1".into(),
     );
-    let state = AppState {
-        auth: Arc::new(auth),
-    };
+    let state = AppState::new(Arc::new(auth));
     let router = http::router_with_conversations(state, Arc::new(service(pool)));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

@@ -245,9 +245,7 @@ async fn server_integration_ws_chat_end_to_end_live_wake_reconnect_backlog_and_a
         cancel.clone(),
     );
     let router = http::router_with_chat(
-        AppState {
-            auth: Arc::clone(&auth),
-        },
+        AppState::new(Arc::clone(&auth)),
         conversations,
         ws_state.clone(),
     );

@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     infrastructure::outbox::WakeBus,
     modules::auth::{AccessClaims, AuthPorts, AuthService, AuthServiceError, SessionFamily},
-    transport::http::{error::ApiError, state::AppState},
+    transport::http::{error::ApiError, rate_limit::PeerIp, state::AppState},
 };
 
 use super::{
@@ -321,8 +321,30 @@ where
 {
     Router::new()
         .route(paths::WS, get(upgrade::<P, M, S, W>))
+        // Runs before every extractor of `upgrade`, so a refused connect costs no
+        // token verification or session lookup (SEC-021).
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            connect_limit::<P>,
+        ))
         .layer(Extension(ws))
         .with_state(state)
+}
+
+/// `SEC-021`: at most 20 connects per minute per peer IP, refused with `429`
+/// `rate_limited` and `Retry-After` before any auth work. The other half of `SEC-021`,
+/// at most five active devices per user, is `MAX_ACTIVE_DEVICES` at login: every
+/// socket authenticates as one active device, and a device holds one live socket.
+async fn connect_limit<P: AuthPorts>(
+    State(state): State<AppState<P>>,
+    peer: PeerIp,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    match state.rate_limits.check_ws_connect(peer) {
+        Ok(()) => next.run(request).await,
+        Err(limited) => limited.into_response(),
+    }
 }
 
 async fn upgrade<P, M, S, W>(
@@ -568,11 +590,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn websocket_connection_limits_refuse_the_21st_connect_in_a_minute_before_auth() {
+        use tokio_tungstenite::tungstenite::{Error as WsClientError, client::IntoClientRequest};
+        let (auth, _email, _fake) = harness();
+        let state = AppState::new(Arc::new(auth));
+        let ws_state = WsState::new(
+            Arc::new(UnusedSender),
+            Arc::new(UnusedSyncer),
+            Arc::new(InProcessWakeBus::default()),
+            ConnectionRegistry::default(),
+            CancellationToken::new(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}{}", listener.local_addr().unwrap(), paths::WS);
+        let stop = CancellationToken::new();
+        let server = tokio::spawn(crate::transport::http::serve(
+            listener,
+            router(state, ws_state.clone()),
+            stop.clone(),
+        ));
+        let refused = |result: Result<_, WsClientError>| {
+            let error = result.map(|_| ()).unwrap_err();
+            assert!(matches!(error, WsClientError::Http(_)), "{error}");
+            match error {
+                WsClientError::Http(response) => Some(response),
+                _ => None,
+            }
+            .unwrap()
+        };
+        // The production SEC-021 limit: 20 connects reach the token check (401 here)...
+        for _ in 0..20 {
+            let request = url.as_str().into_client_request().unwrap();
+            let response = refused(tokio_tungstenite::connect_async(request).await);
+            assert_eq!(response.status(), 401);
+        }
+        // ...and the 21st is refused with 429 before it, even with a bearer token.
+        let mut request = url.as_str().into_client_request().unwrap();
+        request.headers_mut().insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer invalid-token".parse().unwrap(),
+        );
+        let response = refused(tokio_tungstenite::connect_async(request).await);
+        assert_eq!(response.status(), 429);
+        // One connect refills every 3 s; the wait is that, less the time the loop took.
+        let retry_after: u64 = response.headers()["retry-after"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=3).contains(&retry_after), "{retry_after}");
+        let body: serde_json::Value =
+            serde_json::from_slice(response.body().as_deref().unwrap()).unwrap();
+        assert_eq!(body["code"], "rate_limited");
+        stop.cancel();
+        server.await.unwrap().unwrap();
+        ws_state.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn ws_upgrade_rejects_missing_invalid_and_query_string_tokens() {
         let (auth, _email, _fake) = harness();
-        let state = AppState {
-            auth: Arc::new(auth),
-        };
+        let state = AppState::new(Arc::new(auth));
         let ws_state = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
@@ -724,14 +802,12 @@ mod tests {
             expires_at: now + auth::ACCESS_TOKEN_LIFETIME,
         };
         (
-            AppState {
-                auth: Arc::new(AuthService::new(
-                    ports,
-                    PasswordHasherPool::new(2),
-                    verifier,
-                    "https://relay.example".into(),
-                )),
-            },
+            AppState::new(Arc::new(AuthService::new(
+                ports,
+                PasswordHasherPool::new(2),
+                verifier,
+                "https://relay.example".into(),
+            ))),
             keys,
             claims,
             sessions,

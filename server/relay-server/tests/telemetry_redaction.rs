@@ -157,7 +157,7 @@ async fn telemetry_redaction_end_to_end() {
         .unwrap()
         .0;
 
-    let state = AppState { auth: auth.clone() };
+    let state = AppState::new(auth.clone());
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
     let shutdown = CancellationToken::new();

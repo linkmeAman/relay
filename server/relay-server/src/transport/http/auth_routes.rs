@@ -1,4 +1,4 @@
-use super::{error::ApiError, extract::ApiJson, state::AppState};
+use super::{error::ApiError, extract::ApiJson, rate_limit::PeerIp, state::AppState};
 use crate::modules::{
     auth::{AuthPorts, AuthenticatedCaller},
     devices::{DeviceName, Platform},
@@ -14,8 +14,11 @@ fn date(value: OffsetDateTime) -> Result<String, ApiError> {
 
 pub async fn register<P: AuthPorts>(
     State(s): State<AppState<P>>,
+    peer: PeerIp,
     ApiJson(r): ApiJson<RegisterRequest>,
 ) -> Result<StatusCode, ApiError> {
+    // Every request that reaches the handler counts, valid or not (SEC-019).
+    s.rate_limits.check_registration(peer)?;
     s.auth
         .register(
             Handle::parse(&r.handle).map_err(|_| ApiError::InvalidRequest)?,
@@ -55,12 +58,17 @@ pub async fn me<P: AuthPorts>(
 }
 pub async fn login<P: AuthPorts>(
     State(s): State<AppState<P>>,
+    peer: PeerIp,
     ApiJson(r): ApiJson<LoginRequest>,
 ) -> Result<Json<LoginResponse>, ApiError> {
+    let handle = Handle::parse(&r.handle).map_err(|_| ApiError::InvalidRequest)?;
+    // Count before any lookup or password work, for known and unknown handles alike,
+    // so the limit is no account-existence signal (SEC-018, SEC-003).
+    s.rate_limits.check_login(&handle, peer)?;
     let v = s
         .auth
         .login(
-            Handle::parse(&r.handle).map_err(|_| ApiError::InvalidRequest)?,
+            handle,
             Password::parse(&r.password).map_err(|_| ApiError::InvalidRequest)?,
             r.device
                 .platform

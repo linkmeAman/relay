@@ -215,7 +215,7 @@ async fn harness() -> Harness {
         .unwrap()
         .0;
 
-    let state = AppState { auth };
+    let state = AppState::new(auth);
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
     let shutdown = CancellationToken::new();

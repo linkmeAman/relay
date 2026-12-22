@@ -3,6 +3,7 @@ mod bearer;
 mod device_routes;
 pub mod error;
 pub mod extract;
+pub mod rate_limit;
 pub mod state;
 mod user_routes;
 
@@ -134,14 +135,19 @@ async fn trace_route(
     response
 }
 
+/// Serves `router` with each connection's peer address, which the rate limits key on
+/// (`SEC-018`, `SEC-019`, `SEC-021`; see [`rate_limit::PeerIp`]).
 pub async fn serve(
     listener: TcpListener,
     router: Router,
     token: CancellationToken,
 ) -> std::io::Result<()> {
-    axum::serve(listener, router)
-        .with_graceful_shutdown(token.cancelled_owned())
-        .await
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(token.cancelled_owned())
+    .await
 }
 
 #[cfg(test)]
@@ -150,7 +156,7 @@ mod tests {
     use super::*;
     use crate::{
         modules::auth::{AuthenticatedCaller, testing::harness},
-        transport::http::{error::ApiError, extract::ApiJson},
+        transport::http::{error::ApiError, extract::ApiJson, rate_limit::PeerIp},
     };
     use axum::{
         extract::{FromRequestParts, Path, State},
@@ -298,11 +304,10 @@ mod tests {
     async fn login_uniformity() {
         use axum::{body::to_bytes, response::IntoResponse};
         let (auth, email, _) = harness();
-        let s = state::AppState {
-            auth: Arc::new(auth),
-        };
+        let s = state::AppState::new(Arc::new(auth));
         auth_routes::register(
             State(s.clone()),
+            PeerIp::UNKNOWN,
             ApiJson(RegisterRequest {
                 handle: "alice".into(),
                 email: "alice@example.com".into(),
@@ -319,6 +324,7 @@ mod tests {
         for (handle, password) in [("missing", "valid password"), ("alice", "wrong password")] {
             let error = auth_routes::login(
                 State(s.clone()),
+                PeerIp::UNKNOWN,
                 ApiJson(LoginRequest {
                     handle: handle.into(),
                     password: password.into(),
@@ -344,22 +350,20 @@ mod tests {
     #[tokio::test]
     async fn http_endpoints_and_bearer() {
         let (auth, email, fake) = harness();
-        let s = state::AppState {
-            auth: Arc::new(auth),
-        };
+        let s = state::AppState::new(Arc::new(auth));
         let reg = || RegisterRequest {
             handle: "alice".into(),
             email: "alice@example.com".into(),
             password: "valid password".into(),
         };
         assert_eq!(
-            auth_routes::register(State(s.clone()), ApiJson(reg()))
+            auth_routes::register(State(s.clone()), PeerIp::UNKNOWN, ApiJson(reg()))
                 .await
                 .unwrap(),
             StatusCode::ACCEPTED
         );
         assert!(matches!(
-            auth_routes::register(State(s.clone()), ApiJson(reg())).await,
+            auth_routes::register(State(s.clone()), PeerIp::UNKNOWN, ApiJson(reg())).await,
             Err(ApiError::HandleTaken)
         ));
         assert!(matches!(
@@ -395,13 +399,22 @@ mod tests {
             },
         };
         assert!(matches!(
-            auth_routes::login(State(s.clone()), ApiJson(login("wrong password"))).await,
+            auth_routes::login(
+                State(s.clone()),
+                PeerIp::UNKNOWN,
+                ApiJson(login("wrong password"))
+            )
+            .await,
             Err(ApiError::InvalidCredentials)
         ));
-        let login = auth_routes::login(State(s.clone()), ApiJson(login("valid password")))
-            .await
-            .unwrap()
-            .0;
+        let login = auth_routes::login(
+            State(s.clone()),
+            PeerIp::UNKNOWN,
+            ApiJson(login("valid password")),
+        )
+        .await
+        .unwrap()
+        .0;
         let mut parts = Request::builder().body(()).unwrap().into_parts().0;
         assert!(matches!(
             AuthenticatedCaller::from_request_parts(&mut parts, &s).await,

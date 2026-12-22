@@ -421,13 +421,7 @@ async fn harness_with_hook<K: SessionKicker + Clone + 'static>(
     if let Some(hook) = hook {
         ws_state = ws_state.with_upgrade_hook(hook);
     }
-    let router = http::router_with_chat(
-        AppState {
-            auth: Arc::clone(&auth),
-        },
-        conversations,
-        ws_state,
-    );
+    let router = http::router_with_chat(AppState::new(Arc::clone(&auth)), conversations, ws_state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(http::serve(listener, router, shutdown.clone()));

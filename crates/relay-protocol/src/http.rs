@@ -473,6 +473,8 @@ pub enum HttpErrorCode {
     HandleTaken,
     /// The account already has the maximum active devices.
     DeviceLimit,
+    /// Too many requests; the `Retry-After` header gives the wait in seconds.
+    RateLimited,
     /// An unexpected server failure; details stay in server logs.
     Internal,
 }
@@ -491,6 +493,7 @@ impl HttpErrorCode {
             Self::NotFound => "not_found",
             Self::HandleTaken => "handle_taken",
             Self::DeviceLimit => "device_limit",
+            Self::RateLimited => "rate_limited",
             Self::Internal => "internal",
         }
     }
@@ -508,6 +511,7 @@ impl HttpErrorCode {
             "not_found" => Some(Self::NotFound),
             "handle_taken" => Some(Self::HandleTaken),
             "device_limit" => Some(Self::DeviceLimit),
+            "rate_limited" => Some(Self::RateLimited),
             "internal" => Some(Self::Internal),
             _ => None,
         }
@@ -671,6 +675,7 @@ mod tests {
             (HttpErrorCode::NotFound, "not_found"),
             (HttpErrorCode::HandleTaken, "handle_taken"),
             (HttpErrorCode::DeviceLimit, "device_limit"),
+            (HttpErrorCode::RateLimited, "rate_limited"),
             (HttpErrorCode::Internal, "internal"),
         ];
         for (variant, wire) in cases {

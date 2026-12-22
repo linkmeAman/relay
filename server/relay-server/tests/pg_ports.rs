@@ -290,7 +290,7 @@ async fn device_list_and_revoke() {
     let drain = CancellationToken::new();
     let server = tokio::spawn(http::serve(
         listener,
-        http::router(AppState { auth: auth.clone() }),
+        http::router(AppState::new(auth.clone())),
         drain.clone(),
     ));
     let (status, body) = request(address, &caller.access_token, "GET", "/v1/devices").await;

@@ -126,7 +126,7 @@ pub async fn run() -> anyhow::Result<()> {
         auth_config.public_base_url,
     );
     let auth = Arc::new(auth);
-    let state = AppState { auth: auth.clone() };
+    let state = AppState::new(auth.clone());
     let uow = postgres::PgUnitOfWork::new(pool.clone());
     let conversations = Arc::new(crate::modules::conversations::ConversationHttpService::new(
         crate::modules::conversations::ConversationsService::new(
