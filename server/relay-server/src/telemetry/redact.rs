@@ -29,6 +29,14 @@ pub struct RedactingWriter<W: Write> {
     buf: Vec<u8>,
 }
 
+impl<W: Write> RedactingWriter<W> {
+    fn write_redacted_line(&mut self, line: &[u8]) -> io::Result<()> {
+        let mut out = redact_line(line).into_bytes();
+        out.push(b'\n');
+        self.inner.write_all(&out)
+    }
+}
+
 impl<W: Write> Write for RedactingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.buf.extend_from_slice(buf);
@@ -37,9 +45,7 @@ impl<W: Write> Write for RedactingWriter<W> {
             if line.last() == Some(&b'\n') {
                 line.pop();
             }
-            let redacted = redact_line(&line);
-            self.inner.write_all(redacted.as_bytes())?;
-            self.inner.write_all(b"\n")?;
+            self.write_redacted_line(&line)?;
         }
         Ok(buf.len())
     }
@@ -47,9 +53,7 @@ impl<W: Write> Write for RedactingWriter<W> {
     fn flush(&mut self) -> io::Result<()> {
         if !self.buf.is_empty() {
             let line = std::mem::take(&mut self.buf);
-            let redacted = redact_line(&line);
-            self.inner.write_all(redacted.as_bytes())?;
-            self.inner.write_all(b"\n")?;
+            self.write_redacted_line(&line)?;
         }
         self.inner.flush()
     }
@@ -59,9 +63,7 @@ impl<W: Write> Drop for RedactingWriter<W> {
     fn drop(&mut self) {
         if !self.buf.is_empty() {
             let line = std::mem::take(&mut self.buf);
-            let redacted = redact_line(&line);
-            let _ = self.inner.write_all(redacted.as_bytes());
-            let _ = self.inner.write_all(b"\n");
+            let _ = self.write_redacted_line(&line);
         }
     }
 }
@@ -285,5 +287,162 @@ mod tests {
         let second: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(first["password"], "[REDACTED]");
         assert_eq!(second["ok"], 1);
+    }
+
+    #[test]
+    fn concurrent_json_log_lines_do_not_interleave() {
+        use std::sync::{Barrier, Condvar};
+        use std::time::{Duration, Instant};
+
+        struct TimedBarrier {
+            arrived: Mutex<usize>,
+            cv: Condvar,
+            parties: usize,
+            timeout: Duration,
+        }
+
+        impl TimedBarrier {
+            fn new(parties: usize, timeout: Duration) -> Self {
+                Self {
+                    arrived: Mutex::new(0),
+                    cv: Condvar::new(),
+                    parties,
+                    timeout,
+                }
+            }
+
+            fn wait(&self) {
+                let mut arrived = self.arrived.lock().expect("lock");
+                *arrived += 1;
+                if *arrived >= self.parties {
+                    self.cv.notify_all();
+                    return;
+                }
+                let deadline = Instant::now() + self.timeout;
+                while *arrived < self.parties {
+                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    let (guard, res) = self.cv.wait_timeout(arrived, rem).expect("lock");
+                    arrived = guard;
+                    if res.timed_out() {
+                        break;
+                    }
+                }
+            }
+        }
+
+        #[derive(Clone)]
+        struct BarrierMakeWriter {
+            out: Arc<Mutex<Vec<u8>>>,
+            barrier: Arc<TimedBarrier>,
+        }
+
+        impl<'a> MakeWriter<'a> for BarrierMakeWriter {
+            type Writer = BarrierWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                BarrierWriter {
+                    out: Arc::clone(&self.out),
+                    barrier: Arc::clone(&self.barrier),
+                }
+            }
+        }
+
+        struct BarrierWriter {
+            out: Arc<Mutex<Vec<u8>>>,
+            barrier: Arc<TimedBarrier>,
+        }
+
+        impl Write for BarrierWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.out.lock().expect("lock").extend_from_slice(buf);
+                if !buf.ends_with(b"\n") {
+                    self.barrier.wait();
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let make_writer = BarrierMakeWriter {
+            out: Arc::clone(&out),
+            barrier: Arc::new(TimedBarrier::new(2, Duration::from_secs(2))),
+        };
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(RedactingMakeWriter::new(make_writer))
+            .finish();
+        let dispatch = Arc::new(tracing::Dispatch::new(subscriber));
+
+        let start = Arc::new(Barrier::new(2));
+        let handles: Vec<_> = ["event_one", "event_two"]
+            .into_iter()
+            .map(|msg| {
+                let dispatch = Arc::clone(&dispatch);
+                let start = Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        tracing::info!(token = "secret-val", "{msg}");
+                    });
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().expect("thread");
+        }
+
+        let captured = String::from_utf8(out.lock().expect("lock").clone()).expect("utf8");
+        let lines: Vec<&str> = captured.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines.len(), 2, "expected 2 log lines, got: {captured}");
+        for line in lines {
+            let parsed: serde_json::Value =
+                serde_json::from_str(line).expect("each line must parse as one JSON object");
+            assert!(parsed.is_object(), "line must be a JSON object: {line}");
+        }
+    }
+
+    #[test]
+    fn write_flush_and_drop_emit_newline_terminated_single_writes() {
+        #[derive(Clone, Default)]
+        struct ChunkRecorder(Arc<Mutex<Vec<Vec<u8>>>>);
+
+        struct ChunkWriter(Arc<Mutex<Vec<Vec<u8>>>>);
+        impl Write for ChunkWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().expect("lock").push(buf.to_vec());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let chunks = ChunkRecorder::default();
+        let mut w = RedactingWriter {
+            inner: ChunkWriter(Arc::clone(&chunks.0)),
+            buf: Vec::new(),
+        };
+        w.write_all(b"{\"a\":1}\n").expect("write");
+        w.write_all(b"{\"b\":2}").expect("partial write");
+        w.flush().expect("flush");
+        w.write_all(b"{\"c\":3}").expect("partial before drop");
+        drop(w);
+
+        let recorded = chunks.0.lock().expect("lock");
+        assert_eq!(recorded.len(), 3);
+        for chunk in recorded.iter() {
+            assert!(chunk.ends_with(b"\n"), "chunk missing trailing newline");
+            let line = std::str::from_utf8(chunk)
+                .expect("utf8")
+                .trim_end_matches('\n');
+            let parsed: serde_json::Value = serde_json::from_str(line).expect("json");
+            assert!(parsed.is_object());
+        }
     }
 }
