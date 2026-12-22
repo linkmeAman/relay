@@ -151,12 +151,13 @@
 
 | Close code | Meaning | Client action |
 |---|---|---|
-| `4001` | Token expired/unauthorized | Refresh token, reconnect |
+| `4001` | Token expired/unauthorized | Refresh token and reconnect; stop after three qualifying post-refresh failures (ADR-042) |
 | `4002` | Session revoked | Sign out locally |
 | `4003` | Protocol violation/unsupported version | Do not retry; prompt app update |
 | `4008` | Slow consumer | Reconnect and sync |
 | `4009` | Rate limited | Back off |
 | `4010` | Server draining | Reconnect with jitter |
+| `4012` | Replaced by a newer connection of this device | Stop automatic reconnect; retain credentials (ADR-040) |
 
 ### PRO-017 — Conform error frames to the standard schema and code catalog
 - **Level:** MUST
@@ -176,17 +177,17 @@
 
 ### PRO-019 — Close WebSockets only with documented private-range close codes
 - **Level:** MUST
-- **Rule:** Server-initiated protocol or session WebSocket closures MUST use only the private-range close codes (`4001`, `4002`, `4003`, `4008`, `4009`, `4010`) matching their exact meanings in the Close Codes table above.
+- **Rule:** Server-initiated protocol or session WebSocket closures MUST use only the private-range close codes (`4001`, `4002`, `4003`, `4008`, `4009`, `4010`, `4012`) matching their exact meanings in the Close Codes table above.
 - **Why:** Maps every server disconnect cause to an unambiguous client recovery path.
-- **Source:** doc 03 §3
+- **Source:** doc 03 §3; ADR-040
 - **Enforced by:** test:ws-close-codes
 - **Gate:** G2
 
 ### PRO-020 — Execute the mandated client action for every close code
 - **Level:** MUST
-- **Rule:** Upon receiving a documented close code, the client MUST perform the table's action: `4001` refreshes the access token and reconnects; `4002` triggers local sign-out; `4003` stops retrying and prompts an app update; `4008` reconnects and syncs; `4009` applies backoff; `4010` reconnects with jitter.
+- **Rule:** Upon receiving a documented close code, the client MUST perform the table's action: `4001` refreshes the access token and reconnects, stopping automatic attempts after three qualifying post-refresh failures as specified in ADR-042; `4002` triggers local sign-out; `4003` stops retrying and prompts an app update; `4008` reconnects and syncs; `4009` applies backoff; `4010` reconnects with jitter; `4012` stops automatic reconnect without clearing credentials.
 - **Why:** Prevents reconnect storms, stale revoked sessions, and futile retries on incompatible clients.
-- **Source:** doc 03 §3; ADR-017
+- **Source:** doc 03 §3; ADR-017; ADR-040; ADR-042
 - **Enforced by:** test:network-close-code-actions
 - **Gate:** G5
 
@@ -235,9 +236,9 @@
 
 ### PRO-025 — Respond to frame rate limits and close with 4009
 - **Level:** MUST
-- **Rule:** When inbound frames on a connection exceed the limits in `09_security_privacy.md` (SEC rules), `relay-server` MUST reply with `error` code `rate_limited` (`retry_after_ms` set), and MUST close the connection with `4009` if excessive frames continue.
+- **Rule:** When inbound frames on a connection exceed the limits in `09_security_privacy.md` (SEC rules), `relay-server` MUST reply with `error` code `rate_limited` (`retry_after_ms` set), and MUST close the connection with `4009` on the second rejected frame on that connection before a refill admits a frame; an admitted frame resets the rejection streak, and per-user send throttling alone does not increment it.
 - **Why:** Sheds abusive or buggy client loops before they degrade shared gateway throughput.
-- **Source:** doc 03 §3; doc 03 §6
+- **Source:** doc 03 §3; doc 03 §6; ADR-048
 - **Enforced by:** test:ws-frame-rate-limit
 - **Gate:** G4
 

@@ -132,7 +132,7 @@ Observability redaction follows SEC-001 in `09_security_privacy.md`.
 - **Level:** MUST
 - **Rule:** `/readyz` MUST check PostgreSQL only; Redis outage MUST report degraded status with a metric and alert without making readiness fail.
 - **Why:** Keeps Redis outages from removing healthy servers from service.
-- **Source:** doc 04 §3; ADR-008; GOV
+- **Source:** doc 04 §3; ADR-049; GOV
 - **Enforced by:** review:Does the evidence show that `/readyz` MUST check PostgreSQL only, Redis outage MUST report degraded status with a metric and alert without making readiness fail?
 - **Gate:** G2
 

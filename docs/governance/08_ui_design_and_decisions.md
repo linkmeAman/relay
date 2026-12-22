@@ -188,9 +188,9 @@
 
 ### UID-023 — Silent reconnect on transient close codes
 - **Level:** MUST
-- **Rule:** On WebSocket close codes `4001`, `4008`, `4009`, and `4010`, the UI MUST rely on silent engine reconnect without signing out or presenting an error modal.
+- **Rule:** On WebSocket close codes `4001`, `4008`, `4009`, and `4010`, the UI MUST rely on silent engine reconnect without signing out or presenting an error modal, except that after three qualifying post-refresh failures under ADR-042 it MUST show retryable connection-failed guidance until lifecycle resume or manual retry.
 - **Why:** Keeps token refreshes, backpressure resets, and rolling deploys seamless for the user.
-- **Source:** doc 03 §3; GOV
+- **Source:** doc 03 §3; ADR-042; GOV
 - **Enforced by:** test:close_code_ux_tests
 - **Gate:** G6
 
@@ -391,7 +391,7 @@
 - `UID-020`: Restricts the `failed` message UI state (with Retry/Delete) to non-retryable send errors.
 - `UID-021`: Defines the `"This device was signed out"` local sign-out UX for close code `4002`.
 - `UID-022`: Defines the blocking `"Update required"` screen UX for close code `4003`.
-- `UID-023`: Defines silent reconnect UX for transient close codes `4001`, `4008`, `4009`, and `4010`.
+- `UID-023`: Defines silent reconnect UX for transient close codes, with retryable guidance after the ADR-042 failure threshold.
 - `UID-024`: Requires push notification taps to trigger sync and navigate directly to the target conversation.
 - `UID-025`: Requires an explicit confirmation step before revoking a device in `features/devices/`.
 - `UID-026`: Requires explicit confirmation and parked-deletion/restore policy disclosure in deletion flows.

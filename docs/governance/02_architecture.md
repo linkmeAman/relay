@@ -335,7 +335,7 @@ Internal dependencies not listed are forbidden. External examples are non-exhaus
 - **Level:** MUST NOT
 - **Rule:** Redis MUST NOT be authoritative for messages or durable state; `/readyz` MUST depend on PostgreSQL only, with Redis failure reported as degraded via metric and alert.
 - **Why:** Allows recovery when ephemeral Redis state is unavailable.
-- **Source:** ADR-008; GOV
+- **Source:** ADR-049; GOV
 - **Enforced by:** review:Is readiness independent of Redis and is Redis degradation observable?
 - **Gate:** G3
 
