@@ -8,7 +8,7 @@ use crate::{
         sync_driver::{CHAT_CHANGE_CAPACITY, ChatChange},
     },
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{future::Future, path::PathBuf, sync::Arc};
 
 #[cfg(test)]
 type MeDeleteHook = Arc<
@@ -405,18 +405,9 @@ impl EngineRuntime {
 
     /// Fetch `/me` and, when chat storage is configured, cache it (ADR-031).
     pub async fn account_me(&self) -> Result<Me, CoreError> {
-        let me = self.account()?.me().await?;
-        let me = Me {
-            user_id: me.user_id,
-            handle: me.handle,
-            email: me.email,
-        };
-        match self.chat().await {
-            Ok(chat) => chat.store_me(&me).await?,
-            Err(CoreError::ChatNotConfigured) => {}
-            Err(error) => return Err(error),
-        }
-        Ok(me)
+        let account = self.account()?;
+        let me_clear = self.chat.lock().await.me_clear.clone();
+        fetch_me_for_session(&account, &me_clear, self.chat()).await
     }
 
     /// The cached `/me` value of the signed-in user, with no network call (ADR-031).
@@ -530,6 +521,42 @@ impl EngineRuntime {
         ));
         Ok(())
     }
+}
+
+/// Fetches `/me` and caches it in the service `select` opens (ADR-031). A session that
+/// ended or was replaced meanwhile gets `NotSignedIn` and nothing is stored; token
+/// rotation keeps the session.
+async fn fetch_me_for_session<B: AccountApi>(
+    account: &AccountService<B>,
+    me_clear: &tokio::sync::Mutex<()>,
+    select: impl Future<Output = Result<Arc<ChatService<NetworkChatApi, B>>, CoreError>>,
+) -> Result<Me, CoreError> {
+    let asked = account.session_stamp().await?;
+    let me = account.me().await?;
+    let me = Me {
+        user_id: me.user_id,
+        handle: me.handle,
+        email: me.email,
+    };
+    let chat = match select.await {
+        Ok(chat) => Some(chat),
+        Err(CoreError::ChatNotConfigured) => None,
+        Err(error) => return Err(error),
+    };
+    // Sign-out cleanup takes this lock too: it either runs after the store below, or the
+    // session has already changed here.
+    let _guard = me_clear.lock().await;
+    if account.session_snapshot().active() != Some(asked) {
+        return Err(CoreError::NotSignedIn);
+    }
+    if let Some(chat) = chat {
+        chat.store_me(&me).await?;
+    }
+    // The session can end during that write; a later change is inherent to any returned value.
+    if account.session_snapshot().active() != Some(asked) {
+        return Err(CoreError::NotSignedIn);
+    }
+    Ok(me)
 }
 
 async fn run_session_watcher<B: AccountApi>(
@@ -1880,6 +1907,249 @@ mod tests {
         within("the drain to finish", drain_task).await.unwrap();
 
         assert_eq!(svc.cached_me().await.unwrap(), Some(new_me));
+    }
+
+    /// Polls `future` until it first has to wait, so it is queued on what blocks it.
+    async fn queued<T: Send + 'static>(
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move { report_if_pending(future, Some(&tx)).await });
+        within("a task to queue", rx.recv()).await.unwrap();
+        task
+    }
+
+    /// An open `/me` fetch of A, held inside the server call.
+    struct HeldFetch {
+        dir: tempfile::TempDir,
+        account: Arc<AccountService<Fake>>,
+        chat: Arc<tokio::sync::Mutex<ChatRuntime<Fake>>>,
+        changes: tokio::sync::broadcast::Receiver<ChatChange>,
+        release: oneshot::Sender<()>,
+        task: tokio::task::JoinHandle<Result<Me, CoreError>>,
+    }
+
+    fn me_api() -> NetworkChatApi {
+        NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap())
+    }
+
+    async fn held_fetch(api: Fake) -> HeldFetch {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(api.clone()));
+        account.restore(stored("refresh-a")).await.unwrap();
+        let mut runtime = ChatRuntime::default();
+        runtime
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let changes = runtime.changes.subscribe();
+        let me_clear = runtime.me_clear.clone();
+        let chat = Arc::new(tokio::sync::Mutex::new(runtime));
+        let (mut accepted, release) = api.gate_me();
+        let (acc, runtime) = (account.clone(), chat.clone());
+        let task = tokio::spawn(async move {
+            let select = async { runtime.lock().await.get(acc.clone(), me_api()).await };
+            fetch_me_for_session(&acc, &me_clear, select).await
+        });
+        within("the /me request", accepted.recv()).await.unwrap();
+        HeldFetch {
+            dir,
+            account,
+            chat,
+            changes,
+            release,
+            task,
+        }
+    }
+
+    fn cached_value(dir: &tempfile::TempDir, user: relay_domain::UserId) -> Option<String> {
+        let path = dir.path().join(format!("relay-{user}.db"));
+        if !path.exists() {
+            return None;
+        }
+        relay_storage::Store::open(path, &[7; 32])
+            .unwrap()
+            .setting(crate::chat::ME_KEY)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn account_me_of_a_replaced_session_returns_and_stores_nothing() {
+        let a = stored("refresh-a");
+        let mut b = stored("refresh-b");
+        b.user_id = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+        b.session_id = "00000000-0000-0000-0000-000000000098".parse().unwrap();
+        // Another account, then the same account signed in again.
+        for next in [b, a.clone()] {
+            let mut held = held_fetch(Fake::default()).await;
+            let seeded = Me {
+                user_id: next.user_id,
+                handle: "seeded".into(),
+                email: "seeded@example.test".into(),
+            }
+            .encode();
+            if next.user_id != a.user_id {
+                let path = held.dir.path().join(format!("relay-{}.db", next.user_id));
+                relay_storage::Store::open(path, &[7; 32])
+                    .unwrap()
+                    .put_setting(crate::chat::ME_KEY, &seeded)
+                    .unwrap();
+            }
+            // Both queue on the session lock the held request owns, in this order.
+            let acc = held.account.clone();
+            let logout = queued(async move { acc.logout().await }).await;
+            let acc = held.account.clone();
+            let session = next.clone();
+            let restore = queued(async move { acc.restore(session).await }).await;
+
+            held.release.send(()).unwrap();
+            let result = within("the fetch", held.task).await.unwrap();
+            within("logout", logout).await.unwrap().unwrap();
+            within("restore", restore).await.unwrap().unwrap();
+
+            assert_eq!(result, Err(CoreError::NotSignedIn));
+            let expected = (next.user_id != a.user_id).then_some(seeded);
+            assert_eq!(cached_value(&held.dir, next.user_id), expected);
+            assert!(held.changes.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn account_me_after_sign_out_returns_and_stores_nothing() {
+        let mut held = held_fetch(Fake::default()).await;
+        let acc = held.account.clone();
+        let logout = queued(async move { acc.logout().await }).await;
+
+        held.release.send(()).unwrap();
+        assert_eq!(
+            within("the fetch", held.task).await.unwrap(),
+            Err(CoreError::NotSignedIn)
+        );
+        within("logout", logout).await.unwrap().unwrap();
+        assert_eq!(cached_value(&held.dir, stored("x").user_id), None);
+        assert!(held.changes.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn account_me_keeps_the_profile_across_a_token_rotation() {
+        let api = Fake::default();
+        api.me_errors([CoreError::Api(
+            relay_protocol::http::HttpErrorCode::Unauthorized,
+        )]);
+        let held = held_fetch(api).await;
+        let generation = held.account.session_snapshot().active();
+
+        held.release.send(()).unwrap();
+        let me = within("the fetch", held.task).await.unwrap().unwrap();
+
+        assert!(matches!(
+            &*held.account.session_stream().borrow(),
+            crate::SessionEvent::Rotated(s) if s.refresh_token == "rotated-refresh"
+        ));
+        assert_eq!(held.account.session_snapshot().active(), generation);
+        let service = held
+            .chat
+            .lock()
+            .await
+            .get(held.account.clone(), me_api())
+            .await
+            .unwrap();
+        assert_eq!(service.cached_me().await.unwrap(), Some(me));
+    }
+
+    #[tokio::test]
+    async fn account_me_checks_the_session_under_the_cleanup_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        account.restore(stored("refresh-a")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let service = chat.get(account.clone(), me_api()).await.unwrap();
+        let me_clear = chat.me_clear.clone();
+
+        // Cleanup holds the lock; the session ends while the store waits for it.
+        let guard = me_clear.lock().await;
+        let (acc, lock) = (account.clone(), me_clear.clone());
+        let task = queued(async move {
+            fetch_me_for_session(&acc, &lock, std::future::ready(Ok(service))).await
+        })
+        .await;
+        account.clear().await;
+        drop(guard);
+
+        assert_eq!(
+            within("the fetch", task).await.unwrap(),
+            Err(CoreError::NotSignedIn)
+        );
+        assert_eq!(cached_value(&dir, stored("x").user_id), None);
+    }
+
+    #[tokio::test]
+    async fn account_me_signed_out_while_the_store_opens_stores_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        account.restore(stored("refresh-a")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let mut changes = chat.changes.subscribe();
+        let me_clear = chat.me_clear.clone();
+        let select = async {
+            let service = chat.get(account.clone(), me_api()).await;
+            account.clear().await;
+            service
+        };
+
+        let result = fetch_me_for_session(&account, &me_clear, select).await;
+
+        assert_eq!(result, Err(CoreError::NotSignedIn));
+        assert_eq!(cached_value(&dir, stored("x").user_id), None);
+        assert!(changes.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn account_me_signed_out_during_the_store_write_returns_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        account.restore(stored("refresh-a")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let service = chat.get(account.clone(), me_api()).await.unwrap();
+        let me_clear = chat.me_clear.clone();
+
+        // Keep the store busy, so the profile write has to wait for it.
+        let (busy_tx, busy_rx) = oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let store = service.store.clone();
+        let holder = tokio::spawn(async move {
+            store
+                .run(move |_| {
+                    let _ = busy_tx.send(());
+                    let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+                    Ok(())
+                })
+                .await
+        });
+        within("the store to be busy", busy_rx).await.unwrap();
+
+        let acc = account.clone();
+        let task = queued(async move {
+            fetch_me_for_session(&acc, &me_clear, std::future::ready(Ok(service))).await
+        })
+        .await;
+        account.clear().await;
+        release_tx.send(()).unwrap();
+
+        assert_eq!(
+            within("the fetch", task).await.unwrap(),
+            Err(CoreError::NotSignedIn)
+        );
+        within("the store holder", holder).await.unwrap().unwrap();
+        // The write did run, so the sign-out came after the check before it; cleanup removes it.
+        assert!(cached_value(&dir, stored("x").user_id).is_some());
+        chat.drain_pending_me_clear(&account).await;
+        assert_eq!(cached_value(&dir, stored("x").user_id), None);
     }
 
     #[derive(Clone)]

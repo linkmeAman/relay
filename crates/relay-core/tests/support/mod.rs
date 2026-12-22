@@ -50,6 +50,7 @@ struct State {
     refresh_response: Option<RefreshResponse>,
     refresh_gate: Option<RefreshGate>,
     me: VecDeque<CoreError>,
+    me_gate: Option<RefreshGate>,
 }
 
 struct RefreshGate {
@@ -83,6 +84,14 @@ impl Fake {
         self.0.lock().unwrap().refresh_gate = Some(RefreshGate { accepted, release });
         (accepted_rx, release_tx)
     }
+    /// Holds the next `me` call until released; reports its access token.
+    #[allow(dead_code)]
+    pub fn gate_me(&self) -> (mpsc::UnboundedReceiver<String>, oneshot::Sender<()>) {
+        let (accepted, accepted_rx) = mpsc::unbounded_channel();
+        let (release_tx, release) = oneshot::channel();
+        self.0.lock().unwrap().me_gate = Some(RefreshGate { accepted, release });
+        (accepted_rx, release_tx)
+    }
     fn record(&self, call: impl Into<String>) {
         self.0.lock().unwrap().calls.push(call.into());
     }
@@ -109,6 +118,11 @@ impl AccountApi for Fake {
     }
     async fn me(&self, access: String) -> Result<MeResponse, CoreError> {
         self.record(format!("me:{access}"));
+        let gate = self.0.lock().unwrap().me_gate.take();
+        if let Some(gate) = gate {
+            let _ = gate.accepted.send(access);
+            let _ = gate.release.await;
+        }
         if let Some(error) = self.0.lock().unwrap().me.pop_front() {
             return Err(error);
         }
