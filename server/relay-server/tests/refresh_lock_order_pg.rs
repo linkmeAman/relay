@@ -147,6 +147,7 @@ async fn seed_verified_alice(
     )
     .await
     .unwrap();
+    auth.flush_email().await;
     auth.verify_email("alice@example.com", &sender.last_verify_code())
         .await
         .unwrap();

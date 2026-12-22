@@ -202,8 +202,10 @@ impl<P: AuthPorts> AuthService<P> {
             .commit(tx)
             .await
             .map_err(|_| Error::Internal)?;
+        // Hand delivery to the tracked sender, as resend and reset do, so a
+        // dropped request future cannot lose the committed code's email (BE-031).
         if let Some(code) = code {
-            self.send(verification_email(email.as_str(), code.as_str()), id)
+            self.send_background(verification_email(email.as_str(), code.as_str()), id)
                 .await;
         }
         Ok(())
@@ -264,13 +266,6 @@ impl<P: AuthPorts> AuthService<P> {
             .await
             .map_err(|_| Error::Internal)?;
         Ok(Some(code))
-    }
-
-    /// Sends one email; a provider failure is logged with the user id only (SEC-001).
-    async fn send(&self, message: OutgoingEmail, user_id: UserId) {
-        if self.ports.email().send(message).await.is_err() {
-            tracing::warn!(user_id = %user_id, "email delivery failed");
-        }
     }
 
     async fn dummy_issue(&self) -> Result<(), Error> {
@@ -939,6 +934,7 @@ mod service_tests {
         kicked_users: Vec<UserId>,
         fail_family_of: bool,
         pause_begin: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+        committed: Option<Arc<tokio::sync::Notify>>,
     }
     #[derive(Clone, Default)]
     struct Fake(Arc<Mutex<State>>);
@@ -954,7 +950,14 @@ mod service_tests {
             Ok(TxFake(self.0.lock().unwrap().clone()))
         }
         async fn commit(&self, tx: TxFake) -> Result<(), StorageError> {
-            *self.0.lock().unwrap() = tx.0;
+            let committed = {
+                let mut state = self.0.lock().unwrap();
+                *state = tx.0;
+                state.committed.take()
+            };
+            if let Some(committed) = committed {
+                committed.notify_one();
+            }
             Ok(())
         }
     }
@@ -1560,6 +1563,7 @@ mod service_tests {
         )
         .await
         .unwrap();
+        s.flush_email().await;
         assert_eq!(s.ports.email.messages().await.len(), 1);
         assert!(matches!(
             s.login(handle("missing"), pass.clone(), Platform::Ios, None)
@@ -1693,6 +1697,76 @@ mod service_tests {
     }
 
     #[tokio::test]
+    async fn registration_sends_exactly_one_email_without_waiting_for_delivery() {
+        let s = harness();
+        // Hold the recording mailbox so delivery cannot finish until the response returns.
+        let mailbox = s.ports.email.messages.lock().await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            s.register(
+                handle("alice"),
+                Email::parse("a@example.com").unwrap(),
+                password("valid password"),
+            ),
+        )
+        .await
+        .expect("SMTP must not block the registration response")
+        .unwrap();
+        assert!(mailbox.is_empty());
+        assert_eq!(s.email_tasks.lock().await.len(), 1);
+        drop(mailbox);
+        s.flush_email().await;
+        let messages = s.ports.email.messages().await;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].to, "a@example.com");
+        assert!(messages[0].subject.ends_with("is your Relay code"));
+        // A taken email still answers `Ok` and sends nothing (ADR-031).
+        s.register(
+            handle("bob"),
+            Email::parse("A@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        s.flush_email().await;
+        assert_eq!(s.ports.email.messages().await.len(), 1);
+        s.shutdown_email().await;
+        assert!(s.email_tasks.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn registration_email_survives_request_dropped_after_commit() {
+        let s = Arc::new(harness());
+        let committed = Arc::new(tokio::sync::Notify::new());
+        s.ports.fake.0.lock().unwrap().committed = Some(committed.clone());
+        // Block the provider so delivery is still pending when the request goes away.
+        let mailbox = s.ports.email.messages.lock().await;
+        let request = tokio::spawn({
+            let s = s.clone();
+            async move {
+                s.register(
+                    handle("alice"),
+                    Email::parse("a@example.com").unwrap(),
+                    password("valid password"),
+                )
+                .await
+            }
+        });
+        committed.notified().await;
+        // The client gives up once the code is committed: drop the request future.
+        request.abort();
+        if let Ok(result) = request.await {
+            assert_eq!(result, Ok(()));
+        }
+        assert_eq!(s.ports.fake.0.lock().unwrap().codes.len(), 1);
+        assert!(mailbox.is_empty());
+        drop(mailbox);
+        let code = last_verify_code(&s).await;
+        assert_eq!(s.ports.email.messages().await.len(), 1);
+        s.verify_email("a@example.com", &code).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn wrong_codes_burn_after_five_attempts() {
         let s = harness();
         let pass = password("valid password");
@@ -1816,6 +1890,7 @@ mod service_tests {
         )
         .await
         .unwrap();
+        s.flush_email().await;
         s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
         // Hold the recording mailbox so delivery cannot finish until responses return.
         let mailbox = s.ports.email.messages.lock().await;
@@ -1843,6 +1918,7 @@ mod service_tests {
         )
         .await
         .unwrap();
+        s.flush_email().await;
         let user_id = s.ports.fake.0.lock().unwrap().users[0].record.id;
         let mailbox = s.ports.email.messages.lock().await;
         for _ in 0..32 {
