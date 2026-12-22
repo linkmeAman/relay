@@ -6,6 +6,12 @@
 //! length ever admits more than N, and `Retry-After` is the time until the oldest of
 //! them leaves the window.
 //!
+//! Login also applies the ADR-047 failure delay: after the nth credential failure of
+//! a `(handle, IP)` key inside its window, the next attempt is not admitted for
+//! `min(2^(n-1), 30)` seconds. An early attempt gets `429` with `Retry-After` instead
+//! of a sleep, and is not admitted. A successful login or the failures leaving the
+//! window end the streak; success does not restore the 10-attempt budget.
+//!
 //! The IP is the TCP peer address from [`ConnectInfo`]; forwarded headers are not
 //! read. Behind a local tunnel every peer is loopback, so these limits then act per
 //! handle (login) or for the whole server (registration, connects). IPs are keys
@@ -28,7 +34,7 @@ use tokio::time::Instant;
 use super::{error::ApiError, state::AppState};
 use crate::{
     modules::{auth::AuthPorts, users::Handle},
-    rate_limit::{Now, Window, WindowLimiter},
+    rate_limit::{LoginLimiter, Now, Window, WindowLimiter},
 };
 
 /// `SEC-018`: 10 login attempts per rolling 15 minutes per `(handle, IP)`.
@@ -84,7 +90,7 @@ impl<S: Send + Sync> FromRequestParts<S> for PeerIp {
 /// The process-wide HTTP rate limits held in app state. Clones share their buckets.
 #[derive(Clone, Debug)]
 pub struct HttpRateLimits {
-    login: WindowLimiter<(Handle, PeerIp)>,
+    login: LoginLimiter<(Handle, PeerIp)>,
     registration: WindowLimiter<PeerIp>,
     ws_connect: WindowLimiter<PeerIp>,
 }
@@ -111,17 +117,36 @@ impl HttpRateLimits {
     ) -> Self {
         let now: Now = std::sync::Arc::new(now);
         Self {
-            login: WindowLimiter::new(login, MAX_TRACKED_KEYS, now.clone()),
+            login: LoginLimiter::new(login, MAX_TRACKED_KEYS, now.clone()),
             registration: WindowLimiter::new(registration, MAX_TRACKED_KEYS, now.clone()),
             ws_connect: WindowLimiter::new(ws_connect, MAX_TRACKED_KEYS, now),
         }
     }
 
-    /// Counts one login attempt for the normalized `handle` from `peer` (`SEC-018`).
-    /// Every attempt counts, whatever its outcome, so the limit reveals nothing
-    /// about whether the handle exists.
+    /// Turns the ADR-047 login failure delay off, so a test can isolate the window
+    /// ceiling. Test setup only; production always applies the delay.
+    pub fn without_login_failure_delay(mut self) -> Self {
+        self.login = self.login.without_delay();
+        self
+    }
+
+    /// Counts one login attempt for the normalized `handle` from `peer` (`SEC-018`),
+    /// unless the failure delay or the window refuses it (ADR-047). Every admitted
+    /// attempt counts, whatever its outcome, so the limit reveals nothing about
+    /// whether the handle exists.
     pub fn check_login(&self, handle: &Handle, peer: PeerIp) -> Result<(), ApiError> {
         self.login.check((handle.clone(), peer)).map_err(limited)
+    }
+
+    /// Records a credential failure (`invalid_credentials`, known or unknown handle)
+    /// of an admitted attempt, extending the failure streak (ADR-047).
+    pub fn record_login_failure(&self, handle: &Handle, peer: PeerIp) {
+        self.login.record_failure(&(handle.clone(), peer));
+    }
+
+    /// Records a successful login: the failure streak ends (ADR-047).
+    pub fn record_login_success(&self, handle: &Handle, peer: PeerIp) {
+        self.login.record_success(&(handle.clone(), peer));
     }
 
     /// Counts one registration request from `peer` (`SEC-019`).
@@ -270,6 +295,85 @@ mod tests {
             limits.check_ws_connect(ip(1)).unwrap();
         }
         assert!(limits.check_ws_connect(ip(1)).is_err());
+    }
+
+    fn at(clock: &AtomicU64, secs: u64) {
+        clock.store(secs, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn login_failure_delay_doubles_to_thirty_seconds_and_early_attempts_do_not_count() {
+        let (limits, clock) = manual_limits();
+        let alice = handle("alice");
+        let mut t = 0;
+        // Nine admitted failures, each followed by early attempts that are refused.
+        for delay in [1, 2, 4, 8, 16, 30, 30, 30, 30] {
+            at(&clock, t);
+            limits.check_login(&alice, ip(1)).unwrap();
+            limits.record_login_failure(&alice, ip(1));
+            assert_eq!(retry_after(limits.check_login(&alice, ip(1))), delay);
+            if delay > 1 {
+                at(&clock, t + delay - 1);
+                assert_eq!(retry_after(limits.check_login(&alice, ip(1))), 1);
+            }
+            t += delay;
+        }
+        // The early rejects were not admitted: the tenth attempt still fits...
+        at(&clock, t);
+        limits.check_login(&alice, ip(1)).unwrap();
+        limits.record_login_failure(&alice, ip(1));
+        // ...and then the 10-attempt ceiling holds once the 30 s delay has passed.
+        at(&clock, t + 30);
+        assert_eq!(
+            retry_after(limits.check_login(&alice, ip(1))),
+            900 - (t + 30)
+        );
+        // The delay is per key: another IP or handle is not gated.
+        limits.check_login(&alice, ip(2)).unwrap();
+        limits.check_login(&handle("bob"), ip(1)).unwrap();
+    }
+
+    #[test]
+    fn login_success_ends_the_failure_streak_but_keeps_the_budget() {
+        let (limits, clock) = manual_limits();
+        let alice = handle("alice");
+        for t in [0, 1, 3] {
+            at(&clock, t);
+            limits.check_login(&alice, ip(1)).unwrap();
+            limits.record_login_failure(&alice, ip(1));
+        }
+        at(&clock, 7);
+        limits.check_login(&alice, ip(1)).unwrap();
+        limits.record_login_success(&alice, ip(1));
+        // No delay after the success; the next failure starts again at 1 s.
+        limits.check_login(&alice, ip(1)).unwrap();
+        limits.record_login_failure(&alice, ip(1));
+        assert_eq!(retry_after(limits.check_login(&alice, ip(1))), 1);
+        // Five attempts were admitted; five more fit, then the window refuses.
+        at(&clock, 8);
+        for _ in 0..5 {
+            limits.check_login(&alice, ip(1)).unwrap();
+            limits.record_login_success(&alice, ip(1));
+        }
+        assert_eq!(retry_after(limits.check_login(&alice, ip(1))), 892);
+    }
+
+    #[test]
+    fn login_failure_streak_ends_when_its_failures_leave_the_window() {
+        let (limits, clock) = manual_limits();
+        let alice = handle("alice");
+        for t in [0, 1, 3, 7, 15] {
+            at(&clock, t);
+            limits.check_login(&alice, ip(1)).unwrap();
+            limits.record_login_failure(&alice, ip(1));
+        }
+        assert_eq!(retry_after(limits.check_login(&alice, ip(1))), 16);
+        // Fifteen minutes after the last failure the streak is gone: one failure
+        // now gates for 1 s again, not 30 s.
+        at(&clock, 15 + 900);
+        limits.check_login(&alice, ip(1)).unwrap();
+        limits.record_login_failure(&alice, ip(1));
+        assert_eq!(retry_after(limits.check_login(&alice, ip(1))), 1);
     }
 
     #[test]
@@ -421,6 +525,8 @@ mod tests {
         .await
         .unwrap();
         let (limits, clock) = manual_limits();
+        // This test isolates the window ceiling; the ADR-047 delay has its own tests.
+        let limits = limits.without_login_failure_delay();
         let app = router(AppState::new(std::sync::Arc::new(auth)).with_rate_limits(limits));
         let stop = CancellationToken::new();
         let first = serve_as(app.clone(), [192, 0, 2, 1], &stop).await;
@@ -457,6 +563,41 @@ mod tests {
             post(first, paths::LOGIN, &login_body("alice")).await.status,
             401
         );
+        stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn login_failure_delay_is_the_same_for_known_and_unknown_handles() {
+        let (auth, _email, _fake) = harness();
+        auth.register(
+            Handle::parse("alice").unwrap(),
+            Email::parse("alice@example.com").unwrap(),
+            Password::parse("valid password").unwrap(),
+        )
+        .await
+        .unwrap();
+        let (limits, clock) = manual_limits();
+        let app = router(AppState::new(std::sync::Arc::new(auth)).with_rate_limits(limits));
+        let stop = CancellationToken::new();
+        let address = serve_as(app, [192, 0, 2, 1], &stop).await;
+        let mut replies = Vec::new();
+        for (t, delay) in [(0, 1), (1, 2), (3, 4)] {
+            clock.store(t, Ordering::SeqCst);
+            for handle in ["alice", "ghost"] {
+                let failed = post(address, paths::LOGIN, &login_body(handle)).await;
+                assert_eq!(failed.status, 401);
+                let early = post(address, paths::LOGIN, &login_body(handle)).await;
+                assert_rate_limited(&early, delay);
+                replies.push((handle, failed.status, failed.body, early.retry_after));
+            }
+        }
+        // Every reply pair matches: the delay says nothing about the handle existing.
+        for pair in replies.chunks(2) {
+            assert_eq!(
+                (pair[0].1, &pair[0].2, pair[0].3),
+                (pair[1].1, &pair[1].2, pair[1].3)
+            );
+        }
         stop.cancel();
     }
 

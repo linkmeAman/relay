@@ -1,6 +1,6 @@
 use super::{error::ApiError, extract::ApiJson, rate_limit::PeerIp, state::AppState};
 use crate::modules::{
-    auth::{AuthPorts, AuthenticatedCaller},
+    auth::{AuthPorts, AuthServiceError, AuthenticatedCaller},
     devices::{DeviceName, Platform},
     users::{Email, Handle, Password},
 };
@@ -64,10 +64,10 @@ pub async fn login<P: AuthPorts>(
     // Count before any lookup or password work, for known and unknown handles alike,
     // so the limit is no account-existence signal (SEC-018, SEC-003).
     s.rate_limits.check_login(&handle, peer)?;
-    let v = s
+    let result = s
         .auth
         .login(
-            handle,
+            handle.clone(),
             Password::parse(&r.password).map_err(|_| ApiError::InvalidRequest)?,
             r.device
                 .platform
@@ -75,7 +75,17 @@ pub async fn login<P: AuthPorts>(
                 .map_err(|_| ApiError::InvalidRequest)?,
             DeviceName::parse(r.device.name.as_deref()).map_err(|_| ApiError::InvalidRequest)?,
         )
-        .await?;
+        .await;
+    // ADR-047: a credential failure gates the next attempt; a success ends the streak.
+    // Unknown handles fail exactly like wrong passwords (SEC-003).
+    match &result {
+        Ok(_) => s.rate_limits.record_login_success(&handle, peer),
+        Err(AuthServiceError::InvalidCredentials) => {
+            s.rate_limits.record_login_failure(&handle, peer);
+        }
+        Err(_) => {}
+    }
+    let v = result?;
     Ok(Json(LoginResponse {
         access_token: v.access_token,
         refresh_token: v.refresh_token,

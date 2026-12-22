@@ -355,7 +355,24 @@ mod tests {
     #[tokio::test]
     async fn http_endpoints_and_bearer() {
         let (auth, email, fake) = harness();
-        let s = state::AppState::new(Arc::new(auth));
+        // A manual clock for the limits, so the ADR-047 failure delay can pass.
+        let start = tokio::time::Instant::now();
+        let offset = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let limits = rate_limit::HttpRateLimits::with_clock(
+            rate_limit::LOGIN_RATE,
+            rate_limit::REGISTRATION_RATE,
+            rate_limit::WS_CONNECT_RATE,
+            {
+                let offset = offset.clone();
+                move || {
+                    start
+                        + std::time::Duration::from_secs(
+                            offset.load(std::sync::atomic::Ordering::SeqCst),
+                        )
+                }
+            },
+        );
+        let s = state::AppState::new(Arc::new(auth)).with_rate_limits(limits);
         let reg = || RegisterRequest {
             handle: "alice".into(),
             email: "alice@example.com".into(),
@@ -412,6 +429,8 @@ mod tests {
             .await,
             Err(ApiError::InvalidCredentials)
         ));
+        // Wait out the 1 s delay after the first failure (ADR-047).
+        offset.store(1, std::sync::atomic::Ordering::SeqCst);
         let login = auth_routes::login(
             State(s.clone()),
             PeerIp::UNKNOWN,

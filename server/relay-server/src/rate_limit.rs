@@ -122,24 +122,111 @@ impl Admissions {
     /// Admits one request, or returns how long until the oldest admission leaves the
     /// window. Callers pass non-decreasing `now`, so the log stays sorted.
     fn try_admit(&mut self, rate: Window, now: Instant) -> Result<(), Duration> {
-        while let Some(&oldest) = self.at.front() {
-            if oldest + rate.window > now {
-                break;
-            }
-            self.at.pop_front();
+        prune(&mut self.at, rate.window, now);
+        if let Some(wait) = self.full_wait(rate, now) {
+            return Err(wait);
         }
+        self.at.push_back(now);
+        Ok(())
+    }
+
+    /// With a pruned log: how long until the oldest admission leaves a full window.
+    fn full_wait(&self, rate: Window, now: Instant) -> Option<Duration> {
         if self.at.len() < rate.limit as usize {
-            self.at.push_back(now);
-            return Ok(());
+            return None;
         }
         let oldest = self.at.front().copied().unwrap_or(now);
-        Err(oldest + rate.window - now)
+        Some(oldest + rate.window - now)
+    }
+}
+
+/// Drops the instants of a sorted log that have left the window ending at `now`.
+fn prune(log: &mut VecDeque<Instant>, window: Duration, now: Instant) {
+    while let Some(&oldest) = log.front() {
+        if oldest + window > now {
+            break;
+        }
+        log.pop_front();
     }
 }
 
 impl Expiring for Admissions {
     fn is_expired(&self, now: Instant) -> bool {
         self.at.back().is_none_or(|&last| last + self.window <= now)
+    }
+}
+
+/// ADR-047: after the nth credential failure in the window, the next attempt waits
+/// `min(2^(n-1), 30)` seconds: 1, 2, 4, 8, 16, then 30 s.
+pub(crate) fn failure_delay(failures: usize) -> Duration {
+    match failures {
+        0 => Duration::ZERO,
+        n => Duration::from_secs((1_u64 << (n - 1).min(5)).min(30)),
+    }
+}
+
+/// One login key's rolling-window admissions (`SEC-018`) and its credential failures
+/// inside the same window, which gate the next attempt (ADR-047).
+#[derive(Debug)]
+pub(crate) struct LoginAttempts {
+    admissions: Admissions,
+    /// Failures since the last success, oldest first; failures that leave the window
+    /// drop out, so window expiry ends the streak.
+    failures: VecDeque<Instant>,
+}
+
+impl LoginAttempts {
+    fn new(rate: Window) -> Self {
+        Self {
+            admissions: Admissions::new(rate),
+            failures: VecDeque::new(),
+        }
+    }
+
+    fn prune(&mut self, window: Duration, now: Instant) {
+        prune(&mut self.admissions.at, window, now);
+        prune(&mut self.failures, window, now);
+    }
+
+    /// The instant before which no attempt is admitted after the latest failure.
+    fn not_before(&self) -> Option<Instant> {
+        let last = self.failures.back()?;
+        Some(*last + failure_delay(self.failures.len()))
+    }
+
+    /// Admits one attempt, or returns the longer of the failure delay and the wait for
+    /// the window. A refused attempt is not admitted, so it neither counts toward the
+    /// ceiling nor extends the streak.
+    fn try_admit(&mut self, rate: Window, now: Instant, delay: bool) -> Result<(), Duration> {
+        self.prune(rate.window, now);
+        let gate = self
+            .not_before()
+            .filter(|&at| delay && at > now)
+            .map(|at| at - now);
+        if let Some(wait) = gate.max(self.admissions.full_wait(rate, now)) {
+            return Err(wait);
+        }
+        self.admissions.at.push_back(now);
+        Ok(())
+    }
+
+    fn record_failure(&mut self, rate: Window, now: Instant) {
+        self.prune(rate.window, now);
+        // Each admitted attempt has one outcome, so this only guards the bound.
+        if self.failures.len() >= rate.limit as usize {
+            self.failures.pop_front();
+        }
+        self.failures.push_back(now);
+    }
+}
+
+impl Expiring for LoginAttempts {
+    fn is_expired(&self, now: Instant) -> bool {
+        self.admissions.is_expired(now)
+            && self
+                .failures
+                .back()
+                .is_none_or(|&last| last + self.admissions.window <= now)
     }
 }
 
@@ -267,6 +354,84 @@ impl<K: Eq + Hash> WindowLimiter<K> {
     }
 }
 
+/// The process-wide login limiter: a rolling window per key (`SEC-018`) plus the
+/// ADR-047 failure delay, bounded to `capacity` keys like [`WindowLimiter`].
+pub struct LoginLimiter<K> {
+    keys: Arc<Mutex<KeyedBuckets<K, LoginAttempts>>>,
+    rate: Window,
+    capacity: usize,
+    now: Now,
+    delay: bool,
+}
+
+impl<K> Clone for LoginLimiter<K> {
+    fn clone(&self) -> Self {
+        Self {
+            keys: Arc::clone(&self.keys),
+            rate: self.rate,
+            capacity: self.capacity,
+            now: Arc::clone(&self.now),
+            delay: self.delay,
+        }
+    }
+}
+
+impl<K> std::fmt::Debug for LoginLimiter<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginLimiter")
+            .field("rate", &self.rate)
+            .field("capacity", &self.capacity)
+            .field("delay", &self.delay)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<K: Eq + Hash> LoginLimiter<K> {
+    pub(crate) fn new(rate: Window, capacity: usize, now: Now) -> Self {
+        Self {
+            keys: Arc::new(Mutex::new(KeyedBuckets::default())),
+            rate,
+            capacity,
+            now,
+            delay: true,
+        }
+    }
+
+    /// Turns the ADR-047 failure delay off; for test setup only.
+    pub(crate) fn without_delay(mut self) -> Self {
+        self.delay = false;
+        self
+    }
+
+    /// Admits one attempt for `key`, or returns how long until one may be admitted.
+    pub fn check(&self, key: K) -> Result<(), Duration> {
+        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = (self.now)();
+        let (rate, delay) = (self.rate, self.delay);
+        keys.entry(key, self.capacity, now, || LoginAttempts::new(rate))?
+            .try_admit(rate, now, delay)
+    }
+
+    /// Records a credential failure of an admitted attempt for `key`.
+    pub fn record_failure(&self, key: &K) {
+        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = (self.now)();
+        // An admitted key stays in the map while its admission is in the window.
+        if let Some(attempts) = keys.buckets.get_mut(key) {
+            attempts.record_failure(self.rate, now);
+        }
+    }
+
+    /// Records a successful login for `key`: the failure streak ends, the admitted
+    /// attempts still count toward the ceiling.
+    pub fn record_success(&self, key: &K) {
+        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(attempts) = keys.buckets.get_mut(key) {
+            attempts.failures.clear();
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -345,6 +510,39 @@ mod tests {
             limiter.check("b").unwrap_err(),
             Duration::from_millis(10_000)
         );
+    }
+
+    #[test]
+    fn failure_delay_follows_adr_047_and_caps_at_thirty_seconds() {
+        let secs: Vec<u64> = (0..9).map(|n| failure_delay(n).as_secs()).collect();
+        assert_eq!(secs, [0, 1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(failure_delay(usize::MAX), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn login_attempts_stay_until_failures_leave_the_window_and_respect_the_bound() {
+        let start = Instant::now();
+        let offset = Arc::new(AtomicU64::new(0));
+        let read = Arc::clone(&offset);
+        let now: Now = Arc::new(move || start + Duration::from_millis(read.load(Ordering::SeqCst)));
+        let limiter = LoginLimiter::new(Window::new(10, Duration::from_millis(WINDOW_MS)), 1, now);
+        limiter.check("a").unwrap();
+        offset.store(500, Ordering::SeqCst);
+        limiter.record_failure(&"a");
+        // At capacity a new key is refused; the failing key is still tracked.
+        assert!(limiter.check("b").is_err());
+        // The admission left the window at 60 s but the failure at 60.5 s has not.
+        offset.store(WINDOW_MS + 100, Ordering::SeqCst);
+        assert!(limiter.check("b").is_err());
+        // The next sweep, a second later, finds both outside the window.
+        offset.store(WINDOW_MS + 1_100, Ordering::SeqCst);
+        limiter.check("b").unwrap();
+        // Recording for a key that is not tracked creates nothing.
+        limiter.record_failure(&"c");
+        limiter.record_success(&"c");
+        let keys = limiter.keys.lock().unwrap();
+        assert_eq!(keys.buckets.len(), 1);
+        assert!(keys.buckets.contains_key("b"));
     }
 
     #[test]
