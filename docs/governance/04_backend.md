@@ -240,7 +240,7 @@
 - **Level:** MUST
 - **Rule:** Redis presence MUST use `presence:{user_id}:{device_id}` with a heartbeat-refreshed TTL of 60 seconds, considering a user online if any device key exists. Presence MUST never be persisted and changes MUST be sent only to counterparts who are currently connected.
 - **Why:** Presence can be reconstructed and cannot become an authoritative history.
-- **Source:** ADR-008 (prj-docs/02_architecture_and_decisions.md:165)
+- **Source:** ADR-049; doc 02 §4
 - **Enforced by:** review:Do multi-device, expiry and restart checks enforce the 60-second TTL, no persistent presence and connected-counterpart-only updates?
 - **Gate:** G3
 

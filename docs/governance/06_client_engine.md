@@ -352,9 +352,9 @@
 
 ### CE-043 — Deterministic WebSocket private close-code handling
 - **Level:** MUST
-- **Rule:** `relay-network` MUST handle server private close codes deterministically per `doc 03 §3`: `4001` refreshes token and reconnects; `4002` clears local session state, stops reconnecting, and signals local sign-out; `4003` stops reconnecting and signals update-required; `4008` reconnects and resyncs; `4009` backs off before reconnecting; `4010` reconnects with jittered backoff.
+- **Rule:** `relay-network` MUST handle server private close codes deterministically per `doc 03 §3`: `4001` refreshes token and reconnects, stopping automatic attempts after three qualifying post-refresh failures as specified in ADR-042; `4002` clears local session state, stops reconnecting, and signals local sign-out; `4003` stops reconnecting and signals update-required; `4008` reconnects and resyncs; `4009` backs off before reconnecting; `4010` reconnects with jittered backoff; `4012` stops automatic reconnect without clearing credentials.
 - **Why:** Aligns client recovery with server revocation, version enforcement, backpressure, and drain semantics.
-- **Source:** doc 03 §3; ADR-017
+- **Source:** doc 03 §3; ADR-017; ADR-040; ADR-042
 - **Enforced by:** test:network-close-codes
 - **Gate:** G5
 

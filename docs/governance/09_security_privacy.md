@@ -150,7 +150,7 @@
 - **Level:** MUST
 - **Rule:** Login MUST be limited to 10 attempts per 15 minutes per `(handle, IP)`, with increasing delay.
 - **Why:** Limits credential guessing.
-- **Source:** doc 03 §6
+- **Source:** doc 03 §6; ADR-047
 - **Enforced by:** test:login_rate_limit
 - **Gate:** G4
 
