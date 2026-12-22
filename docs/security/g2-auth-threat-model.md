@@ -1,9 +1,9 @@
 # G2 Auth Threat Model
 
-> Handle reservation, pending-login outcomes, verification/password promotion, reset ordering and rollout assumptions: **changes with ADR-050/051 at the cutover**; implementation PRs will rewrite the affected parts.
+> Target: ADR-050/051; code follows in the implementation PR.
 
 Lane H · task T2 (`IDEA/DOC`) · branch `g2/t2` · `≤ 200` lines.
-Sources: `g2/CONTEXT.md` (§2, §5, §6, §8), `ADR-017`, `ADR-022`, `ADR-023`, `ADR-024`, `09_security_privacy.md` (`SEC-*`), `04_backend.md` (`BE-030/035/036`), `11_operations.md` (`OPS-024/031/038`), `12_release_gates.md` (`REL-014..017/023..025`), `02_architecture.md` (`ARC-*`).
+Sources: `g2/CONTEXT.md` (§2, §5, §6, §8), `ADR-017`, `ADR-022`, `ADR-023`/`ADR-031` (partially superseded by `ADR-050`/`ADR-051`), `ADR-024`, `ADR-047` (login delays), `ADR-050`/`ADR-051` (target authentication), `ADR-052` (closure), `09_security_privacy.md` (`SEC-*`), `04_backend.md` (`BE-030/035/036`), `11_operations.md` (`OPS-024/031/038`), `12_release_gates.md` (`REL-014..017/023..025`), `02_architecture.md` (`ARC-*`).
 Scope: HTTP auth, identity, sessions, devices, email flows, and observability in `server/relay-server`. Gaps below are marked **Proposed** for the owner (not decided here).
 
 ## 1. Trust Boundaries & Assumptions
@@ -17,12 +17,12 @@ Scope: HTTP auth, identity, sessions, devices, email flows, and observability in
 ### 2.1 Passwords (`Password` input, `users.password_hash`)
 | STRIDE | Threat | Status: Decided Mitigation or Gap (**Proposed** for owner) |
 |---|---|---|
-| **S** | Account enumeration / brute force via login | **Decided:** Uniform `401 invalid_credentials` (`CONTEXT §6`, `SEC-003`). **Gap — Proposed:** dummy Argon2id verify on unknown handle for constant timing (`SEC-003`); apply `SEC-018` (`10/15m` per `(handle,IP)`) before G4 or accept G4 deferral (`REL-023`). |
-| **T** | Unauthorized password overwrite | **Decided:** Reset confirm requires single-use 32B SHA-256 token and revokes all user sessions (`ADR-023`, `CONTEXT §6`). |
+| **S** | Account enumeration / brute force via login | **Decided:** Uniform `401 invalid_credentials` (`CONTEXT §6`, `SEC-003`). **Decided:** select only verified/nondeleted credentials; pending/absent handles use one dummy verification and the same failure-delay/rate-limit path (`ADR-050`, `SEC-018`, `ADR-047`). |
+| **T** | Unauthorized password overwrite | **Decided:** Verify requires `{email,code,new_password,handle?}`; validate syntax and 10–128 Unicode-scalar password policy before account access, prove the code before password hashing/handle claim, then atomically replace the provisional hash, claim the handle, verify, consume proof, invalidate every other unused verification/reset code and revoke devices then sessions (`ADR-050/051`). Reset also hashes only after live proof, consumes its code and replaces the hash/revokes devices and sessions atomically, but never verifies or claims a handle. |
 | **R** | Disputed password change/login | **Gap — Proposed:** emit non-PII security audit log (`user_id`, outcome) on login/reset. |
 | **I** | Cracking or plaintext leakage | **Decided:** Argon2id (`m=19456`, `t=2`, `p=1`) (`ADR-024`, `SEC-002`); `Password` has `REDACTED` `Debug`, no `Display`, `expose()` only, never echoed (`CONTEXT §8`, `SEC-001`); TLS (`SEC-023`) & encrypted disks/backups (`SEC-025`). **Gap — Proposed:** constant-time comparison helper where digests/secrets are compared in Rust (`SEC-003`); target-hardware 100–250 ms tuning benchmark (`SEC-002`, `ADR-024`). |
-| **D** | Async runtime stall / CPU exhaustion | **Decided:** 10–128 scalar length bound (`CONTEXT §2/§8`); Argon2id runs in `spawn_blocking` (`ADR-024`, `SEC-002`, `BE-030`). **Gap — Proposed:** bound `spawn_blocking` Argon2id concurrency (semaphore) to cap RAM/CPU under burst. |
-| **E** | Login before email verification | **Decided:** Unverified account rejected with `403 email_not_verified` (`CONTEXT §6`, `ADR-023`). |
+| **D** | Async runtime stall / CPU exhaustion | **Decided:** 10–128 scalar length bound (`CONTEXT §2/§8`); Argon2id runs in `spawn_blocking` (`ADR-024`, `SEC-002`, `BE-030`). **Decided:** retain the bounded Argon2id pool (`ADR-050/051`). |
+| **E** | Login before email verification | **Decided:** Pending-only/absent handles return uniform `401 invalid_credentials`, never `email_not_verified`; login selects only verified/nondeleted users and rechecks the password hash under the user lock (`ADR-050/051`). |
 
 ### 2.2 Access Tokens (PASETO v4.public Ed25519 keys + `kid` rotation)
 | STRIDE | Threat | Status: Decided Mitigation or Gap (**Proposed** for owner) |
@@ -44,15 +44,19 @@ Scope: HTTP auth, identity, sessions, devices, email flows, and observability in
 | **D** | Unbounded `sessions` table growth | **Decided:** 30-day retention target in `OPS-031` (G7). **Gap — Proposed:** schedule batched cleanup job before G7 (`OPS-032`). |
 | **E** | Stolen token survives logout/reset/revoke | **Decided:** Logout, `DELETE /v1/devices/{id}`, and `password-reset/confirm` revoke sessions (`CONTEXT §6`, `ADR-023`, `SEC-013`). |
 
-### 2.4 Email Tokens (`email_tokens`: `verify_email`, `reset_password`)
+### 2.4 Email Codes (`email_codes`: `verify_email`, `reset_password`)
 | STRIDE | Threat | Status: Decided Mitigation or Gap (**Proposed** for owner) |
 |---|---|---|
-| **S** | Guessing or replaying link token | **Decided:** 32 random bytes base64url, SHA-256 `token_hash` UNIQUE, single-use (`used_at`), TTL 24 h verify / 1 h reset (`ADR-023`, `CONTEXT §2/§5`). |
-| **T** | Cross-purpose or concurrent double-use | **Decided:** `purpose` CHECK (`'verify_email' \| 'reset_password'`) (`CONTEXT §5`). **Gap — Proposed:** atomic `UPDATE ... WHERE used_at IS NULL AND expires_at > now() AND purpose = $2` so concurrent submits cannot race. |
-| **R** | Unverified state or reset traceability | **Decided:** `created_at` and `used_at` stored (`CONTEXT §5`); reset revokes all sessions (`ADR-023`). |
-| **I** | Email enumeration or URL token leak | **Decided:** Duplicate register & reset request always return `202`; bad token returns `400 invalid_token` (`CONTEXT §6`, `ADR-023`). **Gap — Proposed:** equalize `202` latency (async dispatch) so skipped sends don't leak existence; require POST-only token submission (no GET query tokens, `SEC-009` principle). |
-| **D** | Email bombing / SMTP quota exhaustion | **Gap — Proposed:** per-IP and per-email rate limits on reset requests and verify resends (`SEC-019` `5/h/IP` is G4 `REL-023`); decide whether a new token invalidates prior unused tokens of the same `(user_id, purpose)`. |
-| **E** | Resetting another user / bypassing verify | **Decided:** Token bound to `user_id` + `purpose`; login requires `email_verified_at` (`ADR-023`, `CONTEXT §6`). |
+| **S** | Guessing or replaying proof | **Decided:** Six-digit OS-CSPRNG codes, Argon2id hashes, 30-minute verification / 15-minute reset expiry, newest-only per purpose; five wrong guesses burn the code. For syntax/policy-valid requests, missing/ineligible code candidates or wrong/expired/used/burned proof return uniform `400 invalid_code` with exactly one real/dummy code check; no password hash or occupancy feedback before proof (`ADR-031/050/051`). |
+| **T** | Cross-purpose, double-use or claim races | **Decided:** Lock user → newest eligible code; keep both locks through completion, never lock an incumbent/second pending user. Commit wrong attempts before any savepoint. Recheck expiry after lock waits, code work, password hashing/index waits and immediately before commit; expiry rolls back promotion. Only the verified/nondeleted handle index's violation yields post-proof `409 handle_taken`, with pending handle/hash/verification/revocation unchanged and proof retaining its original expiry/attempt budget; other failures remain errors (`ADR-050/051`). |
+| **R** | Unverified state or reset ordering | **Decided:** Atomic promotion above; reset before verify changes only the provisional hash, while verify invalidates every unused pre-promotion reset code. A delayed reset cannot overwrite the mailbox holder's final choice (`ADR-051`). |
+| **I** | Email enumeration or proof leakage | **Decided:** After validation/IP admission, check verified/nondeleted handle occupancy before any email branch: occupied → identical `409 handle_taken`, no mail/mutation; otherwise new email → pending row/code and `202`, existing email → unchanged/no mail and `202`, with equal off-worker password-plus-code hashing. Pending rows do not reserve handles; public lookup is verified/nondeleted only. Resend/reset-request return uniform `202` after admission. No links, conflict emails, availability route or proof token (`ADR-031/050/051`). |
+| **D** | Email bombing / SMTP quota exhaustion | **Decided:** 60 s spacing and five codes/rolling hour/user/purpose; new issuance burns older unused codes of that purpose. Resend is pending/nondeleted only; reset is eligible for pending and verified nondeleted users. These limits are independent of G4 IP limits; admitted registration counts duplicates/conflicts before branching (`ADR-031/050/051`, `SEC-019`). |
+| **E** | Activating an attacker's provisional password | **Decided:** Every pending promotion requires the mailbox holder's explicitly entered `new_password`, never registration/reset/storage fallback. Both mobile code screens start blank; completion/paste moves focus without submitting. Signup clears its registration password after `202`, always sends its selected handle and may auto-login only with that handle and the successfully submitted password; standalone verify returns to sign-in. On `409`, keep email/code/new password only in screen memory for retry; cancellation/disposal clears secrets. CLI rereads stdin each invocation (`ADR-051`). |
+
+### 2.4.1 Cutover boundary (`ADR-050/051`)
+
+Close live auth admission and drain auth/email tasks before installing client C; keep auth unavailable until the combined server/schema cutover and both installed clients are smoke-tested. Record installed builds/revisions and confirm only the owner's phone and used Mac executables exist. Old-server `204` can silently retain the provisional password: test that only in isolation, never use a production fallback or retry without `new_password`. Missing evidence/additional installations postpones reopening; repair forward with auth unavailable, never roll back to the old server or restore global handle uniqueness. Preserve pending IDs, hashes and code state during migration; replace the hash only on successful promotion, with no grandfathering or proof renewal.
 
 ### 2.5 Device & Session Records (`users`, `devices`, `sessions`)
 | STRIDE | Threat | Status: Decided Mitigation or Gap (**Proposed** for owner) |
@@ -81,24 +85,27 @@ Scope: HTTP auth, identity, sessions, devices, email flows, and observability in
 
 ## 3. Summary of Proposed Items for Owner Decision
 
-1. Dummy Argon2id verify on unknown-handle login (`SEC-003`) + `spawn_blocking` concurrency semaphore.
-2. Whether basic login/reset/verify rate limits (`SEC-018/019`) land in G2 or stay at G4 (`REL-023`), plus invalidation policy for superseded email tokens and async `202` email dispatch.
-3. Constant-time hash comparison helper (`SEC-003`) and atomic `UPDATE` guards for refresh rotation and email-token redemption.
+1. Target-hardware Argon2id calibration (`SEC-002`); retain the existing bounded hashing pool and off-worker execution required by ADR-050/051.
+2. Email abuse controls beyond ADR-031 per-user/purpose budgets and the retained G4 IP limits require an owner decision; existing limits and code invalidation are decided, not optional.
+3. Review constant-time secret comparisons (`SEC-003`) and atomic refresh rotation; email-code transaction ordering is decided by ADR-031/050/051.
 4. PASETO `kid` keyring config schema, clock-skew leeway, HTTP `sessions.revoked_at` DB-check policy, and `docs/runbooks/` rotation runbook (`SEC-007`, `OPS-038`).
-5. `deleted_at IS NULL` check across auth queries, per-user lock on `MAX_ACTIVE_DEVICES`, `404` on non-owned `DELETE /v1/devices/{id}`, and `Authorization`/serde redaction tests in wave 2.
+5. Per-user lock on `MAX_ACTIVE_DEVICES`, `404` on non-owned `DELETE /v1/devices/{id}`, and `Authorization`/serde redaction review; nondeleted-only login/lookup is already required by ADR-050/051.
 6. Non-dev SMTP TLS/auth startup guard, `Mailbox` CRLF rejection, bounded SMTP timeouts, and non-PII auth audit log schema.
 
-## 4. Review Checklist for Wave-2 PRs
+## 4. Implementation Review Checklist (evidence outstanding)
 
 - [ ] Only §3 workspace crates/versions used; no `unwrap`/`expect`/`panic` outside tests (`CONTEXT §3, §4, §7`).
 - [ ] Passwords hashed/verified with Argon2id inside `tokio::task::spawn_blocking` (`SEC-002`, `BE-030`, `ADR-024`).
-- [ ] Login returns uniform `401 invalid_credentials` for unknown handle and wrong password; check dummy-hash timing policy (`SEC-003`).
+- [ ] Login/lookup use only verified/nondeleted users; pending/absent login follows identical dummy-work, delay and rate-limit accounting (`SEC-003`, `ADR-050`).
 - [ ] `Email` and `Password` keep `REDACTED` `Debug`, no `Display`, and parse/validation errors never echo input (`CONTEXT §8`, `SEC-001`).
 - [ ] Fixed HTTP error `code`/`message` strings only; `500 internal` never exposes DB/SMTP/crypto causes (`CONTEXT §8`).
 - [ ] Access tokens use PASETO v4.public Ed25519 with 15-min `exp`, `sub`/`did`/`sid`/`iat`, `kid` footer, and multi-`kid` keyring (`SEC-004`, `SEC-007`, `ADR-024`).
-- [ ] Refresh & email tokens are 32 random bytes base64url, stored only as SHA-256 hashes, and consumed atomically (`SEC-005`, `ADR-023/024`).
+- [ ] Refresh tokens remain 32 random bytes/base64url stored as SHA-256; email codes use six digits/Argon2id, 30/15-minute lifetimes, newest-only and five wrong attempts (`SEC-005`, `ADR-024/031`).
 - [ ] Refresh reuse returns `401 token_reused` and revokes the full `family_id` (`SEC-006`, `ADR-017`, `REL-015`).
-- [ ] `register` (duplicate email) and `password-reset/request` always return `202`; `verify-email` / `reset-password` reject wrong `purpose` or expired/used tokens (`ADR-023`, `CONTEXT §6`).
+- [ ] Registration checks handle occupancy before email branching, counts all admitted attempts, and does equal hash work on free-handle new/duplicate email paths; verify validates policy before account access, proof before hash/claim, commits wrong attempts and preserves proof budgets on post-proof `409` (`ADR-050/051`).
+- [ ] Verify atomically replaces the password, claims/verifies/consumes, invalidates every other unused verification/reset code and revokes devices/sessions; expiry/fault rollback and reset/verify ordering are tested (`ADR-051`).
+- [ ] Both code screens require explicit blank password choice/submission, handle retry and generic recovery; standalone success and account-independent reset copy match ADR-051. CLI reads passwords from stdin on every invocation.
+- [ ] Combined cutover evidence covers auth closure before C installation, both installed builds, isolated old-server hazard, migration preservation and repair-forward-only recovery (`ADR-050/051`).
 - [ ] `password-reset/confirm` and `DELETE /v1/devices/{id}` revoke matching sessions; `DELETE /v1/devices/{id}` enforces ownership (`ADR-023`, `SEC-013`).
 - [ ] Active devices capped at `MAX_ACTIVE_DEVICES` (`5`, `409 device_limit`) and `deleted_at` tombstones cannot log in (`SEC-021`, `SEC-037`).
 - [ ] All queries parameterized/checked via SQLx with `.sqlx/` committed, and cross-module writes go only through owning ports (`SEC-030`, `BE-035`, `ARC-024`).
