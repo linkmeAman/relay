@@ -377,6 +377,15 @@ pub struct ConversationSummary {
     pub peer: ConversationPeer,
     /// Newest sequence number committed in this conversation.
     pub last_sequence: SequenceNumber,
+    /// Caller's confirmed read cursor in this conversation, when reported (`ADR-053`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_read_sequence: Option<SequenceNumber>,
+    /// Peer's delivery cursor in a direct conversation, when reported (`ADR-053`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_delivered_sequence: Option<SequenceNumber>,
+    /// Peer's read cursor in a direct conversation, when reported (`ADR-053`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_read_sequence: Option<SequenceNumber>,
     /// Creation time, as RFC 3339.
     pub created_at: String,
 }
@@ -811,9 +820,106 @@ mod tests {
         round_trip::<ConversationListResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/conversation_list_response.json"
         ));
+        round_trip::<ConversationListResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/conversation_list_response_with_cursors.json"
+        ));
         round_trip::<ConversationMessagesResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/conversation_messages_response.json"
         ));
+    }
+
+    #[test]
+    fn conversation_summary_cursors_n_minus_one_and_none_omission() {
+        #[derive(Debug, Deserialize)]
+        struct LegacyConversationSummary {
+            id: ConversationId,
+            kind: ConversationKind,
+            peer: ConversationPeer,
+            last_sequence: SequenceNumber,
+            created_at: String,
+        }
+        #[derive(Debug, Deserialize)]
+        struct LegacyConversationListResponse {
+            conversations: Vec<LegacyConversationSummary>,
+        }
+
+        // Older client ignores the added cursor fields (PRO-014).
+        let with_cursors_str = include_str!(
+            "../../../docs/protocol/fixtures/http/conversation_list_response_with_cursors.json"
+        );
+        let legacy: LegacyConversationListResponse =
+            serde_json::from_str(with_cursors_str).unwrap();
+        assert_eq!(legacy.conversations.len(), 1);
+        assert_eq!(
+            legacy.conversations[0].id,
+            "019b0000-0000-7000-8000-000000000100".parse().unwrap()
+        );
+        assert_eq!(legacy.conversations[0].kind, ConversationKind::Direct);
+        assert_eq!(legacy.conversations[0].peer.handle, "bob_1");
+        assert_eq!(legacy.conversations[0].last_sequence, SequenceNumber(42));
+        assert_eq!(legacy.conversations[0].created_at, "2026-12-08T12:00:00Z");
+
+        let mut with_extra: Value = serde_json::from_str(with_cursors_str).unwrap();
+        with_extra["conversations"][0]["extra"] = json!(true);
+        let parsed_with_cursors: ConversationListResponse =
+            serde_json::from_value(with_extra).unwrap();
+        let summary = &parsed_with_cursors.conversations[0];
+        assert_eq!(summary.last_read_sequence, Some(SequenceNumber(40)));
+        assert_eq!(summary.peer_delivered_sequence, Some(SequenceNumber(42)));
+        assert_eq!(summary.peer_read_sequence, Some(SequenceNumber(39)));
+
+        // New client accepts absence or null as None and omits None when serializing.
+        let legacy_list_str =
+            include_str!("../../../docs/protocol/fixtures/http/conversation_list_response.json");
+        let parsed_list: ConversationListResponse = serde_json::from_str(legacy_list_str).unwrap();
+        assert_eq!(parsed_list.conversations[0].last_read_sequence, None);
+        assert_eq!(parsed_list.conversations[0].peer_delivered_sequence, None);
+        assert_eq!(parsed_list.conversations[0].peer_read_sequence, None);
+        let list_json = serde_json::to_value(&parsed_list).unwrap();
+        assert!(
+            list_json["conversations"][0]
+                .get("last_read_sequence")
+                .is_none()
+        );
+        assert!(
+            list_json["conversations"][0]
+                .get("peer_delivered_sequence")
+                .is_none()
+        );
+        assert!(
+            list_json["conversations"][0]
+                .get("peer_read_sequence")
+                .is_none()
+        );
+        assert_eq!(
+            list_json,
+            serde_json::from_str::<Value>(legacy_list_str).unwrap()
+        );
+
+        let legacy_direct_str =
+            include_str!("../../../docs/protocol/fixtures/http/direct_conversation_response.json");
+        let parsed_direct: DirectConversationResponse =
+            serde_json::from_str(legacy_direct_str).unwrap();
+        assert_eq!(parsed_direct.conversation.last_read_sequence, None);
+        assert_eq!(parsed_direct.conversation.peer_delivered_sequence, None);
+        assert_eq!(parsed_direct.conversation.peer_read_sequence, None);
+        assert_eq!(
+            serde_json::to_value(&parsed_direct).unwrap(),
+            serde_json::from_str::<Value>(legacy_direct_str).unwrap()
+        );
+
+        let mut with_nulls: Value = serde_json::from_str(legacy_direct_str).unwrap();
+        with_nulls["conversation"]["last_read_sequence"] = Value::Null;
+        with_nulls["conversation"]["peer_delivered_sequence"] = Value::Null;
+        with_nulls["conversation"]["peer_read_sequence"] = Value::Null;
+        let parsed_nulls: DirectConversationResponse = serde_json::from_value(with_nulls).unwrap();
+        assert_eq!(parsed_nulls.conversation.last_read_sequence, None);
+        assert_eq!(parsed_nulls.conversation.peer_delivered_sequence, None);
+        assert_eq!(parsed_nulls.conversation.peer_read_sequence, None);
+        assert_eq!(
+            serde_json::to_value(&parsed_nulls).unwrap(),
+            serde_json::from_str::<Value>(legacy_direct_str).unwrap()
+        );
     }
 
     #[test]

@@ -85,3 +85,25 @@ with bounded reconnect backoff without counting or resetting), gives HTTP-read
 `401`s (`history` and `snapshot`) their own consecutive bound of three reset by
 `sync.caught_up`, and prints `connection failed` and exits with status 4 on
 either bound; a new invocation is the explicit retry. No wire format changes.
+
+## Receipt actor and summary cursors (`ADR-053`, `PRO-013`, `PRO-014`)
+
+- **`Event.actor_id`:** `Event` carries an optional `actor_id: Option<UserId>`
+  (`#[serde(default, skip_serializing_if = "Option::is_none")]`) on envelope
+  version `1`. Receipt events (`message.delivered`, `message.read`, shown in
+  `fixtures/ws/event_message_delivered.json` and
+  `fixtures/ws/event_message_read.json`) identify the acting user in `actor_id`;
+  non-receipt and legacy events omit it (`None`).
+- **`ConversationSummary` receipt cursors:** `ConversationSummary` carries
+  optional `last_read_sequence`, `peer_delivered_sequence`, and
+  `peer_read_sequence` (`Option<SequenceNumber>`,
+  `#[serde(default, skip_serializing_if = "Option::is_none")]`, shown in
+  `fixtures/http/conversation_list_response_with_cursors.json`). They represent
+  the caller's `last_read_sequence` and the peer's delivery and read cursors in
+  direct conversations. An absent cursor means the server did not report it, so
+  clients retain any previously confirmed cursor or use `0` if none exists.
+- **Version-1 N/N-1 compatibility:** All four fields are additive on envelope
+  version `1` (`PRO-013`). Older clients ignore `actor_id` and the summary
+  cursors (`PRO-014`), newer clients accept their absence (or `null`) as
+  `None`, and `None` is omitted on serialization so existing wire bytes remain
+  identical.

@@ -306,6 +306,7 @@ async fn typed_frames_round_trip() {
             conversation_id: conv_id,
             message_id: Some(MessageId(uuid(10))),
             sequence_number: Some(SequenceNumber(7)),
+            actor_id: None,
         })
     );
 
@@ -708,6 +709,7 @@ async fn unknown_frame_types_unknown_event_types_and_unknown_fields_are_tolerate
             conversation_id: ConversationId(uuid(1)),
             message_id: Some(MessageId(uuid(2))),
             sequence_number: Some(SequenceNumber(5)),
+            actor_id: None,
         })
     );
     assert_eq!(

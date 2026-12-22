@@ -229,6 +229,7 @@ async fn catch_up_live_peer_and_cancel() {
         conversation_id: conversation,
         message_id: Some(message.id),
         sequence_number: Some(message.sequence_number),
+        actor_id: None,
     };
     let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
     let account = Arc::new(AccountService::new(support::Fake::default()));
@@ -283,6 +284,7 @@ async fn catch_up_live_peer_and_cancel() {
             conversation_id: conversation,
             message_id: Some(live_message.id),
             sequence_number: Some(live_message.sequence_number),
+            actor_id: None,
         }))
         .await
         .unwrap();
@@ -750,6 +752,7 @@ async fn gap_reconnects_from_stored_cursor() {
         conversation_id: "00000000-0000-0000-0000-000000000010".parse().unwrap(),
         message_id: None,
         sequence_number: None,
+        actor_id: None,
     });
     first_tx.send(Ok(frame)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -1001,6 +1004,9 @@ impl ChatApi for EmptyConversation {
                     handle: "peer".into(),
                 },
                 last_sequence: relay_domain::SequenceNumber(0),
+                last_read_sequence: None,
+                peer_delivered_sequence: None,
+                peer_read_sequence: None,
                 created_at: "2026-12-09T00:00:00Z".into(),
             }],
             next_cursor: None,
@@ -1045,6 +1051,7 @@ async fn empty_conversation_event_is_committed_before_ack() {
         conversation_id: id,
         message_id: None,
         sequence_number: None,
+        actor_id: None,
     }))
     .await
     .unwrap();
@@ -2103,6 +2110,9 @@ fn test_conversation(n: u8) -> ConversationSummary {
             handle: format!("peer{n}"),
         },
         last_sequence: relay_domain::SequenceNumber(1),
+        last_read_sequence: None,
+        peer_delivered_sequence: None,
+        peer_read_sequence: None,
         created_at: "2026-12-09T00:00:00Z".into(),
     }
 }
@@ -2262,6 +2272,7 @@ async fn cancel_during_stalled_message_fetch_exits_promptly_without_further_chat
         conversation_id: conv.id,
         message_id: Some(msg.id),
         sequence_number: Some(msg.sequence_number),
+        actor_id: None,
     })))
     .await
     .unwrap();
@@ -2337,6 +2348,7 @@ async fn cancel_during_stalled_batch_ensure_conversations_exits_promptly() {
         conversation_id: conv.id,
         message_id: None,
         sequence_number: None,
+        actor_id: None,
     })))
     .await
     .unwrap();
@@ -2437,6 +2449,7 @@ async fn cancel_during_refresh_triggered_by_authenticated_chat_fetch_completes_r
         conversation_id: conv.id,
         message_id: Some(msg.id),
         sequence_number: Some(msg.sequence_number),
+        actor_id: None,
     })))
     .await
     .unwrap();

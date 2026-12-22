@@ -34,6 +34,9 @@ fn conversation() -> ConversationSummary {
             handle: "bob".into(),
         },
         last_sequence: SequenceNumber(2),
+        last_read_sequence: None,
+        peer_delivered_sequence: None,
+        peer_read_sequence: None,
         created_at: "2026-01-01T00:00:00Z".into(),
     }
 }

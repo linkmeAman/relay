@@ -101,6 +101,9 @@ fn conversation(n: u8) -> ConversationSummary {
             handle: format!("peer{n}"),
         },
         last_sequence: SequenceNumber(3),
+        last_read_sequence: None,
+        peer_delivered_sequence: None,
+        peer_read_sequence: None,
         created_at: "2026-12-09T00:00:00Z".into(),
     }
 }
@@ -401,6 +404,7 @@ async fn sync_snapshot_reset_replays_concurrent_events() {
                 conversation_id: id,
                 message_id: Some(message(n).id),
                 sequence_number: Some(SequenceNumber(n.into())),
+                actor_id: None,
             }),
         )
         .await;

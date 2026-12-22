@@ -62,6 +62,7 @@ fn formats_event_lines_with_some_and_none_sequence() {
         conversation_id: conv,
         message_id: Some(msg),
         sequence_number: Some(SequenceNumber(42)),
+        actor_id: None,
     };
     assert_eq!(
         format_event_line(&event),

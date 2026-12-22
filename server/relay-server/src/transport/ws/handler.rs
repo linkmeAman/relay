@@ -317,6 +317,7 @@ where
                     conversation_id,
                     message_id: ev.message_id,
                     sequence_number: ev.sequence_number,
+                    actor_id: None,
                 };
                 let frame = encode_envelope(FrameType::Event, None, wire_event)?;
                 if !self.send_outbound(frame) {
@@ -831,6 +832,55 @@ mod tests {
             unreachable!("error frames are text");
         };
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), fixture);
+    }
+
+    #[test]
+    fn receipt_event_frames_match_protocol_golden_fixtures() {
+        let conv_id =
+            ConversationId(Uuid::parse_str("019b0000-0000-7000-8000-000000000003").unwrap());
+        let msg_id = MessageId(Uuid::parse_str("019b0000-0000-7000-8000-000000000004").unwrap());
+        let actor_id = UserId(Uuid::parse_str("019b0000-0000-7000-8000-000000000010").unwrap());
+
+        for (raw, wire_event) in [
+            (
+                include_str!(
+                    "../../../../../docs/protocol/fixtures/ws/event_message_delivered.json"
+                ),
+                Event {
+                    event_seq: EventSeq(1018),
+                    event_type: WireEventType::MessageDelivered,
+                    conversation_id: conv_id,
+                    message_id: Some(msg_id),
+                    sequence_number: Some(SequenceNumber(42)),
+                    actor_id: Some(actor_id),
+                },
+            ),
+            (
+                include_str!("../../../../../docs/protocol/fixtures/ws/event_message_read.json"),
+                Event {
+                    event_seq: EventSeq(1019),
+                    event_type: WireEventType::MessageRead,
+                    conversation_id: conv_id,
+                    message_id: None,
+                    sequence_number: Some(SequenceNumber(42)),
+                    actor_id: Some(actor_id),
+                },
+            ),
+        ] {
+            let fixture: Value = serde_json::from_str(raw).unwrap();
+            let WsFrame::Text(text) =
+                encode_envelope(FrameType::Event, None, wire_event.clone()).unwrap()
+            else {
+                unreachable!("event frames are text");
+            };
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), fixture);
+
+            let parsed: Envelope<Event> = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed.version, PROTOCOL_VERSION);
+            assert_eq!(parsed.frame_type, FrameType::Event);
+            assert_eq!(parsed.request_id, None);
+            assert_eq!(parsed.payload, wire_event);
+        }
     }
 
     fn msg_event(user_id: UserId, seq: u64, conv: u128, msg: u128, msg_seq: u64) -> UserEvent {
