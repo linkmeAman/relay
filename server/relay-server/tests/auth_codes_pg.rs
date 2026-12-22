@@ -321,6 +321,49 @@ async fn codes_over_http_verify_resend_me_and_one_public_failure() {
     server.await.unwrap().unwrap();
 }
 
+/// Every row of `users` or `email_codes` as JSON text, in a stable order, so
+/// field values compare.
+async fn rows(pool: &PgPool, table: &str) -> Vec<String> {
+    let sql = match table {
+        "users" => "SELECT row_to_json(t)::text FROM users t ORDER BY t.id",
+        "email_codes" => "SELECT row_to_json(t)::text FROM email_codes t ORDER BY t.id",
+        _ => unreachable!("unsupported table"),
+    };
+    sqlx::query_scalar(sql).fetch_all(pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn register_with_a_taken_email_changes_no_rows_and_sends_no_mail() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let auth = service(pool.clone(), &sender, &kicker);
+    auth.register(
+        handle("alice"),
+        email("alice@example.com"),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    let (users, codes) = (rows(&pool, "users").await, rows(&pool, "email_codes").await);
+    assert_eq!((users.len(), codes.len()), (1, 1));
+    let mail = sender.messages.lock().unwrap().len();
+
+    // Same 202 for the taken email, whatever its case, with another handle.
+    auth.register(
+        handle("mallory"),
+        email("ALICE@example.com"),
+        password("another password"),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    assert_eq!(rows(&pool, "users").await, users);
+    assert_eq!(rows(&pool, "email_codes").await, codes);
+    assert_eq!(sender.messages.lock().unwrap().len(), mail);
+}
+
 #[tokio::test]
 async fn parallel_attempts_burn_one_code_and_resends_insert_one_code() {
     let (_container, pool) = setup_db().await;

@@ -167,6 +167,10 @@ impl<P: AuthPorts> AuthService<P> {
             .hash(password)
             .await
             .map_err(|_| Error::Internal)?;
+        // Hash the verification code before the transaction opens, on every path:
+        // a taken email then costs the same Argon2 work as a new account and
+        // neither path holds a pooled connection while hashing (SEC-002, BE-030).
+        let (code, code_hash) = self.hashed_code().await?;
         let now = self.now();
         let id = UserId(self.ports.ids().new_id());
         let mut tx = self
@@ -191,18 +195,20 @@ impl<P: AuthPorts> AuthService<P> {
             .map_err(|_| Error::Internal)?
         {
             CreateUserOutcome::HandleTaken => return Err(Error::HandleTaken),
-            CreateUserOutcome::EmailTaken => {
-                // A taken email answers the same 202 as a new one, so it must also
-                // cost the same: a new account hashes a fresh code with Argon2 in
-                // `issue_code`, so hash a throwaway code here too. Nothing is written
-                // and no email is sent (SEC-003, ADR-031).
-                drop(tx);
-                return self.dummy_issue().await;
-            }
+            // The same 202 as a new account; the unused code is dropped, nothing is
+            // written and no email is sent (ADR-031).
+            CreateUserOutcome::EmailTaken => return Ok(()),
             CreateUserOutcome::Created => {}
         }
         let code = self
-            .issue_code(&mut tx, id, EmailCodePurpose::VerifyEmail, now)
+            .issue_hashed_code(
+                &mut tx,
+                id,
+                EmailCodePurpose::VerifyEmail,
+                now,
+                code,
+                code_hash,
+            )
             .await?;
         self.ports
             .uow()
@@ -227,12 +233,33 @@ impl<P: AuthPorts> AuthService<P> {
         purpose: EmailCodePurpose,
         now: OffsetDateTime,
     ) -> Result<Option<EmailCode>, Error> {
+        let (code, code_hash) = self.hashed_code().await?;
+        self.issue_hashed_code(tx, user_id, purpose, now, code, code_hash)
+            .await
+    }
+
+    /// A fresh code and its Argon2id hash (ADR-031).
+    async fn hashed_code(&self) -> Result<(EmailCode, String), Error> {
         let code = EmailCode::generate().map_err(|_| Error::Internal)?;
         let code_hash = self
             .hasher
             .hash_code(&code)
             .await
             .map_err(|_| Error::Internal)?;
+        Ok((code, code_hash))
+    }
+
+    /// [`Self::issue_code`] with a code hashed by the caller; the same row lock and
+    /// resend limits apply.
+    async fn issue_hashed_code(
+        &self,
+        tx: &mut Tx<P>,
+        user_id: UserId,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+        code: EmailCode,
+        code_hash: String,
+    ) -> Result<Option<EmailCode>, Error> {
         let Some(locked) = self
             .ports
             .users()
@@ -276,12 +303,7 @@ impl<P: AuthPorts> AuthService<P> {
     }
 
     async fn dummy_issue(&self) -> Result<(), Error> {
-        let code = EmailCode::generate().map_err(|_| Error::Internal)?;
-        self.hasher
-            .hash_code(&code)
-            .await
-            .map_err(|_| Error::Internal)?;
-        Ok(())
+        self.hashed_code().await.map(|_| ())
     }
 
     /// Delivery runs after commit and outside the request; never log provider diagnostics.
@@ -942,6 +964,8 @@ mod service_tests {
         fail_family_of: bool,
         pause_begin: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         committed: Option<Arc<tokio::sync::Notify>>,
+        /// Transactions begun so far; shared by every clone of the state.
+        begins: Arc<AtomicU64>,
     }
     #[derive(Clone, Default)]
     struct Fake(Arc<Mutex<State>>);
@@ -949,6 +973,7 @@ mod service_tests {
     impl UnitOfWork for Fake {
         type Tx = TxFake;
         async fn begin(&self) -> Result<TxFake, StorageError> {
+            self.0.lock().unwrap().begins.fetch_add(1, Ordering::SeqCst);
             let pause = self.0.lock().unwrap().pause_begin.take();
             if let Some((reached, resume)) = pause {
                 reached.notify_one();
@@ -1844,10 +1869,19 @@ mod service_tests {
         use std::sync::atomic::AtomicUsize;
         let mut s = harness();
         let calls = Arc::new(AtomicUsize::new(0));
+        // Transactions already begun when each Argon2 job starts.
+        let begun_at_hash = Arc::new(Mutex::new(Vec::new()));
+        let begins = s.ports.fake.0.lock().unwrap().begins.clone();
         s.hasher.on_start = Some(Arc::new({
             let calls = calls.clone();
+            let begun_at_hash = begun_at_hash.clone();
+            let begins = begins.clone();
             move || {
                 calls.fetch_add(1, Ordering::SeqCst);
+                begun_at_hash
+                    .lock()
+                    .unwrap()
+                    .push(begins.load(Ordering::SeqCst));
             }
         }));
         s.register(
@@ -1877,6 +1911,10 @@ mod service_tests {
         .unwrap();
         s.flush_email().await;
         assert_eq!(calls.load(Ordering::SeqCst) - new_account, new_account);
+        // Both registrations hash before their one transaction begins, so neither
+        // holds a pooled connection while Argon2 runs.
+        assert_eq!(*begun_at_hash.lock().unwrap(), vec![0, 0, 1, 1]);
+        assert_eq!(begins.load(Ordering::SeqCst), 2);
         let state = s.ports.fake.0.lock().unwrap().clone();
         assert_eq!(state.users.len(), users);
         assert_eq!(state.codes.len(), codes);
