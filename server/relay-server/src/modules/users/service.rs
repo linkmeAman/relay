@@ -9,7 +9,8 @@ use super::{
     error::UsersError,
     model::Handle,
     ports::{
-        CreateUserOutcome, LockedUser, NewUser, UserLookup, UserProfile, UserRecord, UserRepository,
+        ClaimHandleOutcome, CreateUserOutcome, LockedUser, NewUser, UserLookup, UserProfile,
+        UserRecord, UserRepository,
     },
 };
 
@@ -75,14 +76,18 @@ impl<Tx: Send, R: UserRepository<Tx>> UserService<R, Tx> {
         self.repo.lock_active(tx, user_id).await
     }
 
-    /// Marks the user's email verified at `at` if not deleted.
-    pub async fn mark_email_verified(
+    /// Atomically claims `handle`, replaces `password_hash`, and marks email verified at `verified_at`.
+    pub async fn claim_and_verify(
         &self,
         tx: &mut Tx,
         user_id: UserId,
-        at: OffsetDateTime,
-    ) -> Result<bool, UsersError> {
-        self.repo.mark_email_verified(tx, user_id, at).await
+        handle: &Handle,
+        password_hash: String,
+        verified_at: OffsetDateTime,
+    ) -> Result<ClaimHandleOutcome, UsersError> {
+        self.repo
+            .claim_and_verify(tx, user_id, handle, password_hash, verified_at)
+            .await
     }
 
     /// Updates the user's password hash if not deleted.

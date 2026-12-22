@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE users\n            SET handle = $2,\n                password_hash = $3,\n                email_verified_at = $4\n            WHERE id = $1\n              AND deleted_at IS NULL\n              AND email_verified_at IS NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b4093a42ebe7aecd1dda775581fce5c9c1b701710f59aa5ca542a50d4b9ab6ff"
+}

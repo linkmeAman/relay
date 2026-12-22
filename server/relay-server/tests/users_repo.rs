@@ -8,7 +8,9 @@ use relay_server::{
     infrastructure::postgres::{self, PgUnitOfWork, users::PgUserRepository},
     modules::{
         uow::UnitOfWork,
-        users::{CreateUserOutcome, Email, Handle, NewUser, UserLookup, UserService},
+        users::{
+            ClaimHandleOutcome, CreateUserOutcome, Email, Handle, NewUser, UserLookup, UserService,
+        },
     },
 };
 use sqlx::PgPool;
@@ -67,17 +69,14 @@ async fn create_find_and_unique_constraint_outcomes() {
     assert_eq!(outcome, CreateUserOutcome::Created);
     uow.commit(tx).await.unwrap();
 
-    // Find by handle returns stored user record.
-    let by_handle = service
-        .find(UserLookup::Handle(&handle))
-        .await
-        .unwrap()
-        .expect("user should be found by handle");
-    assert_eq!(by_handle.id, user_id);
-    assert_eq!(by_handle.email.as_str(), "Alice.User@Example.COM");
-    assert_eq!(by_handle.password_hash, phc);
-    assert_eq!(by_handle.email_verified_at, None);
-    assert_eq!(by_handle.deleted_at, None);
+    // Pending user is NOT returned by VerifiedHandle lookup (ADR-050).
+    assert!(
+        service
+            .find(UserLookup::VerifiedHandle(&handle))
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // Find by normalized email matches case-insensitively.
     let by_email = service
@@ -86,12 +85,16 @@ async fn create_find_and_unique_constraint_outcomes() {
         .unwrap()
         .expect("user should be found by normalized email");
     assert_eq!(by_email.id, user_id);
+    assert_eq!(by_email.email.as_str(), "Alice.User@Example.COM");
+    assert_eq!(by_email.password_hash, phc);
+    assert_eq!(by_email.email_verified_at, None);
+    assert_eq!(by_email.deleted_at, None);
 
     // Unknown handle / email returns None.
     let missing_handle = Handle::parse("nobody_99").unwrap();
     assert!(
         service
-            .find(UserLookup::Handle(&missing_handle))
+            .find(UserLookup::VerifiedHandle(&missing_handle))
             .await
             .unwrap()
             .is_none()
@@ -104,13 +107,14 @@ async fn create_find_and_unique_constraint_outcomes() {
             .is_none()
     );
 
-    // Duplicate handle returns CreateUserOutcome::HandleTaken.
+    // ADR-050: duplicate handle on a second pending user is allowed on create_user.
+    let pending_dup_id = UserId(Uuid::now_v7());
     let mut tx = uow.begin().await.unwrap();
     let dup_handle = service
         .create_user(
             &mut tx,
             NewUser {
-                id: UserId(Uuid::now_v7()),
+                id: pending_dup_id,
                 handle: handle.clone(),
                 email: Email::parse("other@example.com").unwrap(),
                 password_hash: phc.clone(),
@@ -118,8 +122,8 @@ async fn create_find_and_unique_constraint_outcomes() {
         )
         .await
         .unwrap();
-    assert_eq!(dup_handle, CreateUserOutcome::HandleTaken);
-    drop(tx);
+    assert_eq!(dup_handle, CreateUserOutcome::Created);
+    uow.commit(tx).await.unwrap();
 
     // Case-variant duplicate email returns CreateUserOutcome::EmailTaken.
     let mut tx = uow.begin().await.unwrap();
@@ -154,6 +158,8 @@ async fn verify_password_update_public_lookup_and_lock_active() {
     let deleted_id = UserId(Uuid::now_v7());
     let deleted_handle = Handle::parse("carol_deleted").unwrap();
 
+    let competitor_id = UserId(Uuid::now_v7());
+
     let mut tx = uow.begin().await.unwrap();
     assert_eq!(
         service
@@ -175,10 +181,25 @@ async fn verify_password_update_public_lookup_and_lock_active() {
             .create_user(
                 &mut tx,
                 NewUser {
+                    id: competitor_id,
+                    handle: active_handle.clone(),
+                    email: Email::parse("competitor@example.com").unwrap(),
+                    password_hash: initial_hash.clone(),
+                },
+            )
+            .await
+            .unwrap(),
+        CreateUserOutcome::Created
+    );
+    assert_eq!(
+        service
+            .create_user(
+                &mut tx,
+                NewUser {
                     id: deleted_id,
                     handle: deleted_handle.clone(),
                     email: Email::parse("carol@example.com").unwrap(),
-                    password_hash: initial_hash,
+                    password_hash: initial_hash.clone(),
                 },
             )
             .await
@@ -187,37 +208,75 @@ async fn verify_password_update_public_lookup_and_lock_active() {
     );
     uow.commit(tx).await.unwrap();
 
-    // Unverified user is hidden from find_public_by_handle.
+    // Unverified user is hidden from find_public_by_handle and VerifiedHandle.
     assert_eq!(
         service.find_public_by_handle(&active_handle).await.unwrap(),
         None
     );
 
-    // Mark email verified and update password hash.
+    // Atomically claim handle, set password hash, and mark email verified (ADR-050/051).
     let verified_at: OffsetDateTime = datetime!(2026-12-08 10:00:00 UTC);
-    let new_hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdDI$aGFzaDI".to_owned();
+    let claimed_hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdDI$aGFzaDI".to_owned();
     let mut tx = uow.begin().await.unwrap();
-    assert!(
+    assert_eq!(
         service
-            .mark_email_verified(&mut tx, active_id, verified_at)
+            .claim_and_verify(
+                &mut tx,
+                active_id,
+                &active_handle,
+                claimed_hash.clone(),
+                verified_at
+            )
             .await
-            .unwrap()
-    );
-    assert!(
-        service
-            .update_password_hash(&mut tx, active_id, new_hash.clone())
-            .await
-            .unwrap()
+            .unwrap(),
+        ClaimHandleOutcome::Claimed
     );
     uow.commit(tx).await.unwrap();
 
     let loaded = service
-        .find(UserLookup::Handle(&active_handle))
+        .find(UserLookup::VerifiedHandle(&active_handle))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(loaded.email_verified_at, Some(verified_at));
-    assert_eq!(loaded.password_hash, new_hash);
+    assert_eq!(loaded.password_hash, claimed_hash);
+
+    // Competitor trying to claim the same handle gets ClaimHandleOutcome::HandleTaken.
+    let mut tx = uow.begin().await.unwrap();
+    assert_eq!(
+        service
+            .claim_and_verify(
+                &mut tx,
+                competitor_id,
+                &active_handle,
+                "$argon2id$other".to_owned(),
+                verified_at
+            )
+            .await
+            .unwrap(),
+        ClaimHandleOutcome::HandleTaken
+    );
+    uow.commit(tx).await.unwrap();
+
+    // update_password_hash updates the verified user's hash.
+    let reset_hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdDM$aGFzaDM".to_owned();
+    let mut tx = uow.begin().await.unwrap();
+    assert!(
+        service
+            .update_password_hash(&mut tx, active_id, reset_hash.clone())
+            .await
+            .unwrap()
+    );
+    uow.commit(tx).await.unwrap();
+    assert_eq!(
+        service
+            .find(UserLookup::VerifiedHandle(&active_handle))
+            .await
+            .unwrap()
+            .unwrap()
+            .password_hash,
+        reset_hash
+    );
 
     // Verified, non-deleted user is visible via find_public_by_handle.
     assert_eq!(
@@ -226,13 +285,20 @@ async fn verify_password_update_public_lookup_and_lock_active() {
     );
 
     // Verify carol then tombstone her; verify she disappears from find_public_by_handle
-    // and lock_active returns None; mark_email_verified/update_password_hash return false.
+    // and lock_active returns None; update_password_hash returns false.
     let mut tx = uow.begin().await.unwrap();
-    assert!(
+    assert_eq!(
         service
-            .mark_email_verified(&mut tx, deleted_id, verified_at)
+            .claim_and_verify(
+                &mut tx,
+                deleted_id,
+                &deleted_handle,
+                initial_hash,
+                verified_at
+            )
             .await
-            .unwrap()
+            .unwrap(),
+        ClaimHandleOutcome::Claimed
     );
     uow.commit(tx).await.unwrap();
     assert_eq!(
@@ -265,12 +331,6 @@ async fn verify_password_update_public_lookup_and_lock_active() {
             .await
             .unwrap()
             .is_none()
-    );
-    assert!(
-        !service
-            .mark_email_verified(&mut tx, deleted_id, verified_at)
-            .await
-            .unwrap()
     );
     assert!(
         !service

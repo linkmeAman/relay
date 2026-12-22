@@ -43,7 +43,6 @@ impl From<crate::modules::auth::AuthServiceError> for ApiError {
             E::InvalidCredentials => Self::InvalidCredentials,
             E::Unauthorized => Self::Unauthorized,
             E::TokenReused => Self::TokenReused,
-            E::EmailNotVerified => Self::EmailNotVerified,
             E::HandleTaken => Self::HandleTaken,
             E::DeviceLimit => Self::DeviceLimit,
             E::Internal => Self::Internal,

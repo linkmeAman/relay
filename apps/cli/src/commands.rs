@@ -76,7 +76,12 @@ pub(crate) async fn execute(
         }
         Command::Verify { email, code } => {
             ApiClient::new(state.server_url.clone())?
-                .verify_email(&VerifyEmailRequest { email, code })
+                .verify_email(&VerifyEmailRequest {
+                    email,
+                    code,
+                    new_password: String::new(),
+                    handle: None,
+                })
                 .await?;
             println!("Email verified.");
         }

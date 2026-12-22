@@ -75,13 +75,18 @@ impl fmt::Debug for RegisterRequest {
     }
 }
 
-/// Request body for `POST /v1/auth/verify-email` (ADR-031: `{email, code}`).
+/// Request body for `POST /v1/auth/verify-email` (ADR-050, ADR-051: `{email, code, new_password, handle?}`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyEmailRequest {
     /// Email the code was sent to.
     pub email: String,
     /// Code from the verification message.
     pub code: String,
+    /// Sign-in password chosen by the mailbox holder at verification.
+    pub new_password: String,
+    /// Optional replacement handle if the requested handle is taken at promotion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
 }
 
 impl fmt::Debug for VerifyEmailRequest {
@@ -89,6 +94,8 @@ impl fmt::Debug for VerifyEmailRequest {
         f.debug_struct("VerifyEmailRequest")
             .field("email", &REDACTED)
             .field("code", &REDACTED)
+            .field("new_password", &REDACTED)
+            .field("handle", &self.handle)
             .finish()
     }
 }
@@ -571,6 +578,18 @@ mod tests {
         round_trip::<VerifyEmailRequest>(include_str!(
             "../../../docs/protocol/fixtures/http/verify_email_request.json"
         ));
+        let verify_without_handle = serde_json::json!({
+            "email": "alice@example.com",
+            "code": "483920",
+            "new_password": "new-correct-horse-battery-staple"
+        });
+        let parsed_no_handle: VerifyEmailRequest =
+            serde_json::from_value(verify_without_handle.clone()).unwrap();
+        assert_eq!(parsed_no_handle.handle, None);
+        assert_eq!(
+            serde_json::to_value(&parsed_no_handle).unwrap(),
+            verify_without_handle
+        );
         round_trip::<VerifyEmailResendRequest>(include_str!(
             "../../../docs/protocol/fixtures/http/verify_email_resend_request.json"
         ));
@@ -717,6 +736,8 @@ mod tests {
         let verify_dbg = format!("{verify:?}");
         assert!(!verify_dbg.contains("483920"));
         assert!(!verify_dbg.contains("alice@example.com"));
+        assert!(!verify_dbg.contains("new-correct-horse-battery-staple"));
+        assert!(verify_dbg.contains("alice_1"));
         assert!(verify_dbg.contains("[REDACTED]"));
 
         let resend: VerifyEmailResendRequest = serde_json::from_str(include_str!(

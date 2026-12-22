@@ -190,4 +190,23 @@ impl EmailCodeRepository<PgTx> for PgEmailCodeRepository {
         .map_err(storage_error("email_codes.consume"))?;
         Ok(())
     }
+
+    async fn invalidate_all_unused_for_user(
+        &self,
+        tx: &mut PgTx,
+        user_id: UserId,
+        now: OffsetDateTime,
+    ) -> Result<(), AuthError> {
+        sqlx::query!(
+            "UPDATE email_codes
+             SET used_at = $2
+             WHERE user_id = $1 AND used_at IS NULL",
+            user_id.0,
+            now,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error("email_codes.invalidate_all_unused"))?;
+        Ok(())
+    }
 }

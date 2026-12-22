@@ -515,12 +515,14 @@ mod http_service_tests {
         ) -> Result<Option<LockedUser>, UsersError> {
             Err(StorageError.into())
         }
-        async fn mark_email_verified(
+        async fn claim_and_verify(
             &self,
             _: &mut Tx,
             _: UserId,
+            _: &Handle,
+            _: String,
             _: OffsetDateTime,
-        ) -> Result<bool, UsersError> {
+        ) -> Result<crate::modules::users::ClaimHandleOutcome, UsersError> {
             Err(StorageError.into())
         }
         async fn update_password_hash(

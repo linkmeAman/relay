@@ -5,12 +5,15 @@ use relay_domain::UserId;
 use sqlx::{Acquire as _, PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 
-use crate::modules::users::{
-    CreateUserOutcome, Email, Handle, LockedUser, NewUser, UserLookup, UserProfile, UserRecord,
-    UserRepository, UsersError,
+use crate::modules::{
+    uow::StorageError,
+    users::{
+        ClaimHandleOutcome, CreateUserOutcome, Email, Handle, LockedUser, NewUser, UserLookup,
+        UserProfile, UserRecord, UserRepository, UsersError,
+    },
 };
 
-const HANDLE_UNIQUE_CONSTRAINT: &str = "users_handle_key";
+const HANDLE_VERIFIED_UNIQUE_INDEX: &str = "users_handle_verified_uidx";
 const EMAIL_LOWER_UNIQUE_INDEX: &str = "users_email_lower_uidx";
 
 /// PostgreSQL-backed implementation of [`UserRepository`].
@@ -75,12 +78,11 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
             }
             Err(err) => {
                 let outcome = match err.as_database_error() {
-                    Some(db_err) if db_err.code().as_deref() == Some("23505") => {
-                        match db_err.constraint() {
-                            Some(HANDLE_UNIQUE_CONSTRAINT) => Some(CreateUserOutcome::HandleTaken),
-                            Some(EMAIL_LOWER_UNIQUE_INDEX) => Some(CreateUserOutcome::EmailTaken),
-                            _ => None,
-                        }
+                    Some(db_err)
+                        if db_err.code().as_deref() == Some("23505")
+                            && db_err.constraint() == Some(EMAIL_LOWER_UNIQUE_INDEX) =>
+                    {
+                        Some(CreateUserOutcome::EmailTaken)
                     }
                     _ => None,
                 };
@@ -102,18 +104,20 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
 
     async fn find(&self, lookup: UserLookup<'_>) -> Result<Option<UserRecord>, UsersError> {
         match lookup {
-            UserLookup::Handle(handle) => {
+            UserLookup::VerifiedHandle(handle) => {
                 let row = sqlx::query!(
                     r#"
                     SELECT id, email, password_hash, email_verified_at, deleted_at
                     FROM users
                     WHERE handle = $1
+                      AND email_verified_at IS NOT NULL
+                      AND deleted_at IS NULL
                     "#,
                     handle.as_str(),
                 )
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(storage_error("users.find_by_handle"))?;
+                .map_err(storage_error("users.find_verified_by_handle"))?;
 
                 row.map(|r| {
                     into_user_record(
@@ -208,7 +212,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
     ) -> Result<Option<LockedUser>, UsersError> {
         let row = sqlx::query!(
             r#"
-            SELECT password_hash, email_verified_at
+            SELECT handle, password_hash, email_verified_at
             FROM users
             WHERE id = $1
               AND deleted_at IS NULL
@@ -220,33 +224,80 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         .await
         .map_err(storage_error("users.lock_active"))?;
 
-        Ok(row.map(|r| LockedUser {
-            password_hash: r.password_hash,
-            email_verified: r.email_verified_at.is_some(),
-        }))
+        row.map(|r| {
+            Ok(LockedUser {
+                handle: Handle::parse(&r.handle)?,
+                password_hash: r.password_hash,
+                email_verified: r.email_verified_at.is_some(),
+            })
+        })
+        .transpose()
     }
 
-    async fn mark_email_verified(
+    async fn claim_and_verify(
         &self,
         tx: &mut Transaction<'t, Postgres>,
         user_id: UserId,
-        at: OffsetDateTime,
-    ) -> Result<bool, UsersError> {
+        handle: &Handle,
+        password_hash: String,
+        verified_at: OffsetDateTime,
+    ) -> Result<ClaimHandleOutcome, UsersError> {
+        let mut sp = tx
+            .begin()
+            .await
+            .map_err(storage_error("users.claim_begin"))?;
         let res = sqlx::query!(
             r#"
             UPDATE users
-            SET email_verified_at = COALESCE(email_verified_at, $2)
+            SET handle = $2,
+                password_hash = $3,
+                email_verified_at = $4
             WHERE id = $1
               AND deleted_at IS NULL
+              AND email_verified_at IS NULL
             "#,
             user_id.0,
-            at,
+            handle.as_str(),
+            password_hash,
+            verified_at,
         )
-        .execute(&mut **tx)
-        .await
-        .map_err(storage_error("users.mark_email_verified"))?;
+        .execute(&mut *sp)
+        .await;
 
-        Ok(res.rows_affected() > 0)
+        match res {
+            Ok(done) => {
+                if done.rows_affected() != 1 {
+                    if let Err(rollback_err) = sp.rollback().await {
+                        storage_error("users.claim_rollback")(rollback_err);
+                    }
+                    return Err(UsersError::Storage(StorageError));
+                }
+                sp.commit()
+                    .await
+                    .map_err(storage_error("users.claim_commit"))?;
+                Ok(ClaimHandleOutcome::Claimed)
+            }
+            Err(err) => {
+                let is_handle_conflict = matches!(
+                    err.as_database_error(),
+                    Some(db_err)
+                        if db_err.code().as_deref() == Some("23505")
+                            && db_err.constraint() == Some(HANDLE_VERIFIED_UNIQUE_INDEX)
+                );
+                if is_handle_conflict {
+                    sp.rollback()
+                        .await
+                        .map_err(storage_error("users.claim_rollback"))?;
+                    Ok(ClaimHandleOutcome::HandleTaken)
+                } else {
+                    let error = storage_error("users.claim_update")(err);
+                    if let Err(rollback_err) = sp.rollback().await {
+                        storage_error("users.claim_rollback")(rollback_err);
+                    }
+                    Err(UsersError::Storage(error))
+                }
+            }
+        }
     }
 
     async fn update_password_hash(
@@ -320,7 +371,7 @@ mod tests {
         let handle = Handle::parse("secret_handle").expect("handle");
         let user = PgUserRepository::new(pool.clone());
         assert!(matches!(
-            user.find(UserLookup::Handle(&handle)).await,
+            user.find(UserLookup::VerifiedHandle(&handle)).await,
             Err(UsersError::Storage(_))
         ));
         assert!(matches!(
@@ -337,7 +388,7 @@ mod tests {
         ));
         let events = events.lock().expect("capture lock");
         for operation in [
-            "users.find_by_handle",
+            "users.find_verified_by_handle",
             "devices.list_active",
             "email_codes.prune",
         ] {

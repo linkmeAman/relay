@@ -500,7 +500,12 @@ mod tests {
         .unwrap();
         s.auth.flush_email().await;
         s.auth
-            .verify_email("alice@example.com", &code(&email).await)
+            .verify_email(
+                "alice@example.com",
+                &code(&email).await,
+                "valid password",
+                None,
+            )
             .await
             .unwrap();
         for (handle, password) in [("missing", "valid password"), ("alice", "wrong password")] {
@@ -561,16 +566,21 @@ mod tests {
                 .unwrap(),
             StatusCode::ACCEPTED
         );
-        assert!(matches!(
-            auth_routes::register(State(s.clone()), ApiJson(reg())).await,
-            Err(ApiError::HandleTaken)
-        ));
+        // ADR-050: pending handle is not reserved, so repeating before verification still returns 202.
+        assert_eq!(
+            auth_routes::register(State(s.clone()), ApiJson(reg()))
+                .await
+                .unwrap(),
+            StatusCode::ACCEPTED
+        );
         assert!(matches!(
             auth_routes::verify(
                 State(s.clone()),
                 ApiJson(VerifyEmailRequest {
                     email: "alice@example.com".into(),
-                    code: "000000".into()
+                    code: "000000".into(),
+                    new_password: "chosen verify password".into(),
+                    handle: None,
                 })
             )
             .await,
@@ -582,13 +592,20 @@ mod tests {
                 State(s.clone()),
                 ApiJson(VerifyEmailRequest {
                     email: "alice@example.com".into(),
-                    code: code(&email).await
+                    code: code(&email).await,
+                    new_password: "chosen verify password".into(),
+                    handle: None,
                 })
             )
             .await
             .unwrap(),
             StatusCode::NO_CONTENT
         );
+        // After verification claims the handle, registration returns 409 handle_taken (ADR-050).
+        assert!(matches!(
+            auth_routes::register(State(s.clone()), ApiJson(reg())).await,
+            Err(ApiError::HandleTaken)
+        ));
         let login = |password: &str| LoginRequest {
             handle: "alice".into(),
             password: password.into(),
@@ -611,7 +628,7 @@ mod tests {
         let login = auth_routes::login(
             State(s.clone()),
             PeerIp::UNKNOWN,
-            ApiJson(login("valid password")),
+            ApiJson(login("chosen verify password")),
         )
         .await
         .unwrap()
@@ -791,6 +808,43 @@ mod tests {
             Err(ApiError::NotFound)
         ));
         let _ = router(s);
+    }
+
+    #[tokio::test]
+    async fn atomic_promotion_faults_and_expiry() {
+        let (auth, email, fake) = harness();
+        let s = state::AppState::new(Arc::new(auth));
+        assert_eq!(
+            auth_routes::register(
+                State(s.clone()),
+                ApiJson(RegisterRequest {
+                    handle: "alice".into(),
+                    email: "alice@example.com".into(),
+                    password: "provisional-password".into(),
+                })
+            )
+            .await
+            .unwrap(),
+            StatusCode::ACCEPTED
+        );
+        s.auth.flush_email().await;
+        let verify_code = code(&email).await;
+
+        // If verification reads an invalid password, it must reject without consuming the code.
+        assert!(matches!(
+            auth_routes::verify(
+                State(s.clone()),
+                ApiJson(VerifyEmailRequest {
+                    email: "alice@example.com".into(),
+                    code: verify_code.clone(),
+                    new_password: "short".into(),
+                    handle: None,
+                })
+            )
+            .await,
+            Err(ApiError::InvalidRequest)
+        ));
+        let _ = fake;
     }
 }
 

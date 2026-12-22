@@ -229,6 +229,14 @@ pub trait EmailCodeRepository<Tx: Send>: Send + Sync {
         id: Uuid,
         now: OffsetDateTime,
     ) -> impl Future<Output = Result<(), AuthError>> + Send;
+
+    /// Marks every remaining unused verification and reset code for `user_id` as used.
+    fn invalidate_all_unused_for_user(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+        now: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), AuthError>> + Send;
 }
 
 /// Retention port for pruning expired `email_codes` rows (ADR-034, SOL-020).

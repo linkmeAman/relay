@@ -12,7 +12,7 @@ use crate::modules::devices::{
 };
 use crate::modules::uow::UnitOfWork;
 use crate::modules::users::{
-    CreateUserOutcome, Handle, NewUser, UserLookup, UserRepository, UserService,
+    ClaimHandleOutcome, CreateUserOutcome, Handle, NewUser, UserLookup, UserRepository, UserService,
 };
 use relay_domain::{Clock, DeviceId, IdGenerator, SessionId, UserId};
 use time::OffsetDateTime;
@@ -92,9 +92,6 @@ impl UserRepository<TxFake> for Fake {
         tx: &mut TxFake,
         user: NewUser,
     ) -> Result<CreateUserOutcome, UsersError> {
-        if tx.0.users.iter().any(|u| u.handle == user.handle) {
-            return Ok(CreateUserOutcome::HandleTaken);
-        }
         if tx
             .0
             .users
@@ -128,7 +125,11 @@ impl UserRepository<TxFake> for Fake {
             .users
             .iter()
             .find(|u| match lookup {
-                UserLookup::Handle(h) => &u.handle == h,
+                UserLookup::VerifiedHandle(h) => {
+                    &u.handle == h
+                        && u.record.email_verified_at.is_some()
+                        && u.record.deleted_at.is_none()
+                }
                 UserLookup::NormalizedEmail(e) => u.record.email.normalized() == e,
             })
             .map(|u| u.record.clone()))
@@ -161,26 +162,39 @@ impl UserRepository<TxFake> for Fake {
             .iter()
             .find(|u| u.record.id == id && u.record.deleted_at.is_none())
             .map(|u| LockedUser {
+                handle: u.handle.clone(),
                 password_hash: u.record.password_hash.clone(),
                 email_verified: u.record.email_verified_at.is_some(),
             }))
     }
-    async fn mark_email_verified(
+    async fn claim_and_verify(
         &self,
         tx: &mut TxFake,
         id: UserId,
+        handle: &Handle,
+        password_hash: String,
         at: OffsetDateTime,
-    ) -> Result<bool, UsersError> {
-        if let Some(u) =
-            tx.0.users
-                .iter_mut()
-                .find(|u| u.record.id == id && u.record.deleted_at.is_none())
-        {
-            u.record.email_verified_at = Some(at);
-            Ok(true)
-        } else {
-            Ok(false)
+    ) -> Result<ClaimHandleOutcome, UsersError> {
+        let taken = tx.0.users.iter().any(|u| {
+            u.record.id != id
+                && &u.handle == handle
+                && u.record.email_verified_at.is_some()
+                && u.record.deleted_at.is_none()
+        });
+        if taken {
+            return Ok(ClaimHandleOutcome::HandleTaken);
         }
+        let Some(u) = tx.0.users.iter_mut().find(|u| {
+            u.record.id == id
+                && u.record.deleted_at.is_none()
+                && u.record.email_verified_at.is_none()
+        }) else {
+            return Err(UsersError::Storage(StorageError));
+        };
+        u.handle = handle.clone();
+        u.record.password_hash = password_hash;
+        u.record.email_verified_at = Some(at);
+        Ok(ClaimHandleOutcome::Claimed)
     }
     async fn update_password_hash(
         &self,
@@ -364,6 +378,19 @@ impl EmailCodeRepository<TxFake> for Fake {
     async fn consume(&self, tx: &mut TxFake, id: Uuid, _: OffsetDateTime) -> Result<(), AuthError> {
         if let Some(row) = tx.0.codes.iter_mut().find(|row| row.code.id == id) {
             row.used = true;
+        }
+        Ok(())
+    }
+    async fn invalidate_all_unused_for_user(
+        &self,
+        tx: &mut TxFake,
+        user_id: UserId,
+        _: OffsetDateTime,
+    ) -> Result<(), AuthError> {
+        for row in &mut tx.0.codes {
+            if row.code.user_id == user_id && !row.used {
+                row.used = true;
+            }
         }
         Ok(())
     }

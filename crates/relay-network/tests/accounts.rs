@@ -39,6 +39,8 @@ async fn all_account_calls_use_shared_wire_contract_and_bearer_auth() {
     let verify = VerifyEmailRequest {
         email: "alice@example.test".into(),
         code: "483920".into(),
+        new_password: "new-correct-horse-battery-staple".into(),
+        handle: None,
     };
     let resend = VerifyEmailResendRequest {
         email: "alice@example.test".into(),

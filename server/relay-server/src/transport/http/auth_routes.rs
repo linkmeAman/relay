@@ -31,7 +31,9 @@ pub async fn verify<P: AuthPorts>(
     State(s): State<AppState<P>>,
     ApiJson(r): ApiJson<VerifyEmailRequest>,
 ) -> Result<StatusCode, ApiError> {
-    s.auth.verify_email(&r.email, &r.code).await?;
+    s.auth
+        .verify_email(&r.email, &r.code, &r.new_password, r.handle.as_deref())
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 pub async fn verify_resend<P: AuthPorts>(
