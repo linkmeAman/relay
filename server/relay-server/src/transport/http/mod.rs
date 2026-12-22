@@ -55,6 +55,9 @@ pub fn readiness_router_with_state(state: ReadinessState) -> Router {
         .with_state(state)
 }
 
+/// Whole-probe PostgreSQL readiness deadline (`ADR-044`).
+pub const READINESS_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 async fn readiness(
     axum::extract::State(state): axum::extract::State<ReadinessState>,
 ) -> axum::http::StatusCode {
@@ -74,11 +77,20 @@ async fn readiness_after_probe(
     if !state.is_ready() {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE;
     }
-    match probe.await {
-        Ok(()) if state.is_ready() => axum::http::StatusCode::OK,
-        Ok(()) => axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        Err(err) => {
+    match tokio::time::timeout(READINESS_PROBE_TIMEOUT, probe).await {
+        Ok(Ok(())) if state.is_ready() => axum::http::StatusCode::OK,
+        Ok(Ok(())) => axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        Ok(Err(err)) => {
             crate::infrastructure::postgres::failure::log_storage_failure("readiness_probe", &err);
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        }
+        Err(_elapsed) => {
+            tracing::warn!(
+                target: crate::infrastructure::postgres::failure::TARGET,
+                operation = "readiness_probe",
+                kind = "probe_timeout",
+                "readiness probe timed out"
+            );
             axum::http::StatusCode::SERVICE_UNAVAILABLE
         }
     }
@@ -217,8 +229,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn readiness_logs_sanitized_storage_failure_and_returns_503() {
+    fn capture_logs() -> (
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        tracing::dispatcher::DefaultGuard,
+    ) {
         use std::sync::{Arc, Mutex};
         use tracing_subscriber::fmt::MakeWriter;
 
@@ -242,11 +256,18 @@ mod tests {
         }
 
         let buf = Buf::default();
+        let inner = buf.0.clone();
         let subscriber = tracing_subscriber::fmt()
             .json()
-            .with_writer(crate::telemetry::RedactingMakeWriter::new(buf.clone()))
+            .with_writer(crate::telemetry::RedactingMakeWriter::new(buf))
             .finish();
-        let _guard = tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber));
+        let guard = tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber));
+        (inner, guard)
+    }
+
+    #[tokio::test]
+    async fn readiness_logs_sanitized_storage_failure_and_returns_503() {
+        let (buf, _guard) = capture_logs();
 
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://relay:secret_db_pw@localhost/relay")
@@ -258,7 +279,7 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
 
-        let captured = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let captured = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         let events: Vec<serde_json::Value> = captured
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -276,6 +297,162 @@ mod tests {
         assert_eq!(events[0]["fields"]["kind"], "pool_closed");
         assert!(!captured.contains("secret_db_pw"));
         assert!(!captured.contains("SELECT 1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn readiness_probe_pending_times_out_at_two_seconds_and_drops_future() {
+        use std::{
+            sync::atomic::{AtomicBool, Ordering},
+            task::Poll,
+            time::Duration,
+        };
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let (buf, guard) = capture_logs();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://relay:secret_db_pw@localhost/relay")
+            .unwrap();
+        let state = ReadinessState::new(pool);
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = DropFlag(Arc::clone(&dropped));
+
+        let fut = readiness_after_probe(&state, async move {
+            let _guard = flag;
+            std::future::pending::<()>().await;
+            Ok(())
+        });
+        tokio::pin!(fut);
+
+        assert!(matches!(futures_util::poll!(&mut fut), Poll::Pending));
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        tokio::time::advance(READINESS_PROBE_TIMEOUT - Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(matches!(futures_util::poll!(&mut fut), Poll::Pending));
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            futures_util::poll!(&mut fut),
+            Poll::Ready(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "timed-out probe future must be dropped"
+        );
+        drop(guard);
+
+        let captured = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|e| {
+                e["target"] == crate::infrastructure::postgres::failure::TARGET
+                    && e["fields"]["operation"] == "readiness_probe"
+            })
+            .collect();
+        assert_eq!(events.len(), 1, "captured: {captured}");
+        assert_eq!(events[0]["fields"]["kind"], "probe_timeout");
+        assert_eq!(events[0]["fields"]["message"], "readiness probe timed out");
+        assert!(!captured.contains("secret_db_pw"));
+        assert!(!captured.contains("SELECT 1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn readiness_probe_prompt_success_returns_200() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/relay")
+            .unwrap();
+        let state = ReadinessState::new(pool);
+
+        let status = readiness_after_probe(&state, async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            Ok(())
+        })
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn readiness_probe_prompt_db_error_returns_503_with_sanitized_log() {
+        let (buf, guard) = capture_logs();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/relay")
+            .unwrap();
+        let state = ReadinessState::new(pool);
+
+        let status = readiness_after_probe(&state, async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            Err(sqlx::Error::Protocol(
+                "postgres://relay:secret_db_pw@db.internal/relay SELECT 1 failed".into(),
+            ))
+        })
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        drop(guard);
+
+        let captured = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let events: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|e| {
+                e["target"] == crate::infrastructure::postgres::failure::TARGET
+                    && e["fields"]["message"] == "storage operation failed"
+            })
+            .collect();
+        assert_eq!(events.len(), 1, "captured: {captured}");
+        assert_eq!(events[0]["fields"]["operation"], "readiness_probe");
+        assert_eq!(events[0]["fields"]["kind"], "protocol");
+        assert!(!captured.contains("secret_db_pw"));
+        assert!(!captured.contains("db.internal"));
+        assert!(!captured.contains("SELECT 1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn readiness_drain_before_and_during_probe_returns_503() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/relay")
+            .unwrap();
+        let state = ReadinessState::new(pool);
+
+        // Drain before probe: returns 503 immediately without polling the probe.
+        state.set_ready(false);
+        let polled = Arc::new(AtomicBool::new(false));
+        let polled_flag = Arc::clone(&polled);
+        let before = readiness_after_probe(&state, async move {
+            polled_flag.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        assert_eq!(before, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            !polled.load(Ordering::SeqCst),
+            "draining server must return 503 without starting the probe"
+        );
+
+        // Drain during probe: returns 503 even when the probe succeeds before 2 s.
+        state.set_ready(true);
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let fut = readiness_after_probe(&state, async move {
+            entered_tx.send(()).unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            Ok(())
+        });
+        tokio::pin!(fut);
+        assert!(futures_util::poll!(&mut fut).is_pending());
+        entered_rx.await.unwrap();
+        state.set_ready(false);
+        tokio::time::advance(std::time::Duration::from_millis(100)).await;
+        assert_eq!(fut.await, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     async fn reset(email: &crate::modules::auth::testing::TestEmail) -> String {

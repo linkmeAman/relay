@@ -1,7 +1,10 @@
 # Relay server
 
-`GET /healthz` reports process liveness. `GET /readyz` returns 200 when
-PostgreSQL answers a query and 503 when it does not (OPS-015, OPS-016).
+`GET /healthz` reports process liveness without checking dependencies (`OPS-015`).
+`GET /readyz` checks PostgreSQL only (`OPS-016`), returning `200` when the
+server is not draining (`OPS-018`) and `SELECT 1` completes within the 2-second
+whole-probe deadline (`ADR-044`), and `503` while draining or on database
+failure or timeout.
 
 | Folder | Responsibility |
 |---|---|
