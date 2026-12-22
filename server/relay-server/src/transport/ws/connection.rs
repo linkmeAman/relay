@@ -1,7 +1,9 @@
-use super::registry::{
-    ConnectionHandle, ConnectionIdentity, ConnectionRegistry, PendingConnection,
+use super::{
+    handler::{peek_request_id, rate_limited_frame},
+    rate_limit::{FrameLimiter, FrameVerdict},
+    registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry, PendingConnection},
 };
-use relay_protocol::CloseCode;
+use relay_protocol::{CloseCode, limits::MAX_FRAME_BYTES};
 use std::{future::Future, io, time::Duration};
 use tokio::{
     sync::{mpsc, watch},
@@ -170,18 +172,39 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
     activity: watch::Sender<Instant>,
     expiry: watch::Sender<Option<Instant>>,
 ) -> io::Result<Option<WsFrame>> {
+    let mut limiter = FrameLimiter::new(Instant::now());
     loop {
         tokio::select! {
             frame = source.next() => {
                 let Some(frame) = frame? else {
                     return Ok(None);
                 };
-                activity.send_replace(Instant::now());
-                let reply = match frame {
-                    WsFrame::Text(text) => handler.handle(text).await?,
-                    WsFrame::Ping(data) => Some(WsFrame::Pong(data)),
-                    WsFrame::Pong(_) => None,
-                    WsFrame::Close(code) => return Ok(Some(WsFrame::Close(code))),
+                let now = Instant::now();
+                activity.send_replace(now);
+                // SEC-022 / PRO-025: one token per reassembled WebSocket message. Text,
+                // binary, ping and pong count (the socket adapter forwards pings as pongs
+                // after the library has answered them); a close always passes.
+                let verdict = match frame {
+                    WsFrame::Close(_) => FrameVerdict::Admit,
+                    _ => limiter.check(now),
+                };
+                let reply = match (verdict, frame) {
+                    (FrameVerdict::Drop, _) => None,
+                    (FrameVerdict::Reject(wait), frame) => {
+                        let request_id = match &frame {
+                            WsFrame::Text(text) if text.len() <= MAX_FRAME_BYTES => {
+                                peek_request_id(text)
+                            }
+                            _ => None,
+                        };
+                        Some(rate_limited_frame(request_id, wait)?)
+                    }
+                    (FrameVerdict::Admit, frame) => match frame {
+                        WsFrame::Text(text) => handler.handle(text).await?,
+                        WsFrame::Ping(data) => Some(WsFrame::Pong(data)),
+                        WsFrame::Pong(_) => None,
+                        WsFrame::Close(code) => return Ok(Some(WsFrame::Close(code))),
+                    },
                 };
                 expiry.send_if_modified(|deadline| {
                     let updated = handler.auth_deadline();

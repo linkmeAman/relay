@@ -31,7 +31,7 @@ use crate::{
 
 use super::{
     ConnectionIdentity, ConnectionRegistry, EventSyncer, FrameSink, FrameSource, MessageSender,
-    WsFrame, WsHandler, connection::spawn_reserved, registry::PendingConnection,
+    SendLimiter, WsFrame, WsHandler, connection::spawn_reserved, registry::PendingConnection,
 };
 
 const INBOUND_CHANNEL_CAPACITY: usize = 16;
@@ -59,6 +59,7 @@ pub struct WsState<M, S, W> {
     sync: Arc<S>,
     wake_bus: Arc<W>,
     registry: ConnectionRegistry,
+    send_limiter: SendLimiter,
     drain: CancellationToken,
     tasks: Arc<Mutex<JoinSet<io::Result<()>>>>,
     hook: Option<UpgradeHook>,
@@ -71,6 +72,7 @@ impl<M, S, W> Clone for WsState<M, S, W> {
             sync: Arc::clone(&self.sync),
             wake_bus: Arc::clone(&self.wake_bus),
             registry: self.registry.clone(),
+            send_limiter: self.send_limiter.clone(),
             drain: self.drain.clone(),
             tasks: Arc::clone(&self.tasks),
             hook: self.hook.clone(),
@@ -97,10 +99,17 @@ where
             sync,
             wake_bus,
             registry,
+            send_limiter: SendLimiter::default(),
             drain,
             tasks: Arc::new(Mutex::new(JoinSet::new())),
             hook: None,
         }
+    }
+
+    /// Replaces the process-wide `message.send` limiter, e.g. with one on a test clock (`SEC-020`).
+    pub fn with_send_limiter(mut self, send_limiter: SendLimiter) -> Self {
+        self.send_limiter = send_limiter;
+        self
     }
 
     /// Installs a test seam awaited at each [`UpgradeStage`] of every upgrade.
@@ -167,6 +176,7 @@ where
             let messaging = Arc::clone(&self.messaging);
             let sync = Arc::clone(&self.sync);
             let wake_bus = Arc::clone(&self.wake_bus);
+            let send_limiter = self.send_limiter.clone();
             spawn_reserved(
                 &mut guard,
                 pending,
@@ -174,7 +184,7 @@ where
                 AxumSink(out_tx),
                 move |handle| {
                     super::authentication::AuthenticatedHandler::new(
-                        WsHandler::new(identity, messaging, sync, wake_bus, handle),
+                        WsHandler::new(identity, messaging, sync, wake_bus, send_limiter, handle),
                         auth,
                         caller,
                         family,

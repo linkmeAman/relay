@@ -58,6 +58,7 @@ impl Fixture {
                         Arc::new(UnusedSender),
                         Arc::new(UnusedSyncer),
                         Arc::new(InProcessWakeBus::default()),
+                        SendLimiter::default(),
                         handle,
                     ),
                     state.auth,
