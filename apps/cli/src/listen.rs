@@ -1,7 +1,13 @@
 //! `relay listen`: cursor sync, live events, snapshot reset and in-band access renewal
 //! (`ADR-015`, `ADR-017`, `ADR-025`, `ADR-029`, `PRO-035`–`PRO-038`).
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::HashSet,
+    future::{Future, poll_fn},
+    pin::Pin,
+    task::Poll,
+    time::Duration,
+};
 
 use relay_domain::{ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use relay_network::{
@@ -131,6 +137,56 @@ enum ListenStep {
     TransientDrop,
 }
 
+/// Persistent Ctrl-C listener kept alive for the entire `listen` run so a `SIGINT`
+/// arriving while a request (such as an in-flight token refresh) is running is never
+/// dropped between `tokio::select!` calls.
+pub(crate) struct Shutdown {
+    triggered: bool,
+    signal: Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>,
+}
+
+impl Shutdown {
+    /// Creates the listener and polls it once so Tokio registers the signal receiver
+    /// immediately rather than waiting for the first `select!`.
+    pub(crate) async fn new() -> Self {
+        let mut shutdown = Self {
+            triggered: false,
+            signal: Box::pin(tokio::signal::ctrl_c()),
+        };
+        let _ = shutdown.is_triggered().await;
+        shutdown
+    }
+
+    /// Returns `true` if Ctrl-C has already arrived without blocking.
+    async fn is_triggered(&mut self) -> bool {
+        if self.triggered {
+            return true;
+        }
+        poll_fn(|cx| {
+            if self.signal.as_mut().poll(cx).is_ready() {
+                self.triggered = true;
+            }
+            Poll::Ready(self.triggered)
+        })
+        .await
+    }
+
+    /// Waits until Ctrl-C arrives (resolving immediately if it already did).
+    async fn wait(&mut self) {
+        if self.triggered {
+            return;
+        }
+        poll_fn(|cx| {
+            let poll = self.signal.as_mut().poll(cx);
+            if poll.is_ready() {
+                self.triggered = true;
+            }
+            poll.map(|_| ())
+        })
+        .await;
+    }
+}
+
 async fn listen_with_schedule(
     api: &ApiClient,
     store: &Store,
@@ -143,11 +199,16 @@ async fn listen_with_schedule(
         .unwrap_or(EventSeq(0));
     let mut reconnector = Reconnector::new(schedule);
     let mut flags = Flags::default();
+    let mut shutdown = Shutdown::new().await;
     let started = Instant::now();
 
     loop {
+        if shutdown.is_triggered().await {
+            return Ok(());
+        }
         if !std::mem::take(&mut flags.try_rotated_token)
-            && !ensure_fresh_listen_session(api, store, state, &mut reconnector).await?
+            && !ensure_fresh_listen_session(api, store, state, &mut reconnector, &mut shutdown)
+                .await?
         {
             return Ok(());
         }
@@ -155,8 +216,7 @@ async fn listen_with_schedule(
 
         let (sender, mut receiver) = tokio::select! {
             biased;
-            sig = tokio::signal::ctrl_c() => {
-                let _ = sig;
+            () = shutdown.wait() => {
                 return Ok(());
             }
             res = tokio::time::timeout(CONNECT_TIMEOUT, WsClient::connect(&state.server_url, &token)) => {
@@ -169,6 +229,7 @@ async fn listen_with_schedule(
                             state,
                             &mut flags,
                             &mut reconnector,
+                            &mut shutdown,
                             &token,
                             AuthFailureKind::Socket,
                         )
@@ -184,7 +245,7 @@ async fn listen_with_schedule(
                     }
                     Ok(Err(WsError::InvalidUrl)) => return Err(Error::Ws(WsError::InvalidUrl)),
                     Ok(Err(_)) | Err(_) => {
-                        if !sleep_reconnect(&mut reconnector).await? {
+                        if !sleep_reconnect(&mut reconnector, &mut shutdown).await? {
                             return Ok(());
                         }
                         continue;
@@ -203,6 +264,7 @@ async fn listen_with_schedule(
                 sender: &sender,
                 receiver: &mut receiver,
                 schedule,
+                shutdown: &mut shutdown,
             };
             connection.drive(state, &mut cursor, &mut flags).await
         };
@@ -219,8 +281,7 @@ async fn listen_with_schedule(
                 let snapshot_token = access_token(state)?;
                 let fetched = tokio::select! {
                     biased;
-                    sig = tokio::signal::ctrl_c() => {
-                        let _ = sig;
+                    () = shutdown.wait() => {
                         return Ok(());
                     }
                     fetched = snapshot::fetch(api, state, head) => fetched,
@@ -245,6 +306,7 @@ async fn listen_with_schedule(
                             state,
                             &mut flags,
                             &mut reconnector,
+                            &mut shutdown,
                             &snapshot_token,
                             AuthFailureKind::HttpRead,
                         )
@@ -254,7 +316,7 @@ async fn listen_with_schedule(
                         }
                     }
                     Err(FetchError::Transient) => {
-                        if !sleep_reconnect(&mut reconnector).await? {
+                        if !sleep_reconnect(&mut reconnector, &mut shutdown).await? {
                             return Ok(());
                         }
                     }
@@ -268,6 +330,7 @@ async fn listen_with_schedule(
                     state,
                     &mut flags,
                     &mut reconnector,
+                    &mut shutdown,
                     &token,
                     AuthFailureKind::Socket,
                 )
@@ -283,6 +346,7 @@ async fn listen_with_schedule(
                     state,
                     &mut flags,
                     &mut reconnector,
+                    &mut shutdown,
                     &http_token,
                     AuthFailureKind::HttpRead,
                 )
@@ -303,7 +367,7 @@ async fn listen_with_schedule(
                 return Err(Error::Ws(WsError::Replaced));
             }
             ListenStep::TransientDrop => {
-                if !sleep_reconnect(&mut reconnector).await? {
+                if !sleep_reconnect(&mut reconnector, &mut shutdown).await? {
                     return Ok(());
                 }
             }
@@ -325,6 +389,34 @@ fn is_transient_refresh_error(error: &Error) -> bool {
         )
 }
 
+/// Retries session renewal with bounded backoff on transient failures, letting any
+/// in-flight single-use refresh finish and save before checking `shutdown` (`CE-042`).
+async fn renew_with_backoff(
+    api: &ApiClient,
+    store: &Store,
+    state: &mut State,
+    reconnector: &mut Reconnector,
+    shutdown: &mut Shutdown,
+    mode: Renewal<'_>,
+) -> Result<Option<RenewOutcome>, Error> {
+    loop {
+        if shutdown.is_triggered().await {
+            return Ok(None);
+        }
+        match renew_with_outcome(api, store, state, mode).await {
+            Ok(outcome) => {
+                return Ok((!shutdown.is_triggered().await).then_some(outcome));
+            }
+            Err(error) if is_transient_refresh_error(&error) => {
+                if !sleep_reconnect(reconnector, shutdown).await? {
+                    return Ok(None);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// Ensures the session is fresh before connecting, retrying transient refresh failures
 /// with the bounded reconnect backoff without counting or resetting auth-failure state.
 async fn ensure_fresh_listen_session(
@@ -332,22 +424,25 @@ async fn ensure_fresh_listen_session(
     store: &Store,
     state: &mut State,
     reconnector: &mut Reconnector,
+    shutdown: &mut Shutdown,
 ) -> Result<bool, Error> {
+    if shutdown.is_triggered().await {
+        return Ok(false);
+    }
     let session = state.session.as_ref().ok_or(Error::SessionRequired)?;
     if !needs_refresh(session, OffsetDateTime::now_utc())? {
         return Ok(true);
     }
-    loop {
-        match renew_with_outcome(api, store, state, Renewal::UnlessNewerOnDisk).await {
-            Ok(_) => return Ok(true),
-            Err(error) if is_transient_refresh_error(&error) => {
-                if !sleep_reconnect(reconnector).await? {
-                    return Ok(false);
-                }
-            }
-            Err(error) => return Err(error),
-        }
-    }
+    Ok(renew_with_backoff(
+        api,
+        store,
+        state,
+        reconnector,
+        shutdown,
+        Renewal::UnlessNewerOnDisk,
+    )
+    .await?
+    .is_some())
 }
 
 /// Recovers from a socket (`4001`/upgrade `401`) or HTTP-read (`history`/`snapshot` `401`)
@@ -356,15 +451,20 @@ async fn ensure_fresh_listen_session(
 /// another command), reconnects with it before refreshing while still counting under M5.
 /// Transient refresh failures retry with bounded backoff and neither count nor reset.
 /// Confirmed refresh rejections clear the matching session inside `renew_with_outcome`.
+#[allow(clippy::too_many_arguments)]
 async fn recover_auth(
     api: &ApiClient,
     store: &Store,
     state: &mut State,
     flags: &mut Flags,
     reconnector: &mut Reconnector,
+    shutdown: &mut Shutdown,
     used_token: &str,
     kind: AuthFailureKind,
 ) -> Result<bool, Error> {
+    if shutdown.is_triggered().await {
+        return Ok(false);
+    }
     let limit_reached = match kind {
         AuthFailureKind::Socket => {
             if flags.refreshed_for_4001 {
@@ -383,23 +483,23 @@ async fn recover_auth(
         println!("connection failed");
         return Err(Error::ConnectionFailed);
     }
-    loop {
-        match renew_with_outcome(api, store, state, Renewal::UnlessRotatedFrom(used_token)).await {
-            Ok(outcome) => {
-                if matches!(kind, AuthFailureKind::Socket) {
-                    flags.refreshed_for_4001 = true;
-                }
-                flags.try_rotated_token = outcome == RenewOutcome::ReusedExisting;
-                return Ok(true);
-            }
-            Err(error) if is_transient_refresh_error(&error) => {
-                if !sleep_reconnect(reconnector).await? {
-                    return Ok(false);
-                }
-            }
-            Err(error) => return Err(error),
-        }
+    let Some(outcome) = renew_with_backoff(
+        api,
+        store,
+        state,
+        reconnector,
+        shutdown,
+        Renewal::UnlessRotatedFrom(used_token),
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    if matches!(kind, AuthFailureKind::Socket) {
+        flags.refreshed_for_4001 = true;
     }
+    flags.try_rotated_token = outcome == RenewOutcome::ReusedExisting;
+    Ok(true)
 }
 
 trait InBandRenewer {
@@ -435,6 +535,7 @@ struct Connection<'a> {
     sender: &'a WsSender,
     receiver: &'a mut WsReceiver,
     schedule: ReconnectSchedule,
+    shutdown: &'a mut Shutdown,
 }
 
 impl Connection<'_> {
@@ -461,15 +562,21 @@ impl Connection<'_> {
     ) -> Result<ListenStep, Error> {
         let mut renew_not_before = Instant::now();
         loop {
+            if self.shutdown.is_triggered().await {
+                return Ok(ListenStep::CtrlC);
+            }
             let renew_at = renewal_deadline(state)?.map(|at| at.max(renew_not_before));
             tokio::select! {
                 biased;
-                sig = tokio::signal::ctrl_c() => {
-                    let _ = sig;
+                () = self.shutdown.wait() => {
                     return Ok(ListenStep::CtrlC);
                 }
                 () = sleep_until_or_never(renew_at) => {
-                    if !renewer.renew_in_band(state).await? {
+                    let ok = renewer.renew_in_band(state).await?;
+                    if self.shutdown.is_triggered().await {
+                        return Ok(ListenStep::CtrlC);
+                    }
+                    if !ok {
                         return Ok(ListenStep::TransientDrop);
                     }
                     renew_not_before = Instant::now() + RENEW_RETRY;
@@ -546,8 +653,7 @@ impl Connection<'_> {
                 let http_token = access_token(state)?;
                 let fetched = tokio::select! {
                     biased;
-                    sig = tokio::signal::ctrl_c() => {
-                        let _ = sig;
+                    () = self.shutdown.wait() => {
                         return Ok(Some(ListenStep::CtrlC));
                     }
                     line = fetch_body_with_retry(self.api, state, event, seq, self.schedule) => line,
@@ -613,17 +719,20 @@ async fn sleep_until_or_never(deadline: Option<Instant>) {
     }
 }
 
-async fn sleep_reconnect(reconnector: &mut Reconnector) -> Result<bool, Error> {
+async fn sleep_reconnect(
+    reconnector: &mut Reconnector,
+    shutdown: &mut Shutdown,
+) -> Result<bool, Error> {
+    if shutdown.is_triggered().await {
+        return Ok(false);
+    }
     if reconnector.attempt() >= MAX_RECONNECT_ATTEMPTS {
         return Err(Error::ReconnectExhausted);
     }
     let delay = reconnector.next_delay(random_jitter_ms);
     tokio::select! {
         biased;
-        sig = tokio::signal::ctrl_c() => {
-            let _ = sig;
-            Ok(false)
-        }
+        () = shutdown.wait() => Ok(false),
         _ = tokio::time::sleep(delay) => Ok(true),
     }
 }

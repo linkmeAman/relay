@@ -1344,3 +1344,169 @@ fn listen_reconnects_with_externally_rotated_token_before_refreshing_and_counts(
     assert_eq!(requests.load(Ordering::SeqCst), 7);
     assert_eq!(cli.state()["session"]["refresh_token"], "refresh-3");
 }
+
+#[test]
+fn listen_sigint_during_refresh_retry_backoff_exits_cleanly() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let (url, _server) = start_server(8, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        if idx == 0 {
+            assert!(info.is_ws_upgrade);
+            return ServerAction::Ws(Box::new(|mut conn| {
+                let _ = recv_json(&mut conn);
+                conn.send_close(4001);
+                let _ = conn.recv();
+            }));
+        }
+        assert!(!info.is_ws_upgrade);
+        assert_eq!(info.path_and_query, "/v1/auth/refresh");
+        let _ = refresh_tx.send(idx);
+        http(503, json!({"code": "internal", "message": "unavailable"}))
+    });
+
+    let cli = Cli::new("listen-sigint-refresh-backoff");
+    cli.configure(&url, Some(15));
+    let child = cli.spawn(&["listen"], None);
+
+    // Wait for the first 503, then ensure a retry does not immediately fire so SIGINT
+    // lands while `listen` is waiting in `sleep_reconnect` backoff.
+    refresh_rx.recv_timeout(WAIT).unwrap();
+    for _ in 0..4 {
+        match refresh_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(_) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("server stopped unexpectedly"),
+        }
+    }
+
+    send_sigint(&child);
+    let output = child.wait_with_output_timeout(WAIT);
+    assert!(
+        output.status.success(),
+        "expected clean exit, got {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+    assert!(
+        requests.load(Ordering::SeqCst) < 7,
+        "listener should not exhaust all refresh retries after SIGINT"
+    );
+    assert_eq!(cli.state()["session"]["refresh_token"], "test-refresh");
+}
+
+#[test]
+fn listen_sigint_during_gated_refresh_saves_rotation_and_exits_cleanly() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+
+    let (url, _server) = start_server(3, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        match idx {
+            0 => {
+                assert!(info.is_ws_upgrade);
+                ServerAction::Ws(Box::new(|mut conn| {
+                    let _ = recv_json(&mut conn);
+                    conn.send_close(4001);
+                    let _ = conn.recv();
+                }))
+            }
+            1 => {
+                assert!(!info.is_ws_upgrade);
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                refresh_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+                refresh_reply(&info, "test-refresh", "rotated-access", "rotated-refresh")
+            }
+            _ => panic!("unexpected connection {idx}: {}", info.path_and_query),
+        }
+    });
+
+    let cli = Cli::new("listen-sigint-gated-refresh");
+    cli.configure(&url, Some(15));
+    let child = cli.spawn(&["listen"], None);
+
+    refresh_rx.recv_timeout(WAIT).unwrap();
+    send_sigint(&child);
+    release_tx.send(()).unwrap();
+
+    let output = child.wait_with_output_timeout(WAIT);
+    assert!(
+        output.status.success(),
+        "expected clean exit, got {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    let saved = cli.state();
+    assert_eq!(saved["session"]["access_token"], "rotated-access");
+    assert_eq!(saved["session"]["refresh_token"], "rotated-refresh");
+}
+
+#[test]
+fn listen_sigint_during_gated_startup_refresh_saves_rotation_and_exits_cleanly() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (refresh_tx, refresh_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+
+    let (url, _server) = start_server(3, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        match idx {
+            // Startup pre-check in `execute_authenticated` returns a short-lived token so
+            // `ensure_fresh_listen_session` inside `listen` must refresh again.
+            0 => {
+                assert!(!info.is_ws_upgrade);
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                assert_eq!(info.body, json!({"refresh_token": "test-refresh"}));
+                http(
+                    200,
+                    json!({
+                        "access_token": "setup-access",
+                        "refresh_token": "setup-refresh",
+                        "access_expires_at": rfc3339_in(30)
+                    }),
+                )
+            }
+            1 => {
+                assert!(!info.is_ws_upgrade);
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                refresh_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+                refresh_reply(&info, "setup-refresh", "rotated-access", "rotated-refresh")
+            }
+            _ => panic!("unexpected connection {idx}: {}", info.path_and_query),
+        }
+    });
+
+    let cli = Cli::new("listen-sigint-gated-startup-refresh");
+    cli.configure_expiring(&url, Some(15), &rfc3339_in(30));
+    let child = cli.spawn(&["listen"], None);
+
+    refresh_rx.recv_timeout(WAIT).unwrap();
+    send_sigint(&child);
+    release_tx.send(()).unwrap();
+
+    let output = child.wait_with_output_timeout(WAIT);
+    assert!(
+        output.status.success(),
+        "expected clean exit, got {:?}: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    let saved = cli.state();
+    assert_eq!(saved["session"]["access_token"], "rotated-access");
+    assert_eq!(saved["session"]["refresh_token"], "rotated-refresh");
+}

@@ -636,12 +636,14 @@ async fn in_band_renewal_waits_full_retry_delay_after_slow_transient_failure() {
     let drive_task = tokio::spawn(async move {
         let mut cursor = EventSeq(0);
         let mut flags = Flags::default();
+        let mut shutdown = Shutdown::new().await;
         let mut conn = Connection {
             api: &api,
             store: &store,
             sender: &sender,
             receiver: &mut receiver,
             schedule: fast_schedule(),
+            shutdown: &mut shutdown,
         };
         let mut renewer = SlowTransientRenewer {
             attempt: 0,
