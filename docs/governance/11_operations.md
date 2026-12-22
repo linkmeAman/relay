@@ -146,10 +146,10 @@ Observability redaction follows SEC-001 in `09_security_privacy.md`.
 
 ### OPS-018 — Drain connections
 - **Level:** MUST
-- **Rule:** On drain the server MUST mark readiness false before stopping acceptance and closing connections with code 4010.
+- **Rule:** On drain the server MUST mark readiness false before stopping acceptance and initiating connection closure, attempt `4010` when the sink remains usable, and await tracked WebSocket actor and socket-owner completion. Each socket MUST be dropped and registry/closing-set ownership removed within ADR-052's single 2-second deadline from the earliest close trigger or closing-set entry (normal scheduling latency excluded); delivery is best effort and a forced transport drop on expiry satisfies closure.
 - **Why:** Allows clients to reconnect during rolling deployment.
-- **Source:** doc 02 §6; GOV
-- **Enforced by:** review:Does the evidence show that On drain the server MUST mark readiness false before stopping acceptance and closing connections with code 4010?
+- **Source:** doc 02 §6; ADR-052; GOV
+- **Enforced by:** review:Does readiness become false before acceptance stops and closure starts, with best-effort 4010, the shared 2-second deadline and awaited actor/socket-owner completion?
 - **Gate:** G2
 
 ### OPS-019 — Reproducible container builds

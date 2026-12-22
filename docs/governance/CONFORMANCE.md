@@ -76,7 +76,7 @@
 - **DEC-020** (MUST, G1) — Failed spike halts progression until re-planned (`review:Did all three Week 3 spikes pass, or was a re-plan ADR accepted?; gate-review:G1`)
 - **DEC-031** (MUST, G1) — Phase slip cuts follow documented priority order (`review:Were phase scope reductions taken in the exact doc 01 §4 cut-first order?; gate-review:G1`)
 - **DEC-033** (MUST, G1) — Scope cuts recorded in the decision log (`review:Is every deferred or cut phase item recorded in docs/adr/ with owner approval and return gate?; gate-review:G1`)
-- **DEC-022** (MUST, G2) — Open Question 1 resolved by ADR-023; verify email-verified registration by Gate G2 (`review:Is Open Question 1 resolved by Accepted ADR-023 and does Gate G2 auth implementation enforce ADR-023?; gate-review:G2`)
+- **DEC-022** (MUST, G2) — Verify the resolved registration identity under ADR-050/051 by Gate G2 (`review:Is Open Question 1 resolved by ADR-023/031 as partially superseded by ADR-050/051 and does Gate G2 auth implementation enforce those requirements, including atomic invalidation of every other unused verification or reset code?; gate-review:G2`)
 
 #### `02_architecture.md` (15 rules)
 - **ARC-012** (MUST, G0) — Inward dependencies (`review:Do dependencies point inward and do adapters implement ports?`)
@@ -120,13 +120,13 @@
 - **BE-031** (MUST, G2) — Own and cancel every spawned task (`review:Does every spawn have an owning JoinSet and cancellation path with observed failures and an awaited shutdown?`)
 - **BE-032** (MUST NOT, G2) — Bound every server channel (`review:Does every server channel have a finite capacity and a saturation path that preserves durable work?`)
 - **BE-033** (MUST, G2) — Disconnect overflowing outbound consumers (`review:Does exceeding a 256-frame outbound buffer close the connection with 4008 and permit cursor catch-up?`)
-- **BE-034** (MUST, G2) — Drain connections on shutdown (`review:Does shutdown reject new work, close existing sockets with 4010 and await owned tasks?`)
+- **BE-034** (MUST, G2) — Drain connections on shutdown (`review:Does shutdown reject new work, attempt 4010 when writable, enforce the shared 2-second closure deadline through socket-owner cleanup, and await both owned tasks?`)
 - **BE-036** (MUST, G2) — Bind SQL parameters (`review:Does every SQL call bind untrusted values rather than interpolate them?`)
 - **BE-038** (MUST, G2) — Use UUIDv7 entity IDs and authoritative timestamps (`review:Do entity ID generation and timestamp writes match UUIDv7/server timestamptz while preserving the outbox work-row ID schema?`)
 - **BE-039** (MUST, G2) — Preserve module ownership through transaction ports (`review:Do cross-module send writes use owner ports with the same transaction and transport calls use module facades under ARC rules?`)
 - **BE-040** (MUST, G2) — Keep one owner for PostgreSQL migrations (`review:Are all PostgreSQL migrations owned exclusively by server/relay-server/migrations/?`)
 - **BE-041** (MUST NOT, G2) — Append forward migrations without rewriting applied files (`review:Does the migration diff append forward changes without modifying applied migrations or requiring destructive reversal?`)
-- **BE-042** (MUST, G2) — Preserve the previous release during schema changes (`review:Can the previous release run on the migrated schema and does each destructive change show a two-release expand/contract plan?`)
+- **BE-042** (MUST, G2) — Preserve the previous release during schema changes (`review:Can N-1 run on the migrated schema with a two-release expand/contract plan, or does this single cutover meet all ADR-050/051 installation, auth-closure, evidence, migration-test and forward-repair conditions?`)
 - **BE-043** (MUST, G2) — Exercise both migration starting points in CI (`review:Does CI evidence show migration success from both an empty database and the previous release schema?`)
 - **BE-044** (MUST, G2) — Keep typed module errors and boundary context separate (`review:Do library/module errors use thiserror and all anyhow uses stay in main.rs, bootstrap.rs or tests?`)
 - **BE-046** (MUST, G2) — Map error frames to the documented catalog (`review:Do frame mapping checks cover every catalog code with its exact retryable flag and rate-limit delay?`)
@@ -164,7 +164,7 @@
 - **OPS-026** (MUST, G0) — Local infrastructure (`review:Does the evidence show that Docker Compose MUST be used for local infrastructure only?`)
 - **OPS-015** (MUST, G2) — Liveness endpoint (`review:Does the evidence show that `/healthz` MUST report liveness without checking dependencies?`)
 - **OPS-016** (MUST, G2) — Readiness endpoint (`review:Does the evidence show that `/readyz` MUST check PostgreSQL only, Redis outage MUST report degraded status with a metric and alert without making readiness fail?`)
-- **OPS-018** (MUST, G2) — Drain connections (`review:Does the evidence show that On drain the server MUST mark readiness false before stopping acceptance and closing connections with code 4010?`)
+- **OPS-018** (MUST, G2) — Drain connections (`review:Does readiness become false before acceptance stops and closure starts, with best-effort 4010, the shared 2-second deadline and awaited actor/socket-owner completion?`)
 - **OPS-023** (MUST, G2) — Migration order (`review:Does the evidence show that Deployments MUST apply server migrations before deploying new code?`)
 - **OPS-024** (MUST, G2) — Startup configuration (`review:Does the evidence show that Deployment configuration MUST come from environment variables and be validated at startup?`)
 - **OPS-025** (MUST, G2) — Deployment targets (`review:Does the evidence show that Deployment code MUST NOT hard-code hosts, paths, or users, it MUST use validated configuration and fail when a target is ambiguous?`)
@@ -178,7 +178,7 @@
 - **REL-009** (MUST, G0) — Open Question 5 weekly hours and schedule recorded (`gate-review:G0; review:Does docs/gates/G0.md record weekly hours and scaled target dates?`)
 - **REL-011** (MUST, G1) — Push notification spike delivered to a real device (`gate-review:G1; review:Are written FCM/APNs spike notes and real-device delivery proof recorded in docs/gates/G1.md?`)
 - **REL-013** (MUST, G1) — ADR-018 runtime ownership choice recorded as Accepted (`gate-review:G1; review:Is ADR-018 confirmed or superseded as Accepted with the selected runtime ownership model?`)
-- **REL-014** (MUST, G2) — Open Question 1 registration identity resolved (`gate-review:G2; review:Is Open Question 1 resolved in an Accepted ADR linked in docs/gates/G2.md?`)
+- **REL-014** (MUST, G2) — Open Question 1 registration identity resolved (`gate-review:G2; review:Does docs/gates/G2.md link the Accepted ADRs resolving the identity decision and evidence verifying ADR-050/051 authentication requirements?`)
 
 #### `13_workflow.md` (10 rules)
 - **WF-001** (MUST, G0) — Trunk-based development on main with short-lived branches (`review:Does the branch use feat/, fix/, chore/, docs/, or spike/ and target main?`)
@@ -206,6 +206,7 @@
 - None.
 
 ### (d) SEC-001 — Tracing/log macro arguments mentioning `token|password|body|secret|key`
+- `server/relay-server/src/telemetry/redact.rs:394: `info!` arguments mention `token``
 - `server/relay-server/tests/telemetry_redaction.rs:210: `info!` arguments mention `password``
 
 ### (e) Protected files (`prj-docs/` and generated bridge) changed vs `origin/main`

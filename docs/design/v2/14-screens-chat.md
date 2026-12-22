@@ -8,7 +8,8 @@
   - `Stream<String?> watchMyHandle()`. It emits `account_me_cached()` first, then calls `account_me()` to refresh, and re-reads the cache on each `me` change event (ADR-031 engine persistence). There's no Dart-side cache (UIA-028). Exposed through `myHandleProvider` (a `StreamProvider.autoDispose`).
   - `Future<void> discard(String conversationId, String clientMessageId)`, from bridge `chat_discard` (failed sends only)
   - `Future<UserLookupResult> lookup(String handle)`, returning `found(handle)`, `self`, `notFound` or a failure. It wraps `account_lookup` plus the existing `isSelf`.
-  - `Stream<ConnectionPhase> watchConnection()`, replacing `watchConnected()`. Map the `ChatSyncState.state` values: `live` → live, `connecting` → connecting, `catching_up` / `reset_required` → updating, `offline` / `signed_out` → offline, `update_required` → updateRequired (P0 §F; it drives the router flag, and the banner ignores it). Keep `watchConnected()` as a deprecated wrapper (`phase == live`) until P8, then remove it if unused.
+  - `Stream<ConnectionPhase> watchConnection()`, replacing `watchConnected()`. Map the `ChatSyncState.state` values: `live` → live, `connecting` → connecting, `catching_up` / `reset_required` → updating, `offline` / `signed_out` → offline, `connection_failed` → connectionFailed (ADR-042), `update_required` → updateRequired (P0 §F; it drives the router flag, and the banner ignores it). Keep `watchConnected()` as a deprecated wrapper (`phase == live`) until P8, then remove it if unused.
+- **Connection-failed retry (Chats and Conversation):** `ChatConnectionBanner` maps `ConnectionPhase.connectionFailed` through `ChatConnection.connectionFailed` to `RelayConnectionPhase.connectionFailed`. After 2 s not live, show "Can't connect – Retry" (`connectionFailed`) with `sync_problem_rounded`; the whole strip is a 48 dp button with hint "Retry" (`connectionRetry`). Its `onAction` calls the connection controller's `reconnect()` → repository `reconnect()` → `chatReconnect`. ADR-042 stops automatic recovery after three qualifying post-refresh authentication failures; manual retry or a real lifecycle resume starts a fresh count. Keep credentials and pending sends, with no sign-out, redirect or modal (`design/12` §5, UID-023).
 - **`ConversationSummary` / `ConversationItem` gain:**
   - `lastMessagePreview` (now actually mapped)
   - `previewKind` (`none | self | peer | parked`)
@@ -73,7 +74,7 @@
   - All four states.
   - Preview kinds, including failed and parked.
   - Unread styling plus the badge and its semantics.
-  - The connection banner threshold.
+  - The connection banner threshold and `connection_failed` mapping, label, 48 dp retry button semantics and `chatReconnect` action.
   - The avatar opens You.
   - The FAB is hidden when empty, then collapses and extends on scroll.
   - The long-press copy sheet.
@@ -196,7 +197,7 @@
 - Failed-message Delete shows a confirmation and calls `discard`.
 - The byte limit.
 - Long-press: copy, and retry on failed.
-- The connection banner.
+- The connection banner, including the `connectionFailed` threshold, retry button semantics/action and retained session.
 - Bubble semantics.
 - 200% text with no overflow.
 - Reduced motion: no enter animation.

@@ -1,5 +1,7 @@
 # 13 — Auth screens (feature `auth`)
 
+> Auth identity, sign-in recovery, verification/password choice, handle retries and reset copy: **changes with ADR-050/051 at the cutover**; implementation PRs will rewrite the affected sections.
+
 Conventions for every screen file:
 - The **Copy** tables give the ARB key and the English text. Add keys to `lib/core/l10n/app_en.arb` with an `@key` description. Reuse an existing key only when its English text is identical. Placeholders use ICU (`{email}`).
 - **Errors:** each screen lists its error mapping. Mapping lives in `core/errors/relay_error_text.dart` (UID-041), extended with a screen-context parameter where the same code needs different text (for example `RelayErrorContext.signIn`).

@@ -1,5 +1,7 @@
 # G2 Auth Threat Model
 
+> Handle reservation, pending-login outcomes, verification/password promotion, reset ordering and rollout assumptions: **changes with ADR-050/051 at the cutover**; implementation PRs will rewrite the affected parts.
+
 Lane H · task T2 (`IDEA/DOC`) · branch `g2/t2` · `≤ 200` lines.
 Sources: `g2/CONTEXT.md` (§2, §5, §6, §8), `ADR-017`, `ADR-022`, `ADR-023`, `ADR-024`, `09_security_privacy.md` (`SEC-*`), `04_backend.md` (`BE-030/035/036`), `11_operations.md` (`OPS-024/031/038`), `12_release_gates.md` (`REL-014..017/023..025`), `02_architecture.md` (`ARC-*`).
 Scope: HTTP auth, identity, sessions, devices, email flows, and observability in `server/relay-server`. Gaps below are marked **Proposed** for the owner (not decided here).

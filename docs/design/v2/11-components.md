@@ -96,11 +96,12 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 - **Goldens:** `banners` (all 4), `banner_action`.
 
 ### RelayConnectionBanner (Upd)
-- **API:** `RelayConnectionBanner({required RelayConnectionPhase phase, required Duration notLiveFor, required String connectingLabel, required String updatingLabel, required String offlineLabel, Duration threshold = const Duration(seconds: 2)})`, with `enum RelayConnectionPhase { live, connecting, updating, offline }`.
+- **v2 API** (legacy arguments omitted): `RelayConnectionBanner({RelayConnectionPhase? phase, Duration? notLiveFor, String? connectingLabel, String? updatingLabel, String? offlineLabel, String? serverUpdateLabel, String? replacedLabel, String? connectionFailedLabel, String? actionHint, VoidCallback? onAction, Duration threshold = const Duration(seconds: 2)})`, with `enum RelayConnectionPhase { live, connecting, updating, offline, serverUpdateNeeded, replaced, connectionFailed }`. v2 callers supply `phase`, `notLiveFor` and `connectingLabel`.
 - Hidden when `live` or when `notLiveFor < threshold` (UID-018).
 - A slim full-width strip under the app bar: 32 dp minimum height, `secondaryContainer`, a 16 dp `sync_rounded` icon (`cloud_off_rounded` when offline), and the label (labelMedium).
 - It slides down over `short`, or appears instantly under reduced motion. It is a polite live region.
-- **Goldens:** `connection_connecting`, `connection_offline`.
+- **Stopped connection:** `connectionFailed` uses `sync_problem_rounded` and localized `connectionFailedLabel` "Can't connect – Retry" (ADR-042, UID-023). After the same 2 s threshold, supplying `onAction` makes the whole strip a button with a 48 dp minimum target, button semantics and `actionHint` "Retry". It calls `chatReconnect`, retaining credentials and pending sends; automatic recovery stays stopped until manual retry or a real lifecycle resume resets the failure count. No sign-out, redirect or modal. The same action API supports `replaced`; other phases ignore `onAction`.
+- **Goldens:** `connection_connecting`, `connection_offline`; cover `connectionFailed` label, threshold, retry semantics/tap and 200% text in widget tests.
 
 ### RelayStatusIcon (New, extracted from the bubble)
 - **API:** `RelayStatusIcon({required RelayMessageStatus status, required String semanticsLabel, required Color color, double size = 16})`

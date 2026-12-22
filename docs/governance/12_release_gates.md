@@ -130,10 +130,10 @@
 
 ### REL-014 — Open Question 1 registration identity resolved
 - **Level:** MUST
-- **Rule:** Before Gate `G2` passes, the project owner MUST resolve registration identity (handle plus password vs. email or phone verification; doc 01 §11, Question 1) in an `Accepted` ADR in `docs/adr/`.
+- **Rule:** With Open Question 1 resolved in Accepted ADRs by ADR-023/031 as partially superseded by ADR-050/051, before Gate `G2` passes the project owner MUST verify authentication against those decisions: verified/nondeleted-only handle exclusivity and login, proof-gated handle-conflict retry, and atomic verification requiring the mailbox holder's explicitly chosen `new_password`, with no activation of a stored provisional password.
 - **Why:** Determines auth schema constraints, recovery paths, and abuse-prevention controls.
-- **Source:** doc 01 §11; GOV
-- **Enforced by:** gate-review:G2; review:Is Open Question 1 resolved in an Accepted ADR linked in docs/gates/G2.md?
+- **Source:** doc 01 §11; ADR-023; ADR-031; ADR-050; ADR-051; GOV
+- **Enforced by:** gate-review:G2; review:Does docs/gates/G2.md link the Accepted ADRs resolving the identity decision and evidence verifying ADR-050/051 authentication requirements?
 - **Gate:** G2
 
 ### REL-015 — Refresh token rotation with reuse detection tested
@@ -214,9 +214,9 @@
 
 ### REL-024 — Device and session revocation kicks live connections
 - **Level:** MUST
-- **Rule:** Before Gate `G4` passes, automated tests MUST prove that revoking a device or session sets `revoked_at`, publishes on `user:{id}`, closes active WebSocket connections with code `4002`, and rejects subsequent requests.
-- **Why:** Ensures compromised or removed devices lose real-time access immediately when Redis is up.
-- **Source:** doc 01 §4; doc 03 §6; ADR-017
+- **Rule:** Before Gate `G4` passes, automated tests MUST prove that revoking a device or session sets `revoked_at`, publishes on `user:{id}`, immediately stops matching connection work on notification, attempts `4002` delivery when writable, and rejects subsequent requests. Tests MUST verify successful delivery when writable and forced transport drop/ownership cleanup for blocked sockets within ADR-052's single 2-second closure deadline (normal scheduling latency excluded), without requiring peer receipt of `4002`.
+- **Why:** Proves immediate server-side loss of access and bounded closure independently of close-frame delivery.
+- **Source:** doc 01 §4; doc 03 §6; ADR-017; ADR-052
 - **Enforced by:** gate-review:G4; ci:cargo-test; test:token-reuse-and-revocation
 - **Gate:** G4
 
@@ -282,10 +282,10 @@
 
 ### REL-032 — Physical-device revocation and account deletion verified
 - **Level:** MUST
-- **Rule:** Before Gate `G6` passes, physical-device verification MUST confirm listing devices, revoking an active secondary device (triggering close code `4002` and local sign-out UX), and executing account deletion.
+- **Rule:** Before Gate `G6` passes, physical-device verification MUST confirm listing devices, revoking an active secondary device (attempting `4002` when the sink remains usable and verifying local sign-out when the client receives it; delivery is best effort under ADR-052), and executing account deletion.
 - **Why:** Validates multi-device security controls and account lifecycle flows on real hardware before release hardening.
-- **Source:** doc 01 §4; doc 01 §10; doc 03 §3; ADR-017
-- **Enforced by:** gate-review:G6; test:e2e-multi-device; review:Does docs/gates/G6.md record physical-device revocation (4002) and account deletion evidence?
+- **Source:** doc 01 §4; doc 01 §10; doc 03 §3; ADR-017; ADR-052
+- **Enforced by:** gate-review:G6; test:e2e-multi-device; review:Does docs/gates/G6.md record device listing, physical-device revocation attempting 4002 when the sink remains usable (best-effort delivery under ADR-052), local sign-out when the client receives it, and account deletion evidence?
 - **Gate:** G6
 
 ## Gate G7
@@ -326,10 +326,10 @@ Gate `G7` is the hard pre-deployment gate; `REL-001` requires every `MUST`/`MUST
 
 ### REL-037 — Repeatable CI/CD deployment and rehearsed rollback verified
 - **Level:** MUST
-- **Rule:** Before Gate `G7` passes, CI/CD MUST execute a reproducible container build, staged deployment with `4010` drain and smoke tests, and a rehearsed rollback to the `N-1` release recorded in `docs/gates/G7.md`.
+- **Rule:** Before Gate `G7` passes, CI/CD MUST execute a reproducible container build, staged deployment with `4010` drain and smoke tests, and a rehearsed rollback to the `N-1` release recorded in `docs/gates/G7.md`. For the single ADR-050/051 cutover, repair forward with authentication unavailable; do not roll back to the old server or restore global handle uniqueness.
 - **Why:** Proves deployments and emergency rollbacks succeed predictably without manual host steps or downtime.
-- **Source:** doc 01 §4; doc 02 §6; doc 03 §10
-- **Enforced by:** gate-review:G7; ci:release-deploy; review:Are staged deploy logs, smoke test output, and rollback rehearsal logs recorded in docs/gates/G7.md?
+- **Source:** doc 01 §4; doc 02 §6; doc 03 §10; ADR-050; ADR-051
+- **Enforced by:** gate-review:G7; ci:release-deploy; review:Does docs/gates/G7.md record staged deploy logs, smoke test output, and N-1 rollback rehearsal logs, and, for the single ADR-050/051 cutover, evidence that failures were repaired forward with authentication unavailable and without rollback to the old server or restoration of global handle uniqueness?
 - **Gate:** G7
 
 ### REL-038 — Backup and restore drill passed within 5 min RPO and 1 h RTO
@@ -431,7 +431,7 @@ Gate `G7` is the hard pre-deployment gate; `REL-001` requires every `MUST`/`MUST
 - **REL-005:** Prohibits using doc 01 §4 phase cut lists to defer or waive any `MUST` or `MUST NOT` governance rule.
 - **REL-008:** Requires `check_rules_format.py` and `check_architecture.py` governance checks to pass in CI alongside Rust checks for Gate `G0`.
 - **REL-009:** Binds resolution of Open Question 5 (weekly engineering hours and scaled dates) to Gate `G0` exit.
-- **REL-014:** Binds resolution of Open Question 1 (registration identity) in an `Accepted` ADR to Gate `G2` exit.
+- **REL-014:** Binds verification of the resolved registration identity under ADR-023/031 as partially superseded by ADR-050/051 to Gate `G2` exit.
 - **REL-022:** Binds resolution of Open Question 4 (target hosting environment and budget) to Gate `G4` exit.
 - **REL-039:** Requires formal sign-off against the `09_security_privacy.md` (`SEC` rules) checklist before Gate `G7` passes.
 - **REL-042:** Requires zero expired or prohibited waivers in `docs/governance/waivers.md` before Gate `G7` passes.
