@@ -58,6 +58,9 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
     service: Option<(SessionIdentity, Arc<ChatService<NetworkChatApi, B>>)>,
     recovery: Arc<tokio::sync::Mutex<()>>,
     driver: Option<Arc<DriverControl>>,
+    /// Identity of the last started driver. A `4012` stop gates only this identity;
+    /// another account or device starts normally (ADR-040).
+    started_for: Option<SessionIdentity>,
     changes: tokio::sync::broadcast::Sender<ChatChange>,
 }
 
@@ -77,12 +80,14 @@ impl<B: AccountApi> ChatRuntime<B> {
             service: None,
             recovery: Arc::new(tokio::sync::Mutex::new(())),
             driver: None,
+            started_for: None,
             changes,
         }
     }
 
     pub(crate) fn clear(&mut self) {
         self.stop_driver();
+        self.started_for = None;
         self.service = None;
         self.config = None;
     }
@@ -328,6 +333,10 @@ impl EngineRuntime {
         let store = service.store.clone();
         let outbound = service.outbound_signal();
         let identity = *identity;
+        if chat.started_for != Some(identity) {
+            // The replacement gate belonged to another session identity.
+            self.chat_supervisor.clear_replaced();
+        }
         let token = self.cancellation_token()?;
         let spawn = |token: tokio_util::sync::CancellationToken| {
             SyncDriver::spawn(
@@ -348,6 +357,7 @@ impl EngineRuntime {
         };
         if let Some(control) = control {
             chat.driver = Some(control);
+            chat.started_for = Some(identity);
         }
         Ok(())
     }
@@ -367,6 +377,12 @@ impl EngineRuntime {
                         let mut chat = chat.lock().await;
                         let event = events.borrow_and_update().clone();
                         chat.session_event(&event).await;
+                        // A token rotation keeps the 4012 gate; a new identity clears it.
+                        if let SessionEvent::Rotated(session) = &event
+                            && chat.started_for != Some(session.identity())
+                        {
+                            crate::chat::supervisor::clear_replaced(&state);
+                        }
                         if matches!(event, SessionEvent::SignedOut) {
                             state.send_if_modified(|current| {
                                 if *current == crate::chat::sync_driver::SyncState::UpdateRequired { return false; }

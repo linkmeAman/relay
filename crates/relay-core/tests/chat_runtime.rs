@@ -179,6 +179,7 @@ fn runtime_requires_configuration_and_sign_in_and_clears_on_shutdown() {
     engine.shutdown().unwrap();
     account_me_cached_reads_store_without_starting_driver();
     replaced_driver_restarts_only_on_reconnect_or_resume();
+    account_switch_clears_the_replaced_gate();
 }
 
 /// Polls `state` from a plain thread until it reads `want`.
@@ -301,6 +302,105 @@ fn replaced_driver_restarts_only_on_reconnect_or_resume() {
     engine.resume().unwrap();
     wait_for_state(&engine, &SyncState::CatchingUp);
     assert_eq!(upgrades.load(Ordering::SeqCst), 3);
+    engine.shutdown().unwrap();
+    server.join().unwrap();
+}
+
+/// ADR-040: the `4012` gate belongs to the replaced session identity. A token
+/// rotation of that identity keeps it; restoring another account with no sign-out
+/// in between lets that account's ordinary chat calls start sync.
+fn account_switch_clears_the_replaced_gate() {
+    use ws_support::{ServerAction, WsMsg, start_server};
+    const REFRESH: &str = r#"{"access_token":"access-1","refresh_token":"refresh-2","access_expires_at":"2099-01-01T00:00:00Z"}"#;
+    let upgrades = Arc::new(AtomicUsize::new(0));
+    let seen = upgrades.clone();
+    // 0: restore A, 1: A's socket (4012), 2: A rotates again, 3: restore B, 4: B's socket.
+    let (server_url, server) = start_server(5, move |idx, info| {
+        if matches!(idx, 0 | 2 | 3) {
+            assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            return ServerAction::Http {
+                status: 200,
+                body: REFRESH.into(),
+            };
+        }
+        assert!(
+            info.is_ws_upgrade,
+            "unexpected HTTP {}",
+            info.path_and_query
+        );
+        seen.fetch_add(1, Ordering::SeqCst);
+        ServerAction::Ws(Box::new(move |mut conn| {
+            assert!(
+                matches!(conn.recv(), Some(WsMsg::Text(_))),
+                "expected sync.hello"
+            );
+            if idx == 1 {
+                conn.send_close(4012);
+                let _ = conn.recv();
+            } else {
+                while let Some(WsMsg::Text(_)) = conn.recv() {}
+            }
+        }))
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let engine = EngineRuntime::start(EngineConfig {
+        server_url,
+        platform: "android".into(),
+        device_name: None,
+    })
+    .unwrap();
+    let runner = engine.clone();
+    let data_dir = dir.path().to_path_buf();
+    let counted = upgrades.clone();
+    let (done, completion) = std::sync::mpsc::channel();
+    engine.spawn(async move {
+        runner.chat_configure(data_dir, vec![1; 32]).await.unwrap();
+        let first = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+            refresh_token: "refresh-1".into(),
+        };
+        let account = runner.account().unwrap();
+        account.restore(first.clone()).await.unwrap();
+        let mut state = runner.chat_state();
+        runner.chat().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while *state.borrow_and_update() != SyncState::Replaced {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        // Same identity, new tokens: the gate stays.
+        account.restore(first).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        runner.chat().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(*state.borrow(), SyncState::Replaced);
+        assert_eq!(counted.load(Ordering::SeqCst), 1);
+        // Another account, with no sign-out observed in between, syncs normally.
+        let second = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000012".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000013".parse().unwrap(),
+            refresh_token: "refresh-b".into(),
+        };
+        account.restore(second).await.unwrap();
+        runner.chat().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while *state.borrow_and_update() != SyncState::CatchingUp {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(counted.load(Ordering::SeqCst), 2);
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
     engine.shutdown().unwrap();
     server.join().unwrap();
 }

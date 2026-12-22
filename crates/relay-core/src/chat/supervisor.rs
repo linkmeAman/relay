@@ -149,6 +149,11 @@ impl DriverSupervisor {
         Some(control)
     }
 
+    /// Lift the `4012` gate when the session identity changed (ADR-040).
+    pub(crate) fn clear_replaced(&self) {
+        clear_replaced(&self.state);
+    }
+
     /// Cancel before reading the driver's latest state; forwarding may still be pending.
     /// Update-required, headless reset and replaced stay as they are; other states
     /// become offline. A resume may still restart a replaced driver (ADR-040).
@@ -178,6 +183,18 @@ impl DriverSupervisor {
             true
         });
     }
+}
+
+/// Turns a `Replaced` runtime state into `Offline` so an ordinary start may run.
+/// Other states are left as they are.
+pub(crate) fn clear_replaced(state: &watch::Sender<SyncState>) {
+    state.send_if_modified(|state| {
+        if *state != SyncState::Replaced {
+            return false;
+        }
+        *state = SyncState::Offline { retry_in_ms: 0 };
+        true
+    });
 }
 
 /// Copies one driver's events to the runtime subscribers until the driver closes.
