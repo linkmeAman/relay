@@ -1,5 +1,6 @@
 use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path, sync::Arc};
 
+use anyhow::Context;
 use pasetors::{
     keys::{AsymmetricKeyPair, Generate},
     paserk::FormatAsPaserk,
@@ -11,16 +12,17 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::{AuthConfig, Config, DatabaseConfig},
+    config::{AuthConfig, Config, DatabaseConfig, MetricsConfig},
     infrastructure::{
         email::smtp::SmtpEmailSender,
         outbox::{
             InProcessWakeBus,
-            publisher::{AtomicOutboxMetrics, NoopPushPublisher, OutboxPublisher},
+            publisher::{NoopPushPublisher, OutboxPublisher},
         },
         postgres::{self, ports::PgAuthPorts},
     },
     modules::auth::{AuthService, EmailCodePruner, PasswordHasherPool, TokenKeyring},
+    observability::{self, ServerMetrics},
     transport::{
         http::{self, state::AppState},
         ws::{ConnectionRegistry, WsState, kicker::RegistryKicker},
@@ -111,6 +113,7 @@ pub async fn migrate() -> anyhow::Result<()> {
 
 pub async fn run() -> anyhow::Result<()> {
     let config = Config::from_env(|name| std::env::var(name).ok())?;
+    let metrics_config = MetricsConfig::from_env(|name| std::env::var(name).ok())?;
     let db_config = DatabaseConfig::from_env(|name| std::env::var(name).ok())?;
     let auth_config = AuthConfig::from_env(|name| std::env::var(name).ok())?;
     let email = SmtpEmailSender::from_url(&auth_config.smtp_url, &auth_config.smtp_from)?;
@@ -151,24 +154,39 @@ pub async fn run() -> anyhow::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
+    let metrics_listener = match metrics_config.addr {
+        Some(addr) => Some((addr, bind_metrics_listener(addr).await?)),
+        None => None,
+    };
     tracing::info!(bind_addr = %config.bind_addr, "server starting");
     let accept_token = CancellationToken::new();
     let ws_drain_token = CancellationToken::new();
     let background_token = CancellationToken::new();
     let readiness = http::ReadinessState::new(pool.clone());
     let wake_bus = Arc::new(InProcessWakeBus::default());
+    let metrics = Arc::new(ServerMetrics::new());
     let publisher = OutboxPublisher::new(
         postgres::outbox::PgOutboxStore::new(pool.clone()),
         Arc::clone(&wake_bus),
         NoopPushPublisher,
-        Arc::new(AtomicOutboxMetrics::default()),
+        Arc::new(metrics.outbox()),
     );
-    let publisher_task = tokio::spawn(publisher.run(background_token.clone()));
+    let mut background_tasks = tokio::task::JoinSet::new();
+    background_tasks.spawn(publisher.run(background_token.clone()));
     let code_pruner = EmailCodePruner::new(
         postgres::email_codes::PgEmailCodeRepository::new(pool.clone()),
         relay_domain::SystemClock,
     );
-    let pruner_task = tokio::spawn(code_pruner.run(background_token.clone()));
+    background_tasks.spawn(code_pruner.run(background_token.clone()));
+    if let Some((metrics_addr, metrics_listener)) = metrics_listener {
+        tracing::info!(metrics_addr = %metrics_addr, "metrics listener starting");
+        spawn_metrics_server(
+            &mut background_tasks,
+            metrics_listener,
+            Arc::clone(&metrics),
+            background_token.clone(),
+        );
+    }
     let ws_state = WsState::new(
         messaging,
         sync,
@@ -194,11 +212,33 @@ pub async fn run() -> anyhow::Result<()> {
     .await;
     auth.shutdown_email().await;
     background_token.cancel();
-    shutdown_task(publisher_task).await;
-    shutdown_task(pruner_task).await;
+    shutdown_tasks(background_tasks).await;
     pool.close().await;
     serve_result?;
     Ok(())
+}
+
+/// Binds the dedicated internal `/metrics` listener, failing startup with context on error (`OPS-017`, `BE-047`).
+pub async fn bind_metrics_listener(
+    addr: std::net::SocketAddr,
+) -> anyhow::Result<tokio::net::TcpListener> {
+    observability::http::bind(addr)
+        .await
+        .with_context(|| format!("failed to bind RELAY_METRICS_ADDR at {addr}"))
+}
+
+/// Spawns the internal `/metrics` HTTP server onto `tasks` with graceful shutdown (`BE-031`, `ADR-028`).
+pub fn spawn_metrics_server(
+    tasks: &mut tokio::task::JoinSet<()>,
+    listener: tokio::net::TcpListener,
+    metrics: Arc<ServerMetrics>,
+    cancel: CancellationToken,
+) {
+    tasks.spawn(async move {
+        if let Err(err) = observability::http::serve(listener, metrics, cancel).await {
+            tracing::error!(error = %err, "metrics listener failed");
+        }
+    });
 }
 
 /// Runs the HTTP/WebSocket server until `shutdown` resolves, then executes ordered drain
@@ -269,13 +309,20 @@ pub(crate) async fn finish_ordered_drain(
     result
 }
 
-async fn shutdown_task(mut task: tokio::task::JoinHandle<()>) {
-    if tokio::time::timeout(std::time::Duration::from_secs(5), &mut task)
+/// Awaits tracked background tasks up to 5 seconds after cancellation before aborting stragglers (`BE-031`, `BE-034`).
+pub async fn shutdown_tasks(mut tasks: tokio::task::JoinSet<()>) {
+    let drain = async {
+        while let Some(res) = tasks.join_next().await {
+            if let Err(err) = res {
+                tracing::error!(error = %err, "background task panicked");
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(5), drain)
         .await
         .is_err()
     {
-        task.abort();
-        let _ = task.await;
+        tasks.shutdown().await;
     }
 }
 

@@ -3,6 +3,7 @@ pub mod bootstrap;
 pub mod config;
 pub mod infrastructure;
 pub mod modules;
+pub mod observability;
 pub mod rate_limit;
 pub mod telemetry;
 pub mod transport;

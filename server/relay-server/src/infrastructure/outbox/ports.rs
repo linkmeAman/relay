@@ -30,6 +30,8 @@ pub trait OutboxStore: Send {
         next_attempt: OffsetDateTime,
     ) -> impl Future<Output = Result<(), OutboxError>> + Send;
     fn mark_dead(&mut self, id: i64) -> impl Future<Output = Result<(), OutboxError>> + Send;
+    /// Counts currently dead-lettered rows for startup and hourly gauge reconciliation.
+    fn dead_letter_count(&mut self) -> impl Future<Output = Result<u64, OutboxError>> + Send;
     fn delete_published_batch(
         &mut self,
         cutoff: OffsetDateTime,

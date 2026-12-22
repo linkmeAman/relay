@@ -37,6 +37,8 @@ fn startup_config_validation() {
     }
     for (key, value, expected) in [
         ("RELAY_BIND_ADDR", "invalid", "RELAY_BIND_ADDR"),
+        ("RELAY_METRICS_ADDR", "invalid", "RELAY_METRICS_ADDR"),
+        ("RELAY_METRICS_ADDR", "", "RELAY_METRICS_ADDR"),
         ("RELAY_DATABASE_URL", "invalid", "RELAY_DATABASE_URL"),
         ("RELAY_DB_MAX_CONNECTIONS", "0", "RELAY_DB_MAX_CONNECTIONS"),
         (

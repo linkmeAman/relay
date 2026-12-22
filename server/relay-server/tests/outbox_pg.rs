@@ -127,7 +127,9 @@ async fn failed_rows_defer_and_dead_rows_are_excluded() {
     store.mark_failed(batch[0].id, deadline).await.unwrap();
     let mut other = PgOutboxStore::new(pool.clone());
     assert!(other.claim_batch(100).await.unwrap().is_empty());
+    assert_eq!(other.dead_letter_count().await.unwrap(), 0);
     store.mark_dead(batch[1].id).await.unwrap();
+    assert_eq!(store.dead_letter_count().await.unwrap(), 1);
     let (attempts, next_attempt, published): (i32, OffsetDateTime, Option<OffsetDateTime>) =
         sqlx::query_as(
             "SELECT attempts, next_attempt, published_at FROM outbox_events WHERE id = $1",

@@ -64,6 +64,7 @@ Current folders only; planned crates/features are added with their first consume
 | `server/relay-server/src/modules/messaging/` | Message send, history, and event fan-out. |
 | `server/relay-server/src/modules/sync/` | User-event paging and sync cursors. |
 | `server/relay-server/src/modules/users/` | User rows and the handle/email/password value types. |
+| `server/relay-server/src/observability/` | Prometheus `ServerMetrics` registry, `OutboxMetrics` adapter, and internal `/metrics` HTTP listener. |
 | `server/relay-server/src/transport/` | HTTP and WS entrypoints wiring module facades to Axum. |
 | `server/relay-server/src/transport/http/` | Route handlers, Bearer auth extractor, and error mapping. |
 | `server/relay-server/src/telemetry/` | Redacting JSON log writer enforcing SEC-001 (no secrets in logs). |
@@ -84,6 +85,7 @@ Current folders only; planned crates/features are added with their first consume
 | `docs/spikes/` | Throwaway spike specifications and recorded results. |
 | `infrastructure/` | Local and deployment infrastructure definitions. |
 | `infrastructure/docker/` | Local container stack and instructions (Podman runtime). |
+| `infrastructure/monitoring/prometheus/` | Prometheus alerting rules (`OPS-009`, `OPS-010`, `BE-020`). |
 | `scripts/` | Development, test, and smoke-test entrypoints. |
 | `prj-docs/` | Read-only original project, architecture, stack, and layout specification. |
 | `.scratch/` | Ignored lane-local handoff and gate logs; not shipped. |

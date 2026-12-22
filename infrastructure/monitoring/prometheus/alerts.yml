@@ -1,0 +1,30 @@
+# Prometheus alerting rules for Relay outbox health (OPS-009, OPS-010, BE-020, ADR-028).
+# No Prometheus deployment exists in this repository yet; a deployment must load this file through rule_files.
+groups:
+  - name: relay_outbox
+    rules:
+      - alert: RelayOutboxLagHigh
+        expr: relay_outbox_lag_seconds > 30
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Relay outbox lag exceeds 30 seconds (OPS-010)"
+          description: "Oldest pending outbox row has been due for more than 30 seconds."
+
+      - alert: RelayOutboxDeadLettersPresent
+        expr: relay_outbox_dead_letter_rows > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Relay outbox has dead-lettered rows (OPS-010, BE-020)"
+          description: "One or more outbox rows exhausted retries and require operator inspection."
+
+      - alert: RelayOutboxPublisherFailing
+        expr: increase(relay_outbox_batch_errors_total[2m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Relay outbox publisher batch is failing (BE-020, OPS-010, ADR-028)"
+          description: "Outbox batch polling, claiming, or settling has continued to fail for 5 minutes and may mask outbox lag."

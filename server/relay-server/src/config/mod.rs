@@ -12,6 +12,8 @@ pub enum ConfigError {
     MissingBindAddress,
     #[error("RELAY_BIND_ADDR must be a valid socket address")]
     InvalidBindAddress,
+    #[error("RELAY_METRICS_ADDR must be a valid socket address")]
+    InvalidMetricsAddress,
     #[error("RELAY_DATABASE_URL is required")]
     MissingDatabaseUrl,
     #[error("RELAY_DATABASE_URL must be a valid PostgreSQL connection URL")]
@@ -35,6 +37,30 @@ impl Config {
             .parse()
             .map_err(|_| ConfigError::InvalidBindAddress)?;
         Ok(Self { bind_addr })
+    }
+}
+
+/// Optional internal Prometheus `/metrics` listener configuration (`OPS-017`, `BE-047`, `ADR-028`).
+///
+/// Leaving `RELAY_METRICS_ADDR` unset is permitted only for local development and tests;
+/// deployments must bind it to loopback or an internal monitoring network interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetricsConfig {
+    pub addr: Option<SocketAddr>,
+}
+
+impl MetricsConfig {
+    /// Parses and validates `RELAY_METRICS_ADDR` if present.
+    pub fn from_env(mut get: impl FnMut(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let addr = match get("RELAY_METRICS_ADDR") {
+            Some(raw) => Some(
+                raw.trim()
+                    .parse::<SocketAddr>()
+                    .map_err(|_| ConfigError::InvalidMetricsAddress)?,
+            ),
+            None => None,
+        };
+        Ok(Self { addr })
     }
 }
 
@@ -143,7 +169,9 @@ impl fmt::Debug for AuthConfig {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{AuthConfig, Config, ConfigError, DEFAULT_DB_MAX_CONNECTIONS, DatabaseConfig};
+    use super::{
+        AuthConfig, Config, ConfigError, DEFAULT_DB_MAX_CONNECTIONS, DatabaseConfig, MetricsConfig,
+    };
 
     #[test]
     fn auth_config_validates_and_redacts() {
@@ -203,6 +231,25 @@ mod tests {
                 .to_string(),
             "127.0.0.1:8080"
         );
+    }
+
+    #[test]
+    fn validates_metrics_address() {
+        assert_eq!(MetricsConfig::from_env(|_| None).unwrap().addr, None);
+        assert_eq!(
+            MetricsConfig::from_env(|_| Some(" 127.0.0.1:9090 ".into()))
+                .unwrap()
+                .addr
+                .map(|a| a.to_string())
+                .as_deref(),
+            Some("127.0.0.1:9090")
+        );
+        for invalid in ["", "   ", "invalid", "localhost:9090", "127.0.0.1"] {
+            assert!(matches!(
+                MetricsConfig::from_env(|_| Some(invalid.into())),
+                Err(ConfigError::InvalidMetricsAddress)
+            ));
+        }
     }
 
     #[test]
