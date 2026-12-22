@@ -1,4 +1,5 @@
 # Prometheus alerting rules for Relay outbox health (OPS-009, OPS-010, BE-020, ADR-028).
+# No Prometheus deployment exists in this repository yet; a deployment must load this file through rule_files.
 groups:
   - name: relay_outbox
     rules:
@@ -20,10 +21,10 @@ groups:
           description: "One or more outbox rows exhausted retries and require operator inspection."
 
       - alert: RelayOutboxPublisherFailing
-        expr: increase(relay_outbox_batch_errors_total[5m]) > 0
-        for: 2m
+        expr: increase(relay_outbox_batch_errors_total[2m]) > 0
+        for: 5m
         labels:
           severity: critical
         annotations:
           summary: "Relay outbox publisher batch is failing (BE-020, OPS-010, ADR-028)"
-          description: "Outbox batch polling, claiming, or settling is failing and may mask outbox lag."
+          description: "Outbox batch polling, claiming, or settling has continued to fail for 5 minutes and may mask outbox lag."

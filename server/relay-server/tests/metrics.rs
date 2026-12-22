@@ -91,7 +91,17 @@ impl PushPublisher for FailingPush {
     }
 }
 
-async fn send_http(addr: SocketAddr, request: &str) -> (u16, String, String) {
+fn header_value(head: &str, target: &str) -> String {
+    head.lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case(target)
+                .then(|| value.trim().to_owned())
+        })
+        .unwrap_or_default()
+}
+
+async fn send_http(addr: SocketAddr, request: &str) -> (u16, String, String, String) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut raw = String::new();
@@ -106,15 +116,9 @@ async fn send_http(addr: SocketAddr, request: &str) -> (u16, String, String) {
         .unwrap()
         .parse()
         .unwrap();
-    let content_type = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-type")
-                .then(|| value.trim().to_owned())
-        })
-        .unwrap_or_default();
-    (status, content_type, body.to_owned())
+    let content_type = header_value(head, "content-type");
+    let vary = header_value(head, "vary");
+    (status, content_type, vary, body.to_owned())
 }
 
 fn contains_uuid(text: &str) -> bool {
@@ -181,7 +185,7 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
     // Failed purge increments outcome="error".
     assert!(publisher.purge().await.is_err());
 
-    let (status, ct_openmetrics, body_om) = send_http(
+    let (status, ct_openmetrics, vary_om, body_om) = send_http(
         addr,
         "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
@@ -191,6 +195,7 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         ct_openmetrics,
         "application/openmetrics-text; version=1.0.0; charset=utf-8"
     );
+    assert_eq!(vary_om, "Accept");
     assert!(body_om.ends_with("# EOF\n"), "{body_om}");
 
     for expected in [
@@ -238,13 +243,14 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
     assert_eq!(publisher2.reconcile_dead_letters().await.unwrap(), 1);
     publisher2.purge().await.unwrap();
 
-    let (status, ct_prom, body_prom) = send_http(
+    let (status, ct_prom, vary_prom, body_prom) = send_http(
         addr,
         "GET /metrics HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain; version=0.0.4\r\nConnection: close\r\n\r\n",
     )
     .await;
     assert_eq!(status, 200);
     assert_eq!(ct_prom, "text/plain; version=0.0.4; charset=utf-8");
+    assert_eq!(vary_prom, "Accept");
     assert!(!body_prom.ends_with("# EOF\n"), "{body_prom}");
     for expected in [
         "# HELP relay_outbox_attempts_total ",
@@ -293,8 +299,8 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
     let alerts_yml = include_str!("../../../infrastructure/monitoring/prometheus/alerts.yml");
     assert!(
         alerts_yml.contains("alert: RelayOutboxPublisherFailing")
-            && alerts_yml.contains("expr: increase(relay_outbox_batch_errors_total[5m]) > 0")
-            && alerts_yml.contains("for: 2m"),
+            && alerts_yml.contains("expr: increase(relay_outbox_batch_errors_total[2m]) > 0")
+            && alerts_yml.contains("for: 5m"),
         "missing expected RelayOutboxPublisherFailing rule in alerts.yml"
     );
     let exprs: Vec<&str> = alerts_yml
@@ -362,7 +368,7 @@ async fn public_router_rejects_metrics_and_internal_router_rejects_other_paths_a
         public_token.clone(),
     ));
 
-    let (status, _, _) = send_http(
+    let (status, _, _, _) = send_http(
         public_addr,
         "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
@@ -410,7 +416,7 @@ async fn public_router_rejects_metrics_and_internal_router_rejects_other_paths_a
             405,
         ),
     ] {
-        let (status, _, _) = send_http(metrics_addr, req).await;
+        let (status, _, _, _) = send_http(metrics_addr, req).await;
         assert_eq!(status, expected_status, "unexpected status for `{req}`");
     }
 
@@ -452,7 +458,7 @@ async fn batch_error_keeps_last_lag_increments_batch_errors_and_recovers() {
     );
     assert!(failing.publish_batch().await.is_err());
 
-    let (_, _, during_failure) = send_http(
+    let (_, _, _, during_failure) = send_http(
         addr,
         "GET /metrics HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain; version=0.0.4\r\nConnection: close\r\n\r\n",
     )
@@ -479,7 +485,7 @@ async fn batch_error_keeps_last_lag_increments_batch_errors_and_recovers() {
     );
     recovered.publish_batch().await.unwrap();
 
-    let (_, _, after_recovery) = send_http(
+    let (_, _, _, after_recovery) = send_http(
         addr,
         "GET /metrics HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain; version=0.0.4\r\nConnection: close\r\n\r\n",
     )
@@ -535,7 +541,7 @@ async fn silent_metrics_client_cannot_block_shutdown_or_prevent_publisher_exit()
         .unwrap();
     // Complete one request on a second connection made afterwards; since a listener accepts in
     // order, this proves `silent_client` has already been accepted before we cancel.
-    let (status, _, _) = send_http(
+    let (status, _, _, _) = send_http(
         addr,
         "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )

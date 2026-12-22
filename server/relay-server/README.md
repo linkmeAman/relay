@@ -33,7 +33,8 @@ policy constants are tunable before G3 (design note §7/§12).
 Wake subscriptions hold one optional event head per receiver; `None` means no hint
 yet. Hints may be lost or reordered; consumers catch up from PostgreSQL by cursor
 (ADR-009, ARC-035). The outbox publisher exports `relay_outbox_attempts_total`,
-`relay_outbox_dead_letter_total`, `relay_outbox_dead_letter_rows`,
-`relay_outbox_lag_seconds`, `relay_outbox_purged_total`, and
-`relay_retention_runs_total` (`job="outbox_cleanup"`), with alerting rules in
+`relay_outbox_batch_errors_total`, `relay_outbox_dead_letter_total`,
+`relay_outbox_dead_letter_rows`, `relay_outbox_lag_seconds`,
+`relay_outbox_purged_total`, and `relay_retention_runs_total`
+(`job="outbox_cleanup"`), with alerting rules in
 `infrastructure/monitoring/prometheus/alerts.yml` (`OPS-010`, `BE-020`, `ADR-028`).

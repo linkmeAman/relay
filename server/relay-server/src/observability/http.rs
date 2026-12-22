@@ -57,7 +57,15 @@ async fn get_metrics(State(metrics): State<Arc<ServerMetrics>>, headers: HeaderM
         (OPENMETRICS_CONTENT_TYPE, metrics.encode_openmetrics())
     };
     match encoded {
-        Ok(body) => (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body).into_response(),
+        Ok(body) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::VARY, "Accept"),
+            ],
+            body,
+        )
+            .into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
