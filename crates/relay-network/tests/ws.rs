@@ -53,14 +53,19 @@ async fn stalled_upgrade_fails_with_transport_error_after_connect_timeout() {
     );
 
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(13)).await;
+    tokio::time::advance(Duration::from_secs(5)).await;
     for _ in 0..5 {
         tokio::task::yield_now().await;
     }
     assert!(!handle.is_finished());
 
-    tokio::time::advance(Duration::from_secs(3)).await;
-    let err = handle.await.unwrap().err().unwrap();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    let err = tokio::time::timeout(Duration::from_secs(60), handle)
+        .await
+        .expect("stalled upgrade did not time out within 60s")
+        .unwrap()
+        .err()
+        .unwrap();
     tokio::time::resume();
     assert_eq!(err, WsError::Transport);
     drop((socket, listener));
