@@ -1,8 +1,8 @@
 # ADR-036: Bound WebSocket Connection Attempts
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-10
-- **Deciders:** project owner
+- **Deciders:** project owner, 2026-12-22 (owner rule: accept when Claude, codex and codex2 agree; they agreed after a recorded multi-round review)
 
 ## Context
 
