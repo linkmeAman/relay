@@ -433,6 +433,49 @@ void main() {
         );
       });
     });
+
+    // ADR-040: replaced is its own phase until the user reconnects; the
+    // reconnect action goes to the repository and nothing else restarts it.
+    test('keeps replaced until the user reconnects', () {
+      fakeAsync((async) {
+        final repository = FakeChatRepository()
+          ..phase = ConnectionPhase.replaced;
+        final providers = container(repository);
+        final subscription = providers.listen(
+          connectionStatusProvider,
+          (_, _) {},
+        );
+        addTearDown(subscription.close);
+        async.flushMicrotasks();
+
+        expect(
+          providers.read(connectionStatusProvider).phase,
+          ChatConnection.replaced,
+        );
+        async.elapse(ConnectionStatus.bannerThreshold);
+        expect(
+          providers.read(connectionStatusProvider),
+          const ConnectionStatus(
+            phase: ChatConnection.replaced,
+            notLiveFor: ConnectionStatus.bannerThreshold,
+          ),
+        );
+        expect(repository.reconnectCalls, 0);
+
+        unawaited(
+          providers.read(connectionStatusProvider.notifier).reconnect(),
+        );
+        async.flushMicrotasks();
+        expect(repository.reconnectCalls, 1);
+
+        repository.setPhase(ConnectionPhase.live);
+        async.flushMicrotasks();
+        expect(
+          providers.read(connectionStatusProvider),
+          const ConnectionStatus(),
+        );
+      });
+    });
   });
 
   test('my handle comes from the repository and follows changes', () async {

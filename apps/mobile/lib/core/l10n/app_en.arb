@@ -390,6 +390,14 @@
   "@connectionServerUpdateNeeded": {
     "description": "Connection banner while the engine waits on a server that can't finish a resync until it is updated (ADR-029)."
   },
+  "connectionReplaced": "This device connected elsewhere. Tap to reconnect.",
+  "@connectionReplaced": {
+    "description": "Tappable connection banner after a newer connection of this device replaced this one (close 4012, ADR-040). The session is kept; tapping reconnects."
+  },
+  "connectionReconnect": "Reconnect",
+  "@connectionReconnect": {
+    "description": "Screen-reader hint for what tapping the replaced-connection banner does (ADR-040)."
+  },
   "newChatSearchHint": "friend_username",
   "@newChatSearchHint": {
     "description": "Hint of the New chat search field, after the @ prefix (design/14 §2)."

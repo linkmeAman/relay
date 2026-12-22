@@ -7,12 +7,15 @@ import '../tokens/relay_spacing.dart';
 /// What the engine connection is doing, as far as the banner cares.
 /// [serverUpdateNeeded] is a resync that waits for a server update, which the
 /// user can act on, so it never reads as a transient "Updating…" (ADR-029).
+/// [replaced] means a newer connection of this device took over (close 4012):
+/// the engine stays stopped until the user reconnects (ADR-040).
 enum RelayConnectionPhase {
   live,
   connecting,
   updating,
   offline,
   serverUpdateNeeded,
+  replaced,
 }
 
 /// Slim strip under the app bar while the engine is not live, shown only once
@@ -35,6 +38,9 @@ class RelayConnectionBanner extends StatelessWidget {
     this.updatingLabel,
     this.offlineLabel,
     this.serverUpdateLabel,
+    this.replacedLabel,
+    this.actionHint,
+    this.onAction,
     @Deprecated('v2: use phase') bool? connected,
     @Deprecated('v2: use notLiveFor') Duration? offlineFor,
     @Deprecated('v2: use connectingLabel') String? message,
@@ -61,6 +67,16 @@ class RelayConnectionBanner extends StatelessWidget {
 
   /// The label of [RelayConnectionPhase.serverUpdateNeeded].
   final String? serverUpdateLabel;
+
+  /// The label of [RelayConnectionPhase.replaced]; it names the tap action.
+  final String? replacedLabel;
+
+  /// What a tap does, read by screen readers (for example "Reconnect").
+  final String? actionHint;
+
+  /// Reconnects after [RelayConnectionPhase.replaced]; the strip becomes a
+  /// button only in that phase (ADR-040, UID-008).
+  final VoidCallback? onAction;
   final Duration threshold;
 
   RelayConnectionPhase get phase =>
@@ -79,8 +95,13 @@ class RelayConnectionBanner extends StatelessWidget {
     RelayConnectionPhase.offline => offlineLabel ?? _connectingLabel,
     RelayConnectionPhase.serverUpdateNeeded =>
       serverUpdateLabel ?? _connectingLabel,
+    RelayConnectionPhase.replaced => replacedLabel ?? _connectingLabel,
     _ => _connectingLabel,
   };
+
+  /// The tap action, offered only while replaced.
+  VoidCallback? get action =>
+      phase == RelayConnectionPhase.replaced ? onAction : null;
 
   @override
   Widget build(BuildContext context) {
@@ -105,41 +126,57 @@ class RelayConnectionBanner extends StatelessWidget {
     final icon = switch (phase) {
       RelayConnectionPhase.offline => Icons.cloud_off_rounded,
       RelayConnectionPhase.serverUpdateNeeded => Icons.dns_rounded,
+      RelayConnectionPhase.replaced => Icons.sync_disabled_rounded,
       _ => Icons.sync_rounded,
     };
+    final onTap = action;
+    final content = Container(
+      width: double.infinity,
+      constraints: BoxConstraints(
+        minHeight: onTap == null ? RelaySize.connectionBanner : RelaySize.touch,
+      ),
+      // The tappable strip paints its color on the Material behind the ink.
+      color: onTap == null ? scheme.secondaryContainer : null,
+      padding: const EdgeInsets.symmetric(
+        horizontal: RelaySpacing.lg,
+        vertical: RelaySpacing.xs,
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            icon,
+            size: RelaySize.iconStatus,
+            color: scheme.onSecondaryContainer,
+          ),
+          const SizedBox(width: RelaySpacing.sm),
+          Flexible(
+            child: Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: scheme.onSecondaryContainer,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
     return Semantics(
       liveRegion: true,
       container: true,
-      child: Container(
-        width: double.infinity,
-        constraints: const BoxConstraints(
-          minHeight: RelaySize.connectionBanner,
-        ),
-        color: scheme.secondaryContainer,
-        padding: const EdgeInsets.symmetric(
-          horizontal: RelaySpacing.lg,
-          vertical: RelaySpacing.xs,
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              icon,
-              size: RelaySize.iconStatus,
-              color: scheme.onSecondaryContainer,
-            ),
-            const SizedBox(width: RelaySpacing.sm),
-            Flexible(
-              child: Text(
-                label,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: scheme.onSecondaryContainer,
-                ),
+      button: onTap != null,
+      onTap: onTap,
+      onTapHint: onTap == null ? null : actionHint,
+      child: onTap == null
+          ? content
+          : Material(
+              color: scheme.secondaryContainer,
+              child: InkWell(
+                onTap: onTap,
+                excludeFromSemantics: true,
+                child: content,
               ),
             ),
-          ],
-        ),
-      ),
     );
   }
 }

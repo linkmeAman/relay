@@ -567,6 +567,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(app.location, AppRoutes.updateRequired);
     });
+
+    // ADR-040: close 4012 keeps the session, so the app stays signed in on
+    // chats and only the banner offers a reconnect.
+    testWidgets('a replaced connection neither signs out nor blocks', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      expect(app.location, AppRoutes.chats);
+
+      app.chat.setPhase(ConnectionPhase.replaced);
+      await tester.pumpAndSettle(const Duration(seconds: 3));
+      expect(app.location, AppRoutes.chats);
+      expect(find.byType(ChatsScreen), findsOneWidget);
+      expect(find.byType(UpdateRequiredScreen), findsNothing);
+      await tester.tap(
+        find.text('This device connected elsewhere. Tap to reconnect.'),
+      );
+      await tester.pumpAndSettle();
+      expect(app.chat.reconnectCalls, 1);
+      expect(app.location, AppRoutes.chats);
+    });
   });
 
   group('back behaviour (design/12 §4)', () {

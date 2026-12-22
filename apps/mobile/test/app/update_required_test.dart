@@ -46,6 +46,16 @@ void main() {
     }
   });
 
+  // ADR-040: a replaced connection is not an outdated build.
+  test('a replaced connection never sets the flag', () async {
+    final repository = FakeChatRepository();
+    final providers = container(repository);
+
+    repository.setPhase(ConnectionPhase.replaced);
+    await pumpEventQueue();
+    expect(providers.read(updateRequiredProvider), isFalse);
+  });
+
   test('an engine that is not wired never asks for an update', () {
     final providers = ProviderContainer();
     addTearDown(providers.dispose);

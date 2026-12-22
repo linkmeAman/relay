@@ -254,6 +254,14 @@ class FakeChatRepository implements ChatRepository {
     _connection.add(null);
   }
 
+  /// How often the user asked to reconnect after `replaced` (ADR-040).
+  int reconnectCalls = 0;
+
+  @override
+  Future<void> reconnect() async {
+    reconnectCalls += 1;
+  }
+
   void _throwIfUnimplemented() {
     if (unimplemented) {
       throw UnimplementedError('the chat engine is not connected yet');

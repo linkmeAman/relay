@@ -333,6 +333,13 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   @override
   Stream<bridge_chat.ChatSyncState> states() => _states.stream;
 
+  int reconnectCalls = 0;
+
+  @override
+  Future<void> reconnect() async {
+    reconnectCalls += 1;
+  }
+
   @override
   Future<String> currentUserId() async => selfUserId;
 
@@ -893,6 +900,27 @@ void main() {
 
     await subscription.cancel();
   });
+
+  // ADR-040: close 4012 is its own phase, never `offline` or a sign-out, and
+  // only the explicit reconnect asks the engine to restart.
+  test(
+    'watchConnection maps replaced and reconnect restarts the engine',
+    () async {
+      final phases = <ConnectionPhase>[];
+      final subscription = repository.watchConnection().listen(phases.add);
+      await pumpEventQueue();
+
+      api.emitState('replaced');
+      await pumpEventQueue();
+      expect(phases, [ConnectionPhase.replaced]);
+      expect(api.reconnectCalls, 0);
+
+      await repository.reconnect();
+      expect(api.reconnectCalls, 1);
+
+      await subscription.cancel();
+    },
+  );
 
   test('isSelf compares the handle owner with the signed-in account', () async {
     expect(await repository.isSelf('me'), isTrue);

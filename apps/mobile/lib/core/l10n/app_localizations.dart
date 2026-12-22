@@ -570,6 +570,18 @@ abstract class AppLocalizations {
   /// **'This server needs an update to finish syncing. Ask its owner to update it.'**
   String get connectionServerUpdateNeeded;
 
+  /// Tappable connection banner after a newer connection of this device replaced this one (close 4012, ADR-040). The session is kept; tapping reconnects.
+  ///
+  /// In en, this message translates to:
+  /// **'This device connected elsewhere. Tap to reconnect.'**
+  String get connectionReplaced;
+
+  /// Screen-reader hint for what tapping the replaced-connection banner does (ADR-040).
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnect'**
+  String get connectionReconnect;
+
   /// Hint of the New chat search field, after the @ prefix (design/14 §2).
   ///
   /// In en, this message translates to:

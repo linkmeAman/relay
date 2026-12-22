@@ -185,6 +185,9 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
+  Future<void> reconnect() async {}
+
+  @override
   Future<String> currentUserId() async {
     _requireConfiguration();
     return 'u-1';
