@@ -77,7 +77,8 @@ struct CloseBucket {
     last_duration: Option<Duration>,
 }
 
-/// In-memory [`WsCloseMetrics`] adapter used until the Prometheus exporter hookup lands.
+/// In-memory [`WsCloseMetrics`] adapter for unit tests, and the default when no sink is
+/// wired; `bootstrap::run()` wires the Prometheus adapter instead.
 #[derive(Debug, Default)]
 pub struct InMemoryCloseMetrics {
     buckets: Mutex<HashMap<(CloseReason, CloseOutcome), CloseBucket>>,

@@ -20,8 +20,12 @@ pub use registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry};
 pub use upgrade::{UpgradeHook, UpgradeStage, WsState, router};
 
 #[cfg(test)]
+mod test_wait;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use super::test_wait::Bounded as _;
     use super::*;
     use crate::transport::ws::{ConnectionIdentity, ConnectionRegistry};
     use relay_protocol::{CloseCode, limits::OUTBOUND_BUFFER_FRAMES};
@@ -418,7 +422,10 @@ mod tests {
         let (_, _old_in, mut old_out) = f.connect(identity(1), false);
         let (_, _new_in, mut new_out) = f.connect(identity(1), false);
         // ADR-040: a displaced connection without a prior revocation closes with 4012.
-        assert_eq!(old_out.recv().await, Some(WsFrame::Close(Some(4012))));
+        assert_eq!(
+            old_out.recv().bounded().await,
+            Some(WsFrame::Close(Some(4012)))
+        );
         f.tasks.join_next().await.unwrap().unwrap().unwrap();
         assert_eq!(f.registry.len(), 1);
         assert_eq!(f.registry.closing_len(), 0);
@@ -619,21 +626,33 @@ mod tests {
             let (_, _in_a, mut out_a) =
                 f.connect_with_replace_hook(device_session(2, 10, 100), barrier.hook());
             let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 101), false);
-            reached.await.unwrap();
+            reached.bounded().await.unwrap();
             assert_eq!(f.registry.closing_len(), 1);
             f.registry
                 .revoke_session(device_session(2, 10, 100).session_id);
             release.send(()).unwrap();
-            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4002))));
-            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(
+                out_a.recv().bounded().await,
+                Some(WsFrame::Close(Some(4002)))
+            );
+            f.tasks
+                .join_next()
+                .bounded()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             assert_eq!(f.registry.closing_len(), 0);
             assert_eq!(f.registry.len(), 1);
             f.registry.send_to_user(
                 device_session(2, 11, 101).user_id,
                 WsFrame::Text("ok".into()),
             );
-            assert_eq!(out_b.recv().await, Some(WsFrame::Text("ok".into())));
-            f.finish().await;
+            assert_eq!(
+                out_b.recv().bounded().await,
+                Some(WsFrame::Text("ok".into()))
+            );
+            f.finish().bounded().await;
         }
 
         // Case 2: revoke then replace -> 4002 for displaced A; new session B stays live.
@@ -643,16 +662,28 @@ mod tests {
             f.registry
                 .revoke_session(device_session(2, 10, 100).session_id);
             let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 101), false);
-            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4002))));
-            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(
+                out_a.recv().bounded().await,
+                Some(WsFrame::Close(Some(4002)))
+            );
+            f.tasks
+                .join_next()
+                .bounded()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             assert_eq!(f.registry.closing_len(), 0);
             assert_eq!(f.registry.len(), 1);
             f.registry.send_to_user(
                 device_session(2, 11, 101).user_id,
                 WsFrame::Text("ok".into()),
             );
-            assert_eq!(out_b.recv().await, Some(WsFrame::Text("ok".into())));
-            f.finish().await;
+            assert_eq!(
+                out_b.recv().bounded().await,
+                Some(WsFrame::Text("ok".into()))
+            );
+            f.finish().bounded().await;
         }
 
         // Case 3: both replace and revoke signalled before task polls select -> 4002.
@@ -662,10 +693,19 @@ mod tests {
             let (_, _in_b, _out_b) = f.connect(device_session(2, 11, 101), false);
             f.registry
                 .revoke_session(device_session(2, 10, 100).session_id);
-            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4002))));
-            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(
+                out_a.recv().bounded().await,
+                Some(WsFrame::Close(Some(4002)))
+            );
+            f.tasks
+                .join_next()
+                .bounded()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             assert_eq!(f.registry.closing_len(), 0);
-            f.finish().await;
+            f.finish().bounded().await;
         }
 
         // Case 5: revoke after commit, before frame is sent -> 4012.
@@ -676,20 +716,32 @@ mod tests {
             let (_, _in_a, mut out_a) =
                 f.connect_with_replace_hook(device_session(2, 10, 100), barrier.hook());
             let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 101), false);
-            reached.await.unwrap();
+            reached.bounded().await.unwrap();
             // Commit already removed A from closing.
             assert_eq!(f.registry.closing_len(), 0);
             f.registry
                 .revoke_session(device_session(2, 10, 100).session_id);
             release.send(()).unwrap();
-            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4012))));
-            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(
+                out_a.recv().bounded().await,
+                Some(WsFrame::Close(Some(4012)))
+            );
+            f.tasks
+                .join_next()
+                .bounded()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             f.registry.send_to_user(
                 device_session(2, 11, 101).user_id,
                 WsFrame::Text("ok".into()),
             );
-            assert_eq!(out_b.recv().await, Some(WsFrame::Text("ok".into())));
-            f.finish().await;
+            assert_eq!(
+                out_b.recv().bounded().await,
+                Some(WsFrame::Text("ok".into()))
+            );
+            f.finish().bounded().await;
         }
 
         // Case 6: revoke after frame is sent -> 4012 already sent, successor stays live.
@@ -697,16 +749,28 @@ mod tests {
             let mut f = Fixture::new();
             let (_, _in_a, mut out_a) = f.connect(device_session(2, 10, 100), false);
             let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 101), false);
-            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4012))));
-            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(
+                out_a.recv().bounded().await,
+                Some(WsFrame::Close(Some(4012)))
+            );
+            f.tasks
+                .join_next()
+                .bounded()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             f.registry
                 .revoke_session(device_session(2, 10, 100).session_id);
             f.registry.send_to_user(
                 device_session(2, 11, 101).user_id,
                 WsFrame::Text("ok".into()),
             );
-            assert_eq!(out_b.recv().await, Some(WsFrame::Text("ok".into())));
-            f.finish().await;
+            assert_eq!(
+                out_b.recv().bounded().await,
+                Some(WsFrame::Text("ok".into()))
+            );
+            f.finish().bounded().await;
         }
     }
 
@@ -745,17 +809,17 @@ mod tests {
             let old = device_session(2, 10, 100);
             let (_, _in_a, mut out_a) = f.connect_with_replace_hook(old, barrier.hook());
             let (_, _in_b, _out_b) = f.connect(device_session(2, 11, 101), false);
-            reached.await.unwrap();
+            reached.bounded().await.unwrap();
             assert_eq!(f.registry.closing_len(), 1, "{name}");
             revoke(&f.registry, old);
             release.send(()).unwrap();
             let expected = if expect_revoked { 4002 } else { 4012 };
             assert_eq!(
-                out_a.recv().await,
+                out_a.recv().bounded().await,
                 Some(WsFrame::Close(Some(expected))),
                 "{name}"
             );
-            f.finish().await;
+            f.finish().bounded().await;
             assert_eq!(f.registry.closing_len(), 0);
         }
     }
@@ -769,18 +833,39 @@ mod tests {
             let (_, _in_a, mut out_a) = f.connect(device_session(2, 10, 100), false);
             let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 100), false);
             let (_, _in_c, mut out_c) = f.connect(device_session(2, 12, 100), false);
-            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4012))));
-            assert_eq!(out_b.recv().await, Some(WsFrame::Close(Some(4012))));
-            f.tasks.join_next().await.unwrap().unwrap().unwrap();
-            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(
+                out_a.recv().bounded().await,
+                Some(WsFrame::Close(Some(4012)))
+            );
+            assert_eq!(
+                out_b.recv().bounded().await,
+                Some(WsFrame::Close(Some(4012)))
+            );
+            f.tasks
+                .join_next()
+                .bounded()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            f.tasks
+                .join_next()
+                .bounded()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             assert_eq!(f.registry.len(), 1);
             assert_eq!(f.registry.closing_len(), 0);
             f.registry.send_to_user(
                 device_session(2, 12, 100).user_id,
                 WsFrame::Text("c".into()),
             );
-            assert_eq!(out_c.recv().await, Some(WsFrame::Text("c".into())));
-            f.finish().await;
+            assert_eq!(
+                out_c.recv().bounded().await,
+                Some(WsFrame::Text("c".into()))
+            );
+            f.finish().bounded().await;
         }
 
         // With revocation while both A and B are paused in closing before commit:
@@ -795,18 +880,27 @@ mod tests {
                 f.connect_with_replace_hook(device_session(2, 10, 100), barrier_a.hook());
             let (_, _in_b, mut out_b) =
                 f.connect_with_replace_hook(device_session(2, 11, 100), barrier_b.hook());
-            reached_a.await.unwrap();
+            reached_a.bounded().await.unwrap();
             let (_, _in_c, mut out_c) = f.connect(device_session(2, 12, 100), false);
-            reached_b.await.unwrap();
+            reached_b.bounded().await.unwrap();
             assert_eq!(f.registry.closing_len(), 2);
             f.registry
                 .revoke_device(device_session(2, 12, 100).device_id);
             release_a.send(()).unwrap();
             release_b.send(()).unwrap();
-            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4002))));
-            assert_eq!(out_b.recv().await, Some(WsFrame::Close(Some(4002))));
-            assert_eq!(out_c.recv().await, Some(WsFrame::Close(Some(4002))));
-            while let Some(res) = f.tasks.join_next().await {
+            assert_eq!(
+                out_a.recv().bounded().await,
+                Some(WsFrame::Close(Some(4002)))
+            );
+            assert_eq!(
+                out_b.recv().bounded().await,
+                Some(WsFrame::Close(Some(4002)))
+            );
+            assert_eq!(
+                out_c.recv().bounded().await,
+                Some(WsFrame::Close(Some(4002)))
+            );
+            while let Some(res) = f.tasks.join_next().bounded().await {
                 res.unwrap().unwrap();
             }
             assert!(f.registry.is_empty());
@@ -852,7 +946,7 @@ mod tests {
                 f.metrics.deadline_expiries(CloseReason::ConnectionReplaced),
                 11
             );
-            f.finish().await;
+            f.finish().bounded().await;
         }
 
         // Case B: already-closing (4008) non-reading connections are displaced repeatedly and sit
@@ -888,7 +982,7 @@ mod tests {
             assert_eq!(f.registry.closing_len(), 0);
             assert_eq!(f.tasks.len(), 1);
             assert_eq!(f.metrics.deadline_expiries(CloseReason::SlowConsumer), 4);
-            f.finish().await;
+            f.finish().bounded().await;
         }
     }
 
@@ -903,12 +997,18 @@ mod tests {
             let (_, _in_a, mut out_a) =
                 f.connect_with_replace_hook(device_session(2, 10, 100), barrier.hook());
             let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 100), false);
-            reached.await.unwrap();
+            reached.bounded().await.unwrap();
             f.drain.cancel();
-            assert_eq!(out_b.recv().await, Some(WsFrame::Close(Some(4010))));
+            assert_eq!(
+                out_b.recv().bounded().await,
+                Some(WsFrame::Close(Some(4010)))
+            );
             release.send(()).unwrap();
-            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4012))));
-            while let Some(res) = f.tasks.join_next().await {
+            assert_eq!(
+                out_a.recv().bounded().await,
+                Some(WsFrame::Close(Some(4012)))
+            );
+            while let Some(res) = f.tasks.join_next().bounded().await {
                 res.unwrap().unwrap();
             }
             assert!(f.registry.is_empty());
@@ -923,11 +1023,17 @@ mod tests {
             let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 100), false);
             assert_eq!(f.registry.closing_len(), 1);
             f.drain.cancel();
-            while let Some(res) = f.tasks.join_next().await {
+            while let Some(res) = f.tasks.join_next().bounded().await {
                 res.unwrap().unwrap();
             }
-            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4010))));
-            assert_eq!(out_b.recv().await, Some(WsFrame::Close(Some(4010))));
+            assert_eq!(
+                out_a.recv().bounded().await,
+                Some(WsFrame::Close(Some(4010)))
+            );
+            assert_eq!(
+                out_b.recv().bounded().await,
+                Some(WsFrame::Close(Some(4010)))
+            );
             assert!(f.registry.is_empty());
             assert_eq!(f.registry.closing_len(), 0);
         }
@@ -1004,7 +1110,11 @@ mod tests {
                         }
                     }
                     CloseReason::RateLimited => {
-                        in_tx.send(Ok(WsFrame::Text("flood".into()))).await.unwrap();
+                        in_tx
+                            .send(Ok(WsFrame::Text("flood".into())))
+                            .bounded()
+                            .await
+                            .unwrap();
                     }
                     CloseReason::ServerDraining => f.drain.cancel(),
                     CloseReason::ConnectionReplaced => {
@@ -1012,7 +1122,11 @@ mod tests {
                     }
                     CloseReason::IdleTimeout => advance(IDLE_TIMEOUT).await,
                     CloseReason::PeerClosed => {
-                        in_tx.send(Ok(WsFrame::Close(Some(1000)))).await.unwrap();
+                        in_tx
+                            .send(Ok(WsFrame::Close(Some(1000))))
+                            .bounded()
+                            .await
+                            .unwrap();
                     }
                 }
                 tokio::task::yield_now().await;
@@ -1066,7 +1180,7 @@ mod tests {
                     );
                 }
                 assert_eq!(f.registry.closing_len(), 0, "{reason:?}");
-                f.finish().await;
+                f.finish().bounded().await;
             }
         }
     }
@@ -1087,7 +1201,13 @@ mod tests {
             tokio::task::yield_now().await;
             assert!(f.tasks.try_join_next().is_none());
             advance(Duration::from_millis(1)).await;
-            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            f.tasks
+                .join_next()
+                .bounded()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             assert!(out.try_recv().is_err());
             assert_eq!(
                 f.metrics.deadline_expiries(CloseReason::ProtocolViolation),
@@ -1104,12 +1224,21 @@ mod tests {
                 WsFrame::Text("unsupported".into()),
                 CloseCode::ProtocolViolation,
             );
-            assert_eq!(out.recv().await, Some(WsFrame::Text("unsupported".into())));
+            assert_eq!(
+                out.recv().bounded().await,
+                Some(WsFrame::Text("unsupported".into()))
+            );
             advance(CLOSE_TIMEOUT - Duration::from_millis(1)).await;
             tokio::task::yield_now().await;
             assert!(f.tasks.try_join_next().is_none());
             advance(Duration::from_millis(1)).await;
-            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            f.tasks
+                .join_next()
+                .bounded()
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 f.metrics.deadline_expiries(CloseReason::ProtocolViolation),
                 1
@@ -1134,7 +1263,11 @@ mod tests {
             // Ordinary write stays open across 10s (with inbound pongs keeping idle reset).
             for _ in 0..5 {
                 advance(Duration::from_secs(2)).await;
-                in_tx.send(Ok(WsFrame::Pong(vec![1]))).await.unwrap();
+                in_tx
+                    .send(Ok(WsFrame::Pong(vec![1])))
+                    .bounded()
+                    .await
+                    .unwrap();
                 tokio::task::yield_now().await;
             }
             assert_eq!(f.registry.len(), 1);
@@ -1149,7 +1282,13 @@ mod tests {
                 tokio::task::yield_now().await;
                 assert!(f.tasks.try_join_next().is_none());
                 advance(Duration::from_millis(1)).await;
-                f.tasks.join_next().await.unwrap().unwrap().unwrap();
+                f.tasks
+                    .join_next()
+                    .bounded()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(f.metrics.deadline_expiries(CloseReason::SessionRevoked), 1);
                 assert_eq!(
                     f.metrics
@@ -1157,8 +1296,14 @@ mod tests {
                     Some(CLOSE_TIMEOUT)
                 );
             } else {
-                assert_eq!(out.recv().await, Some(WsFrame::Close(Some(4002))));
-                f.tasks.join_next().await.unwrap().unwrap().unwrap();
+                assert_eq!(out.recv().bounded().await, Some(WsFrame::Close(Some(4002))));
+                f.tasks
+                    .join_next()
+                    .bounded()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(
                     f.metrics
                         .attempts(CloseReason::SessionRevoked, CloseOutcome::Completed),
@@ -1210,8 +1355,11 @@ mod tests {
                 device_session(2, 11, 100).user_id,
                 WsFrame::Text("b".into()),
             );
-            assert_eq!(out_b.recv().await, Some(WsFrame::Text("b".into())));
-            f.finish().await;
+            assert_eq!(
+                out_b.recv().bounded().await,
+                Some(WsFrame::Text("b".into()))
+            );
+            f.finish().bounded().await;
         }
 
         // Case B: 4008 close completes at t = 1.5s after B displaced A at t = 1.2s -> A still
@@ -1236,7 +1384,10 @@ mod tests {
 
             advance(Duration::from_millis(300)).await;
             tokio::task::yield_now().await;
-            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4008))));
+            assert_eq!(
+                out_a.recv().bounded().await,
+                Some(WsFrame::Close(Some(4008)))
+            );
             f.tasks
                 .try_join_next()
                 .expect("A finishes at 1.5s")
@@ -1244,7 +1395,7 @@ mod tests {
                 .unwrap();
             assert_eq!(f.registry.closing_len(), 0);
             assert_eq!(f.registry.len(), 1);
-            f.finish().await;
+            f.finish().bounded().await;
         }
 
         // Case C: Replacement starts at t = 0, held in BeforeCommit until t = 1.0s when revocation
@@ -1261,7 +1412,7 @@ mod tests {
                 true,
             );
             let (_, _in_b, _out_b) = f.connect(device_session(2, 11, 101), false);
-            reached.await.unwrap();
+            reached.bounded().await.unwrap();
             advance(Duration::from_millis(1000)).await;
             f.registry
                 .revoke_session(device_session(2, 10, 100).session_id);
@@ -1278,7 +1429,7 @@ mod tests {
                 .unwrap();
             assert_eq!(f.metrics.deadline_expiries(CloseReason::SessionRevoked), 1);
             assert_eq!(f.registry.closing_len(), 0);
-            f.finish().await;
+            f.finish().bounded().await;
         }
 
         // Case D: BeforeCommit itself stalls past 2s -> expires at t = 2.0s and clears closing.
@@ -1289,7 +1440,7 @@ mod tests {
             let (_, _in_a, _out_a) =
                 f.connect_with_replace_hook(device_session(2, 10, 100), barrier.hook());
             let (_, _in_b, _out_b) = f.connect(device_session(2, 11, 101), false);
-            reached.await.unwrap();
+            reached.bounded().await.unwrap();
             assert_eq!(f.registry.closing_len(), 1);
             advance(CLOSE_TIMEOUT).await;
             tokio::task::yield_now().await;
@@ -1304,7 +1455,7 @@ mod tests {
                 f.metrics.deadline_expiries(CloseReason::ConnectionReplaced),
                 1
             );
-            f.finish().await;
+            f.finish().bounded().await;
         }
     }
 }

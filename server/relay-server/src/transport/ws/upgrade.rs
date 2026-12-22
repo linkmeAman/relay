@@ -843,9 +843,10 @@ fn refuse(caller: &AccessClaims, stage: &'static str, err: AuthServiceError) -> 
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::transport::ws::test_wait::Bounded as _;
     use crate::{
         infrastructure::outbox::InProcessWakeBus,
         modules::{
@@ -1405,10 +1406,10 @@ mod tests {
         for n in 0..5 {
             registry.send_to_user(claims.user_id, WsFrame::Text(format!("msg-{n}")));
         }
-        data_rx.await.unwrap();
+        data_rx.bounded().await.unwrap();
 
         registry.revoke_session(claims.session_id);
-        close_rx.await.unwrap();
+        close_rx.bounded().await.unwrap();
         assert!(sent.lock().unwrap().is_empty());
 
         tokio::time::advance(super::super::CLOSE_TIMEOUT - std::time::Duration::from_millis(1))
@@ -1417,8 +1418,8 @@ mod tests {
         assert!(dropped_rx.try_recv().is_err());
 
         tokio::time::advance(std::time::Duration::from_millis(1)).await;
-        dropped_rx.await.unwrap();
-        ws_state.shutdown().await;
+        dropped_rx.bounded().await.unwrap();
+        ws_state.shutdown().bounded().await;
         assert!(sent.lock().unwrap().is_empty());
         assert!(registry.is_empty());
         assert_eq!(
@@ -1470,7 +1471,7 @@ mod tests {
         let shutdown = ws_state.shutdown();
         tokio::pin!(shutdown);
         assert!(futures_util::poll!(&mut shutdown).is_pending());
-        close_rx.await.unwrap();
+        close_rx.bounded().await.unwrap();
 
         tokio::time::advance(super::super::CLOSE_TIMEOUT - std::time::Duration::from_millis(1))
             .await;
@@ -1478,8 +1479,8 @@ mod tests {
         assert!(dropped_rx.try_recv().is_err());
 
         tokio::time::advance(std::time::Duration::from_millis(1)).await;
-        shutdown.await;
-        dropped_rx.await.unwrap();
+        shutdown.bounded().await;
+        dropped_rx.bounded().await.unwrap();
         assert!(ws_state.tasks.lock().unwrap().is_empty());
         assert!(registry.is_empty());
         assert_eq!(
@@ -1530,11 +1531,11 @@ mod tests {
         for n in 0..5 {
             registry.send_to_user(claims.user_id, WsFrame::Text(format!("msg-{n}")));
         }
-        data_rx.await.unwrap();
+        data_rx.bounded().await.unwrap();
 
         registry.revoke_session(claims.session_id);
-        dropped_rx.await.unwrap();
-        ws_state.shutdown().await;
+        dropped_rx.bounded().await.unwrap();
+        ws_state.shutdown().bounded().await;
         let sent = sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
         assert!(matches!(sent[0], Message::Close(Some(ref f)) if f.code == 4002));
@@ -1544,6 +1545,30 @@ mod tests {
                 super::super::CloseOutcome::Completed
             ),
             1
+        );
+    }
+
+    async fn await_registration(registry: &ConnectionRegistry) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while registry.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the upgraded connection never registered within 10s");
+    }
+
+    /// Reaps finished tasks (the upgrade task exits once it has spawned its two successors),
+    /// then requires that the connection actor and the socket owner are both still tracked.
+    fn assert_actor_and_socket_owner_tracked(tasks: &Mutex<JoinSet<io::Result<()>>>) {
+        let mut tasks = tasks.lock().unwrap();
+        while let Some(res) = tasks.try_join_next() {
+            res.unwrap().unwrap();
+        }
+        assert_eq!(
+            tasks.len(),
+            2,
+            "actor and socket owner must both be tracked"
         );
     }
 
@@ -1579,17 +1604,18 @@ mod tests {
             axum::http::header::AUTHORIZATION,
             format!("Bearer {token}").parse().unwrap(),
         );
-        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-        while registry.is_empty() {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(ws_state.tasks.lock().unwrap().len(), 2);
+        let (mut socket, _) = tokio_tungstenite::connect_async(request)
+            .bounded()
+            .await
+            .unwrap();
+        await_registration(&registry).await;
+        assert_actor_and_socket_owner_tracked(&ws_state.tasks);
 
-        ws_state.shutdown().await;
+        ws_state.shutdown().bounded().await;
         assert!(ws_state.tasks.lock().unwrap().is_empty());
         assert!(registry.is_empty());
         let close = loop {
-            match socket.next().await.unwrap().unwrap() {
+            match socket.next().bounded().await.unwrap().unwrap() {
                 tokio_tungstenite::tungstenite::Message::Close(Some(frame)) => {
                     break u16::from(frame.code);
                 }
@@ -1605,7 +1631,7 @@ mod tests {
             1
         );
         stop.cancel();
-        server.await.unwrap().unwrap();
+        server.bounded().await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -1685,7 +1711,10 @@ mod tests {
                     axum::http::header::AUTHORIZATION,
                     format!("Bearer {tok}").parse().unwrap(),
                 );
-                let (sock, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+                let (sock, _) = tokio_tungstenite::connect_async(req)
+                    .bounded()
+                    .await
+                    .unwrap();
                 sock
             }
         };
@@ -1695,7 +1724,7 @@ mod tests {
             >,
         ) -> u16 {
             loop {
-                match sock.next().await.unwrap().unwrap() {
+                match sock.next().bounded().await.unwrap().unwrap() {
                     TungMsg::Close(Some(f)) => return u16::from(f.code),
                     _ => continue,
                 }
@@ -1703,18 +1732,18 @@ mod tests {
         }
 
         // Case 1: replace then revoke before commit -> 4002.
-        let mut sock_a = connect_session(3).await;
+        let mut sock_a = connect_session(3).bounded().await;
         let (reached, release) = barrier.arm(ReplaceStage::BeforeCommit);
-        let mut sock_b = connect_session(4).await;
-        reached.await.unwrap();
+        let mut sock_b = connect_session(4).bounded().await;
+        reached.bounded().await.unwrap();
         registry.revoke_session(SessionId(Uuid::from_u128(3)));
         release.send(()).unwrap();
         assert_eq!(next_close(&mut sock_a).await, 4002);
 
         // Case 5: revoke after commit, before frame send -> 4012.
         let (reached, release) = barrier.arm(ReplaceStage::BeforeSend);
-        let mut sock_c = connect_session(3).await;
-        reached.await.unwrap();
+        let mut sock_c = connect_session(3).bounded().await;
+        reached.bounded().await.unwrap();
         registry.revoke_session(SessionId(Uuid::from_u128(4)));
         release.send(()).unwrap();
         assert_eq!(next_close(&mut sock_b).await, 4012);
@@ -1722,11 +1751,11 @@ mod tests {
         // Case 4: chained replacement A(3) -> B(4) -> C(3) paused in BeforeCommit,
         // then device revocation closes all three with 4002.
         let (reached_1, release_1) = barrier.arm(ReplaceStage::BeforeCommit);
-        let mut sock_d = connect_session(4).await;
-        reached_1.await.unwrap();
+        let mut sock_d = connect_session(4).bounded().await;
+        reached_1.bounded().await.unwrap();
         let (reached_2, release_2) = barrier.arm(ReplaceStage::BeforeCommit);
-        let mut sock_e = connect_session(3).await;
-        reached_2.await.unwrap();
+        let mut sock_e = connect_session(3).bounded().await;
+        reached_2.bounded().await.unwrap();
         registry.revoke_device(base_claims.device_id);
         release_1.send(()).unwrap();
         release_2.send(()).unwrap();
@@ -1735,8 +1764,8 @@ mod tests {
         assert_eq!(next_close(&mut sock_e).await, 4002);
 
         stop.cancel();
-        server.await.unwrap().unwrap();
-        ws_state.shutdown().await;
+        server.bounded().await.unwrap().unwrap();
+        ws_state.shutdown().bounded().await;
     }
 
     async fn assert_peer_close_with_blocked_handler(queued_before_close: usize) {
@@ -1902,7 +1931,7 @@ mod tests {
                 socket_dropped_rx
                     .try_recv()
                     .expect("socket must be dropped at 2s deadline");
-                ws_state.shutdown().await;
+                ws_state.shutdown().bounded().await;
                 assert!(registry.is_empty());
                 assert_eq!(
                     metrics.deadline_expiries(super::super::CloseReason::PeerClosed),
@@ -1913,7 +1942,7 @@ mod tests {
                     .await
                     .expect("writable peer close must finish immediately")
                     .unwrap();
-                ws_state.shutdown().await;
+                ws_state.shutdown().bounded().await;
                 assert!(registry.is_empty());
                 let sent = sent.lock().unwrap();
                 assert_eq!(sent.len(), 1);
@@ -2153,8 +2182,8 @@ mod tests {
             assert_eq!(registry.pending_len(), 0);
 
             stop.cancel();
-            server.await.unwrap().unwrap();
-            ws_state.shutdown().await;
+            server.bounded().await.unwrap().unwrap();
+            ws_state.shutdown().bounded().await;
         }
     }
 
@@ -2213,7 +2242,7 @@ mod tests {
                 }
             });
 
-            entered.notified().await;
+            entered.notified().bounded().await;
             assert_eq!(registry.pending_len(), 1);
             registry.revoke_session(claims.session_id);
 
@@ -2227,13 +2256,13 @@ mod tests {
             dropped_rx
                 .try_recv()
                 .expect("socket must drop at 2s deadline");
-            serve_task.await.unwrap();
+            serve_task.bounded().await.unwrap();
             assert_eq!(registry.pending_len(), 0);
             assert_eq!(
                 metrics.deadline_expiries(super::super::CloseReason::SessionRevoked),
                 1
             );
-            ws_state.shutdown().await;
+            ws_state.shutdown().bounded().await;
         }
 
         // Subcase B: drain while Upgraded hook stays blocked -> clears pending & drops socket at 2s.
@@ -2288,7 +2317,7 @@ mod tests {
                 }
             });
 
-            entered.notified().await;
+            entered.notified().bounded().await;
             assert_eq!(registry.pending_len(), 1);
             ws_state.drain.cancel();
             tokio::task::yield_now().await;
@@ -2303,13 +2332,13 @@ mod tests {
             dropped_rx
                 .try_recv()
                 .expect("socket must drop at 2s deadline on drain");
-            serve_task.await.unwrap();
+            serve_task.bounded().await.unwrap();
             assert_eq!(registry.pending_len(), 0);
             assert_eq!(
                 metrics.deadline_expiries(super::super::CloseReason::ServerDraining),
                 1
             );
-            ws_state.shutdown().await;
+            ws_state.shutdown().bounded().await;
         }
 
         // Subcase C: revocation at t=0, Upgraded hook unblocks at t=1.2s, blocked close expires at t=2.0s.
@@ -2368,7 +2397,7 @@ mod tests {
                 }
             });
 
-            entered.notified().await;
+            entered.notified().bounded().await;
             registry.revoke_session(claims.session_id);
             tokio::time::advance(std::time::Duration::from_millis(1200)).await;
             release.notify_one();
@@ -2391,7 +2420,7 @@ mod tests {
                 metrics.deadline_expiries(super::super::CloseReason::SessionRevoked),
                 1
             );
-            ws_state.shutdown().await;
+            ws_state.shutdown().bounded().await;
         }
     }
 
@@ -2440,7 +2469,10 @@ mod tests {
                 axum::http::header::AUTHORIZATION,
                 format!("Bearer {token}").parse().unwrap(),
             );
-            let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+            let (mut socket, _) = tokio_tungstenite::connect_async(request)
+                .bounded()
+                .await
+                .unwrap();
 
             tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
                 .await
@@ -2485,8 +2517,8 @@ mod tests {
             assert!(ws_state.tasks.lock().unwrap().is_empty());
 
             stop.cancel();
-            server.await.unwrap().unwrap();
-            ws_state.shutdown().await;
+            server.bounded().await.unwrap().unwrap();
+            ws_state.shutdown().bounded().await;
         }
     }
 
@@ -2561,7 +2593,7 @@ mod tests {
         assert!(ws_state.tasks.lock().unwrap().is_empty());
 
         stop.cancel();
-        server.await.unwrap().unwrap();
+        server.bounded().await.unwrap().unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -2608,7 +2640,7 @@ mod tests {
                 assert!(futures_util::poll!(&mut shutdown).is_pending());
                 assert_eq!(registry.pending_len(), 1);
                 tokio::time::advance(std::time::Duration::from_millis(1)).await;
-                shutdown.await;
+                shutdown.bounded().await;
                 assert_eq!(
                     metrics.deadline_expiries(super::super::CloseReason::ServerDraining),
                     1
@@ -2624,7 +2656,7 @@ mod tests {
                 tokio::time::advance(std::time::Duration::from_millis(1)).await;
                 tokio::task::yield_now().await;
                 assert_eq!(registry.pending_len(), 0);
-                ws_state.shutdown().await;
+                ws_state.shutdown().bounded().await;
                 assert_eq!(
                     metrics.deadline_expiries(super::super::CloseReason::SessionRevoked),
                     1
@@ -2723,20 +2755,19 @@ mod tests {
 
             let cli_sock = tokio::net::TcpSocket::new_v4().unwrap();
             cli_sock.set_recv_buffer_size(4096).unwrap();
-            let stream = cli_sock.connect(addr).await.unwrap();
+            let stream = cli_sock.connect(addr).bounded().await.unwrap();
             let mut request = url.into_client_request().unwrap();
             request.headers_mut().insert(
                 axum::http::header::AUTHORIZATION,
                 format!("Bearer {token}").parse().unwrap(),
             );
             let (mut client_ws, _) = tokio_tungstenite::client_async(request, stream)
+                .bounded()
                 .await
                 .unwrap();
 
-            while registry.is_empty() {
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(ws_state.tasks.lock().unwrap().len(), 2);
+            await_registration(&registry).await;
+            assert_actor_and_socket_owner_tracked(&ws_state.tasks);
 
             // Peer never reads; fill small TCP buffers and the socket-owner queue until a write really blocks.
             let payload = "x".repeat(60 * 1024);
@@ -2770,6 +2801,7 @@ mod tests {
             })
             .await
             .expect("real socket did not block within 10s");
+            assert_actor_and_socket_owner_tracked(&ws_state.tasks);
             // Queue one extra unsent frame to prove queued items are discarded too.
             registry.send_to_user(claims.user_id, WsFrame::Text("unsent".into()));
 
@@ -2830,8 +2862,8 @@ mod tests {
             assert!(!saw_close_frame);
 
             stop.cancel();
-            server.await.unwrap().unwrap();
-            ws_state.shutdown().await;
+            server.bounded().await.unwrap().unwrap();
+            ws_state.shutdown().bounded().await;
         }
     }
 

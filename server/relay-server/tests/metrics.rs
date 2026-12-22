@@ -24,7 +24,9 @@ use relay_server::{
     observability::ServerMetrics,
     transport::{
         http::{self, state::AppState},
-        ws::{ConnectionRegistry, kicker::RegistryKicker},
+        ws::{
+            CloseOutcome, CloseReason, ConnectionRegistry, WsCloseMetrics, kicker::RegistryKicker,
+        },
     },
 };
 use time::OffsetDateTime;
@@ -184,6 +186,18 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
     assert_eq!(publisher.publish_batch().await.unwrap(), 4);
     // Failed purge increments outcome="error".
     assert!(publisher.purge().await.is_err());
+    // One close that completed and one that hit the 2 s deadline.
+    let ws_close = metrics.ws_close();
+    ws_close.record_close(
+        CloseReason::ServerDraining,
+        CloseOutcome::Completed,
+        Duration::from_millis(10),
+    );
+    ws_close.record_close(
+        CloseReason::SessionRevoked,
+        CloseOutcome::DeadlineExpired,
+        Duration::from_millis(2_001),
+    );
 
     let (status, ct_openmetrics, vary_om, body_om) = send_http(
         addr,
@@ -221,6 +235,12 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         "# HELP relay_retention_runs ",
         "# TYPE relay_retention_runs counter",
         "relay_retention_runs_total{job=\"outbox_cleanup\",outcome=\"ok\"} 1",
+        "# HELP relay_ws_closes ",
+        "# TYPE relay_ws_closes counter",
+        "relay_ws_closes_total{reason=\"server_draining\",outcome=\"completed\"} 1",
+        "relay_ws_closes_total{reason=\"session_revoked\",outcome=\"deadline_expired\"} 1",
+        "# HELP relay_ws_close_duration_seconds ",
+        "# TYPE relay_ws_close_duration_seconds histogram",
         "relay_retention_runs_total{job=\"outbox_cleanup\",outcome=\"error\"} 1",
     ] {
         assert!(
@@ -275,6 +295,12 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         "# HELP relay_retention_runs_total ",
         "# TYPE relay_retention_runs_total counter",
         "relay_retention_runs_total{job=\"outbox_cleanup\",outcome=\"ok\"} 2",
+        "# HELP relay_ws_closes_total ",
+        "# TYPE relay_ws_closes_total counter",
+        "relay_ws_closes_total{reason=\"server_draining\",outcome=\"completed\"} 1",
+        "relay_ws_closes_total{reason=\"session_revoked\",outcome=\"deadline_expired\"} 1",
+        "# HELP relay_ws_close_duration_seconds ",
+        "# TYPE relay_ws_close_duration_seconds histogram",
         "relay_retention_runs_total{job=\"outbox_cleanup\",outcome=\"error\"} 1",
     ] {
         assert!(
@@ -332,6 +358,94 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
     assert!(matches!(tasks.join_next().await, Some(Ok(()))));
     assert!(tasks.is_empty());
     assert!(TcpStream::connect(addr).await.is_err());
+}
+
+#[tokio::test]
+async fn exports_ws_close_counts_and_duration_buckets_around_the_deadline() {
+    let metrics = Arc::new(ServerMetrics::new());
+    let listener = bootstrap::bind_metrics_listener("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let token = CancellationToken::new();
+    let mut tasks = JoinSet::new();
+    bootstrap::spawn_metrics_server(&mut tasks, listener, Arc::clone(&metrics), token.clone());
+
+    let ws_close = metrics.ws_close();
+    // Either side of the 1.9 s and 2.1 s bounds, plus one deadline expiry.
+    for millis in [1_899, 1_950] {
+        ws_close.record_close(
+            CloseReason::SlowConsumer,
+            CloseOutcome::Completed,
+            Duration::from_millis(millis),
+        );
+    }
+    ws_close.record_close(
+        CloseReason::PeerClosed,
+        CloseOutcome::DeadlineExpired,
+        Duration::from_millis(2_001),
+    );
+
+    let (status, _, _, body) = send_http(
+        addr,
+        "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    for expected in [
+        "relay_ws_closes_total{reason=\"slow_consumer\",outcome=\"completed\"} 2",
+        "relay_ws_closes_total{reason=\"peer_closed\",outcome=\"deadline_expired\"} 1",
+        "relay_ws_closes_total{reason=\"idle_timeout\",outcome=\"error\"} 0",
+        "relay_ws_close_duration_seconds_count{outcome=\"completed\"} 2",
+        "relay_ws_close_duration_seconds_count{outcome=\"deadline_expired\"} 1",
+        "relay_ws_close_duration_seconds_count{outcome=\"error\"} 0",
+    ] {
+        assert!(
+            body.lines().any(|line| line == expected),
+            "missing `{expected}` in:\n{body}"
+        );
+    }
+
+    let buckets = |outcome: &str| -> Vec<(String, u64)> {
+        body.lines()
+            .filter_map(|line| line.strip_prefix("relay_ws_close_duration_seconds_bucket{le=\""))
+            .filter_map(|rest| {
+                let (le, rest) = rest.split_once('"')?;
+                let count = rest.strip_prefix(&format!(",outcome=\"{outcome}\"}} "))?;
+                Some((le.to_owned(), count.parse().unwrap()))
+            })
+            .collect()
+    };
+    let expected = |counts: [u64; 9]| -> Vec<(String, u64)> {
+        [
+            "0.005", "0.025", "0.1", "0.5", "1.0", "1.9", "2.1", "5.0", "+Inf",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .zip(counts)
+        .collect()
+    };
+    assert_eq!(
+        buckets("completed"),
+        expected([0, 0, 0, 0, 0, 1, 2, 2, 2]),
+        "{body}"
+    );
+    assert_eq!(
+        buckets("deadline_expired"),
+        expected([0, 0, 0, 0, 0, 0, 1, 1, 1]),
+        "{body}"
+    );
+    // The histogram carries `outcome` only.
+    assert!(
+        body.lines()
+            .filter(|line| line.starts_with("relay_ws_close_duration_seconds"))
+            .all(|line| !line.contains("reason=")),
+        "{body}"
+    );
+
+    token.cancel();
+    assert!(matches!(tasks.join_next().await, Some(Ok(()))));
 }
 
 #[tokio::test]
