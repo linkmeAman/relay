@@ -63,11 +63,11 @@ pub async fn login<P: AuthPorts>(
     let handle = Handle::parse(&r.handle).map_err(|_| ApiError::InvalidRequest)?;
     // Count before any lookup or password work, for known and unknown handles alike,
     // so the limit is no account-existence signal (SEC-018, SEC-003).
-    s.rate_limits.check_login(&handle, peer)?;
+    let attempt = s.rate_limits.check_login(&handle, peer)?;
     let result = s
         .auth
         .login(
-            handle.clone(),
+            handle,
             Password::parse(&r.password).map_err(|_| ApiError::InvalidRequest)?,
             r.device
                 .platform
@@ -77,13 +77,12 @@ pub async fn login<P: AuthPorts>(
         )
         .await;
     // ADR-047: a credential failure gates the next attempt; a success ends the streak.
-    // Unknown handles fail exactly like wrong passwords (SEC-003).
+    // Unknown handles fail exactly like wrong passwords (SEC-003). Any other path,
+    // including a dropped request, ends the attempt when `attempt` drops.
     match &result {
-        Ok(_) => s.rate_limits.record_login_success(&handle, peer),
-        Err(AuthServiceError::InvalidCredentials) => {
-            s.rate_limits.record_login_failure(&handle, peer);
-        }
-        Err(_) => {}
+        Ok(_) => attempt.succeed(),
+        Err(AuthServiceError::InvalidCredentials) => attempt.fail(),
+        Err(_) => drop(attempt),
     }
     let v = result?;
     Ok(Json(LoginResponse {

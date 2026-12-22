@@ -22,7 +22,10 @@
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
     hash::Hash,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -156,6 +159,9 @@ impl Expiring for Admissions {
     }
 }
 
+/// The wait reported while another attempt for the same login key is in flight.
+const IN_FLIGHT_RETRY: Duration = Duration::from_secs(1);
+
 /// ADR-047: after the nth credential failure in the window, the next attempt waits
 /// `min(2^(n-1), 30)` seconds: 1, 2, 4, 8, 16, then 30 s.
 pub(crate) fn failure_delay(failures: usize) -> Duration {
@@ -173,13 +179,21 @@ pub(crate) struct LoginAttempts {
     /// Failures since the last success, oldest first; failures that leave the window
     /// drop out, so window expiry ends the streak.
     failures: VecDeque<Instant>,
+    /// Set when the entry is created; a [`LoginGuard`] only touches the entry it was
+    /// admitted by, never a later one for the same key.
+    generation: u64,
+    /// One attempt per key may be in flight, so concurrent guesses cannot all pass
+    /// before the first failure sets the delay.
+    in_flight: bool,
 }
 
 impl LoginAttempts {
-    fn new(rate: Window) -> Self {
+    fn new(rate: Window, generation: u64) -> Self {
         Self {
             admissions: Admissions::new(rate),
             failures: VecDeque::new(),
+            generation,
+            in_flight: false,
         }
     }
 
@@ -194,10 +208,14 @@ impl LoginAttempts {
         Some(*last + failure_delay(self.failures.len()))
     }
 
-    /// Admits one attempt, or returns the longer of the failure delay and the wait for
-    /// the window. A refused attempt is not admitted, so it neither counts toward the
-    /// ceiling nor extends the streak.
+    /// Admits one attempt, or returns how long to wait: 1 s while another attempt is in
+    /// flight, else the longer of the failure delay and the wait for the window. A
+    /// refused attempt is not admitted, so it neither counts toward the ceiling nor
+    /// extends the streak.
     fn try_admit(&mut self, rate: Window, now: Instant, delay: bool) -> Result<(), Duration> {
+        if self.in_flight {
+            return Err(IN_FLIGHT_RETRY);
+        }
         self.prune(rate.window, now);
         let gate = self
             .not_before()
@@ -207,6 +225,7 @@ impl LoginAttempts {
             return Err(wait);
         }
         self.admissions.at.push_back(now);
+        self.in_flight = true;
         Ok(())
     }
 
@@ -222,7 +241,8 @@ impl LoginAttempts {
 
 impl Expiring for LoginAttempts {
     fn is_expired(&self, now: Instant) -> bool {
-        self.admissions.is_expired(now)
+        !self.in_flight
+            && self.admissions.is_expired(now)
             && self
                 .failures
                 .back()
@@ -354,10 +374,12 @@ impl<K: Eq + Hash> WindowLimiter<K> {
     }
 }
 
-/// The process-wide login limiter: a rolling window per key (`SEC-018`) plus the
-/// ADR-047 failure delay, bounded to `capacity` keys like [`WindowLimiter`].
+/// The process-wide login limiter: a rolling window per key (`SEC-018`), the ADR-047
+/// failure delay and one attempt in flight per key, bounded to `capacity` keys like
+/// [`WindowLimiter`].
 pub struct LoginLimiter<K> {
     keys: Arc<Mutex<KeyedBuckets<K, LoginAttempts>>>,
+    generations: Arc<AtomicU64>,
     rate: Window,
     capacity: usize,
     now: Now,
@@ -368,6 +390,7 @@ impl<K> Clone for LoginLimiter<K> {
     fn clone(&self) -> Self {
         Self {
             keys: Arc::clone(&self.keys),
+            generations: Arc::clone(&self.generations),
             rate: self.rate,
             capacity: self.capacity,
             now: Arc::clone(&self.now),
@@ -386,10 +409,11 @@ impl<K> std::fmt::Debug for LoginLimiter<K> {
     }
 }
 
-impl<K: Eq + Hash> LoginLimiter<K> {
+impl<K: Eq + Hash + Clone> LoginLimiter<K> {
     pub(crate) fn new(rate: Window, capacity: usize, now: Now) -> Self {
         Self {
             keys: Arc::new(Mutex::new(KeyedBuckets::default())),
+            generations: Arc::new(AtomicU64::new(0)),
             rate,
             capacity,
             now,
@@ -403,31 +427,85 @@ impl<K: Eq + Hash> LoginLimiter<K> {
         self
     }
 
-    /// Admits one attempt for `key`, or returns how long until one may be admitted.
-    pub fn check(&self, key: K) -> Result<(), Duration> {
+    /// Admits one attempt for `key` and marks it in flight until the returned guard
+    /// drops, or returns how long until an attempt may be admitted.
+    pub fn check(&self, key: K) -> Result<LoginGuard<K>, Duration> {
         let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
         let now = (self.now)();
         let (rate, delay) = (self.rate, self.delay);
-        keys.entry(key, self.capacity, now, || LoginAttempts::new(rate))?
-            .try_admit(rate, now, delay)
+        let attempts = keys.entry(key.clone(), self.capacity, now, || {
+            LoginAttempts::new(rate, self.generations.fetch_add(1, Ordering::Relaxed))
+        })?;
+        attempts.try_admit(rate, now, delay)?;
+        Ok(LoginGuard {
+            keys: Arc::clone(&self.keys),
+            key,
+            generation: attempts.generation,
+            rate,
+            now: Arc::clone(&self.now),
+            outcome: None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoginOutcome {
+    Failure,
+    Success,
+}
+
+/// One admitted login attempt. Dropping it ends the attempt on every path (outcome,
+/// early return, client disconnect, panic); only [`LoginGuard::fail`] and
+/// [`LoginGuard::succeed`] record an outcome.
+#[must_use = "the attempt stays in flight until the guard drops"]
+pub struct LoginGuard<K: Eq + Hash> {
+    keys: Arc<Mutex<KeyedBuckets<K, LoginAttempts>>>,
+    key: K,
+    generation: u64,
+    rate: Window,
+    now: Now,
+    outcome: Option<LoginOutcome>,
+}
+
+impl<K: Eq + Hash> LoginGuard<K> {
+    /// Ends the attempt as a credential failure, extending the streak (ADR-047).
+    pub fn fail(mut self) {
+        self.outcome = Some(LoginOutcome::Failure);
     }
 
-    /// Records a credential failure of an admitted attempt for `key`.
-    pub fn record_failure(&self, key: &K) {
+    /// Ends the attempt as a successful login: the failure streak ends, the admitted
+    /// attempt still counts toward the ceiling.
+    pub fn succeed(mut self) {
+        self.outcome = Some(LoginOutcome::Success);
+    }
+}
+
+/// Redacted: the key holds a handle and an IP (`SEC-001`).
+impl<K: Eq + Hash> std::fmt::Debug for LoginGuard<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginGuard")
+            .field("outcome", &self.outcome)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<K: Eq + Hash> Drop for LoginGuard<K> {
+    fn drop(&mut self) {
         let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
         let now = (self.now)();
-        // An admitted key stays in the map while its admission is in the window.
-        if let Some(attempts) = keys.buckets.get_mut(key) {
-            attempts.record_failure(self.rate, now);
-        }
-    }
-
-    /// Records a successful login for `key`: the failure streak ends, the admitted
-    /// attempts still count toward the ceiling.
-    pub fn record_success(&self, key: &K) {
-        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(attempts) = keys.buckets.get_mut(key) {
-            attempts.failures.clear();
+        // Only the entry that admitted this attempt; a recreated one is left alone.
+        let Some(attempts) = keys
+            .buckets
+            .get_mut(&self.key)
+            .filter(|attempts| attempts.generation == self.generation)
+        else {
+            return;
+        };
+        attempts.in_flight = false;
+        match self.outcome {
+            Some(LoginOutcome::Failure) => attempts.record_failure(self.rate, now),
+            Some(LoginOutcome::Success) => attempts.failures.clear(),
+            None => {}
         }
     }
 }
@@ -519,16 +597,21 @@ mod tests {
         assert_eq!(failure_delay(usize::MAX), Duration::from_secs(30));
     }
 
-    #[test]
-    fn login_attempts_stay_until_failures_leave_the_window_and_respect_the_bound() {
+    fn login_limiter(capacity: usize) -> (LoginLimiter<&'static str>, Arc<AtomicU64>) {
         let start = Instant::now();
         let offset = Arc::new(AtomicU64::new(0));
         let read = Arc::clone(&offset);
         let now: Now = Arc::new(move || start + Duration::from_millis(read.load(Ordering::SeqCst)));
-        let limiter = LoginLimiter::new(Window::new(10, Duration::from_millis(WINDOW_MS)), 1, now);
-        limiter.check("a").unwrap();
+        let rate = Window::new(10, Duration::from_millis(WINDOW_MS));
+        (LoginLimiter::new(rate, capacity, now), offset)
+    }
+
+    #[test]
+    fn login_attempts_stay_until_failures_leave_the_window_and_respect_the_bound() {
+        let (limiter, offset) = login_limiter(1);
+        let attempt = limiter.check("a").unwrap();
         offset.store(500, Ordering::SeqCst);
-        limiter.record_failure(&"a");
+        attempt.fail();
         // At capacity a new key is refused; the failing key is still tracked.
         assert!(limiter.check("b").is_err());
         // The admission left the window at 60 s but the failure at 60.5 s has not.
@@ -536,13 +619,55 @@ mod tests {
         assert!(limiter.check("b").is_err());
         // The next sweep, a second later, finds both outside the window.
         offset.store(WINDOW_MS + 1_100, Ordering::SeqCst);
-        limiter.check("b").unwrap();
-        // Recording for a key that is not tracked creates nothing.
-        limiter.record_failure(&"c");
-        limiter.record_success(&"c");
+        drop(limiter.check("b").unwrap());
         let keys = limiter.keys.lock().unwrap();
         assert_eq!(keys.buckets.len(), 1);
         assert!(keys.buckets.contains_key("b"));
+    }
+
+    #[test]
+    fn login_allows_one_attempt_in_flight_and_a_dropped_guard_releases_it() {
+        let (limiter, offset) = login_limiter(8);
+        let first = limiter.check("a").unwrap();
+        // Concurrent attempts are refused for 1 s and are not admitted.
+        for _ in 0..20 {
+            assert_eq!(limiter.check("a").unwrap_err(), IN_FLIGHT_RETRY);
+        }
+        drop(limiter.check("b").unwrap());
+        // A dropped guard (disconnect, early return) ends the attempt with no outcome.
+        drop(first);
+        let second = limiter.check("a").unwrap();
+        second.fail();
+        assert_eq!(limiter.check("a").unwrap_err(), Duration::from_secs(1));
+        offset.store(1_000, Ordering::SeqCst);
+        // Two admitted, twenty refused: eight of the ten still fit.
+        for _ in 0..8 {
+            limiter.check("a").unwrap().succeed();
+        }
+        assert!(limiter.check("a").is_err());
+    }
+
+    #[test]
+    fn login_entry_in_flight_is_not_evicted_and_a_stale_guard_changes_nothing() {
+        let (limiter, offset) = login_limiter(1);
+        let slow = limiter.check("a").unwrap();
+        // Long after the window, the in-flight entry survives sweeps and holds its slot.
+        offset.store(3 * WINDOW_MS, Ordering::SeqCst);
+        assert!(limiter.check("b").is_err());
+        assert_eq!(limiter.keys.lock().unwrap().buckets.len(), 1);
+        // Defence in depth: if the entry were replaced anyway, the old guard's late
+        // outcome must not touch the new entry.
+        limiter.keys.lock().unwrap().buckets.remove("a");
+        let fresh = limiter.check("a").unwrap();
+        slow.fail();
+        {
+            let keys = limiter.keys.lock().unwrap();
+            let entry = &keys.buckets["a"];
+            assert!(entry.in_flight);
+            assert!(entry.failures.is_empty());
+        }
+        fresh.succeed();
+        drop(limiter.check("a").unwrap());
     }
 
     #[test]
