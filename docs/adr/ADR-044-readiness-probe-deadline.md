@@ -1,8 +1,8 @@
 # ADR-044: Whole-probe PostgreSQL readiness deadline
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
-- **Deciders:** project owner
+- **Deciders:** project owner, 2026-12-22 (owner rule: accept when Claude, codex and codex2 agree; they agreed after a recorded multi-round review)
 
 ## Context
 
@@ -14,7 +14,7 @@ OPS-015 keeps liveness independent of dependencies; OPS-016 makes readiness Post
 
 Recommend **2 seconds for the complete PostgreSQL probe**, covering pool acquisition and query execution together in one `tokio::time::timeout`. The handler first checks the drain flag; a draining server returns `503` without waiting. Only successful completion before the deadline, followed by a second ready-flag check, returns `200`. Timeout and PostgreSQL error return `503`; preserve sanitized diagnostics, using a fixed timeout category without database URLs or SQL/provider details.
 
-Drop/cancel the probe future on timeout and verify that repeated timed-out probes do not exhaust the pool. This bounds application waiting, not an assertion that PostgreSQL has instantly killed all backend work. Do not change the 5-second general pool acquisition timeout, add Redis to readiness, or change `/healthz`. Redis degradation still needs its own metric and alert when integrated; Proposed ADR-028 is not accepted by this proposal.
+Drop/cancel the probe future on timeout and verify that repeated timed-out probes do not exhaust the pool. This bounds application waiting, not an assertion that PostgreSQL has instantly killed all backend work. Do not change the 5-second general pool acquisition timeout, add Redis to readiness, or change `/healthz`. Redis degradation still needs its own metric and alert when integrated. This ADR does not decide the metrics exporter (ADR-028).
 
 Implementation is confined to the shared readiness helper, its tests and operational endpoint documentation. Use paused time/pending probe tests to show the whole deadline includes acquisition/query waiting; cover prompt success, database error, timeout returning 503, drain before/during probe, repeated cancellation/pool reuse, and dependency-free liveness. Record environment and false failures when assessing the proposed value.
 

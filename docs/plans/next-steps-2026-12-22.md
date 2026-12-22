@@ -41,7 +41,10 @@
   - **[ADR-042](../adr/ADR-042-websocket-auth-failure-bound.md):** terminal bound for repeated WS auth failures.
   - **[ADR-043](../adr/ADR-043-storage-recovery-policy.md):** storage-recovery policy, including how the "recovery blocked" diagnostic reaches the UI.
   - **[ADR-044](../adr/ADR-044-readiness-probe-deadline.md):** readiness whole-probe deadline.
-  - **[ADR-045](../adr/ADR-045-proxy-client-identity-and-abuse-escalation.md):** client IP identity behind the tunnel (trusted proxy and forwarded headers), plus the SEC-018 "increasing delay" schedule and the PRO-025 4009 escalation threshold.
+  - **[ADR-045](../adr/ADR-045-proxy-client-identity-and-abuse-escalation.md):** client IP identity behind the tunnel (trusted proxy and forwarded headers).
+  - **[ADR-047](../adr/ADR-047-login-failure-delay-schedule.md):** SEC-018 login delay schedule.
+  - **[ADR-048](../adr/ADR-048-frame-abuse-escalation-to-4009.md):** PRO-025 4009 escalation threshold.
+  - **[ADR-049](../adr/ADR-049-redis-for-ephemeral-state-with-interim-in-process-rate-limit-counters.md):** Redis and interim in-process counters.
   - Also `docs/gates/G1.md` and `G2.md` as **unsigned** evidence inventories.
 - **0f:** this plan lands in `docs/plans/`.
 
@@ -51,11 +54,11 @@
   - `governor` / `tower_governor` are named in `prj-docs/03_technology_stack.md:55` for in-process limiting, with Redis counters for cross-instance limits.
   - DEC-007 does not require an ADR for this dependency class.
   - The PR still needs WF-018 vetting, a WF-017 workspace declaration, a `deny.toml` wrapper entry like `redis` (line 82), and a cargo-audit run.
-  - ADR-008 (Redis counters) applies once multi-instance exists; the counters move to Redis in Phase 3.
+  - ADR-049 proposes interim in-process counters and requires shared counters in Redis before a second server serves traffic; it remains Proposed.
 - **1a, smallest usable increment:**
   - SEC-020 per-user send bucket and SEC-022 per-connection frame bucket, replying `rate_limited` with `retry_after_ms`.
   - No client change: `relay-sync/src/lib.rs:291` already backs off and keeps pending sends.
-  - The 4009 escalation waits for ADR-045.
+  - The 4009 escalation waits for ADR-048.
   - Tests: one shared limit across a user's devices, refill, independent users, frame abuse.
   - **Exit:** normal Android↔CLI chat is unaffected; a CLI flood is throttled and then recovers.
 - **1b, HTTP limits exactly as the rules say:**
@@ -63,7 +66,7 @@
   - Use the socket peer IP from Axum `ConnectInfo`.
   - Behind the tunnel every peer is the loopback address, so the limits act per handle and globally. That is strict, but it follows the rules as written.
   - Forwarded headers are trusted **only after ADR-045**.
-  - The "increasing delay" is added after ADR-045 too.
+  - The "increasing delay" is added after ADR-047.
   - Resend and reset limits are **not changed**; ADR-031 already sets them (`modules/auth/service.rs:38`).
   - Limiter maps are bounded and have eviction.
 - **Owner rule:** no remote-friend tunnel sessions until 1b merges.
@@ -91,7 +94,7 @@
 - Add the `redis` crate through the existing `deny.toml:82` wrapper.
 - Redis SessionKicker publishes and subscribes on `user:{id}` (ADR-017).
 - Add a degraded gauge, plus a **real alert rule** committed under `infrastructure/monitoring/`.
-- Rate-limit counters move to Redis (ADR-008).
+- Rate-limit counters move to Redis as proposed in ADR-049 before a second server instance serves traffic.
 - Tests: revoke across two instances; Redis down falls back to the 15-minute SEC-012 bound.
 - WakeBus and presence are not in scope (ADR-009 trigger).
 
@@ -141,8 +144,8 @@
 1. **Add `BRANCH_PROTECTION_TOKEN`:** a fine-grained token, repository-scoped, with Administration read-only.
 2. **Accept ADR-040 option A (4012).**
 3. **Start provisioning the Apple account, an iOS device and a Firebase project now.** G1 needs them, and G2 cannot be signed before G1.
-4. **Accept ADR-028 (metrics).** Phase 3 needs it.
-5. **Accept ADR-036 in part:** the 15 s connect timeout now; the Android network callback after the baseline run.
+4. **Accept ADR-028 (metrics).** Phase 3 needs it. Follow up by correcting WF-015’s `relay-observability` routing requirement for the server-local instrumentation before the next gate (DEC-013).
+5. **Accept ADR-036** (narrowed to the 15 s connect timeout); Android network callbacks require a separate Proposed ADR and owner acceptance before implementation.
 6. **Rule:** no remote-friend tunnel sessions until Phase 1b merges.
 7. **OK to delete the stale branches and the worktree (0c).**
 8. **Review the 0e drafts as they arrive.** Recommendations:

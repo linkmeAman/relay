@@ -1,6 +1,6 @@
 # ADR-008: Redis for ephemeral state
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-049
 - **Date:** 2026-12-07
 - **Deciders:** project owner (G0 sign-off)
 
