@@ -105,8 +105,16 @@ class StorageRecoveryController extends Notifier<StorageOpenOutcome?> {
 
 /// The connection phases the banner shows; `updateRequired` drives the router
 /// instead and never reaches the banner (`design/14` §0). `serverUpdateNeeded`
-/// is a resync only a server update can finish (ADR-029).
-enum ChatConnection { live, connecting, updating, offline, serverUpdateNeeded }
+/// is a resync only a server update can finish (ADR-029). `replaced` waits for
+/// the user to reconnect, and is never a sign-out (ADR-040).
+enum ChatConnection {
+  live,
+  connecting,
+  updating,
+  offline,
+  serverUpdateNeeded,
+  replaced,
+}
 
 /// Connection state for the banner (UID-018): the phase, and how long it has
 /// not been live, which only ever reads zero or [bannerThreshold].
@@ -165,6 +173,7 @@ class ConnectionStatusController extends Notifier<ConnectionStatus> {
       ConnectionPhase.updating => ChatConnection.updating,
       ConnectionPhase.offline => ChatConnection.offline,
       ConnectionPhase.serverUpdateNeeded => ChatConnection.serverUpdateNeeded,
+      ConnectionPhase.replaced => ChatConnection.replaced,
       // The router blocks on the update screen; the banner ignores it.
       ConnectionPhase.updateRequired => null,
     };
@@ -182,6 +191,17 @@ class ConnectionStatusController extends Notifier<ConnectionStatus> {
         notLiveFor: ConnectionStatus.bannerThreshold,
       );
     });
+  }
+
+  /// The banner's reconnect action after `replaced`: the engine restarts with
+  /// the same session, and the next phase arrives through [watchConnection]
+  /// (ADR-040). A failure keeps the banner up, so the user can tap again.
+  Future<void> reconnect() async {
+    try {
+      await ref.read(chatRepositoryProvider).reconnect();
+    } on Object {
+      // Still replaced or offline; the banner keeps offering the action.
+    }
   }
 }
 

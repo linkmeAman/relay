@@ -106,6 +106,8 @@ enum ListenStep {
     Reset(EventSeq),
     Unauthorized,
     SessionRevoked,
+    /// Close `4012`: a newer connection of this device took over (ADR-040).
+    Replaced,
     TransientDrop,
 }
 
@@ -220,6 +222,13 @@ async fn listen_with_schedule(
             ListenStep::SessionRevoked => {
                 clear_session(store, state).await?;
                 return Err(Error::Ws(WsError::SessionRevoked));
+            }
+            ListenStep::Replaced => {
+                // Stop listening without a reconnect or refresh, and keep the saved
+                // session and cursor (`CE-043`, `PRO-020`, ADR-040). The connection lock
+                // is held until the process exits.
+                println!("replaced");
+                return Err(Error::Ws(WsError::Replaced));
             }
             ListenStep::TransientDrop => {
                 reconnector.on_disconnected(started.elapsed());
@@ -354,6 +363,7 @@ impl Connection<'_> {
                     Ok(_) => {}
                     Err(WsError::Unauthorized) => return Ok(ListenStep::Unauthorized),
                     Err(WsError::SessionRevoked) => return Ok(ListenStep::SessionRevoked),
+                    Err(WsError::Replaced) => return Ok(ListenStep::Replaced),
                     Err(WsError::UnsupportedVersion) => {
                         return Err(Error::Ws(WsError::UnsupportedVersion));
                     }

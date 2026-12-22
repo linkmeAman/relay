@@ -288,6 +288,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'This server needs an update to finish syncing. Ask its owner to update it.';
 
   @override
+  String get connectionReplaced =>
+      'This device connected elsewhere. Tap to reconnect.';
+
+  @override
+  String get connectionReconnect => 'Reconnect';
+
+  @override
   String get newChatSearchHint => 'friend_username';
 
   @override

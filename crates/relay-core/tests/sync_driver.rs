@@ -1485,6 +1485,98 @@ async fn close_4002_signs_out_without_checking_me() {
     assert_eq!(chat.pending().await.unwrap()[0].client_message_id, pending);
 }
 
+/// ADR-040 (`CE-043`, `PRO-020`): `4012` stops the driver in `Replaced` with no
+/// refresh, no reconnect and no sign-out; the session, cursor and pending send stay.
+#[tokio::test]
+async fn close_4012_stops_as_replaced_and_keeps_session_cursor_and_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    relay_storage::Store::open(&path, &[3; 32])
+        .unwrap()
+        .apply_batch(&[], EventSeq(7), identity().user_id)
+        .unwrap();
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let api = support::Fake::default();
+    let account = Arc::new(AccountService::new(api.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let mut sessions = account.session_stream();
+    sessions.borrow_and_update();
+    let chat = ChatService::new(FakeChat, account.clone(), identity().user_id, store.clone());
+    let pending = chat
+        .send(
+            "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+            "queued".into(),
+        )
+        .await
+        .unwrap();
+    let (first_tx, first) = mpsc::channel(4);
+    let (_second_tx, second) = mpsc::channel(4);
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let mut handle = SyncDriver::spawn(
+        ReconnectingTransport {
+            connections: Mutex::new([first, second].into()),
+            hello,
+        },
+        FakeChat,
+        account.clone(),
+        store,
+        identity(),
+        chat.outbound_signal(),
+        CancellationToken::new(),
+    );
+    assert_eq!(hellos.recv().await, Some(EventSeq(7)));
+    first_tx.send(Err(WsError::Replaced)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while *handle.state.borrow_and_update() != SyncState::Replaced {
+            handle.state.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        handle.state.changed().await.is_err(),
+        "the driver stops after 4012"
+    );
+    assert_eq!(hellos.recv().await, None, "no reconnect after 4012");
+    assert_eq!(account.whoami().await, Ok(identity()));
+    assert!(
+        !sessions.has_changed().unwrap(),
+        "4012 neither signs out nor rotates the session"
+    );
+    let calls = api.calls();
+    assert_eq!(
+        calls.iter().filter(|c| c.starts_with("refresh:")).count(),
+        1,
+        "only the restore refresh; 4012 refreshes nothing: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("revoke") || c.starts_with("me:"))
+    );
+    // A later send only queues: the stopped driver cannot pick it up.
+    chat.send(
+        "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+        "after replacement".into(),
+    )
+    .await
+    .unwrap();
+    let rows = chat.pending().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|row| row.client_message_id == pending));
+    assert!(
+        rows.iter()
+            .all(|row| row.status == relay_storage::PendingStatus::Pending)
+    );
+    assert_eq!(
+        relay_storage::Store::open(&path, &[3; 32])
+            .unwrap()
+            .cursor()
+            .unwrap(),
+        EventSeq(7)
+    );
+}
+
 struct FixedClock(std::time::SystemTime);
 impl relay_domain::Clock for FixedClock {
     fn now(&self) -> relay_domain::Timestamp {

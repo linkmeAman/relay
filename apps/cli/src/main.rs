@@ -67,6 +67,10 @@ pub(crate) enum Error {
     Runtime,
 }
 
+/// Exit status when a newer connection of this device replaced this one (close `4012`,
+/// ADR-040), so scripts can tell it from other failures and reconnect deliberately.
+const EXIT_REPLACED: u8 = 3;
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -88,8 +92,15 @@ fn main() -> ExitCode {
                     eprintln!("{error}");
                 }
             }
-            ExitCode::FAILURE
+            exit_code(&error)
         }
+    }
+}
+
+fn exit_code(error: &Error) -> ExitCode {
+    match error {
+        Error::Ws(WsError::Replaced) => ExitCode::from(EXIT_REPLACED),
+        _ => ExitCode::FAILURE,
     }
 }
 
@@ -167,6 +178,9 @@ fn friendly_ws_error(error: WsError) -> &'static str {
         WsError::FrameTooLarge => "invalid_frame: Message is empty or too long.",
         WsError::UnsupportedVersion => {
             "unsupported_version: Client protocol version is unsupported; update relay."
+        }
+        WsError::Replaced => {
+            "replaced: This device connected elsewhere; the saved session is kept. Run the command again to reconnect."
         }
         WsError::InvalidUrl => "invalid_url: Invalid server URL; check relay server.",
         _ => "disconnected: WebSocket connection lost; try again.",
@@ -248,6 +262,24 @@ mod tests {
             })
         );
         assert!(limit.contains("sign out every device and free the slots"));
+    }
+
+    /// ADR-040: a replaced connection has its own message and exit status, never the
+    /// sign-out text or the generic failure status.
+    #[test]
+    fn replaced_has_its_own_message_and_exit_status() {
+        let message = friendly_ws_error(WsError::Replaced);
+        assert!(message.starts_with("replaced: "));
+        assert!(message.contains("session is kept"));
+        assert!(!message.contains("log in again"));
+        assert_eq!(
+            exit_code(&Error::Ws(WsError::Replaced)),
+            ExitCode::from(EXIT_REPLACED)
+        );
+        assert_eq!(
+            exit_code(&Error::Ws(WsError::SessionRevoked)),
+            ExitCode::FAILURE
+        );
     }
 
     #[test]

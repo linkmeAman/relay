@@ -48,3 +48,23 @@ keep reading so the following close `4003` maps to
 `WsError::UnsupportedVersion` (update required, no retry). A mismatched
 frame of any other type or code is still rejected as `Decode`.
 
+## Close code `4012`: replaced by a newer connection of this device (`ADR-040`, `PRO-015`, `PRO-019`, `PRO-020`, `CE-043`)
+
+Close codes travel in the WebSocket close frame, not in a JSON envelope, so
+they have no golden fixture. `relay_protocol::CloseCode` is the single table;
+its tests pin every number (`ws_close_codes_match_protocol_table`).
+
+- **Meaning:** `4012` (`CloseCode::ConnectionReplaced`) closes a connection that
+  a newer connection of the same user and device replaced. It is not a
+  revocation: `4002` stays the only sign-out close.
+- **Client action:** `relay-network` decodes it to `WsError::Replaced`. The core
+  driver stops in `SyncState::Replaced` (bridge state `replaced`) with no
+  refresh and no automatic reconnect, and keeps the credentials, cursor and
+  pending sends. Ordinary chat reads and sends never restart it; an explicit
+  reconnect (`chat_reconnect`) or a lifecycle resume (`PRO-030`) does. The CLI
+  prints `replaced`, exits with status 3 and keeps the saved session.
+- **Rollout:** clients understand `4012` before any server sends it. Until the
+  server change and the `ADR-040` rollout gate land, the server still closes a
+  replaced connection with `4002`, so this is additive on envelope version `1`
+  (`PRO-013`): no frame, field or existing close code changes meaning.
+

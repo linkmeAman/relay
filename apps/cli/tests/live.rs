@@ -9,7 +9,11 @@ use std::{
     fs,
     io::{BufRead, BufReader},
     net::TcpListener,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -346,6 +350,79 @@ fn listen_clears_session_on_4002_and_exits_nonzero() {
     thread.join().unwrap();
 }
 
+/// ADR-040 (`CE-043`, `PRO-020`): a controlled peer closes with `4012` (the real server
+/// does not send it yet). `listen` prints "replaced" and exits with status 3, keeps the
+/// saved session and cursor, and makes no second connection or refresh. A later
+/// `listen` reconnects with the same saved session and cursor.
+#[test]
+fn listen_stops_on_4012_keeps_session_and_does_not_reconnect() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    // A second step only counts a reconnect; the server thread is not joined.
+    let (url, _server) = start_server(2, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(idx, 0, "unexpected request {}", info.path_and_query);
+        assert!(info.is_ws_upgrade);
+        ServerAction::Ws(Box::new(|mut conn| {
+            let _ = conn.recv();
+            conn.send_close(4012);
+            let _ = conn.recv();
+        }))
+    });
+
+    let cli = Cli::new("listen-4012");
+    cli.configure(&url, Some(15));
+    let before = cli.state();
+    let output = cli.run(&["listen"], None);
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "replaced\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("replaced: "), "{stderr}");
+    assert!(!stderr.contains("revoked"), "{stderr}");
+    assert_no_secrets(&output.stdout, &output.stderr);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        1,
+        "no reconnect or refresh"
+    );
+    assert_eq!(cli.state(), before);
+
+    // A later invocation is the explicit reconnect: same session, same cursor.
+    let (url2, server2) = start_server(1, |_idx, info| {
+        assert!(info.is_ws_upgrade);
+        assert_eq!(info.authorization.as_deref(), Some("Bearer test-access"));
+        ServerAction::Ws(Box::new(|mut conn| {
+            let Some(WsMsg::Text(hello)) = conn.recv() else {
+                panic!("expected sync.hello");
+            };
+            let hello: Value = serde_json::from_str(&hello).unwrap();
+            assert_eq!(hello["payload"]["cursor"], 15);
+            conn.send_json(&json!({
+                "version": 1, "type": "sync.caught_up", "payload": { "head": 15 }
+            }));
+            let _ = conn.recv();
+        }))
+    });
+    let mut state = cli.state();
+    state["server_url"] = json!(url2);
+    fs::write(cli.dir.join("session.json"), state.to_string()).unwrap();
+    let mut child = cli.spawn(&["listen"], None);
+    let lines = stdout_lines(&mut child);
+    assert_eq!(
+        lines.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "caught up at 15"
+    );
+    send_sigint(&child);
+    assert!(
+        child
+            .wait_with_output_timeout(Duration::from_secs(10))
+            .status
+            .success()
+    );
+    server2.join().unwrap();
+}
+
 #[test]
 fn listen_refreshes_once_on_4001_and_reconnects() {
     let (url, thread) = start_server(3, |idx, info| match idx {
@@ -602,4 +679,34 @@ fn send_clears_session_on_4002_without_checking_me() {
     assert!(cli.state()["session"].is_null());
     assert!(cli.state()["event_cursor"].is_null());
     thread.join().unwrap();
+}
+
+/// ADR-040: `4012` during `send` keeps the saved session, is not retried, and exits with
+/// status 3; it is never handled as the `4002` sign-out.
+#[test]
+fn send_keeps_session_on_4012_without_retrying() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let (url, _server) = start_server(2, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(idx, 0, "unexpected request {}", info.path_and_query);
+        assert!(info.is_ws_upgrade);
+        ServerAction::Ws(Box::new(|mut conn| {
+            let _ = conn.recv();
+            conn.send_close(4012);
+            let _ = conn.recv();
+        }))
+    });
+
+    let cli = Cli::new("send-4012");
+    cli.configure(&url, Some(15));
+    let before = cli.state();
+    let output = cli.run(&["send", CONVERSATION, "hello"], None);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("replaced: "), "{stderr}");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(requests.load(Ordering::SeqCst), 1, "no retry or refresh");
+    assert_eq!(cli.state(), before);
 }

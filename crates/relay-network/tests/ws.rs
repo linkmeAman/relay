@@ -294,6 +294,30 @@ async fn typed_frames_round_trip() {
     receiver.close().await;
 }
 
+/// ADR-040 (`CE-043`, `PRO-020`): a real close frame with `4012` decodes to the typed
+/// replacement error, with its reason text ignored.
+#[tokio::test]
+async fn close_4012_decodes_to_replaced() {
+    let server = TestWsServer::start(
+        |_| UpgradeDecision::Accept,
+        |mut ws| async move {
+            ws.send(Message::Close(Some(CloseFrame {
+                code: WsCloseCode::from(CloseCode::ConnectionReplaced.as_u16()),
+                reason: "replaced".into(),
+            })))
+            .await
+            .unwrap();
+        },
+    )
+    .await;
+
+    let (_sender, mut receiver) = WsClient::connect(&server.http_origin(), "tok")
+        .await
+        .unwrap();
+    assert_eq!(receiver.recv().await, Err(WsError::Replaced));
+    receiver.close().await;
+}
+
 #[tokio::test]
 async fn close_codes_map_4001_4002_4003_and_others() {
     for (code, expected) in [

@@ -48,6 +48,7 @@ DateTime _localTimestamp(String value) {
 /// build does not know keeps the last known phase. `reset_required` is the
 /// engine waiting on a server that can't name its snapshot head, which only a
 /// server update resolves (ADR-029), so it never reads as "Updating…".
+/// `replaced` (close 4012) keeps the session and is not a sign-out (ADR-040).
 ConnectionPhase? _phase(String state) {
   return switch (state) {
     'live' => ConnectionPhase.live,
@@ -56,6 +57,7 @@ ConnectionPhase? _phase(String state) {
     'reset_required' => ConnectionPhase.serverUpdateNeeded,
     'offline' || 'signed_out' => ConnectionPhase.offline,
     'update_required' => ConnectionPhase.updateRequired,
+    'replaced' => ConnectionPhase.replaced,
     _ => null,
   };
 }
@@ -269,6 +271,12 @@ class BridgeChatRepository implements ChatRepository {
         clientMessageId: clientMessageId,
       ),
     );
+  }
+
+  @override
+  Future<void> reconnect() async {
+    await _ensureConfigured();
+    await _call(_api.reconnect);
   }
 
   @override

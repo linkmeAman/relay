@@ -77,6 +77,11 @@ pub enum WsError {
     /// update (`CE-043`, `PRO-020`, `UID-022`).
     #[error("WebSocket protocol version unsupported")]
     UnsupportedVersion,
+    /// Server closed with `4012` (`CloseCode::ConnectionReplaced`): a newer
+    /// connection of this device replaced this one. Callers stop automatic
+    /// reconnect and keep the credentials (`CE-043`, `PRO-020`, ADR-040).
+    #[error("WebSocket connection replaced by a newer connection of this device")]
+    Replaced,
     /// Server closed the WebSocket with another close code.
     #[error("WebSocket closed with code {0}")]
     Closed(u16),
@@ -550,6 +555,8 @@ fn map_close_frame(frame: Option<CloseFrame>) -> WsError {
                 WsError::SessionRevoked
             } else if code == CloseCode::ProtocolViolation.as_u16() {
                 WsError::UnsupportedVersion
+            } else if code == CloseCode::ConnectionReplaced.as_u16() {
+                WsError::Replaced
             } else {
                 WsError::Closed(code)
             }
@@ -768,6 +775,19 @@ mod tests {
             WsError::Closed(4008)
         );
         assert_eq!(map_close_frame(None), WsError::ConnectionClosed);
+    }
+
+    /// ADR-040: `4012` is a typed replacement, never a generic `Closed(4012)` that
+    /// callers would retry, and never the `4002` sign-out.
+    #[test]
+    fn close_code_4012_maps_to_replaced() {
+        let replaced = map_close_frame(Some(CloseFrame {
+            code: WsCloseCode::from(4012),
+            reason: Default::default(),
+        }));
+        assert_eq!(replaced, WsError::Replaced);
+        assert_ne!(replaced, WsError::SessionRevoked);
+        assert_ne!(replaced, WsError::Closed(4012));
     }
 
     #[test]

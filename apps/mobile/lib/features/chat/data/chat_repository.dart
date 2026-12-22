@@ -14,7 +14,10 @@ final chatRepositoryProvider = Provider<ChatRepository>(
 /// server's close 4003, which blocks the app on the update screen.
 /// `serverUpdateNeeded` is the engine's `reset_required`: the server can't
 /// name the head a resync needs, so syncing waits for a server update while
-/// local data stays as it is (ADR-029).
+/// local data stays as it is (ADR-029). `replaced` is the server's close 4012:
+/// a newer connection of this device took over, so the engine stopped while
+/// keeping the session; only [ChatRepository.reconnect] or a resume restarts it
+/// (ADR-040).
 enum ConnectionPhase {
   live,
   connecting,
@@ -22,6 +25,7 @@ enum ConnectionPhase {
   offline,
   updateRequired,
   serverUpdateNeeded,
+  replaced,
 }
 
 abstract class ChatRepository {
@@ -57,8 +61,13 @@ abstract class ChatRepository {
   Future<void> discard(String conversationId, String clientMessageId);
 
   /// What the engine can do now: `live`, `connecting`, `updating`, `offline`,
-  /// `updateRequired` or `serverUpdateNeeded` (UID-018, UID-022, ADR-029).
+  /// `updateRequired`, `serverUpdateNeeded` or `replaced` (UID-018, UID-022,
+  /// ADR-029, ADR-040).
   Stream<ConnectionPhase> watchConnection();
+
+  /// Reconnects after `replaced` with the same session; nothing else restarts
+  /// a replaced engine (ADR-040).
+  Future<void> reconnect();
 
   /// Whether [handle] belongs to the signed-in account, so the new chat form can
   /// block chatting with yourself inline. The account's own handle is not
@@ -125,6 +134,9 @@ class UnimplementedChatRepository implements ChatRepository {
 
   @override
   Stream<ConnectionPhase> watchConnection() => _unavailable();
+
+  @override
+  Future<void> reconnect() => _unavailable();
 
   @override
   Future<bool> isSelf(String handle) => _unavailable();

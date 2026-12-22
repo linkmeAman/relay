@@ -58,6 +58,9 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
     service: Option<(SessionIdentity, Arc<ChatService<NetworkChatApi, B>>)>,
     recovery: Arc<tokio::sync::Mutex<()>>,
     driver: Option<Arc<DriverControl>>,
+    /// Identity of the last started driver. A `4012` stop gates only this identity;
+    /// another account or device starts normally (ADR-040).
+    started_for: Option<SessionIdentity>,
     changes: tokio::sync::broadcast::Sender<ChatChange>,
 }
 
@@ -77,12 +80,14 @@ impl<B: AccountApi> ChatRuntime<B> {
             service: None,
             recovery: Arc::new(tokio::sync::Mutex::new(())),
             driver: None,
+            started_for: None,
             changes,
         }
     }
 
     pub(crate) fn clear(&mut self) {
         self.stop_driver();
+        self.started_for = None;
         self.service = None;
         self.config = None;
     }
@@ -136,6 +141,14 @@ impl<B: AccountApi> ChatRuntime<B> {
             self.stop_driver();
             self.service = None;
         }
+    }
+
+    /// Whether `event` moves to a session identity other than the last started
+    /// driver's, which lifts the `4012` gate. A token rotation of the same user,
+    /// device and session keeps it (ADR-040).
+    fn lifts_replaced_gate(&self, event: &SessionEvent) -> bool {
+        matches!(event, SessionEvent::Rotated(session)
+            if self.started_for != Some(session.identity()))
     }
 
     fn configure(&mut self, data_dir: PathBuf, key: Vec<u8>) -> Result<(), CoreError> {
@@ -224,6 +237,8 @@ impl EngineRuntime {
     }
 
     /// Lazily open the signed-in user's encrypted store after chat configuration.
+    /// This starts the sync driver if none runs, but never restarts one that a
+    /// newer connection of this device replaced (`4012`, ADR-040).
     pub async fn chat(
         &self,
     ) -> Result<Arc<ChatService<NetworkChatApi, NetworkAccountApi>>, CoreError> {
@@ -231,8 +246,19 @@ impl EngineRuntime {
         let api = self.chat_api()?;
         let mut chat = self.chat.lock().await;
         let service = chat.get(account.clone(), api).await?;
-        self.start_chat_driver(&mut chat, account).await?;
+        self.start_chat_driver(&mut chat, account, false).await?;
         Ok(service)
+    }
+
+    /// The user's explicit reconnect: restart sync after a newer connection of
+    /// this device replaced this one (`4012`, ADR-040). The stored session, cursor
+    /// and pending sends are reused. A running driver is left as it is.
+    pub async fn chat_reconnect(&self) -> Result<(), CoreError> {
+        let account = self.account()?;
+        let api = self.chat_api()?;
+        let mut chat = self.chat.lock().await;
+        chat.get(account.clone(), api).await?;
+        self.start_chat_driver(&mut chat, account, true).await
     }
 
     /// Fetch `/me` and, when chat storage is configured, cache it (ADR-031).
@@ -272,18 +298,25 @@ impl EngineRuntime {
         self.chat_supervisor.subscribe_state()
     }
 
+    /// A real lifecycle resume may restart a replaced driver (`PRO-030`, ADR-040).
     pub(crate) async fn resume_chat(&self) -> Result<(), CoreError> {
         let account = self.account()?;
         let mut chat = self.chat.lock().await;
-        self.start_chat_driver(&mut chat, account).await
+        self.start_chat_driver(&mut chat, account, true).await
     }
 
+    /// `explicit` is a user reconnect or a lifecycle resume; only these may
+    /// restart after `4012` (ADR-040).
     async fn start_chat_driver(
         &self,
         chat: &mut ChatRuntime<NetworkAccountApi>,
         account: Arc<AccountService<NetworkAccountApi>>,
+        explicit: bool,
     ) -> Result<(), CoreError> {
         use crate::chat::{network::NetworkSyncTransport, sync_driver::SyncDriver};
+        if explicit {
+            self.chat_supervisor.retire_replaced();
+        }
         if self.chat_supervisor.is_live() {
             return Ok(());
         }
@@ -308,24 +341,31 @@ impl EngineRuntime {
         let store = service.store.clone();
         let outbound = service.outbound_signal();
         let identity = *identity;
+        if chat.started_for != Some(identity) {
+            // The replacement gate belonged to another session identity.
+            self.chat_supervisor.clear_replaced();
+        }
         let token = self.cancellation_token()?;
-        let control = self.chat_supervisor.start(
-            token,
-            |token| {
-                SyncDriver::spawn(
-                    NetworkSyncTransport::new(url),
-                    api,
-                    account,
-                    store,
-                    identity,
-                    outbound,
-                    token,
-                )
-            },
-            |forwarder| self.spawn(forwarder),
-        );
+        let spawn = |token: tokio_util::sync::CancellationToken| {
+            SyncDriver::spawn(
+                NetworkSyncTransport::new(url),
+                api,
+                account,
+                store,
+                identity,
+                outbound,
+                token,
+            )
+        };
+        let track = |forwarder: crate::chat::supervisor::Forwarder| self.spawn(forwarder);
+        let control = if explicit {
+            self.chat_supervisor.start_explicit(token, spawn, track)
+        } else {
+            self.chat_supervisor.start(token, spawn, track)
+        };
         if let Some(control) = control {
             chat.driver = Some(control);
+            chat.started_for = Some(identity);
         }
         Ok(())
     }
@@ -345,6 +385,10 @@ impl EngineRuntime {
                         let mut chat = chat.lock().await;
                         let event = events.borrow_and_update().clone();
                         chat.session_event(&event).await;
+                        // A token rotation keeps the 4012 gate; a new identity clears it.
+                        if chat.lifts_replaced_gate(&event) {
+                            crate::chat::supervisor::clear_replaced(&state);
+                        }
                         if matches!(event, SessionEvent::SignedOut) {
                             state.send_if_modified(|current| {
                                 if *current == crate::chat::sync_driver::SyncState::UpdateRequired { return false; }
@@ -398,6 +442,40 @@ mod tests {
         account.clear_if(first).await;
         assert_eq!(account.whoami().await.unwrap(), current);
         assert_eq!(fake.calls().len(), calls);
+    }
+
+    /// ADR-040: only a rotation to another identity lifts the `4012` gate. New tokens
+    /// for the same user, device and session keep it; a changed user, device or
+    /// session id alone lifts it. Sign-out has its own path (state `SignedOut`).
+    #[test]
+    fn replaced_gate_follows_the_session_identity() {
+        use crate::StoredSession;
+        let replaced = stored("refresh");
+        let mut chat = ChatRuntime::<Fake>::default();
+        assert!(chat.lifts_replaced_gate(&SessionEvent::Rotated(replaced.clone())));
+        chat.started_for = Some(replaced.identity());
+        let rotated = StoredSession {
+            refresh_token: "rotated-refresh".into(),
+            ..replaced.clone()
+        };
+        assert_ne!(rotated.refresh_token, replaced.refresh_token);
+        assert!(!chat.lifts_replaced_gate(&SessionEvent::Rotated(rotated)));
+        assert!(!chat.lifts_replaced_gate(&SessionEvent::SignedOut));
+        let user = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000091".parse().unwrap(),
+            ..replaced.clone()
+        };
+        let device = StoredSession {
+            device_id: "00000000-0000-0000-0000-000000000092".parse().unwrap(),
+            ..replaced.clone()
+        };
+        let session = StoredSession {
+            session_id: "00000000-0000-0000-0000-000000000093".parse().unwrap(),
+            ..replaced
+        };
+        for changed in [user, device, session] {
+            assert!(chat.lifts_replaced_gate(&SessionEvent::Rotated(changed)));
+        }
     }
 
     #[test]

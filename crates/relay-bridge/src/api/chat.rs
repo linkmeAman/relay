@@ -178,7 +178,8 @@ impl From<ChatChange> for ChatChangeEvent {
 /// Current sync state and, when offline, its next retry delay.
 pub struct ChatSyncState {
     /// `connecting`, `catching_up`, `live`, `offline`, `reset_required`,
-    /// `update_required` or `signed_out`.
+    /// `update_required`, `replaced` or `signed_out`. `replaced` (close `4012`,
+    /// ADR-040) keeps the session; only [`chat_reconnect`] or a resume reconnects.
     pub state: String,
     /// Delay until the next reconnect attempt while `offline`.
     pub retry_in_ms: Option<u64>,
@@ -193,6 +194,7 @@ impl From<SyncState> for ChatSyncState {
             SyncState::Offline { retry_in_ms } => ("offline", Some(retry_in_ms)),
             SyncState::ResetRequired => ("reset_required", None),
             SyncState::UpdateRequired => ("update_required", None),
+            SyncState::Replaced => ("replaced", None),
             SyncState::SignedOut => ("signed_out", None),
         };
         Self {
@@ -283,6 +285,17 @@ pub async fn chat_configure(data_dir: String, db_key: Vec<u8>) -> Result<(), Bri
         Ok(EngineRuntime::global()?
             .chat_configure(data_dir.into(), db_key)
             .await?)
+    })
+    .await
+}
+
+/// Reconnect after a newer connection of this device replaced this one (close
+/// `4012`, ADR-040). Ordinary chat calls never restart a replaced engine; this
+/// user action does, with the same session, cursor and pending sends.
+pub async fn chat_reconnect() -> Result<(), BridgeError> {
+    guard_async(async {
+        let _session = super::ACCOUNT_SWITCH.read().await;
+        Ok(EngineRuntime::global()?.chat_reconnect().await?)
     })
     .await
 }
@@ -501,6 +514,8 @@ mod tests {
             (S::Offline { retry_in_ms: 42 }, "offline", Some(42)),
             (S::ResetRequired, "reset_required", None),
             (S::SignedOut, "signed_out", None),
+            (S::UpdateRequired, "update_required", None),
+            (S::Replaced, "replaced", None),
         ] {
             let dto: ChatSyncState = state.into();
             assert_eq!((dto.state.as_str(), dto.retry_in_ms), (name, retry));

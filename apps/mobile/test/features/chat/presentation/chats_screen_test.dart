@@ -257,6 +257,68 @@ void main() {
     expect(find.byIcon(Icons.dns_rounded), findsOneWidget);
   });
 
+  // ADR-040: after close 4012 the banner says what happened and is a button
+  // that reconnects; it never signs out.
+  testWidgets('the replaced banner reconnects on tap', (tester) async {
+    final repository = FakeChatRepository()..phase = ConnectionPhase.replaced;
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(
+      relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
+    );
+    await tester.pump();
+    const label = 'This device connected elsewhere. Tap to reconnect.';
+    expect(find.text(label), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    // Let the strip finish sliding in.
+    await tester.pumpAndSettle();
+    expect(find.text(label), findsOneWidget);
+    expect(find.byIcon(Icons.sync_disabled_rounded), findsOneWidget);
+
+    final banner = find.ancestor(
+      of: find.text(label),
+      matching: find.byType(InkWell),
+    );
+    expect(tester.getSize(banner).height, greaterThanOrEqualTo(48));
+    expect(
+      tester.getSemantics(banner),
+      matchesSemantics(
+        label: label,
+        isButton: true,
+        isLiveRegion: true,
+        isFocusable: true,
+        hasTapAction: true,
+        hasFocusAction: true,
+        onTapHint: 'Reconnect',
+      ),
+    );
+
+    await tester.tap(find.text(label));
+    await tester.pump();
+    expect(repository.reconnectCalls, 1);
+    semantics.dispose();
+  });
+
+  testWidgets('the replaced banner survives 200% text', (tester) async {
+    final repository = FakeChatRepository()..phase = ConnectionPhase.replaced;
+    await tester.pumpWidget(
+      relayTestApp(
+        const ChatsScreen(),
+        overrides: overrides(repository),
+        textScaler: doubleTextScaler,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    const label = 'This device connected elsewhere. Tap to reconnect.';
+    expect(find.text(label), findsOneWidget);
+    await tester.tap(find.text(label));
+    await tester.pump();
+    expect(repository.reconnectCalls, 1);
+  });
+
   // Ported unchanged.
   testWidgets('chat transport errors offer a retry', (tester) async {
     await pumpChats(tester, _FailingChatRepository(), onSignOut: () {});

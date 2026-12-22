@@ -41,6 +41,8 @@ The directory is 0700 and the file is 0600 on Unix. Session updates take a lock
 The server keeps one WebSocket per device, so send refuses to run while listen
 (connection.lock) runs with the same config directory: send from a second device
 profile instead (another RELAY_CONFIG_DIR, logged in there).
+If another connection of this device replaces this one (close 4012), listen
+prints replaced and exits with status 3, keeping the saved session; run it again.
 Plain HTTP is for local development on a trusted LAN; use HTTPS when deployed.";
 
 pub(crate) async fn execute(

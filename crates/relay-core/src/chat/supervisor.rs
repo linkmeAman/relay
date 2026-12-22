@@ -71,20 +71,63 @@ impl DriverSupervisor {
     }
 
     /// Start a driver unless one is live, which returns `None`. `spawn` builds the
-    /// driver from the new token; `track` owns the forwarder task.
+    /// driver from the new token; `track` owns the forwarder task. Ordinary chat
+    /// calls use this, so a replaced driver stays stopped (ADR-040).
     pub(crate) fn start(
         &self,
         token: CancellationToken,
         spawn: impl FnOnce(CancellationToken) -> SyncHandle,
         track: impl FnOnce(Forwarder) -> JoinHandle<()>,
     ) -> Option<Arc<DriverControl>> {
+        self.start_with(token, spawn, track, false)
+    }
+
+    /// Like [`Self::start`], for an explicit reconnect or a lifecycle resume: these
+    /// may restart after `4012` (ADR-040, `PRO-030`). A driver that stopped as
+    /// replaced is retired first even if its forwarder has not run yet, so its late
+    /// publication is fenced by its own token and never reaches the successor.
+    /// Update-required and headless reset still block.
+    pub(crate) fn start_explicit(
+        &self,
+        token: CancellationToken,
+        spawn: impl FnOnce(CancellationToken) -> SyncHandle,
+        track: impl FnOnce(Forwarder) -> JoinHandle<()>,
+    ) -> Option<Arc<DriverControl>> {
+        self.start_with(token, spawn, track, true)
+    }
+
+    /// Retire the current driver if it stopped as replaced; it has already ended.
+    pub(crate) fn retire_replaced(&self) {
+        if let Some(current) = self.current().as_ref()
+            && *current.state.borrow() == SyncState::Replaced
+        {
+            current.control.cancel();
+        }
+    }
+
+    fn start_with(
+        &self,
+        token: CancellationToken,
+        spawn: impl FnOnce(CancellationToken) -> SyncHandle,
+        track: impl FnOnce(Forwarder) -> JoinHandle<()>,
+        explicit: bool,
+    ) -> Option<Arc<DriverControl>> {
         let mut current = self.current();
-        if matches!(
-            *self.state.borrow(),
-            SyncState::UpdateRequired | SyncState::ResetRequired
-        ) || current
-            .as_ref()
-            .is_some_and(|current| !current.control.is_cancelled())
+        if explicit
+            && let Some(current) = current.as_ref()
+            && *current.state.borrow() == SyncState::Replaced
+        {
+            current.control.cancel();
+        }
+        let gated = match *self.state.borrow() {
+            SyncState::UpdateRequired | SyncState::ResetRequired => true,
+            SyncState::Replaced => !explicit,
+            _ => false,
+        };
+        if gated
+            || current
+                .as_ref()
+                .is_some_and(|current| !current.control.is_cancelled())
         {
             return None;
         }
@@ -106,14 +149,22 @@ impl DriverSupervisor {
         Some(control)
     }
 
+    /// Lift the `4012` gate when the session identity changed (ADR-040).
+    pub(crate) fn clear_replaced(&self) {
+        clear_replaced(&self.state);
+    }
+
     /// Cancel before reading the driver's latest state; forwarding may still be pending.
-    /// Update-required and headless reset stay terminal; other states become offline.
+    /// Update-required, headless reset and replaced stay as they are; other states
+    /// become offline. A resume may still restart a replaced driver (ADR-040).
     pub(crate) fn pause(&self) {
         let current = self.current();
         let terminal = current.as_ref().and_then(|current| {
             current.control.cancel();
             match current.state.borrow().clone() {
-                state @ (SyncState::UpdateRequired | SyncState::ResetRequired) => Some(state),
+                state @ (SyncState::UpdateRequired
+                | SyncState::ResetRequired
+                | SyncState::Replaced) => Some(state),
                 _ => None,
             }
         });
@@ -122,13 +173,28 @@ impl DriverSupervisor {
                 *state = terminal;
                 return true;
             }
-            if matches!(*state, SyncState::UpdateRequired | SyncState::ResetRequired) {
+            if matches!(
+                *state,
+                SyncState::UpdateRequired | SyncState::ResetRequired | SyncState::Replaced
+            ) {
                 return false;
             }
             *state = SyncState::Offline { retry_in_ms: 0 };
             true
         });
     }
+}
+
+/// Turns a `Replaced` runtime state into `Offline` so an ordinary start may run.
+/// Other states are left as they are.
+pub(crate) fn clear_replaced(state: &watch::Sender<SyncState>) {
+    state.send_if_modified(|state| {
+        if *state != SyncState::Replaced {
+            return false;
+        }
+        *state = SyncState::Offline { retry_in_ms: 0 };
+        true
+    });
 }
 
 /// Copies one driver's events to the runtime subscribers until the driver closes.
@@ -499,6 +565,201 @@ mod tests {
                     .is_none()
             );
             assert_eq!(drivers.len(), 1);
+        }
+    }
+
+    /// ADR-040: a driver that stopped on `4012` blocks ordinary starts (chat reads
+    /// and sends), while an explicit reconnect starts the next driver.
+    #[tokio::test]
+    async fn replaced_blocks_ordinary_start_until_explicit_reconnect() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let mut state = sup.subscribe_state();
+        sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        drivers.set_state(0, SyncState::Replaced);
+        wait_for_state(&mut state, SyncState::Replaced).await;
+        drivers.0.lock().unwrap().clear();
+        tokio::time::timeout(Duration::from_secs(2), sup.take_forwarder().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!sup.is_live());
+        for _ in 0..3 {
+            assert!(
+                sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                    .is_none(),
+                "an ordinary start must not restart a replaced driver"
+            );
+        }
+        assert_eq!(drivers.len(), 0);
+        assert_eq!(*state.borrow(), SyncState::Replaced);
+        let next = sup
+            .start_explicit(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        assert_eq!(drivers.len(), 1);
+        assert!(!next.is_cancelled());
+        assert_eq!(*state.borrow_and_update(), SyncState::Connecting);
+        // Once restarted, a second explicit request is a no-op while it runs.
+        assert!(
+            sup.start_explicit(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .is_none()
+        );
+        assert_eq!(drivers.len(), 1);
+    }
+
+    /// Pause keeps the replaced state (no silent "offline" that a later chat call
+    /// could restart); the lifecycle resume path restarts explicitly (`PRO-030`).
+    #[tokio::test]
+    async fn replaced_survives_pause_and_resume_restarts() {
+        for forward_first in [false, true] {
+            let sup = supervisor();
+            let drivers = Drivers::default();
+            let mut state = sup.subscribe_state();
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .unwrap();
+            drivers.set_state(0, SyncState::Replaced);
+            if forward_first {
+                wait_for_state(&mut state, SyncState::Replaced).await;
+            }
+            sup.pause();
+            assert_eq!(*state.borrow(), SyncState::Replaced);
+            assert!(
+                sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                    .is_none()
+            );
+            assert!(
+                sup.start_explicit(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                    .is_some()
+            );
+            assert_eq!(drivers.len(), 2);
+        }
+    }
+
+    /// Stale-driver fencing: an explicit reconnect retires a replaced driver whose
+    /// forwarder has not run yet. Its late state and changes never reach the
+    /// successor's subscribers, and it can never cancel the successor.
+    #[tokio::test]
+    async fn stale_replaced_driver_cannot_affect_its_successor() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let mut changes = sup.subscribe_changes();
+        let mut state = sup.subscribe_state();
+        let conversation: ConversationId = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+        let old = sup
+            .start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        // No await: the current-thread runtime cannot forward this state yet.
+        drivers.set_state(0, SyncState::Replaced);
+        let successor = sup
+            .start_explicit(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        assert!(old.is_cancelled());
+        assert_eq!(drivers.len(), 2);
+        drivers.set_state(1, SyncState::Live);
+        wait_for_state(&mut state, SyncState::Live).await;
+        // The stale driver reports again and then ends; none of it is forwarded.
+        drivers.set_state(0, SyncState::Replaced);
+        drivers.send(0, ChatChange::ConversationsChanged);
+        drivers.send(1, ChatChange::MessagesChanged(conversation));
+        assert_eq!(
+            next_change(&mut changes).await,
+            ChatChange::MessagesChanged(conversation)
+        );
+        let stale = drivers.0.lock().unwrap().remove(0);
+        drop(stale);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(matches!(changes.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(*state.borrow(), SyncState::Live);
+        assert!(!successor.is_cancelled());
+        assert!(sup.is_live());
+    }
+
+    /// Account switch after `4012` (ADR-040), in the runtime's order: the old driver
+    /// is cancelled (`stop_driver`), the gate is lifted and the new identity's driver
+    /// starts normally. The old forwarder runs only afterwards: it re-reads
+    /// `Replaced` and then ends, but publishes nothing, so the gate stays lifted.
+    #[tokio::test]
+    async fn delayed_old_forwarder_cannot_reapply_replaced_after_a_switch() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let mut state = sup.subscribe_state();
+        let (done, mut finished) = mpsc::unbounded_channel();
+        let old = sup
+            .start(
+                CancellationToken::new(),
+                drivers.spawner(),
+                move |forwarder| {
+                    tokio::spawn(async move {
+                        forwarder.await;
+                        let _ = done.send(());
+                    })
+                },
+            )
+            .unwrap();
+        drivers.set_state(0, SyncState::Replaced);
+        wait_for_state(&mut state, SyncState::Replaced).await;
+        // The old driver has not ended, so its forwarder is still running.
+        old.cancel();
+        sup.clear_replaced();
+        assert_eq!(*state.borrow(), SyncState::Offline { retry_in_ms: 0 });
+        let next = sup
+            .start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        drivers.set_state(1, SyncState::Live);
+        wait_for_state(&mut state, SyncState::Live).await;
+        drivers.set_state(0, SyncState::Replaced);
+        let stale = drivers.0.lock().unwrap().remove(0);
+        drop(stale);
+        tokio::time::timeout(Duration::from_secs(2), finished.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*state.borrow_and_update(), SyncState::Live);
+        assert!(!next.is_cancelled());
+        assert!(sup.is_live());
+        // The lifted gate also lets a later ordinary start through after a pause.
+        sup.pause();
+        assert_eq!(*state.borrow(), SyncState::Offline { retry_in_ms: 0 });
+        assert!(
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .is_some()
+        );
+    }
+
+    /// Lifting the gate changes only `Replaced`; other states are left alone.
+    #[test]
+    fn clear_replaced_leaves_other_states() {
+        for other in [
+            SyncState::Live,
+            SyncState::SignedOut,
+            SyncState::UpdateRequired,
+            SyncState::ResetRequired,
+        ] {
+            let (tx, _rx) = watch::channel(other.clone());
+            clear_replaced(&tx);
+            assert_eq!(*tx.borrow(), other);
+        }
+    }
+
+    /// An explicit reconnect never bypasses update-required or a headless reset.
+    #[tokio::test]
+    async fn explicit_start_still_blocks_on_update_or_reset() {
+        for terminal in [SyncState::UpdateRequired, SyncState::ResetRequired] {
+            let sup = supervisor();
+            let drivers = Drivers::default();
+            let mut state = sup.subscribe_state();
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .unwrap();
+            drivers.set_state(0, terminal.clone());
+            wait_for_state(&mut state, terminal.clone()).await;
+            sup.pause();
+            assert!(
+                sup.start_explicit(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                    .is_none()
+            );
+            assert_eq!(drivers.len(), 1);
+            assert_eq!(*state.borrow(), terminal);
         }
     }
 }

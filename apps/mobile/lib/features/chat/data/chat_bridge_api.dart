@@ -56,6 +56,9 @@ abstract class ChatBridgeApi {
   /// The current sync state, then every change.
   Stream<bridge_chat.ChatSyncState> states();
 
+  /// Restarts sync after the engine stopped as `replaced` (ADR-040).
+  Future<void> reconnect();
+
   /// The signed-in account's own user id.
   Future<String> currentUserId();
 
@@ -170,6 +173,11 @@ class FrbChatBridgeApi implements ChatBridgeApi {
   @override
   Stream<bridge_chat.ChatSyncState> states() {
     return bridge_chat.chatStateStream();
+  }
+
+  @override
+  Future<void> reconnect() {
+    return bridge_chat.chatReconnect();
   }
 
   @override
