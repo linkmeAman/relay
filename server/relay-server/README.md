@@ -5,10 +5,16 @@
 server is not draining (`OPS-018`) and `SELECT 1` completes within the 2-second
 whole-probe deadline (`ADR-044`), and `503` while draining or on database
 failure or timeout.
+`GET /metrics` is served only on the separate internal listener configured by
+`RELAY_METRICS_ADDR` (`OPS-017`, `ADR-028`), never on `RELAY_BIND_ADDR`. Leaving
+`RELAY_METRICS_ADDR` unset is for local development and tests only; every
+deployment MUST set `RELAY_METRICS_ADDR` to loopback or the internal monitoring
+network and MUST NEVER publish the metrics port publicly.
 
 | Folder | Responsibility |
 |---|---|
 | `src/modules/` | Application use cases and repository ports by table owner. |
+| `src/observability/` | Prometheus `ServerMetrics`, `OutboxMetrics` adapter, and internal `/metrics` listener (`ADR-028`). |
 | `src/infrastructure/postgres/` | PostgreSQL repositories, including the outbox writer and store. |
 | `src/infrastructure/outbox/` | Notification pointers, outbox ports, retry constants, and bounded in-process WakeBus. |
 | `src/infrastructure/email/` | SMTP email adapter. |
@@ -26,5 +32,8 @@ policy constants are tunable before G3 (design note §7/§12).
 
 Wake subscriptions hold one optional event head per receiver; `None` means no hint
 yet. Hints may be lost or reordered; consumers catch up from PostgreSQL by cursor
-(ADR-009, ARC-035). Increment 1b writes wake rows only. Publisher/bootstrap wiring
-and dead-letter alerting belong to CH6; Redis arrives with a second server instance.
+(ADR-009, ARC-035). The outbox publisher exports `relay_outbox_attempts_total`,
+`relay_outbox_dead_letter_total`, `relay_outbox_dead_letter_rows`,
+`relay_outbox_lag_seconds`, `relay_outbox_purged_total`, and
+`relay_retention_runs_total` (`job="outbox_cleanup"`), with alerting rules in
+`infrastructure/monitoring/prometheus/alerts.yml` (`OPS-010`, `BE-020`, `ADR-028`).

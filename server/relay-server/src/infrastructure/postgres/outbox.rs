@@ -182,6 +182,16 @@ ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
         self.settle("outbox_mark_dead", &[id], result).await
     }
 
+    async fn dead_letter_count(&mut self) -> Result<u64, OutboxError> {
+        let count = sqlx::query_scalar!(
+            r#"SELECT count(*)::bigint AS "count!" FROM outbox_events WHERE dead"#
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(storage_error("outbox_dead_letter_count"))?;
+        Ok(u64::try_from(count).unwrap_or_default())
+    }
+
     async fn delete_published_batch(
         &mut self,
         cutoff: OffsetDateTime,
