@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
-    time::{Instant, MissedTickBehavior, interval_at, sleep_until},
+    time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout},
 };
 use tokio_tungstenite::{
     Connector, connect_async_tls_with_config,
@@ -61,6 +61,10 @@ pub const MAX_BODY_BYTES: usize = limits::MAX_BODY_BYTES;
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const INBOUND_SEND_TIMEOUT: Duration = Duration::from_millis(250);
+/// Bound on a complete WebSocket upgrade attempt (DNS, TCP, TLS and the HTTP
+/// upgrade). On expiry the attempt is canceled and reported as a retryable
+/// transport failure (`WsError::Transport`, `ADR-036`).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Redacted WebSocket client error (`SEC-001`, `CE-043`, `CE-045`, `CE-046`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -203,6 +207,9 @@ impl WsClient {
     /// Connect to `/v1/ws` using `Authorization: Bearer <access_token>` on the HTTP upgrade
     /// and explicit heartbeat/silence timings (`CE-045`).
     ///
+    /// The complete upgrade attempt (DNS, TCP, TLS and the HTTP upgrade) is bounded by
+    /// `CONNECT_TIMEOUT`; a stalled attempt fails with `WsError::Transport` (`ADR-036`).
+    ///
     /// Spawns a single connection driver task tracked in a `JoinSet` with a `CancellationToken`
     /// (`CE-007`) and enforces `MAX_FRAME_BYTES` on the WebSocket stream (`CE-046`).
     pub async fn connect_with_timings(
@@ -216,15 +223,23 @@ impl WsClient {
         config.max_message_size = Some(MAX_FRAME_BYTES);
         config.max_frame_size = Some(MAX_FRAME_BYTES);
 
-        let (ws_stream, _) = connect_async_tls_with_config(
-            request,
-            Some(config),
-            false,
-            // The same bundled roots as HTTP (`ADR-033` §1, `CE-048`).
-            Some(Connector::Rustls(crate::tls_config())),
+        let (ws_stream, _) = match timeout(
+            CONNECT_TIMEOUT,
+            connect_async_tls_with_config(
+                request,
+                Some(config),
+                false,
+                // The same bundled roots as HTTP (`ADR-033` §1, `CE-048`).
+                Some(Connector::Rustls(crate::tls_config())),
+            ),
         )
         .await
-        .map_err(map_connect_error)?;
+        {
+            Ok(result) => result.map_err(map_connect_error)?,
+            // A stalled DNS/TCP/TLS/upgrade attempt is a retryable transport
+            // failure (`ADR-036`).
+            Err(_) => return Err(WsError::Transport),
+        };
 
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER_FRAMES);
         let (inbound_tx, inbound_rx) = mpsc::channel(OUTBOUND_BUFFER_FRAMES);

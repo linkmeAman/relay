@@ -27,11 +27,18 @@ fn uuid(n: u128) -> Uuid {
     Uuid::from_u128(0x019b_0000_0000_7000_8000_0000_0000_0000 + n)
 }
 
+/// A stalled upgrade (TCP accepted, handshake never answered) fails with a
+/// retryable transport error once `CONNECT_TIMEOUT` elapses. Virtual time is
+/// used after the real TCP handshake so the suite does not wait 15 real
+/// seconds.
 #[tokio::test]
-async fn stalled_upgrade_currently_remains_pending() {
+async fn stalled_upgrade_fails_with_transport_error_after_connect_timeout() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let mut connect = tokio::spawn(async move { WsClient::connect(&url, "test").await });
+    let handle = tokio::spawn(async move { WsClient::connect(&url, "test").await });
+
+    // The server accepts the TCP connection and reads the first byte of the
+    // upgrade request in real time, then never answers so the handshake stalls.
     let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
         .await
         .unwrap()
@@ -45,14 +52,65 @@ async fn stalled_upgrade_currently_remains_pending() {
         1
     );
 
-    // Current behavior: replace with a bounded failure assertion after ADR-036 is accepted.
-    assert!(
-        tokio::time::timeout(Duration::from_secs(1), &mut connect)
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(13)).await;
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!handle.is_finished());
+
+    tokio::time::advance(Duration::from_secs(3)).await;
+    let err = handle.await.unwrap().err().unwrap();
+    tokio::time::resume();
+    assert_eq!(err, WsError::Transport);
+    drop((socket, listener));
+}
+
+/// Dropping or cancelling a connect attempt drops the underlying socket and
+/// leaves no background task holding the connection open.
+#[tokio::test]
+async fn cancelled_connect_attempt_leaves_no_task_behind() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move { WsClient::connect(&url, "test").await });
+
+    // Let the TCP handshake complete and the upgrade request start, then
+    // cancel before the server responds.
+    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = [0; 1];
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), socket.read(&mut request))
             .await
-            .is_err()
+            .unwrap()
+            .unwrap(),
+        1
     );
-    connect.abort();
-    let _ = connect.await;
+
+    handle.abort();
+    assert!(handle.await.err().unwrap().is_cancelled());
+
+    // If a leaked background task still owned the socket, reading to EOF/reset
+    // would block until the watchdog expires.
+    let mut drain = Vec::new();
+    let closed = tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut drain))
+        .await
+        .expect("aborted connect attempt kept the server socket open");
+    let closed_cleanly = match closed {
+        Ok(_) => true,
+        Err(ref err) => matches!(
+            err.kind(),
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::UnexpectedEof
+        ),
+    };
+    assert!(
+        closed_cleanly,
+        "unexpected socket result after abort: {closed:?}"
+    );
 }
 
 #[tokio::test]
