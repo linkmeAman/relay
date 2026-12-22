@@ -30,6 +30,9 @@ and the version shown in Settings.
   hostnames or `http://` addresses.
 - Access to the inboxes used at sign-up, `<email A>` and `<email B>`. For a
   local server, use the test inbox on the machine that runs it.
+- For local and agent runs, create and use accounts as described in
+  [test-accounts.md](test-accounts.md) (roles, Mailpit codes, error codes
+  and the two-failure stop rule).
 - Placeholders used below: `<server address>`, `<account A>`, `<account B>`,
   `<handle A>`, `<handle B>`, `<email A>`, `<email B>`, `<unknown handle>`,
   `<masked email>`, `<version>`, `<device name>`.
