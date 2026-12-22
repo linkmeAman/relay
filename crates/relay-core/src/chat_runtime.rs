@@ -132,6 +132,10 @@ impl<B: AccountApi> ChatRuntime<B> {
             SessionEvent::Rotated(session) => Some(session.identity()),
             SessionEvent::SignedOut => None,
         };
+        self.identity_changed(identity);
+    }
+
+    fn identity_changed(&mut self, identity: Option<SessionIdentity>) {
         self.identity = identity;
         if self
             .service
@@ -374,7 +378,9 @@ impl EngineRuntime {
     }
 
     pub(crate) fn watch_chat_sessions(&self) -> Result<(), CoreError> {
-        let mut events = self.account()?.session_stream();
+        let account = self.account()?;
+        let mut events = account.session_stream();
+        let mut identities = account.identity_stream();
         let chat = self.chat.clone();
         let token = self.cancellation_token()?;
         let state = self.chat_state.clone();
@@ -398,6 +404,17 @@ impl EngineRuntime {
                                 *current = crate::chat::sync_driver::SyncState::SignedOut;
                                 true
                             });
+                        }
+                    }
+                    result = identities.changed() => {
+                        if result.is_err() { break; }
+                        let next = *identities.borrow_and_update();
+                        if let Some(identity) = next {
+                            let mut chat = chat.lock().await;
+                            chat.identity_changed(Some(identity));
+                            if chat.started_for != Some(identity) {
+                                crate::chat::supervisor::clear_replaced(&state);
+                            }
                         }
                     }
                 }

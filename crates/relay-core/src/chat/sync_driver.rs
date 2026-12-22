@@ -129,17 +129,15 @@ impl SyncDriver {
                 state,
                 cancel,
             };
-            let mut sessions = driver.account.session_stream();
+            let mut identities = driver.account.identity_stream();
             let state = driver.state.clone();
             let run = driver.run(transport, outbound);
             tokio::pin!(run);
             loop {
                 tokio::select! {
                     biased;
-                    result = sessions.changed() => {
-                        let same = matches!(&*sessions.borrow_and_update(),
-                            crate::SessionEvent::Rotated(session) if session.identity() == identity);
-                        if result.is_err() || !same {
+                    result = identities.changed() => {
+                        if result.is_err() || *identities.borrow_and_update() != Some(identity) {
                             state.send_replace(SyncState::SignedOut);
                             return;
                         }
@@ -207,19 +205,6 @@ async fn send_cancellable<T, F: std::future::Future<Output = Result<T, WsError>>
     send: F,
 ) -> Result<Option<T>, WsError> {
     cancellable(cancel, send).await.transpose()
-}
-
-/// Errors proving the stored credentials are no longer accepted.
-fn is_credential_rejection(error: CoreError) -> bool {
-    matches!(
-        error,
-        CoreError::NotSignedIn
-            | CoreError::Api(
-                relay_protocol::http::HttpErrorCode::Unauthorized
-                    | relay_protocol::http::HttpErrorCode::InvalidToken
-                    | relay_protocol::http::HttpErrorCode::TokenReused
-            )
-    )
 }
 
 enum Disconnect {
@@ -333,44 +318,62 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     if self.cancel.is_cancelled() {
                         return;
                     }
-                    if refresh_required {
-                        // Complete an already-started HTTPS rotation so the single-use
-                        // replacement token is committed and published before pause exits,
-                        // unless another task already rotated since `used_access` was tried.
-                        match self
-                            .account
-                            .refresh_if_access_unchanged(
-                                self.identity,
-                                used_access.as_deref(),
-                                &self.cancel,
-                            )
-                            .await
-                        {
-                            Ok(Some(access)) => {
-                                refresh_required = false;
-                                if self.cancel.is_cancelled() {
-                                    return;
-                                }
-                                Ok((machine, conversations, access))
-                            }
-                            Ok(None) => return,
-                            Err(error) => {
-                                if self.cancel.is_cancelled() {
-                                    return;
-                                }
-                                Err(error)
-                            }
-                        }
-                    } else {
+                    if !refresh_required {
                         match cancellable(&self.cancel, self.account.access_token(self.identity))
                             .await
                         {
-                            Some(result) => result.map(|access| (machine, conversations, access)),
+                            Some(Ok(access)) if access.is_empty() => {
+                                // Offline provisional restore has no access token: refresh
+                                // under backoff before any WebSocket upgrade attempt.
+                                refresh_required = true;
+                                used_access = Some(access);
+                                Ok((machine, conversations, String::new()))
+                            }
+                            Some(Ok(access)) => Ok((machine, conversations, access)),
+                            Some(Err(error)) => Err(error),
                             None => return,
                         }
+                    } else {
+                        Ok((machine, conversations, String::new()))
                     }
                 }
                 Err(error) => Err(error),
+            };
+            let setup = match setup {
+                Ok((machine, conversations, _)) if refresh_required => {
+                    // Complete an already-started HTTPS rotation so the single-use
+                    // replacement token is committed and published before pause exits,
+                    // unless another task already rotated since `used_access` was tried.
+                    match self
+                        .account
+                        .refresh_if_access_unchanged(
+                            self.identity,
+                            used_access.as_deref(),
+                            &self.cancel,
+                        )
+                        .await
+                    {
+                        Ok(Some(access)) => {
+                            refresh_required = false;
+                            // Any token produced by a completed HTTPS refresh (including
+                            // pre-connect refresh of an offline provisional session) starts
+                            // the ADR-042 post-refresh rejection sequence.
+                            auth.refresh_requested = true;
+                            if self.cancel.is_cancelled() {
+                                return;
+                            }
+                            Ok((machine, conversations, access))
+                        }
+                        Ok(None) => return,
+                        Err(error) => {
+                            if self.cancel.is_cancelled() {
+                                return;
+                            }
+                            Err(error)
+                        }
+                    }
+                }
+                other => other,
             };
             if self.cancel.is_cancelled() {
                 return;
@@ -412,7 +415,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         Err(error) => Disconnect::Socket(error),
                     }
                 }
-                Err(error) if is_credential_rejection(error) => Disconnect::Revoked,
+                Err(error) if error.is_credential_rejection() => Disconnect::Revoked,
                 Err(_) => Disconnect::Retry(None),
             };
             let retry_after = match result {

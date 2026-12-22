@@ -37,6 +37,7 @@ pub struct AccountService<A: AccountApi> {
     api: A,
     session: Mutex<Option<Session>>,
     events: watch::Sender<SessionEvent>,
+    identities: watch::Sender<Option<SessionIdentity>>,
     clock: Box<dyn Clock + Send + Sync>,
 }
 
@@ -55,10 +56,12 @@ impl<A: AccountApi> AccountService<A> {
     /// Inject the wall clock used to translate server expiry into a monotonic deadline.
     pub fn with_clock(api: A, clock: impl Clock + Send + Sync + 'static) -> Self {
         let (events, _) = watch::channel(SessionEvent::SignedOut);
+        let (identities, _) = watch::channel(None);
         Self {
             api,
             session: Mutex::new(None),
             events,
+            identities,
             clock: Box::new(clock),
         }
     }
@@ -66,6 +69,12 @@ impl<A: AccountApi> AccountService<A> {
     /// Subscribe to the latest session, including the current value on reattach.
     pub fn session_stream(&self) -> watch::Receiver<SessionEvent> {
         self.events.subscribe()
+    }
+
+    /// Internal identity stream updated on every session change, including
+    /// provisional offline restores that emit no `SessionEvent`.
+    pub(crate) fn identity_stream(&self) -> watch::Receiver<Option<SessionIdentity>> {
+        self.identities.subscribe()
     }
 
     /// Request registration and verification email; server owns field policy.
@@ -127,25 +136,33 @@ impl<A: AccountApi> AccountService<A> {
         let next = Session::new(response, self.clock.now().0);
         let stored = next.stored.clone();
         *session = Some(next);
+        self.set_identity(Some(stored.identity()));
         self.events
             .send_replace(SessionEvent::Rotated(stored.clone()));
         Ok(stored)
     }
     /// Restore by rotating a secure-storage credential, never by trusting its IDs.
     /// Server validates the refresh token and ownership of device-revoke targets.
-    /// Transient failures retain the credential for a later authenticated retry.
+    /// Transient failures retain a provisional session and return `Ok(stored)` with
+    /// no `SessionEvent`, leaving rotation to the sync driver or next call.
     pub async fn restore(&self, stored: StoredSession) -> Result<StoredSession, CoreError> {
         if stored.refresh_token.is_empty() {
             return Err(CoreError::InvalidInput);
         }
         let mut session = self.session.lock().await;
+        let identity = stored.identity();
         *session = Some(Session {
             access_token: String::new(),
             access_expires_at: String::new(),
             refresh_at: None,
             stored,
         });
-        self.refresh(&mut session).await?;
+        self.set_identity(Some(identity));
+        match self.refresh(&mut session).await {
+            Ok(()) => {}
+            Err(error) if error.is_transient() => {}
+            Err(error) => return Err(error),
+        }
         Ok(session.as_ref().ok_or(CoreError::Internal)?.stored.clone())
     }
     /// Read the signed-in identity without exporting tokens or making a request.
@@ -297,7 +314,9 @@ impl<A: AccountApi> AccountService<A> {
             .as_ref()
             .filter(|s| s.stored.identity() == identity)
             .ok_or(CoreError::NotSignedIn)?;
-        if used_access.is_some_and(|used| used != current.access_token) {
+        if !current.access_token.is_empty()
+            && used_access.is_some_and(|used| used != current.access_token)
+        {
             return Ok(Some(current.access_token.clone()));
         }
         if cancel.is_cancelled() {
@@ -447,14 +466,7 @@ impl<A: AccountApi> AccountService<A> {
                 Ok(())
             }
             Err(error) => {
-                if matches!(
-                    error,
-                    CoreError::Api(
-                        HttpErrorCode::Unauthorized
-                            | HttpErrorCode::TokenReused
-                            | HttpErrorCode::InvalidToken
-                    )
-                ) {
+                if error.is_credential_rejection() {
                     self.sign_out(session);
                 }
                 Err(error)
@@ -466,8 +478,19 @@ impl<A: AccountApi> AccountService<A> {
         self.sign_out(&mut *self.session.lock().await);
     }
 
+    fn set_identity(&self, next: Option<SessionIdentity>) {
+        self.identities.send_if_modified(|current| {
+            if *current == next {
+                return false;
+            }
+            *current = next;
+            true
+        });
+    }
+
     fn sign_out(&self, session: &mut Option<Session>) {
         *session = None;
         self.events.send_replace(SessionEvent::SignedOut);
+        self.set_identity(None);
     }
 }

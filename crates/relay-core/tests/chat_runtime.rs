@@ -181,6 +181,9 @@ fn runtime_requires_configuration_and_sign_in_and_clears_on_shutdown() {
     replaced_driver_restarts_only_on_reconnect_or_resume();
     account_switch_clears_the_replaced_gate();
     watcher_lifts_the_replaced_gate_on_identity_change_and_login();
+    cold_offline_restore_opens_cached_chat_and_recovers_to_live();
+    same_identity_offline_restore_keeps_waits_for_explicit_start();
+    same_process_switch_to_offline_restored_account_stops_previous_driver_and_isolates_tokens();
 }
 
 /// Polls `state` from a plain thread until it reads `want`.
@@ -533,4 +536,385 @@ fn watcher_lifts_the_replaced_gate_on_identity_change_and_login() {
     assert_eq!(opened, [1, 3, 5, 8], "one socket per allowed start");
     engine.shutdown().unwrap();
     server.join().unwrap();
+}
+
+/// P5: cold-offline `restore` returns `Ok(stored)` with no `SessionEvent`,
+/// opens cached `/me` and local chat/pending sends via `chat()`, backs off
+/// without ever sending an empty Bearer WS upgrade, and recovers on reconnect.
+fn cold_offline_restore_opens_cached_chat_and_recovers_to_live() {
+    use ws_support::{ServerAction, WsMsg, start_server};
+
+    let dir = tempfile::tempdir().unwrap();
+    let stored = StoredSession {
+        user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+        device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+        session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+        refresh_token: "refresh-1".into(),
+    };
+    let conversation: relay_domain::ConversationId =
+        "00000000-0000-0000-0000-000000000010".parse().unwrap();
+
+    // Seed encrypted local store with cached conversation and /me.
+    {
+        let db_path = dir.path().join(format!("relay-{}.db", stored.user_id));
+        let store = relay_storage::Store::open(&db_path, &[1; 32]).unwrap();
+        store
+            .upsert_conversation(&relay_storage::ConversationRow {
+                id: conversation,
+                peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+                peer_handle: "peer".into(),
+                last_sequence: relay_domain::SequenceNumber(0),
+                last_activity: "2026-12-09T00:00:00Z".into(),
+            })
+            .unwrap();
+        let me_json = serde_json::json!({
+            "user_id": stored.user_id.to_string(),
+            "handle": "alice",
+            "email": "alice@example.test",
+        })
+        .to_string();
+        store.put_setting("me", &me_json).unwrap();
+    }
+
+    // 0: cold restore refresh fails (503 internal), 1: SyncDriver pre-connect fails (503),
+    // 2: SyncDriver retry refresh succeeds -> access-2, 3: WS upgrade with Bearer access-2.
+    let (sent_msg, sent_msg_rx) = std::sync::mpsc::channel::<String>();
+    let sent_msg = std::sync::Mutex::new(sent_msg);
+    let empty_bearer_seen = Arc::new(AtomicBool::new(false));
+    let empty_flag = empty_bearer_seen.clone();
+    let (server_url, server) = start_server(4, move |idx, info| {
+        if info.is_ws_upgrade
+            && info
+                .authorization
+                .as_deref()
+                .is_some_and(|a| a.trim() == "Bearer")
+        {
+            empty_flag.store(true, Ordering::SeqCst);
+        }
+        match idx {
+            0 | 1 => {
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                ServerAction::Http {
+                    status: 503,
+                    body: r#"{"code":"internal","message":"unavailable"}"#.into(),
+                }
+            }
+            2 => {
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                ServerAction::Http {
+                    status: 200,
+                    body: r#"{"access_token":"access-2","refresh_token":"refresh-2","access_expires_at":"2099-01-01T00:00:00Z"}"#.into(),
+                }
+            }
+            _ => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-2"));
+                let sent_msg = sent_msg.lock().unwrap().clone();
+                ServerAction::Ws(Box::new(move |mut conn| {
+                    assert!(
+                        matches!(conn.recv(), Some(WsMsg::Text(_))),
+                        "expected sync.hello"
+                    );
+                    conn.send_json(&serde_json::json!({
+                        "version": 1,
+                        "type": "sync.caught_up",
+                        "payload": { "head": 0 }
+                    }));
+                    while let Some(WsMsg::Text(text)) = conn.recv() {
+                        if text.contains("message.send") {
+                            let _ = sent_msg.send(text);
+                            break;
+                        }
+                    }
+                }))
+            }
+        }
+    });
+
+    let engine = EngineRuntime::start(EngineConfig {
+        server_url,
+        platform: "android".into(),
+        device_name: None,
+    })
+    .unwrap();
+    let runner = engine.clone();
+    let data_dir = dir.path().to_path_buf();
+    let (done, completion) = std::sync::mpsc::channel();
+    engine.spawn(async move {
+        runner.chat_configure(data_dir, vec![1; 32]).await.unwrap();
+        let account = runner.account().unwrap();
+        let mut events = account.session_stream();
+        events.borrow_and_update();
+
+        assert_eq!(account.restore(stored.clone()).await, Ok(stored));
+        assert!(!events.has_changed().unwrap());
+
+        let cached_me = runner.account_me_cached().await.unwrap().unwrap();
+        assert_eq!(cached_me.handle, "alice");
+
+        let chat = runner.chat().await.unwrap();
+        assert_eq!(chat.conversations().await.unwrap().len(), 1);
+        chat.send(conversation, "queued offline".into())
+            .await
+            .unwrap();
+
+        let mut state = runner.chat_state();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while *state.borrow_and_update() != SyncState::Live {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            &*events.borrow_and_update(),
+            relay_core::SessionEvent::Rotated(s) if s.refresh_token == "refresh-2"
+        ));
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .unwrap();
+    let msg = sent_msg_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(msg.contains("queued offline"));
+    assert!(!empty_bearer_seen.load(Ordering::SeqCst));
+    engine.shutdown().unwrap();
+    server.join().unwrap();
+}
+
+/// P5 + ADR-040/ADR-042: a same-identity offline `restore` keeps the
+/// `waits_for_explicit_start` gate (`Replaced` / `ConnectionFailed`); only
+/// `chat_reconnect()` or `resume()` restarts the driver.
+fn same_identity_offline_restore_keeps_waits_for_explicit_start() {
+    use ws_support::{ServerAction, WsMsg, start_server};
+
+    let upgrades = Arc::new(AtomicUsize::new(0));
+    let seen = upgrades.clone();
+    // 0: online restore, 1: WS closes 4012, 2: same-identity offline restore (503),
+    // 3: explicit reconnect refresh, 4: WS stays open.
+    let (server_url, server) = start_server(5, move |idx, info| match idx {
+        0 | 3 => {
+            assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            refresh_reply(idx)
+        }
+        2 => {
+            assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            ServerAction::Http {
+                status: 503,
+                body: r#"{"code":"internal","message":"offline"}"#.into(),
+            }
+        }
+        _ => {
+            assert!(info.is_ws_upgrade);
+            seen.fetch_add(1, Ordering::SeqCst);
+            ServerAction::Ws(Box::new(move |mut conn| {
+                assert!(matches!(conn.recv(), Some(WsMsg::Text(_))));
+                if idx == 1 {
+                    conn.send_close(4012);
+                    let _ = conn.recv();
+                } else {
+                    while let Some(WsMsg::Text(_)) = conn.recv() {}
+                }
+            }))
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = EngineRuntime::start(EngineConfig {
+        server_url,
+        platform: "android".into(),
+        device_name: None,
+    })
+    .unwrap();
+    let runner = engine.clone();
+    let data_dir = dir.path().to_path_buf();
+    let counted = upgrades.clone();
+    let (done, completion) = std::sync::mpsc::channel();
+    engine.spawn(async move {
+        runner.chat_configure(data_dir, vec![1; 32]).await.unwrap();
+        let stored = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+            refresh_token: "refresh-1".into(),
+        };
+        let account = runner.account().unwrap();
+        account.restore(stored.clone()).await.unwrap();
+        let mut state = runner.chat_state();
+        runner.chat().await.unwrap();
+        next_state(&mut state, SyncState::Replaced).await;
+
+        assert_eq!(account.restore(stored.clone()).await, Ok(stored));
+        runner.chat().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(*state.borrow(), SyncState::Replaced);
+        assert_eq!(counted.load(Ordering::SeqCst), 1);
+
+        runner.chat_reconnect().await.unwrap();
+        next_state(&mut state, SyncState::CatchingUp).await;
+        assert_eq!(counted.load(Ordering::SeqCst), 2);
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    engine.shutdown().unwrap();
+    server.join().unwrap();
+}
+
+/// P5: switching in the same process from active account A to an offline-restored
+/// account B stops A's driver immediately and never mixes A's and B's tokens.
+fn same_process_switch_to_offline_restored_account_stops_previous_driver_and_isolates_tokens() {
+    use ws_support::{ServerAction, WsMsg, start_server};
+
+    let (a_closed_tx, a_closed_rx) = std::sync::mpsc::channel::<()>();
+    let a_closed_tx = std::sync::Mutex::new(a_closed_tx);
+    let log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log_srv = log.clone();
+    // 0: restore A (refresh-A -> access-A)
+    // 1: WS A (Bearer access-A -> caught_up, stays open until client closes)
+    // 2: restore B fails transiently (503 on refresh-B)
+    // 3: B driver pre-connect refresh fails transiently once (503 on refresh-B)
+    // 4: B driver pre-connect refresh succeeds (refresh-B -> access-B)
+    // 5: WS B (Bearer access-B -> caught_up)
+    let (server_url, server) = start_server(6, move |idx, info| {
+        let auth = info.authorization.clone().unwrap_or_default();
+        let body_tok = info
+            .body
+            .get("refresh_token")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        log_srv.lock().unwrap().push(format!(
+            "idx={idx}:ws={}:path={}:auth={auth}:rt={body_tok}",
+            info.is_ws_upgrade, info.path_and_query
+        ));
+        match idx {
+            0 => {
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                assert_eq!(body_tok, "refresh-A");
+                ServerAction::Http {
+                    status: 200,
+                    body: r#"{"access_token":"access-A","refresh_token":"refresh-A2","access_expires_at":"2099-01-01T00:00:00Z"}"#.into(),
+                }
+            }
+            1 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(auth, "Bearer access-A");
+                let closed = a_closed_tx.lock().unwrap().clone();
+                ServerAction::Ws(Box::new(move |mut conn| {
+                    assert!(matches!(conn.recv(), Some(WsMsg::Text(_))));
+                    conn.send_json(&serde_json::json!({
+                        "version": 1,
+                        "type": "sync.caught_up",
+                        "payload": { "head": 0 }
+                    }));
+                    while let Some(WsMsg::Text(_)) = conn.recv() {}
+                    let _ = closed.send(());
+                }))
+            }
+            2 | 3 => {
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                assert_eq!(body_tok, "refresh-B");
+                ServerAction::Http {
+                    status: 503,
+                    body: r#"{"code":"internal","message":"offline"}"#.into(),
+                }
+            }
+            4 => {
+                assert_eq!(info.path_and_query, "/v1/auth/refresh");
+                assert_eq!(body_tok, "refresh-B");
+                ServerAction::Http {
+                    status: 200,
+                    body: r#"{"access_token":"access-B","refresh_token":"refresh-B2","access_expires_at":"2099-01-01T00:00:00Z"}"#.into(),
+                }
+            }
+            _ => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(auth, "Bearer access-B");
+                ServerAction::Ws(Box::new(move |mut conn| {
+                    assert!(matches!(conn.recv(), Some(WsMsg::Text(_))));
+                    conn.send_json(&serde_json::json!({
+                        "version": 1,
+                        "type": "sync.caught_up",
+                        "payload": { "head": 0 }
+                    }));
+                    while let Some(WsMsg::Text(_)) = conn.recv() {}
+                }))
+            }
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = EngineRuntime::start(EngineConfig {
+        server_url,
+        platform: "android".into(),
+        device_name: None,
+    })
+    .unwrap();
+    let runner = engine.clone();
+    let data_dir = dir.path().to_path_buf();
+    let (done, completion) = std::sync::mpsc::channel();
+    engine.spawn(async move {
+        runner.chat_configure(data_dir, vec![1; 32]).await.unwrap();
+        let account = runner.account().unwrap();
+        let mut events = account.session_stream();
+        events.borrow_and_update();
+        let mut state = runner.chat_state();
+
+        let session_a = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+            refresh_token: "refresh-A".into(),
+        };
+        let session_b = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000012".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000013".parse().unwrap(),
+            refresh_token: "refresh-B".into(),
+        };
+
+        account.restore(session_a).await.unwrap();
+        runner.chat().await.unwrap();
+        next_state(&mut state, SyncState::Live).await;
+        events.borrow_and_update();
+
+        // Switch directly to offline-restored B without logout().
+        assert_eq!(
+            account.restore(session_b.clone()).await,
+            Ok(session_b.clone())
+        );
+        assert!(!events.has_changed().unwrap());
+
+        // A's driver and WebSocket must stop right away, before B opens chat().
+        tokio::task::spawn_blocking(move || {
+            let closed = a_closed_rx.recv_timeout(std::time::Duration::from_secs(5));
+            assert!(
+                closed.is_ok(),
+                "switching to offline-restored B must stop A's driver"
+            );
+        })
+        .await
+        .unwrap();
+
+        runner.chat().await.unwrap();
+        next_state(&mut state, SyncState::Live).await;
+        assert!(matches!(
+            &*events.borrow_and_update(),
+            relay_core::SessionEvent::Rotated(s)
+                if s.user_id == session_b.user_id && s.refresh_token == "refresh-B2"
+        ));
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .unwrap();
+    engine.shutdown().unwrap();
+    server.join().unwrap();
+    let entries = log.lock().unwrap();
+    assert_eq!(entries.len(), 6);
+    assert!(entries.iter().all(|e| !e.ends_with("auth=Bearer :rt=")));
 }

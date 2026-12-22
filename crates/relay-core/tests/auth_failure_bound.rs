@@ -670,3 +670,83 @@ async fn revocation_rejected_refresh_and_update_required_are_unchanged() {
         assert_eq!(driver.accesses().len(), 3);
     }
 }
+
+/// P5 + ADR-042: an offline-restored session refreshes before its first socket
+/// attempt (never connecting with `""`), and that successful refresh sets
+/// `refresh_requested = true`, so the third post-refresh socket rejection still
+/// stops the driver at `ConnectionFailed` (3 rejections, not 4).
+#[tokio::test(start_paused = true)]
+async fn offline_restore_pre_connect_refresh_sets_bound_at_three_rejections() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    relay_storage::Store::open(&path, &[3; 32])
+        .unwrap()
+        .apply_batch(&[], CURSOR, identity().user_id)
+        .unwrap();
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let api = support::Fake::default();
+    api.refresh_error(CoreError::Network);
+    let account = Arc::new(AccountService::new(api.clone()));
+    let saved = support::stored("saved");
+    assert_eq!(account.restore(saved.clone()).await, Ok(saved));
+    let chat = ChatService::new(FakeChat, account.clone(), identity().user_id, store.clone());
+    chat.send(conversation(), "queued offline".into())
+        .await
+        .unwrap();
+    let h = Harness {
+        _dir: dir,
+        path,
+        api,
+        account,
+        store,
+        chat,
+    };
+
+    // Pre-connect refresh fails transiently once (must not count or connect ""),
+    // then succeeds with an expired token so no proactive timer runs.
+    h.api.refresh_error(CoreError::Network);
+    h.api.refresh_response(expired("access-1", "refresh-1"));
+
+    let mut driver = spawn(
+        &h,
+        vec![
+            Attempt::Reject(WsError::Unauthorized),
+            Attempt::Reject(WsError::Transport),
+            closes(WsError::Unauthorized),
+            Attempt::Reject(WsError::Unauthorized),
+        ],
+        CancellationToken::new(),
+    );
+    assert_eq!(driver.final_state().await, SyncState::ConnectionFailed);
+    let accesses = driver.accesses();
+    assert!(accesses.iter().all(|a| !a.is_empty()));
+    assert_eq!(
+        accesses.len(),
+        4,
+        "three post-refresh rejections plus one interleaved Transport failure"
+    );
+    assert_eq!(
+        refreshes(&h.api),
+        5,
+        "provisional restore attempt + failed pre-connect + 1 pre-connect + 2 post-rejection refreshes"
+    );
+    assert_eq!(h.account.whoami().await, Ok(identity()));
+    assert_eq!(h.chat.pending().await.unwrap().len(), 1);
+    assert_eq!(stored_cursor(&h.path), CURSOR);
+
+    // Explicit retry starts a fresh driver with count 0 and reaches Live.
+    let cancel = CancellationToken::new();
+    let (_live, live) = caught_up(None);
+    let mut retry = spawn(
+        &h,
+        vec![
+            Attempt::Reject(WsError::Unauthorized),
+            Attempt::Reject(WsError::Unauthorized),
+            Attempt::Reject(WsError::Unauthorized),
+            live,
+        ],
+        cancel.clone(),
+    );
+    retry.wait_for(SyncState::Live).await;
+    cancel.cancel();
+}
