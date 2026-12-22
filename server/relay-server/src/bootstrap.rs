@@ -309,7 +309,8 @@ pub(crate) async fn finish_ordered_drain(
     result
 }
 
-async fn shutdown_tasks(mut tasks: tokio::task::JoinSet<()>) {
+/// Awaits tracked background tasks up to 5 seconds after cancellation before aborting stragglers (`BE-031`, `BE-034`).
+pub async fn shutdown_tasks(mut tasks: tokio::task::JoinSet<()>) {
     let drain = async {
         while let Some(res) = tasks.join_next().await {
             if let Err(err) = res {

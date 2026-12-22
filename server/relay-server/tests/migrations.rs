@@ -670,6 +670,91 @@ async fn email_codes_retention_migration_applies_fresh_and_from_0003() {
 }
 
 #[tokio::test]
+async fn outbox_dead_index_migration_applies_fresh_and_from_0004() {
+    let (_fresh, pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+
+    let indexes: Vec<String> = sqlx::query(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'outbox_events'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.get::<String, _>("indexdef"))
+    .collect();
+    assert!(
+        indexes.iter().any(|def| def.contains("outbox_dead_idx")
+            && def.contains("(id)")
+            && def.contains("WHERE dead")),
+        "missing outbox_dead_idx partial index: {indexes:?}"
+    );
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let plan: Vec<String> =
+        sqlx::query_scalar("EXPLAIN SELECT count(*)::bigint FROM outbox_events WHERE dead")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(
+        plan.iter().any(|line| line.contains("outbox_dead_idx")),
+        "expected planner to use outbox_dead_idx with enable_seqscan=off, got: {plan:?}"
+    );
+    pool.close().await;
+
+    // N-1: a database at 0004 receives 0005 forward-only, preserving existing outbox rows.
+    let (_n_minus_1, pool) = start_postgres().await;
+    migrator_through(4).run(&pool).await.unwrap();
+    let user_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO outbox_events (topic, user_id, payload, dead)
+         VALUES ('wake', $1, '{\"event_head\": 1}'::jsonb, false),
+                ('push', $1, '{\"event_head\": 2}'::jsonb, true)",
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 2, "0005 must preserve existing outbox_events rows");
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version = 5 AND success = true",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(applied, 1, "0005 must be recorded once");
+    let indexes: Vec<String> = sqlx::query(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'outbox_events'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.get::<String, _>("indexdef"))
+    .collect();
+    assert!(
+        indexes.iter().any(|def| def.contains("outbox_dead_idx")
+            && def.contains("(id)")
+            && def.contains("WHERE dead")),
+        "missing outbox_dead_idx after 0005 upgrade: {indexes:?}"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn migrate_subcommand_applies_schema_and_rejects_unknown_subcommand() {
     let container = Postgres::default()
         .with_tag("17-alpine")

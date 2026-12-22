@@ -18,3 +18,12 @@ groups:
         annotations:
           summary: "Relay outbox has dead-lettered rows (OPS-010, BE-020)"
           description: "One or more outbox rows exhausted retries and require operator inspection."
+
+      - alert: RelayOutboxPublisherFailing
+        expr: increase(relay_outbox_batch_errors_total[5m]) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Relay outbox publisher batch is failing (BE-020, OPS-010, ADR-028)"
+          description: "Outbox batch polling, claiming, or settling is failing and may mask outbox lag."

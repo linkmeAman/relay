@@ -39,6 +39,7 @@ use uuid::Uuid;
 #[derive(Default)]
 struct TestOutboxStore {
     lag: Duration,
+    fail_lag: bool,
     rows: Vec<ClaimedRow>,
     dead_count: u64,
     purge_batches: VecDeque<Result<u64, OutboxError>>,
@@ -46,6 +47,9 @@ struct TestOutboxStore {
 
 impl OutboxStore for TestOutboxStore {
     async fn lag(&mut self) -> Result<Duration, OutboxError> {
+        if self.fail_lag {
+            return Err(OutboxError::InvalidClaim);
+        }
         Ok(self.lag)
     }
 
@@ -160,6 +164,7 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         ],
         dead_count: 2,
         purge_batches: VecDeque::from([Ok(5), Err(OutboxError::InvalidClaim), Ok(0)]),
+        ..TestOutboxStore::default()
     };
     let mut publisher = OutboxPublisher::new(
         store,
@@ -168,7 +173,8 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         Arc::new(metrics.outbox()),
     );
 
-    // Startup/first purge: counts 2 dead rows, deletes 5 published rows, records ok run.
+    // Startup/first reconcile and purge: counts 2 dead rows, deletes 5 published rows, records ok run.
+    assert_eq!(publisher.reconcile_dead_letters().await.unwrap(), 2);
     publisher.purge().await.unwrap();
     // Batch: 2 published, 2 failed (1 retry + 1 dead-lettered => dead_letter_rows becomes 3).
     assert_eq!(publisher.publish_batch().await.unwrap(), 4);
@@ -192,6 +198,9 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         "# TYPE relay_outbox_attempts counter",
         "relay_outbox_attempts_total{outcome=\"published\"} 2",
         "relay_outbox_attempts_total{outcome=\"failed\"} 2",
+        "# HELP relay_outbox_batch_errors ",
+        "# TYPE relay_outbox_batch_errors counter",
+        "relay_outbox_batch_errors_total 0",
         "# HELP relay_outbox_dead_letter ",
         "# TYPE relay_outbox_dead_letter counter",
         "relay_outbox_dead_letter_total 1",
@@ -215,7 +224,7 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         );
     }
 
-    // Reconcile dead_letter_rows back to 1 on next purge (simulating manual row cleanup).
+    // Reconcile dead_letter_rows back to 1 (simulating manual row cleanup).
     let store2 = TestOutboxStore {
         dead_count: 1,
         ..TestOutboxStore::default()
@@ -226,6 +235,7 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         FailingPush,
         Arc::new(metrics.outbox()),
     );
+    assert_eq!(publisher2.reconcile_dead_letters().await.unwrap(), 1);
     publisher2.purge().await.unwrap();
 
     let (status, ct_prom, body_prom) = send_http(
@@ -241,6 +251,9 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         "# TYPE relay_outbox_attempts_total counter",
         "relay_outbox_attempts_total{outcome=\"published\"} 2",
         "relay_outbox_attempts_total{outcome=\"failed\"} 2",
+        "# HELP relay_outbox_batch_errors_total ",
+        "# TYPE relay_outbox_batch_errors_total counter",
+        "relay_outbox_batch_errors_total 0",
         "# HELP relay_outbox_dead_letter_total ",
         "# TYPE relay_outbox_dead_letter_total counter",
         "relay_outbox_dead_letter_total 1",
@@ -278,16 +291,26 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
 
     // Alert expressions in alerts.yml must match metrics actually exported above.
     let alerts_yml = include_str!("../../../infrastructure/monitoring/prometheus/alerts.yml");
+    assert!(
+        alerts_yml.contains("alert: RelayOutboxPublisherFailing")
+            && alerts_yml.contains("expr: increase(relay_outbox_batch_errors_total[5m]) > 0")
+            && alerts_yml.contains("for: 2m"),
+        "missing expected RelayOutboxPublisherFailing rule in alerts.yml"
+    );
     let exprs: Vec<&str> = alerts_yml
         .lines()
         .filter_map(|line| line.trim().strip_prefix("expr:"))
         .map(str::trim)
         .collect();
-    assert_eq!(exprs.len(), 2, "expected 2 alert rules in alerts.yml");
+    assert_eq!(exprs.len(), 3, "expected 3 alert rules in alerts.yml");
     for expr in exprs {
-        let metric_name = expr.split_whitespace().next().unwrap();
+        let metric_name = expr
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .find(|tok| tok.starts_with("relay_"))
+            .unwrap();
+        let openmetrics_type_name = metric_name.strip_suffix("_total").unwrap_or(metric_name);
         assert!(
-            body_om.contains(&format!("# TYPE {metric_name} "))
+            body_om.contains(&format!("# TYPE {openmetrics_type_name} "))
                 && body_om.contains(&format!("{metric_name} ")),
             "OpenMetrics output missing alerted metric `{metric_name}`"
         );
@@ -382,6 +405,10 @@ async fn public_router_rejects_metrics_and_internal_router_rejects_other_paths_a
             "DELETE /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
             405,
         ),
+        (
+            "HEAD /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            405,
+        ),
     ] {
         let (status, _, _) = send_http(metrics_addr, req).await;
         assert_eq!(status, expected_status, "unexpected status for `{req}`");
@@ -389,6 +416,133 @@ async fn public_router_rejects_metrics_and_internal_router_rejects_other_paths_a
 
     metrics_token.cancel();
     assert!(matches!(tasks.join_next().await, Some(Ok(()))));
+}
+
+#[tokio::test]
+async fn batch_error_keeps_last_lag_increments_batch_errors_and_recovers() {
+    let metrics = Arc::new(ServerMetrics::new());
+    let listener = bootstrap::bind_metrics_listener("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let token = CancellationToken::new();
+    let mut tasks = JoinSet::new();
+    bootstrap::spawn_metrics_server(&mut tasks, listener, Arc::clone(&metrics), token.clone());
+
+    let mut publisher = OutboxPublisher::new(
+        TestOutboxStore {
+            lag: Duration::from_secs(12),
+            ..TestOutboxStore::default()
+        },
+        InProcessWakeBus::default(),
+        FailingPush,
+        Arc::new(metrics.outbox()),
+    );
+    publisher.publish_batch().await.unwrap();
+
+    // Inject failure: lag keeps 12s and batch_errors increments to 1.
+    let mut failing = OutboxPublisher::new(
+        TestOutboxStore {
+            fail_lag: true,
+            ..TestOutboxStore::default()
+        },
+        InProcessWakeBus::default(),
+        FailingPush,
+        Arc::new(metrics.outbox()),
+    );
+    assert!(failing.publish_batch().await.is_err());
+
+    let (_, _, during_failure) = send_http(
+        addr,
+        "GET /metrics HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain; version=0.0.4\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        during_failure.contains("relay_outbox_lag_seconds 12\n")
+            || during_failure.contains("relay_outbox_lag_seconds 12.0\n"),
+        "{during_failure}"
+    );
+    assert!(
+        during_failure.contains("relay_outbox_batch_errors_total 1\n"),
+        "{during_failure}"
+    );
+
+    // Recovery: lag updates to 2s and batch_errors stays 1.
+    let mut recovered = OutboxPublisher::new(
+        TestOutboxStore {
+            lag: Duration::from_secs(2),
+            ..TestOutboxStore::default()
+        },
+        InProcessWakeBus::default(),
+        FailingPush,
+        Arc::new(metrics.outbox()),
+    );
+    recovered.publish_batch().await.unwrap();
+
+    let (_, _, after_recovery) = send_http(
+        addr,
+        "GET /metrics HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain; version=0.0.4\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        after_recovery.contains("relay_outbox_lag_seconds 2\n")
+            || after_recovery.contains("relay_outbox_lag_seconds 2.0\n"),
+        "{after_recovery}"
+    );
+    assert!(
+        after_recovery.contains("relay_outbox_batch_errors_total 1\n"),
+        "{after_recovery}"
+    );
+
+    token.cancel();
+    assert!(matches!(tasks.join_next().await, Some(Ok(()))));
+}
+
+#[tokio::test]
+async fn silent_metrics_client_cannot_block_shutdown_or_prevent_publisher_exit() {
+    let metrics = Arc::new(ServerMetrics::new());
+    let listener = bootstrap::bind_metrics_listener("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let background_token = CancellationToken::new();
+    let mut background_tasks = JoinSet::new();
+
+    let (pub_tx, pub_rx) = tokio::sync::oneshot::channel();
+    let publisher = OutboxPublisher::new(
+        TestOutboxStore::default(),
+        InProcessWakeBus::default(),
+        FailingPush,
+        Arc::new(metrics.outbox()),
+    );
+    let pub_token = background_token.clone();
+    background_tasks.spawn(async move {
+        publisher.run(pub_token).await;
+        let _ = pub_tx.send(());
+    });
+    bootstrap::spawn_metrics_server(
+        &mut background_tasks,
+        listener,
+        metrics,
+        background_token.clone(),
+    );
+
+    // Connect a client that never sends any request bytes and stays open.
+    let _silent_client = TcpStream::connect(addr).await.unwrap();
+
+    background_token.cancel();
+
+    tokio::time::timeout(Duration::from_secs(1), pub_rx)
+        .await
+        .expect("outbox publisher did not stop promptly")
+        .expect("outbox publisher task was aborted instead of exiting normally");
+
+    tokio::time::timeout(
+        Duration::from_millis(5500),
+        bootstrap::shutdown_tasks(background_tasks),
+    )
+    .await
+    .expect("server shutdown exceeded the 5-second bound");
 }
 
 #[tokio::test]

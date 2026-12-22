@@ -80,6 +80,7 @@ pub struct RetentionRunLabels {
 pub struct ServerMetrics {
     registry: Registry,
     outbox_attempts: Family<AttemptLabels, Counter>,
+    outbox_batch_errors: Counter,
     outbox_dead_letter: Counter,
     outbox_dead_letter_rows: Gauge,
     outbox_lag_seconds: Gauge<f64, AtomicU64>,
@@ -109,6 +110,13 @@ impl ServerMetrics {
             "relay_outbox_attempts",
             "Total outbox publish attempts by outcome",
             outbox_attempts.clone(),
+        );
+
+        let outbox_batch_errors = Counter::default();
+        registry.register(
+            "relay_outbox_batch_errors",
+            "Total failed outbox batch executions",
+            outbox_batch_errors.clone(),
         );
 
         let outbox_dead_letter = Counter::default();
@@ -157,6 +165,7 @@ impl ServerMetrics {
         Self {
             registry,
             outbox_attempts,
+            outbox_batch_errors,
             outbox_dead_letter,
             outbox_dead_letter_rows,
             outbox_lag_seconds,
@@ -174,6 +183,7 @@ impl ServerMetrics {
     pub fn outbox(&self) -> PrometheusOutboxMetrics {
         PrometheusOutboxMetrics {
             attempts: self.outbox_attempts.clone(),
+            batch_errors: self.outbox_batch_errors.clone(),
             dead_letter: self.outbox_dead_letter.clone(),
             dead_letter_rows: self.outbox_dead_letter_rows.clone(),
             lag_seconds: self.outbox_lag_seconds.clone(),
@@ -201,6 +211,7 @@ impl ServerMetrics {
 #[derive(Clone, Debug)]
 pub struct PrometheusOutboxMetrics {
     attempts: Family<AttemptLabels, Counter>,
+    batch_errors: Counter,
     dead_letter: Counter,
     dead_letter_rows: Gauge,
     lag_seconds: Gauge<f64, AtomicU64>,
@@ -238,6 +249,10 @@ impl OutboxMetrics for PrometheusOutboxMetrics {
 
     fn lag(&self, duration: Duration) {
         self.lag_seconds.set(duration.as_secs_f64());
+    }
+
+    fn batch_failed(&self) {
+        self.batch_errors.inc();
     }
 
     fn purged(&self, n: u64) {

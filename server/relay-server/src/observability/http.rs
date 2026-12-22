@@ -24,7 +24,10 @@ pub const PROMETHEUS_TEXT_CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
 /// Builds the internal `/metrics` router. Never merge this onto the public API router.
 pub fn router(metrics: Arc<ServerMetrics>) -> Router {
     Router::new()
-        .route("/metrics", get(get_metrics))
+        .route(
+            "/metrics",
+            get(get_metrics).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+        )
         .with_state(metrics)
 }
 
