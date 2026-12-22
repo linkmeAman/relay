@@ -143,6 +143,14 @@ impl<B: AccountApi> ChatRuntime<B> {
         }
     }
 
+    /// Whether `event` moves to a session identity other than the last started
+    /// driver's, which lifts the `4012` gate. A token rotation of the same user,
+    /// device and session keeps it (ADR-040).
+    fn lifts_replaced_gate(&self, event: &SessionEvent) -> bool {
+        matches!(event, SessionEvent::Rotated(session)
+            if self.started_for != Some(session.identity()))
+    }
+
     fn configure(&mut self, data_dir: PathBuf, key: Vec<u8>) -> Result<(), CoreError> {
         let key = key.try_into().map_err(|_| CoreError::InvalidInput)?;
         if data_dir.as_os_str().is_empty() {
@@ -378,9 +386,7 @@ impl EngineRuntime {
                         let event = events.borrow_and_update().clone();
                         chat.session_event(&event).await;
                         // A token rotation keeps the 4012 gate; a new identity clears it.
-                        if let SessionEvent::Rotated(session) = &event
-                            && chat.started_for != Some(session.identity())
-                        {
+                        if chat.lifts_replaced_gate(&event) {
                             crate::chat::supervisor::clear_replaced(&state);
                         }
                         if matches!(event, SessionEvent::SignedOut) {
@@ -436,6 +442,40 @@ mod tests {
         account.clear_if(first).await;
         assert_eq!(account.whoami().await.unwrap(), current);
         assert_eq!(fake.calls().len(), calls);
+    }
+
+    /// ADR-040: only a rotation to another identity lifts the `4012` gate. New tokens
+    /// for the same user, device and session keep it; a changed user, device or
+    /// session id alone lifts it. Sign-out has its own path (state `SignedOut`).
+    #[test]
+    fn replaced_gate_follows_the_session_identity() {
+        use crate::StoredSession;
+        let replaced = stored("refresh");
+        let mut chat = ChatRuntime::<Fake>::default();
+        assert!(chat.lifts_replaced_gate(&SessionEvent::Rotated(replaced.clone())));
+        chat.started_for = Some(replaced.identity());
+        let rotated = StoredSession {
+            refresh_token: "rotated-refresh".into(),
+            ..replaced.clone()
+        };
+        assert_ne!(rotated.refresh_token, replaced.refresh_token);
+        assert!(!chat.lifts_replaced_gate(&SessionEvent::Rotated(rotated)));
+        assert!(!chat.lifts_replaced_gate(&SessionEvent::SignedOut));
+        let user = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000091".parse().unwrap(),
+            ..replaced.clone()
+        };
+        let device = StoredSession {
+            device_id: "00000000-0000-0000-0000-000000000092".parse().unwrap(),
+            ..replaced.clone()
+        };
+        let session = StoredSession {
+            session_id: "00000000-0000-0000-0000-000000000093".parse().unwrap(),
+            ..replaced
+        };
+        for changed in [user, device, session] {
+            assert!(chat.lifts_replaced_gate(&SessionEvent::Rotated(changed)));
+        }
     }
 
     #[test]

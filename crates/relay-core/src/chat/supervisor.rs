@@ -675,6 +675,73 @@ mod tests {
         assert!(sup.is_live());
     }
 
+    /// Account switch after `4012` (ADR-040), in the runtime's order: the old driver
+    /// is cancelled (`stop_driver`), the gate is lifted and the new identity's driver
+    /// starts normally. The old forwarder runs only afterwards: it re-reads
+    /// `Replaced` and then ends, but publishes nothing, so the gate stays lifted.
+    #[tokio::test]
+    async fn delayed_old_forwarder_cannot_reapply_replaced_after_a_switch() {
+        let sup = supervisor();
+        let drivers = Drivers::default();
+        let mut state = sup.subscribe_state();
+        let (done, mut finished) = mpsc::unbounded_channel();
+        let old = sup
+            .start(
+                CancellationToken::new(),
+                drivers.spawner(),
+                move |forwarder| {
+                    tokio::spawn(async move {
+                        forwarder.await;
+                        let _ = done.send(());
+                    })
+                },
+            )
+            .unwrap();
+        drivers.set_state(0, SyncState::Replaced);
+        wait_for_state(&mut state, SyncState::Replaced).await;
+        // The old driver has not ended, so its forwarder is still running.
+        old.cancel();
+        sup.clear_replaced();
+        assert_eq!(*state.borrow(), SyncState::Offline { retry_in_ms: 0 });
+        let next = sup
+            .start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+            .unwrap();
+        drivers.set_state(1, SyncState::Live);
+        wait_for_state(&mut state, SyncState::Live).await;
+        drivers.set_state(0, SyncState::Replaced);
+        let stale = drivers.0.lock().unwrap().remove(0);
+        drop(stale);
+        tokio::time::timeout(Duration::from_secs(2), finished.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*state.borrow_and_update(), SyncState::Live);
+        assert!(!next.is_cancelled());
+        assert!(sup.is_live());
+        // The lifted gate also lets a later ordinary start through after a pause.
+        sup.pause();
+        assert_eq!(*state.borrow(), SyncState::Offline { retry_in_ms: 0 });
+        assert!(
+            sup.start(CancellationToken::new(), drivers.spawner(), tokio::spawn)
+                .is_some()
+        );
+    }
+
+    /// Lifting the gate changes only `Replaced`; other states are left alone.
+    #[test]
+    fn clear_replaced_leaves_other_states() {
+        for other in [
+            SyncState::Live,
+            SyncState::SignedOut,
+            SyncState::UpdateRequired,
+            SyncState::ResetRequired,
+        ] {
+            let (tx, _rx) = watch::channel(other.clone());
+            clear_replaced(&tx);
+            assert_eq!(*tx.borrow(), other);
+        }
+    }
+
     /// An explicit reconnect never bypasses update-required or a headless reset.
     #[tokio::test]
     async fn explicit_start_still_blocks_on_update_or_reset() {

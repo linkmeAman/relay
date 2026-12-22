@@ -180,6 +180,7 @@ fn runtime_requires_configuration_and_sign_in_and_clears_on_shutdown() {
     account_me_cached_reads_store_without_starting_driver();
     replaced_driver_restarts_only_on_reconnect_or_resume();
     account_switch_clears_the_replaced_gate();
+    watcher_lifts_the_replaced_gate_on_identity_change_and_login();
 }
 
 /// Polls `state` from a plain thread until it reads `want`.
@@ -311,17 +312,13 @@ fn replaced_driver_restarts_only_on_reconnect_or_resume() {
 /// in between lets that account's ordinary chat calls start sync.
 fn account_switch_clears_the_replaced_gate() {
     use ws_support::{ServerAction, WsMsg, start_server};
-    const REFRESH: &str = r#"{"access_token":"access-1","refresh_token":"refresh-2","access_expires_at":"2099-01-01T00:00:00Z"}"#;
     let upgrades = Arc::new(AtomicUsize::new(0));
     let seen = upgrades.clone();
     // 0: restore A, 1: A's socket (4012), 2: A rotates again, 3: restore B, 4: B's socket.
     let (server_url, server) = start_server(5, move |idx, info| {
         if matches!(idx, 0 | 2 | 3) {
             assert_eq!(info.path_and_query, "/v1/auth/refresh");
-            return ServerAction::Http {
-                status: 200,
-                body: REFRESH.into(),
-            };
+            return refresh_reply(idx);
         }
         assert!(
             info.is_ws_upgrade,
@@ -372,11 +369,19 @@ fn account_switch_clears_the_replaced_gate() {
         })
         .await
         .unwrap();
-        // Same identity, new tokens: the gate stays.
-        account.restore(first).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // Same identity, new tokens: the gate stays. chat() decides under the chat
+        // lock and an ordinary start would publish Connecting at once, so no wait
+        // is needed; the watcher's own decision is unit-tested in chat_runtime.rs.
+        account.restore(first.clone()).await.unwrap();
+        assert!(matches!(
+            &*account.session_stream().borrow(),
+            relay_core::SessionEvent::Rotated(rotated)
+                if rotated.refresh_token == "refresh-3"
+                    && rotated.user_id == first.user_id
+                    && rotated.device_id == first.device_id
+                    && rotated.session_id == first.session_id
+        ));
         runner.chat().await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(*state.borrow(), SyncState::Replaced);
         assert_eq!(counted.load(Ordering::SeqCst), 1);
         // Another account, with no sign-out observed in between, syncs normally.
@@ -401,6 +406,131 @@ fn account_switch_clears_the_replaced_gate() {
     completion
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
+    engine.shutdown().unwrap();
+    server.join().unwrap();
+}
+
+/// A refresh answer with tokens unique to step `idx`, so every rotation really
+/// changes the credentials.
+fn refresh_reply(idx: usize) -> ws_support::ServerAction {
+    ws_support::ServerAction::Http {
+        status: 200,
+        body: format!(
+            r#"{{"access_token":"access-{idx}","refresh_token":"refresh-{}","access_expires_at":"2099-01-01T00:00:00Z"}}"#,
+            idx + 1
+        ),
+    }
+}
+
+/// Waits on the engine's state stream, with no sleeps, until it reads `want`.
+async fn next_state(state: &mut tokio::sync::watch::Receiver<SyncState>, want: SyncState) {
+    let reached = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while *state.borrow_and_update() != want {
+            state.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(reached.is_ok(), "state never became {want:?}");
+}
+
+/// ADR-040: the session watcher alone lifts the `4012` gate on a new identity,
+/// with no chat() call: a changed device id, then a changed session id. After a
+/// logout and a login of the same identity, ordinary chat calls sync again. Each
+/// step waits on the state stream or a socket signal, never on a sleep.
+fn watcher_lifts_the_replaced_gate_on_identity_change_and_login() {
+    use ws_support::{ServerAction, WsMsg, start_server};
+    let (opened, sockets) = std::sync::mpsc::channel::<usize>();
+    let opened = std::sync::Mutex::new(opened);
+    // Refresh: 0 restore A, 2 restore A on another device, 4 restore with another
+    // session, 7 login again. Sockets: 1, 3, 5 close with 4012; 8 stays open.
+    // 6 is the logout's device revoke.
+    let (server_url, server) = start_server(9, move |idx, info| match idx {
+        0 | 2 | 4 | 7 => {
+            assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            refresh_reply(idx)
+        }
+        6 => {
+            assert!(!info.is_ws_upgrade);
+            ServerAction::Http {
+                status: 204,
+                body: String::new(),
+            }
+        }
+        _ => {
+            assert!(
+                info.is_ws_upgrade,
+                "unexpected HTTP {}",
+                info.path_and_query
+            );
+            opened.lock().unwrap().send(idx).unwrap();
+            ServerAction::Ws(Box::new(move |mut conn| {
+                assert!(
+                    matches!(conn.recv(), Some(WsMsg::Text(_))),
+                    "expected sync.hello"
+                );
+                if idx == 8 {
+                    while let Some(WsMsg::Text(_)) = conn.recv() {}
+                } else {
+                    conn.send_close(4012);
+                    let _ = conn.recv();
+                }
+            }))
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let engine = EngineRuntime::start(EngineConfig {
+        server_url,
+        platform: "android".into(),
+        device_name: None,
+    })
+    .unwrap();
+    let runner = engine.clone();
+    let data_dir = dir.path().to_path_buf();
+    let (done, completion) = std::sync::mpsc::channel();
+    engine.spawn(async move {
+        runner.chat_configure(data_dir, vec![1; 32]).await.unwrap();
+        let account = runner.account().unwrap();
+        let mut state = runner.chat_state();
+        let first = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+            refresh_token: "refresh-1".into(),
+        };
+        let other_device = StoredSession {
+            device_id: "00000000-0000-0000-0000-000000000022".parse().unwrap(),
+            ..first.clone()
+        };
+        let other_session = StoredSession {
+            session_id: "00000000-0000-0000-0000-000000000033".parse().unwrap(),
+            ..other_device.clone()
+        };
+        account.restore(first).await.unwrap();
+        runner.chat().await.unwrap();
+        next_state(&mut state, SyncState::Replaced).await;
+        // Only the device id changes; the watcher lifts the gate on its own.
+        account.restore(other_device).await.unwrap();
+        next_state(&mut state, SyncState::Offline { retry_in_ms: 0 }).await;
+        runner.chat().await.unwrap();
+        next_state(&mut state, SyncState::Replaced).await;
+        // Only the session id changes; again the watcher alone lifts it.
+        account.restore(other_session.clone()).await.unwrap();
+        next_state(&mut state, SyncState::Offline { retry_in_ms: 0 }).await;
+        runner.chat().await.unwrap();
+        next_state(&mut state, SyncState::Replaced).await;
+        // Logout, then login of the same identity: sync starts normally.
+        let _ = account.logout().await;
+        next_state(&mut state, SyncState::SignedOut).await;
+        account.restore(other_session).await.unwrap();
+        runner.chat().await.unwrap();
+        next_state(&mut state, SyncState::CatchingUp).await;
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .unwrap();
+    let opened: Vec<_> = sockets.try_iter().collect();
+    assert_eq!(opened, [1, 3, 5, 8], "one socket per allowed start");
     engine.shutdown().unwrap();
     server.join().unwrap();
 }
