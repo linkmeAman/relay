@@ -4,6 +4,7 @@ mod authentication;
 mod connection;
 pub mod handler;
 pub mod kicker;
+mod rate_limit;
 mod registry;
 mod upgrade;
 
@@ -12,6 +13,7 @@ pub use connection::{
     spawn_with,
 };
 pub use handler::{EventSyncer, MessageSender, WsHandler};
+pub use rate_limit::SendLimiter;
 pub use registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry};
 pub use upgrade::{UpgradeHook, UpgradeStage, WsState, router};
 
@@ -175,6 +177,61 @@ mod tests {
             assert_eq!(close, Some(1000));
             assert!(f.registry.is_empty());
         }
+    }
+
+    fn envelope(n: u128) -> String {
+        format!(
+            r#"{{"version":1,"type":"sync.ack","request_id":"00000000-0000-7000-8000-{n:012x}","payload":{{"cursor":0}}}}"#
+        )
+    }
+
+    async fn next_text(output: &mut mpsc::Receiver<WsFrame>) -> String {
+        loop {
+            let frame = output.recv().await.unwrap();
+            if let WsFrame::Text(text) = frame {
+                return text;
+            }
+            assert!(matches!(frame, WsFrame::Ping(_)), "unexpected {frame:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_frame_rate_limit_rejects_once_per_streak_isolates_connections_and_recovers() {
+        let mut f = Fixture::new();
+        let (_, abuser, mut abused) = f.connect(identity(1), false);
+        let (_, neighbour, mut unaffected) = f.connect(identity(2), false);
+        // Burst 100 (SEC-022) at one instant, then five more frames.
+        for n in 0..105 {
+            abuser.send(Ok(WsFrame::Text(envelope(n)))).await.unwrap();
+        }
+        for n in 0..100 {
+            assert_eq!(next_text(&mut abused).await, envelope(n));
+        }
+        // PRO-025: the first refused frame gets `rate_limited` echoing its request id.
+        let error: serde_json::Value = serde_json::from_str(&next_text(&mut abused).await).unwrap();
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["request_id"], "00000000-0000-7000-8000-000000000064");
+        assert_eq!(error["payload"]["code"], "rate_limited");
+        assert_eq!(error["payload"]["retryable"], true);
+        assert_eq!(error["payload"]["retry_after_ms"], 20);
+        // Another connection of the same user keeps its own frame bucket.
+        neighbour
+            .send(Ok(WsFrame::Text(envelope(500))))
+            .await
+            .unwrap();
+        assert_eq!(next_text(&mut unaffected).await, envelope(500));
+        // Frames 101..104 were dropped without replies; after `retry_after_ms` one is admitted.
+        advance(Duration::from_millis(20)).await;
+        abuser.send(Ok(WsFrame::Text(envelope(200)))).await.unwrap();
+        assert_eq!(next_text(&mut abused).await, envelope(200));
+        // Control frames count too; a refused ping gets no pong, only the error reply.
+        abuser.send(Ok(WsFrame::Ping(vec![7]))).await.unwrap();
+        let error: serde_json::Value = serde_json::from_str(&next_text(&mut abused).await).unwrap();
+        assert_eq!(error["payload"]["code"], "rate_limited");
+        assert!(error.get("request_id").is_none());
+        tokio::task::yield_now().await;
+        assert!(abused.try_recv().is_err());
+        f.finish().await;
     }
 
     #[tokio::test(start_paused = true)]

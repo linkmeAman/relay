@@ -155,6 +155,7 @@ async fn refresh_token_storage_and_expiry() {
         )
         .await
         .unwrap();
+    service.flush_email().await;
     service
         .verify_email("alice@example.com", &sender.last_verify_code())
         .await
@@ -262,6 +263,7 @@ async fn device_list_and_revoke() {
     )
     .await
     .unwrap();
+    auth.flush_email().await;
     auth.verify_email("alice@example.com", &sender.last_verify_code())
         .await
         .unwrap();
@@ -376,6 +378,7 @@ async fn pg_auth_ports_register_verify_login_refresh_reuse_logout_and_reset() {
         )
         .await
         .unwrap();
+    service.flush_email().await;
     service
         .verify_email("alice@example.com", &sender.last_verify_code())
         .await
@@ -458,6 +461,7 @@ async fn pg_device_session_revoker_revokes_all_sessions_of_the_device() {
         )
         .await
         .unwrap();
+    service.flush_email().await;
     service
         .verify_email("bob@example.com", &sender.last_verify_code())
         .await

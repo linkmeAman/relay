@@ -311,6 +311,7 @@ mod tests {
         )
         .await
         .unwrap();
+        s.auth.flush_email().await;
         s.auth
             .verify_email("alice@example.com", &code(&email).await)
             .await
@@ -372,6 +373,7 @@ mod tests {
             .await,
             Err(ApiError::InvalidCode)
         ));
+        s.auth.flush_email().await;
         assert_eq!(
             auth_routes::verify(
                 State(s.clone()),
@@ -547,6 +549,7 @@ mod tests {
             .await,
             Err(ApiError::InvalidCode)
         ));
+        s.auth.flush_email().await;
         assert_eq!(
             auth_routes::reset_confirm(
                 State(s.clone()),

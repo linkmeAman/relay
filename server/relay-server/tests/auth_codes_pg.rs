@@ -222,6 +222,7 @@ async fn codes_over_http_verify_resend_me_and_one_public_failure() {
     )
     .await;
     assert_eq!(status, 202);
+    auth.flush_email().await;
     let codes = sender.verify_codes();
     assert_eq!(codes.len(), 1, "registration sends one verification code");
     let code = codes[0].clone();
@@ -334,6 +335,7 @@ async fn parallel_attempts_burn_one_code_and_resends_insert_one_code() {
     )
     .await
     .unwrap();
+    auth.flush_email().await;
     let code = sender.last_verify_code();
 
     // Ten parallel wrong verifies: the row locks serialize them, each counts.
@@ -439,6 +441,7 @@ async fn reset_password_frees_device_slots_and_revokes_every_session() {
     )
     .await
     .unwrap();
+    auth.flush_email().await;
     auth.verify_email("alice@example.com", &sender.last_verify_code())
         .await
         .unwrap();
@@ -515,6 +518,7 @@ async fn mixed_resend_verify_and_reset_finish_without_deadlock() {
     )
     .await
     .unwrap();
+    auth.flush_email().await;
     let code = sender.last_verify_code();
     auth.request_password_reset("alice@example.com")
         .await
@@ -568,6 +572,7 @@ async fn password_reset_succeeds_with_one_pool_connection() {
     )
     .await
     .unwrap();
+    auth.flush_email().await;
     auth.verify_email("alice@example.com", &sender.last_verify_code())
         .await
         .unwrap();
@@ -618,6 +623,7 @@ async fn concurrent_reset_and_http_device_revoke_follow_device_then_session_lock
     )
     .await
     .unwrap();
+    auth.flush_email().await;
     auth.verify_email("alice@example.com", &sender.last_verify_code())
         .await
         .unwrap();

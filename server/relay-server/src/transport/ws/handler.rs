@@ -1,6 +1,6 @@
 //! WebSocket frame dispatch and wake-driven event streaming (`ADR-015`, `ADR-017`, `PRO-007`..`PRO-038`).
 
-use std::{future::Future, io, sync::Arc};
+use std::{future::Future, io, sync::Arc, time::Duration};
 
 use relay_domain::{DeviceId, EventSeq, UserId};
 use relay_protocol::{
@@ -26,7 +26,11 @@ use crate::{
     },
 };
 
-use super::{ConnectionHandle, ConnectionIdentity, WsFrame, connection::InboundHandler};
+use super::{
+    ConnectionHandle, ConnectionIdentity, WsFrame,
+    connection::InboundHandler,
+    rate_limit::{SendLimiter, retry_after_ms},
+};
 
 /// Facade over `MessagingService` so WS dispatch and tests remain decoupled from concrete ports.
 pub trait MessageSender: Send + Sync + 'static {
@@ -80,6 +84,7 @@ pub struct WsHandler<M, S, W> {
     messaging: Arc<M>,
     sync: Arc<S>,
     wake_bus: Arc<W>,
+    send_limiter: SendLimiter,
     handle: ConnectionHandle,
     wake_rx: Option<watch::Receiver<Option<EventSeq>>>,
     last_sent: Option<EventSeq>,
@@ -93,11 +98,14 @@ where
     W: WakeBus + 'static,
 {
     /// Creates a new handler bound to an authenticated connection and its bounded outbound handle.
+    ///
+    /// `send_limiter` must be the process-wide limiter so one user's devices share a bucket (`SEC-020`).
     pub fn new(
         identity: ConnectionIdentity,
         messaging: Arc<M>,
         sync: Arc<S>,
         wake_bus: Arc<W>,
+        send_limiter: SendLimiter,
         handle: ConnectionHandle,
     ) -> Self {
         Self {
@@ -105,6 +113,7 @@ where
             messaging,
             sync,
             wake_bus,
+            send_limiter,
             handle,
             wake_rx: None,
             last_sent: None,
@@ -426,6 +435,15 @@ where
 
         match envelope.frame_type {
             FrameType::MessageSend => {
+                // SEC-020: every send attempt takes a token from the user's shared bucket.
+                if let Err(wait) = self.send_limiter.check(self.identity.user_id) {
+                    tracing::debug!(
+                        user_id = %self.identity.user_id,
+                        device_id = %self.identity.device_id,
+                        "message send rate limited"
+                    );
+                    return Ok(Some(rate_limited_frame(envelope.request_id, wait)?));
+                }
                 self.handle_message_send(envelope.request_id, envelope.payload)
                     .await
             }
@@ -483,7 +501,7 @@ struct RequestIdPeek {
     request_id: Option<Uuid>,
 }
 
-fn peek_request_id(text: &str) -> Option<Uuid> {
+pub(super) fn peek_request_id(text: &str) -> Option<Uuid> {
     serde_json::from_str::<RequestIdPeek>(text)
         .ok()
         .and_then(|peek| peek.request_id)
@@ -511,6 +529,15 @@ pub(super) fn error_frame(
     message: &'static str,
 ) -> io::Result<WsFrame> {
     encode_envelope(FrameType::Error, request_id, ErrorFrame::new(code, message))
+}
+
+/// Encodes a `rate_limited` error frame with its required `retry_after_ms` (`PRO-025`, `BE-046`).
+pub(super) fn rate_limited_frame(request_id: Option<Uuid>, wait: Duration) -> io::Result<WsFrame> {
+    encode_envelope(
+        FrameType::Error,
+        request_id,
+        ErrorFrame::rate_limited("rate limit exceeded", retry_after_ms(wait)),
+    )
 }
 
 #[cfg(test)]
@@ -733,7 +760,7 @@ mod tests {
                 identity,
                 Source(in_rx),
                 Sink { frames: out_tx },
-                move |handle| WsHandler::new(identity, m, s, w, handle),
+                move |handle| WsHandler::new(identity, m, s, w, SendLimiter::default(), handle),
                 drain.clone(),
             );
             Self {
@@ -789,6 +816,21 @@ mod tests {
                 res.unwrap().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn rate_limited_frame_matches_protocol_golden_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/protocol/fixtures/ws/error_rate_limited.json"
+        ))
+        .unwrap();
+        let request_id = Uuid::parse_str("019b0000-0000-7000-8000-000000000014").unwrap();
+        let WsFrame::Text(text) =
+            rate_limited_frame(Some(request_id), Duration::from_millis(1_500)).unwrap()
+        else {
+            unreachable!("error frames are text");
+        };
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), fixture);
     }
 
     fn msg_event(user_id: UserId, seq: u64, conv: u128, msg: u128, msg_seq: u64) -> UserEvent {
@@ -1372,6 +1414,7 @@ mod tests {
                     Arc::new(FakeMessaging::default()),
                     Arc::new(FakeSync::default()),
                     Arc::new(FailingWakeBus),
+                    SendLimiter::default(),
                     handle,
                 )
             },
@@ -1516,6 +1559,7 @@ mod tests {
                     Arc::new(FakeMessaging::default()),
                     Arc::clone(&sync_service),
                     Arc::clone(&wake_bus),
+                    SendLimiter::default(),
                     handle,
                 )
             },

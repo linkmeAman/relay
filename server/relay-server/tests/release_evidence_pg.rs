@@ -206,6 +206,7 @@ async fn token_reuse_and_revocation_rotates_30d_opaque_tokens_and_revokes_family
         )
         .await
         .unwrap();
+    service.flush_email().await;
     service
         .verify_email("alice@example.com", &sender.last_verify_code())
         .await
