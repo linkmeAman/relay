@@ -16,7 +16,7 @@ Obtain the socket peer through Axum ConnectInfo. In direct mode use that IP and 
 
 Use in-process limiting under `prj-docs/03_technology_stack.md` §2 (`governor`/`tower_governor`), subject to ADR-049. No raw IP, handle, forwarded-header value or credential belongs in new logs or metric labels. Login delay and frame escalation are addressed by ADR-047 and ADR-048.
 
-Implementation reaches HTTP serving/extractors and login/register/connect callers, proxy runbook and remote QA procedure. Test forged headers, malformed/duplicate/missing headers, proxy overwrite/isolation, equivalent IP forms, separate clients behind the tunnel and shared NAT budgets. No remote-friend tunnel sessions until Phase 1b merges; before G4 verify actual trusted-boundary per-client behavior.
+Implementation reaches HTTP serving/extractors and login/register/connect callers, proxy runbook and remote QA procedure. Test forged headers from direct/untrusted/local peers, malformed/duplicate/missing headers, proxy overwrite/isolation, equivalent IP forms, separate clients behind the tunnel and shared NAT budgets. No remote-friend tunnel sessions until Phase 1b merges; before G4 verify actual trusted-boundary per-client behavior. This decision does not authorize a tunnel session.
 
 ## Consequences
 

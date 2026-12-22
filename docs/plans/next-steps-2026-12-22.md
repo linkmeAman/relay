@@ -145,7 +145,7 @@
 2. **Accept ADR-040 option A (4012).**
 3. **Start provisioning the Apple account, an iOS device and a Firebase project now.** G1 needs them, and G2 cannot be signed before G1.
 4. **Accept ADR-028 (metrics).** Phase 3 needs it. Follow up by correcting WF-015’s `relay-observability` routing requirement for the server-local instrumentation before the next gate (DEC-013).
-5. **Accept ADR-036 in part:** the 15 s connect timeout now; the Android network callback after the baseline run.
+5. **Accept ADR-036** (narrowed to the 15 s connect timeout); Android network callbacks require a separate Proposed ADR and owner acceptance before implementation.
 6. **Rule:** no remote-friend tunnel sessions until Phase 1b merges.
 7. **OK to delete the stale branches and the worktree (0c).**
 8. **Review the 0e drafts as they arrive.** Recommendations:
