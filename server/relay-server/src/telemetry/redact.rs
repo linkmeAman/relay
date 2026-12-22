@@ -63,7 +63,10 @@ impl<W: Write> Drop for RedactingWriter<W> {
     fn drop(&mut self) {
         if !self.buf.is_empty() {
             let line = std::mem::take(&mut self.buf);
-            let _ = self.write_redacted_line(&line);
+            if self.write_redacted_line(&line).is_err() {
+                // Separate a partial record from the next one even after an error.
+                let _ = self.inner.write_all(b"\n");
+            }
         }
     }
 }
@@ -329,6 +332,7 @@ mod tests {
                         break;
                     }
                 }
+                assert!(*arrived >= self.parties, "barrier timed out");
             }
         }
 
@@ -428,21 +432,79 @@ mod tests {
             inner: ChunkWriter(Arc::clone(&chunks.0)),
             buf: Vec::new(),
         };
-        w.write_all(b"{\"a\":1}\n").expect("write");
-        w.write_all(b"{\"b\":2}").expect("partial write");
+        w.flush().expect("empty flush");
+        assert!(chunks.0.lock().expect("lock").is_empty());
+        w.write_all(b"{\"password\":").expect("first part");
+        assert!(chunks.0.lock().expect("lock").is_empty());
+        w.write_all(b"\"raw-value\"}\n").expect("second part");
+        w.write_all(b"{\"password\":\"raw-value\"}")
+            .expect("partial write");
         w.flush().expect("flush");
-        w.write_all(b"{\"c\":3}").expect("partial before drop");
+        w.write_all(b"{\"password\":\"raw-value\"}")
+            .expect("partial before drop");
         drop(w);
 
         let recorded = chunks.0.lock().expect("lock");
         assert_eq!(recorded.len(), 3);
         for chunk in recorded.iter() {
+            assert!(!String::from_utf8_lossy(chunk).contains("raw-value"));
             assert!(chunk.ends_with(b"\n"), "chunk missing trailing newline");
             let line = std::str::from_utf8(chunk)
                 .expect("utf8")
                 .trim_end_matches('\n');
             let parsed: serde_json::Value = serde_json::from_str(line).expect("json");
             assert!(parsed.is_object());
+            assert_eq!(parsed["password"], "[REDACTED]");
         }
+        drop(recorded);
+        let empty = RedactingWriter {
+            inner: ChunkWriter(Arc::clone(&chunks.0)),
+            buf: Vec::new(),
+        };
+        drop(empty);
+        assert_eq!(chunks.0.lock().expect("lock").len(), 3);
+    }
+
+    #[test]
+    fn drop_terminates_partial_record_after_write_error() {
+        struct FaultWriter {
+            calls: usize,
+            output: Arc<Mutex<Vec<u8>>>,
+        }
+        impl Write for FaultWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                match self.calls {
+                    1 => {
+                        self.output
+                            .lock()
+                            .expect("lock")
+                            .extend_from_slice(&buf[..3]);
+                        Ok(3)
+                    }
+                    2 => Err(io::Error::other("injected failure")),
+                    _ => {
+                        self.output.lock().expect("lock").extend_from_slice(buf);
+                        Ok(buf.len())
+                    }
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let mut writer = RedactingWriter {
+            inner: FaultWriter {
+                calls: 0,
+                output: Arc::clone(&output),
+            },
+            buf: Vec::new(),
+        };
+        writer
+            .write_all(b"{\"password\":\"raw-value\"}")
+            .expect("buffer");
+        drop(writer);
+        assert_eq!(&*output.lock().expect("lock"), b"{\"p\n");
     }
 }
