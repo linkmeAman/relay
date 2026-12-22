@@ -61,6 +61,11 @@ pub enum SyncState {
     /// driver stops and the app blocks on the update screen (`CE-043`,
     /// `PRO-020`, `UID-022`).
     UpdateRequired,
+    /// The server closed with `4012`: a newer connection of this device replaced
+    /// this one. The driver stops without refreshing or reconnecting and keeps the
+    /// credentials, cursor and pending sends; only an explicit reconnect or a
+    /// lifecycle resume starts the next one (`CE-043`, `PRO-020`, ADR-040).
+    Replaced,
     /// Signed out; no sync runs and credentials are cleared. Pending rows remain.
     SignedOut,
 }
@@ -383,6 +388,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     self.state.send_replace(SyncState::UpdateRequired);
                     return;
                 }
+                Disconnect::Socket(WsError::Replaced) => {
+                    // Not a sign-out and not a retry: keep the stored session, cursor
+                    // and pending sends, and stop without a refresh (`CE-043`,
+                    // `PRO-020`, ADR-040).
+                    self.state.send_replace(SyncState::Replaced);
+                    return;
+                }
                 _ if self.cancel.is_cancelled() => return,
                 Disconnect::Socket(WsError::Unauthorized) => {
                     // A token rotated during this connection (in-band refresh) is
@@ -427,7 +439,9 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             Ok(result) => result,
             Err(
                 error @ (Disconnect::Revoked
-                | Disconnect::Socket(WsError::SessionRevoked | WsError::UnsupportedVersion)),
+                | Disconnect::Socket(
+                    WsError::SessionRevoked | WsError::UnsupportedVersion | WsError::Replaced,
+                )),
             ) => error,
             Err(_) if self.cancel.is_cancelled() => Disconnect::Stop,
             Err(error) => error,

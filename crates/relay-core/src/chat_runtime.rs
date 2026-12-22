@@ -224,6 +224,8 @@ impl EngineRuntime {
     }
 
     /// Lazily open the signed-in user's encrypted store after chat configuration.
+    /// This starts the sync driver if none runs, but never restarts one that a
+    /// newer connection of this device replaced (`4012`, ADR-040).
     pub async fn chat(
         &self,
     ) -> Result<Arc<ChatService<NetworkChatApi, NetworkAccountApi>>, CoreError> {
@@ -231,8 +233,19 @@ impl EngineRuntime {
         let api = self.chat_api()?;
         let mut chat = self.chat.lock().await;
         let service = chat.get(account.clone(), api).await?;
-        self.start_chat_driver(&mut chat, account).await?;
+        self.start_chat_driver(&mut chat, account, false).await?;
         Ok(service)
+    }
+
+    /// The user's explicit reconnect: restart sync after a newer connection of
+    /// this device replaced this one (`4012`, ADR-040). The stored session, cursor
+    /// and pending sends are reused. A running driver is left as it is.
+    pub async fn chat_reconnect(&self) -> Result<(), CoreError> {
+        let account = self.account()?;
+        let api = self.chat_api()?;
+        let mut chat = self.chat.lock().await;
+        chat.get(account.clone(), api).await?;
+        self.start_chat_driver(&mut chat, account, true).await
     }
 
     /// Fetch `/me` and, when chat storage is configured, cache it (ADR-031).
@@ -272,18 +285,25 @@ impl EngineRuntime {
         self.chat_supervisor.subscribe_state()
     }
 
+    /// A real lifecycle resume may restart a replaced driver (`PRO-030`, ADR-040).
     pub(crate) async fn resume_chat(&self) -> Result<(), CoreError> {
         let account = self.account()?;
         let mut chat = self.chat.lock().await;
-        self.start_chat_driver(&mut chat, account).await
+        self.start_chat_driver(&mut chat, account, true).await
     }
 
+    /// `explicit` is a user reconnect or a lifecycle resume; only these may
+    /// restart after `4012` (ADR-040).
     async fn start_chat_driver(
         &self,
         chat: &mut ChatRuntime<NetworkAccountApi>,
         account: Arc<AccountService<NetworkAccountApi>>,
+        explicit: bool,
     ) -> Result<(), CoreError> {
         use crate::chat::{network::NetworkSyncTransport, sync_driver::SyncDriver};
+        if explicit {
+            self.chat_supervisor.retire_replaced();
+        }
         if self.chat_supervisor.is_live() {
             return Ok(());
         }
@@ -309,21 +329,23 @@ impl EngineRuntime {
         let outbound = service.outbound_signal();
         let identity = *identity;
         let token = self.cancellation_token()?;
-        let control = self.chat_supervisor.start(
-            token,
-            |token| {
-                SyncDriver::spawn(
-                    NetworkSyncTransport::new(url),
-                    api,
-                    account,
-                    store,
-                    identity,
-                    outbound,
-                    token,
-                )
-            },
-            |forwarder| self.spawn(forwarder),
-        );
+        let spawn = |token: tokio_util::sync::CancellationToken| {
+            SyncDriver::spawn(
+                NetworkSyncTransport::new(url),
+                api,
+                account,
+                store,
+                identity,
+                outbound,
+                token,
+            )
+        };
+        let track = |forwarder: crate::chat::supervisor::Forwarder| self.spawn(forwarder);
+        let control = if explicit {
+            self.chat_supervisor.start_explicit(token, spawn, track)
+        } else {
+            self.chat_supervisor.start(token, spawn, track)
+        };
         if let Some(control) = control {
             chat.driver = Some(control);
         }

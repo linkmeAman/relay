@@ -1,4 +1,8 @@
 #![allow(clippy::unwrap_used)]
+// The CLI's controlled HTTP/WebSocket peer, reused here to send close `4012` (ADR-040).
+#[path = "../../../apps/cli/tests/support/ws.rs"]
+mod ws_support;
+
 use relay_core::{
     CoreError, EngineConfig, EngineRuntime, StoredSession, chat::sync_driver::SyncState,
 };
@@ -174,4 +178,129 @@ fn runtime_requires_configuration_and_sign_in_and_clears_on_shutdown() {
         .unwrap();
     engine.shutdown().unwrap();
     account_me_cached_reads_store_without_starting_driver();
+    replaced_driver_restarts_only_on_reconnect_or_resume();
+}
+
+/// Polls `state` from a plain thread until it reads `want`.
+fn wait_for_state(engine: &EngineRuntime, want: &SyncState) {
+    let state = engine.chat_state();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while *state.borrow() != *want {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "state {:?} never became {want:?}",
+            *state.borrow()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// ADR-040: after close `4012` the engine keeps the session, cursor and pending
+/// sends. Ordinary chat reads and sends never restart the driver; the explicit
+/// reconnect and a real lifecycle resume do (`PRO-030`). Runs inside the one
+/// serial test because the engine is a process-wide singleton.
+fn replaced_driver_restarts_only_on_reconnect_or_resume() {
+    use ws_support::{ServerAction, WsMsg, start_server};
+    let upgrades = Arc::new(AtomicUsize::new(0));
+    let seen = upgrades.clone();
+    let (server_url, server) = start_server(4, move |idx, info| {
+        if idx == 0 {
+            assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            return ServerAction::Http {
+                status: 200,
+                body: r#"{"access_token":"access-1","refresh_token":"refresh-2","access_expires_at":"2099-01-01T00:00:00Z"}"#.into(),
+            };
+        }
+        assert!(
+            info.is_ws_upgrade,
+            "unexpected HTTP {}",
+            info.path_and_query
+        );
+        assert_eq!(info.authorization.as_deref(), Some("Bearer access-1"));
+        seen.fetch_add(1, Ordering::SeqCst);
+        ServerAction::Ws(Box::new(move |mut conn| {
+            assert!(
+                matches!(conn.recv(), Some(WsMsg::Text(_))),
+                "expected sync.hello"
+            );
+            if idx < 3 {
+                conn.send_close(4012);
+                let _ = conn.recv();
+            } else {
+                while let Some(WsMsg::Text(_)) = conn.recv() {}
+            }
+        }))
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let engine = EngineRuntime::start(EngineConfig {
+        server_url,
+        platform: "android".into(),
+        device_name: None,
+    })
+    .unwrap();
+    let runner = engine.clone();
+    let data_dir = dir.path().to_path_buf();
+    let counted = upgrades.clone();
+    let (done, completion) = std::sync::mpsc::channel();
+    engine.spawn(async move {
+        runner.chat_configure(data_dir, vec![1; 32]).await.unwrap();
+        let stored = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+            refresh_token: "refresh-1".into(),
+        };
+        let identity = runner.account().unwrap().restore(stored).await.unwrap();
+        let mut state = runner.chat_state();
+        let chat = runner.chat().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while *state.borrow_and_update() != SyncState::Replaced {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        // Ordinary reads and sends only touch local state.
+        let conversation = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+        chat.send(conversation, "queued".into()).await.unwrap();
+        runner.chat().await.unwrap();
+        runner.account_me_cached().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(*state.borrow(), SyncState::Replaced);
+        assert_eq!(counted.load(Ordering::SeqCst), 1);
+        assert_eq!(chat.pending().await.unwrap().len(), 1);
+        let account = runner.account().unwrap();
+        assert_eq!(
+            account.whoami().await.unwrap(),
+            relay_core::SessionIdentity {
+                user_id: identity.user_id,
+                device_id: identity.device_id,
+                session_id: identity.session_id,
+            }
+        );
+        // The explicit reconnect starts the next driver at once.
+        runner.chat_reconnect().await.unwrap();
+        assert_ne!(*state.borrow_and_update(), SyncState::Replaced);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while *state.borrow_and_update() != SyncState::Replaced {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(counted.load(Ordering::SeqCst), 2);
+        assert_eq!(chat.pending().await.unwrap().len(), 1);
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    // A real lifecycle resume may reconnect as well; pause keeps the stopped state.
+    engine.pause().unwrap();
+    assert_eq!(*engine.chat_state().borrow(), SyncState::Replaced);
+    engine.resume().unwrap();
+    wait_for_state(&engine, &SyncState::CatchingUp);
+    assert_eq!(upgrades.load(Ordering::SeqCst), 3);
+    engine.shutdown().unwrap();
+    server.join().unwrap();
 }
