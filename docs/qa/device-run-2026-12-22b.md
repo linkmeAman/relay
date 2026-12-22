@@ -53,3 +53,18 @@ When resuming, note that the limits are in memory and shared by every loopback c
 - **CLI-1 — the CLI does not recognise a 429 on the WebSocket upgrade:** `relay send` prints `disconnected: WebSocket connection lost; try again.`, and `relay listen` gives up after its 5 reconnect attempts in about 13 s, well inside a 47 s `Retry-After`. Neither reads `Retry-After`. Development-tool behaviour, recorded for triage.
 - **CLI-2 — `rate_limited` on login and registration prints a generic line** with no wait time.
 - **Client core observation:** an upgrade 429 maps to a generic socket error in `relay-network` (only 401 is mapped specially), so the client core waits with its normal backoff, not `Retry-After`. Because the core has no attempt cap, the phone should still recover once the window passes; P4 will confirm this on the device.
+
+## Follow-up: ADR-047 login delay and single in-flight login at 8a15d5c
+
+The server and CLI were rebuilt at `8a15d5c` (#41 with the ADR-047 failure delay and one login attempt in flight per key; no APK) and run against a fresh, migrated database. Two fresh accounts, `D1` and `D2`, were registered and verified. All checks ran from the CLI or direct HTTP requests on loopback.
+
+| Row | Check | Result | Observation |
+|---|---|---|---|
+| L1 | Delay grows after each credential failure (`SEC-018`, ADR-047) | PASS | For one account: each wrong password got 401 `invalid_credentials`, and an immediate retry got 429 `rate_limited` with `Retry-After` 1, 2, 4, then 8 after failures 1–4. Each retry after waiting the given time was admitted. Early refusals answered in about 1 ms and did not extend the delay |
+| L2 | A success resets the streak | PASS | After waiting out the 8 s delay, the correct password got 200. A wrong password immediately after got 401, and the next immediate retry got 429 with `Retry-After: 1`, so a new streak started |
+| L3 | Unknown handle looks the same | PASS | An unregistered handle showed the same pattern: 401, then 429 with `Retry-After` 1, 2, 4. 401 responses took 229–243 ms, against 226–330 ms for a real account, so timing does not reveal whether the account exists |
+| L4 | Concurrent attempts admit one at a time | PASS | Five wrong-password logins for one account, released together: exactly one got 401 and four got 429 with `Retry-After: 1`. A second round after the delay gave the same result, and the four losers again got `Retry-After: 1`, because they were refused for the attempt in flight, not by the streak delay |
+| L5 | Regression: register, verify, login, live chat | PASS | Both accounts registered (202), verified and logged in on two CLI profiles each. One chat, then live messages in both directions, each received once by both listeners |
+| L6 | `SEC-001`: server log | PASS | 51 records. No message bodies, handles, test emails, passwords, tokens or `Bearer`. The only IP is the server's bind address in the startup line. 0 WARN or ERROR. Login statuses: 10 × 401, 16 × 429, 5 × 200, exactly as the steps predict |
+
+**Observation LOG-1:** during the concurrent logins (L4), two JSON request-log records were written onto one line with a single newline after both. The content is clean, but a strict line-by-line JSON log parser fails on that line. Recorded for triage. It does not affect `SEC-001`.
