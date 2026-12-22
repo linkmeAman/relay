@@ -10,13 +10,13 @@ pub mod session;
 
 use crate::CoreError;
 use ports::AccountApi;
-use relay_domain::{Clock, DeviceId, SystemClock};
+use relay_domain::{Clock, DeviceId, SystemClock, UserId};
 use relay_protocol::http::*;
 use session::{
     Session, SessionEvent, SessionGeneration, SessionIdentity, SessionSnapshot, SessionStamp,
     StoredSession,
 };
-use std::{fmt, future::Future};
+use std::{collections::HashMap, fmt, future::Future};
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -41,6 +41,7 @@ pub struct AccountService<A: AccountApi> {
     session: Mutex<Option<Session>>,
     events: watch::Sender<SessionEvent>,
     identities: watch::Sender<SessionSnapshot>,
+    pending_me_clear: std::sync::Mutex<HashMap<UserId, SessionGeneration>>,
     clock: Box<dyn Clock + Send + Sync>,
 }
 
@@ -61,13 +62,13 @@ impl<A: AccountApi> AccountService<A> {
         let (events, _) = watch::channel(SessionEvent::SignedOut);
         let (identities, _) = watch::channel(SessionSnapshot::SignedOut {
             generation: SessionGeneration::next(),
-            signed_out: None,
         });
         Self {
             api,
             session: Mutex::new(None),
             events,
             identities,
+            pending_me_clear: std::sync::Mutex::new(HashMap::new()),
             clock: Box::new(clock),
         }
     }
@@ -97,6 +98,33 @@ impl<A: AccountApi> AccountService<A> {
             .as_ref()
             .map(Session::stamp)
             .ok_or(CoreError::NotSignedIn)
+    }
+
+    pub(crate) fn pending_me_clears(&self) -> Vec<(UserId, SessionGeneration)> {
+        self.pending_me_clear
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(&user_id, &generation)| (user_id, generation))
+            .collect()
+    }
+
+    pub(crate) fn pending_me_clear_for(&self, user_id: UserId) -> Option<SessionGeneration> {
+        self.pending_me_clear
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&user_id)
+            .copied()
+    }
+
+    pub(crate) fn complete_me_clear(&self, user_id: UserId, generation: SessionGeneration) {
+        let mut pending = self
+            .pending_me_clear
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if pending.get(&user_id) == Some(&generation) {
+            pending.remove(&user_id);
+        }
     }
 
     /// Request registration and verification email; server owns field policy.
@@ -499,11 +527,15 @@ impl<A: AccountApi> AccountService<A> {
 
     fn sign_out(&self, session: &mut Option<Session>) -> Option<Session> {
         let prev = session.take();
-        let signed_out = prev.as_ref().map(Session::stamp);
+        if let Some(prev) = &prev {
+            self.pending_me_clear
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(prev.stored.user_id, prev.generation);
+        }
         self.events.send_replace(SessionEvent::SignedOut);
         self.identities.send_replace(SessionSnapshot::SignedOut {
             generation: SessionGeneration::next(),
-            signed_out,
         });
         prev
     }

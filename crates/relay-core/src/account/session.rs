@@ -31,10 +31,7 @@ pub(crate) struct SessionStamp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionSnapshot {
     Active(SessionStamp),
-    SignedOut {
-        generation: SessionGeneration,
-        signed_out: Option<SessionStamp>,
-    },
+    SignedOut { generation: SessionGeneration },
 }
 
 impl SessionSnapshot {

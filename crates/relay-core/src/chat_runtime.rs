@@ -2,13 +2,23 @@
 use crate::{
     AccountApi, AccountService, ChatService, CoreError, EngineRuntime, NetworkAccountApi,
     NetworkChatApi, SessionIdentity, StoreHandle,
-    account::session::{SessionGeneration, SessionSnapshot, SessionStamp},
+    account::session::{SessionSnapshot, SessionStamp},
     chat::{
         Me,
         sync_driver::{CHAT_CHANGE_CAPACITY, ChatChange},
     },
 };
 use std::{path::PathBuf, sync::Arc};
+
+#[cfg(test)]
+type MeDeleteHook = Arc<
+    dyn Fn(
+            relay_domain::UserId,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), CoreError>> + Send>>
+        + Send
+        + Sync,
+>;
 
 pub(crate) struct DriverControl {
     token: tokio_util::sync::CancellationToken,
@@ -46,7 +56,7 @@ pub use relay_storage::{
     PendingStatus, PreviewKind, PreviewState,
 };
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ChatConfig {
     data_dir: PathBuf,
     key: [u8; 32],
@@ -55,15 +65,16 @@ struct ChatConfig {
 pub(crate) struct ChatRuntime<B: AccountApi> {
     config: Option<ChatConfig>,
     session: Option<SessionStamp>,
-    pending_me_clear: Vec<relay_domain::UserId>,
-    last_cleared_generation: Option<SessionGeneration>,
     service: Option<(SessionStamp, Arc<ChatService<NetworkChatApi, B>>)>,
     recovery: Arc<tokio::sync::Mutex<()>>,
+    me_clear: Arc<tokio::sync::Mutex<()>>,
     driver: Option<Arc<DriverControl>>,
     /// Identity of the last started driver. A `4012` stop gates only this identity;
     /// another account or device starts normally (ADR-040).
     started_for: Option<SessionIdentity>,
     changes: tokio::sync::broadcast::Sender<ChatChange>,
+    #[cfg(test)]
+    me_delete_hook: Option<MeDeleteHook>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,13 +96,14 @@ impl<B: AccountApi> ChatRuntime<B> {
         Self {
             config: None,
             session: None,
-            pending_me_clear: Vec::new(),
-            last_cleared_generation: None,
             service: None,
             recovery: Arc::new(tokio::sync::Mutex::new(())),
+            me_clear: Arc::new(tokio::sync::Mutex::new(())),
             driver: None,
             started_for: None,
             changes,
+            #[cfg(test)]
+            me_delete_hook: None,
         }
     }
 
@@ -99,7 +111,6 @@ impl<B: AccountApi> ChatRuntime<B> {
         self.stop_driver();
         self.started_for = None;
         self.session = None;
-        self.last_cleared_generation = None;
         self.service = None;
         self.config = None;
     }
@@ -110,22 +121,13 @@ impl<B: AccountApi> ChatRuntime<B> {
         }
     }
 
-    /// Reconcile an observed internal stream update with the current account session
-    /// before clearing cached `/me`, stopping a driver, or publishing `SignedOut`.
-    async fn reconcile(
-        &mut self,
-        observed: SessionSnapshot,
-        current: SessionSnapshot,
-    ) -> SessionReaction {
-        let effective = match (observed, current) {
-            (SessionSnapshot::SignedOut { .. }, SessionSnapshot::Active(active)) => {
-                SessionSnapshot::Active(active)
-            }
-            (_, current) => current,
-        };
-        match effective {
+    /// Reconcile the current account session snapshot with the chat runtime
+    /// without awaiting, so the caller can hold the `identities` watch guard
+    /// while updating `SyncState` atomically.
+    fn reconcile(&mut self, current: SessionSnapshot) -> SessionReaction {
+        match current {
             SessionSnapshot::Active(active) => {
-                let lifts_gate = self.lifts_replaced_gate(active.identity);
+                let lifts_gate = self.lifts_replaced_gate(current);
                 self.session_changed(Some(active));
                 if lifts_gate {
                     SessionReaction::ClearReplaced
@@ -133,61 +135,49 @@ impl<B: AccountApi> ChatRuntime<B> {
                     SessionReaction::None
                 }
             }
-            SessionSnapshot::SignedOut {
-                generation,
-                signed_out,
-            } => {
-                // Apply sign-out only when the active runtime session matches the
-                // signed-out generation (or has already been superseded by a newer one).
-                if let Some(active) = self.session
-                    && signed_out != Some(active)
-                    && active.generation >= generation
-                {
-                    return SessionReaction::None;
-                }
-                if let Some(target) = signed_out
-                    && self.last_cleared_generation != Some(generation)
-                {
-                    self.clear_me_for(target).await;
-                    self.last_cleared_generation = Some(generation);
-                }
+            SessionSnapshot::SignedOut { .. } => {
                 self.session_changed(None);
                 SessionReaction::SignedOut
             }
         }
     }
 
-    /// Clear `/me` even when restore has not opened the chat service (ADR-031).
-    async fn clear_me_for(&mut self, target: SessionStamp) {
-        self.pending_me_clear.push(target.identity.user_id);
-        if let Some((current, service)) = &self.service
-            && *current == target
-        {
-            if service.clear_me().await.is_ok() {
-                self.pending_me_clear
-                    .retain(|id| *id != target.identity.user_id);
-            }
-        } else if let Some(config) = &self.config {
-            let path = config
-                .data_dir
-                .join(format!("relay-{}.db", target.identity.user_id));
-            if let Ok(store) = StoreHandle::open(path, config.key).await
-                && store
-                    .run(|s| s.delete_setting(crate::chat::ME_KEY))
-                    .await
-                    .is_ok()
-            {
-                self.pending_me_clear
-                    .retain(|id| *id != target.identity.user_id);
-            }
+    fn me_cleanup(&self) -> MeCleanup {
+        MeCleanup {
+            config: self.config.clone(),
+            changes: self.changes.clone(),
+            me_clear: self.me_clear.clone(),
+            #[cfg(test)]
+            me_delete_hook: self.me_delete_hook.clone(),
         }
+    }
+
+    #[cfg(test)]
+    async fn drain_pending_me_clear(&self, account: &AccountService<B>) {
+        self.me_cleanup().drain(account).await;
+    }
+
+    async fn clear_pending_me_on_service(
+        &self,
+        account: &AccountService<B>,
+        service: &ChatService<NetworkChatApi, B>,
+        user_id: relay_domain::UserId,
+    ) -> Result<(), CoreError> {
+        let _guard = self.me_clear.lock().await;
+        let Some(pending_gen) = account.pending_me_clear_for(user_id) else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        if let Some(hook) = &self.me_delete_hook {
+            hook(user_id).await?;
+        }
+        service.clear_me().await?;
+        account.complete_me_clear(user_id, pending_gen);
+        Ok(())
     }
 
     fn session_changed(&mut self, session: Option<SessionStamp>) {
         self.session = session;
-        if session.is_none() {
-            self.started_for = None;
-        }
         if self
             .service
             .as_ref()
@@ -198,10 +188,14 @@ impl<B: AccountApi> ChatRuntime<B> {
         }
     }
 
-    /// Whether moving to `identity` leaves the last started driver's identity,
-    /// lifting the `4012` gate (ADR-040).
-    fn lifts_replaced_gate(&self, identity: SessionIdentity) -> bool {
-        self.started_for != Some(identity)
+    /// Whether moving to `snapshot` leaves the last started driver's identity,
+    /// lifting the `4012` gate (ADR-040). `SignedOut` never lifts it for the
+    /// same identity.
+    fn lifts_replaced_gate(&self, snapshot: SessionSnapshot) -> bool {
+        matches!(
+            snapshot,
+            SessionSnapshot::Active(active) if self.started_for != Some(active.identity)
+        )
     }
 
     fn configure(&mut self, data_dir: PathBuf, key: Vec<u8>) -> Result<(), CoreError> {
@@ -238,6 +232,14 @@ impl<B: AccountApi> ChatRuntime<B> {
         if let Some((current, service)) = &self.service
             && *current == stamp
         {
+            if account
+                .pending_me_clear_for(stamp.identity.user_id)
+                .is_some()
+            {
+                let service = service.clone();
+                self.clear_pending_me_on_service(&account, &service, stamp.identity.user_id)
+                    .await?;
+            }
             return Ok(service.clone());
         }
         self.stop_driver();
@@ -262,16 +264,69 @@ impl<B: AccountApi> ChatRuntime<B> {
             return Err(CoreError::NotSignedIn);
         }
         let service = Arc::new(
-            ChatService::new(api, account, stamp.identity.user_id, store)
+            ChatService::new(api, account.clone(), stamp.identity.user_id, store)
                 .with_changes(self.changes.clone()),
         );
-        if self.pending_me_clear.contains(&stamp.identity.user_id) {
-            service.clear_me().await?;
-            self.pending_me_clear
-                .retain(|id| *id != stamp.identity.user_id);
+        if account
+            .pending_me_clear_for(stamp.identity.user_id)
+            .is_some()
+        {
+            self.clear_pending_me_on_service(&account, &service, stamp.identity.user_id)
+                .await?;
         }
         self.service = Some((stamp, service.clone()));
         Ok(service)
+    }
+}
+
+struct MeCleanup {
+    config: Option<ChatConfig>,
+    changes: tokio::sync::broadcast::Sender<ChatChange>,
+    me_clear: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    me_delete_hook: Option<MeDeleteHook>,
+}
+
+impl MeCleanup {
+    async fn drain<B: AccountApi>(&self, account: &AccountService<B>) {
+        let pending = account.pending_me_clears();
+        if pending.is_empty() {
+            return;
+        }
+        let _guard = self.me_clear.lock().await;
+        for (user_id, generation) in pending {
+            if self.delete_me_for(account, user_id).await.is_ok() {
+                account.complete_me_clear(user_id, generation);
+            }
+        }
+    }
+
+    async fn delete_me_for<B: AccountApi>(
+        &self,
+        account: &AccountService<B>,
+        user_id: relay_domain::UserId,
+    ) -> Result<(), CoreError> {
+        let config = self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
+        let path = config.data_dir.join(format!("relay-{user_id}.db"));
+        match path.try_exists() {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(_) => return Err(CoreError::Storage),
+        }
+        #[cfg(test)]
+        if let Some(hook) = &self.me_delete_hook {
+            hook(user_id).await?;
+        }
+        let store = StoreHandle::open(path, config.key).await?;
+        if store.run(|s| s.delete_setting(crate::chat::ME_KEY)).await?
+            && account
+                .session_snapshot()
+                .active()
+                .is_none_or(|s| s.identity.user_id == user_id)
+        {
+            let _ = self.changes.send(ChatChange::MeChanged);
+        }
+        Ok(())
     }
 }
 
@@ -447,20 +502,13 @@ impl EngineRuntime {
     }
 }
 
-#[cfg(test)]
-struct SignOutGate {
-    arrived: tokio::sync::oneshot::Sender<()>,
-    release: tokio::sync::oneshot::Receiver<()>,
-    finished: tokio::sync::oneshot::Sender<()>,
-}
-
 async fn run_session_watcher<B: AccountApi>(
     account: Arc<AccountService<B>>,
     mut snapshots: tokio::sync::watch::Receiver<SessionSnapshot>,
     chat: Arc<tokio::sync::Mutex<ChatRuntime<B>>>,
     state: tokio::sync::watch::Sender<crate::chat::sync_driver::SyncState>,
     token: tokio_util::sync::CancellationToken,
-    #[cfg(test)] sign_out_gate: Option<Arc<std::sync::Mutex<Option<SignOutGate>>>>,
+    #[cfg(test)] on_cycle: Option<tokio::sync::mpsc::UnboundedSender<SessionSnapshot>>,
 ) {
     loop {
         tokio::select! {
@@ -468,46 +516,36 @@ async fn run_session_watcher<B: AccountApi>(
             _ = token.cancelled() => break,
             result = snapshots.changed() => {
                 if result.is_err() { break; }
-                let observed = *snapshots.borrow_and_update();
-                #[cfg(test)]
-                let active_gate = if matches!(
-                    observed,
-                    SessionSnapshot::SignedOut { signed_out: Some(_), .. }
-                ) {
-                    sign_out_gate
-                        .as_ref()
-                        .and_then(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()).take())
-                } else {
-                    None
-                };
-                #[cfg(test)]
-                let finished = if let Some(gate) = active_gate {
-                    let _ = gate.arrived.send(());
-                    let _ = gate.release.await;
-                    Some(gate.finished)
-                } else {
-                    None
-                };
-                let mut chat = chat.lock().await;
-                let current = account.session_snapshot();
-                match chat.reconcile(observed, current).await {
-                    SessionReaction::None => {}
-                    SessionReaction::ClearReplaced => {
-                        crate::chat::supervisor::clear_replaced(&state);
+                let (_observed, cleanup) = {
+                    let mut chat = chat.lock().await;
+                    // Lock order: `identities` watch read guard -> `state` watch lock.
+                    // AccountService only touches `identities` (never `state`), and
+                    // DriverSupervisor/SyncDriver only touch `state` or drop the
+                    // `identities` read guard before touching `state`, so no code
+                    // takes these two locks in the opposite order.
+                    let current = snapshots.borrow_and_update();
+                    let snapshot = *current;
+                    match chat.reconcile(snapshot) {
+                        SessionReaction::None => {}
+                        SessionReaction::ClearReplaced => {
+                            crate::chat::supervisor::clear_replaced(&state);
+                        }
+                        SessionReaction::SignedOut => {
+                            state.send_if_modified(|current_state| {
+                                if *current_state == crate::chat::sync_driver::SyncState::UpdateRequired {
+                                    return false;
+                                }
+                                *current_state = crate::chat::sync_driver::SyncState::SignedOut;
+                                true
+                            });
+                        }
                     }
-                    SessionReaction::SignedOut => {
-                        state.send_if_modified(|current_state| {
-                            if *current_state == crate::chat::sync_driver::SyncState::UpdateRequired {
-                                return false;
-                            }
-                            *current_state = crate::chat::sync_driver::SyncState::SignedOut;
-                            true
-                        });
-                    }
-                }
+                    (snapshot, chat.me_cleanup())
+                };
+                cleanup.drain(&account).await;
                 #[cfg(test)]
-                if let Some(done) = finished {
-                    let _ = done.send(());
+                if let Some(tx) = &on_cycle {
+                    let _ = tx.send(_observed);
                 }
             }
         }
@@ -523,6 +561,7 @@ mod support;
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::account::session::SessionGeneration;
     use crate::chat::{
         ports::{SyncReceiver, SyncSender, SyncTransport},
         supervisor::DriverSupervisor,
@@ -581,15 +620,26 @@ mod tests {
     fn replaced_gate_follows_the_session_identity() {
         use crate::StoredSession;
         let replaced = stored("refresh");
+        let stamp = |identity| SessionStamp {
+            identity,
+            generation: SessionGeneration::next(),
+        };
         let mut chat = ChatRuntime::<Fake>::default();
-        assert!(chat.lifts_replaced_gate(replaced.identity()));
+        assert!(chat.lifts_replaced_gate(SessionSnapshot::Active(stamp(replaced.identity()))));
         chat.started_for = Some(replaced.identity());
         let rotated = StoredSession {
             refresh_token: "rotated-refresh".into(),
             ..replaced.clone()
         };
         assert_ne!(rotated.refresh_token, replaced.refresh_token);
-        assert!(!chat.lifts_replaced_gate(rotated.identity()));
+        assert!(!chat.lifts_replaced_gate(SessionSnapshot::Active(stamp(rotated.identity()))));
+        let signed_out = SessionSnapshot::SignedOut {
+            generation: SessionGeneration::next(),
+        };
+        assert!(!chat.lifts_replaced_gate(signed_out));
+        assert_eq!(chat.reconcile(signed_out), SessionReaction::SignedOut);
+        assert_eq!(chat.started_for, Some(replaced.identity()));
+        assert!(!chat.lifts_replaced_gate(SessionSnapshot::Active(stamp(replaced.identity()))));
         let user = StoredSession {
             user_id: "00000000-0000-0000-0000-000000000091".parse().unwrap(),
             ..replaced.clone()
@@ -603,7 +653,7 @@ mod tests {
             ..replaced
         };
         for changed in [user, device, session] {
-            assert!(chat.lifts_replaced_gate(changed.identity()));
+            assert!(chat.lifts_replaced_gate(SessionSnapshot::Active(stamp(changed.identity()))));
         }
     }
 
@@ -705,10 +755,8 @@ mod tests {
         drop(service);
         account.clear().await;
         let snapshot = account.session_snapshot();
-        assert_eq!(
-            chat.reconcile(snapshot, snapshot).await,
-            SessionReaction::SignedOut
-        );
+        assert_eq!(chat.reconcile(snapshot), SessionReaction::SignedOut);
+        chat.drain_pending_me_clear(&account).await;
         assert_eq!(changes.try_recv().unwrap(), ChatChange::MeChanged);
         assert!(chat.service.is_none());
         account.restore(stored("refresh")).await.unwrap();
@@ -742,14 +790,12 @@ mod tests {
             .configure(dir.path().to_path_buf(), vec![7; 32])
             .unwrap();
         let active = account.session_snapshot();
-        restarted.reconcile(active, active).await;
+        chat_assert_active_reconcile(&mut restarted, active);
         assert!(restarted.service.is_none());
         account.clear().await;
         let signed_out = account.session_snapshot();
-        assert_eq!(
-            restarted.reconcile(signed_out, signed_out).await,
-            SessionReaction::SignedOut
-        );
+        assert_eq!(restarted.reconcile(signed_out), SessionReaction::SignedOut);
+        restarted.drain_pending_me_clear(&account).await;
         account.restore(stored("refresh")).await.unwrap();
         assert_eq!(
             restarted
@@ -789,10 +835,8 @@ mod tests {
         account.restore(stored("refresh")).await.unwrap();
         account.clear().await;
         let signed_out = account.session_snapshot();
-        assert_eq!(
-            restarted.reconcile(signed_out, signed_out).await,
-            SessionReaction::SignedOut
-        );
+        assert_eq!(restarted.reconcile(signed_out), SessionReaction::SignedOut);
+        restarted.drain_pending_me_clear(&account).await;
         assert_eq!(old_service.cached_me().await.unwrap(), None);
         assert_eq!(
             old_service
@@ -981,6 +1025,10 @@ mod tests {
         async fn close(self) {}
     }
 
+    fn chat_assert_active_reconcile(chat: &mut ChatRuntime<Fake>, active: SessionSnapshot) {
+        assert_eq!(chat.reconcile(active), SessionReaction::ClearReplaced);
+    }
+
     #[tokio::test]
     async fn late_sign_out_for_a_is_ignored_when_chat_runtime_is_on_b() {
         let dir = tempfile::tempdir().unwrap();
@@ -988,11 +1036,6 @@ mod tests {
         let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
 
         account.restore(stored("refresh-a")).await.unwrap();
-        let stamp_a = account.session_stamp().await.unwrap();
-        let stale_sign_out = SessionSnapshot::SignedOut {
-            generation: SessionGeneration::next(),
-            signed_out: Some(stamp_a),
-        };
 
         let mut session_b = stored("refresh-b");
         session_b.user_id = "00000000-0000-0000-0000-000000000099".parse().unwrap();
@@ -1014,17 +1057,14 @@ mod tests {
         chat.started_for = Some(session_b.identity());
 
         let current = account.session_snapshot();
-        assert_eq!(
-            chat.reconcile(stale_sign_out, current).await,
-            SessionReaction::None
-        );
+        assert_eq!(chat.reconcile(current), SessionReaction::None);
         assert!(!driver_token.is_cancelled());
         assert!(chat.service.is_some());
         assert_eq!(service_b.cached_me().await.unwrap(), Some(me_b));
     }
 
     #[tokio::test]
-    async fn held_back_sign_out_of_a_does_not_touch_offline_restored_b() {
+    async fn paused_cleanup_of_a_does_not_publish_signed_out_or_drop_b_service() {
         let dir = tempfile::tempdir().unwrap();
         let api_fake = Fake::default();
         let account = Arc::new(AccountService::new(api_fake.clone()));
@@ -1036,29 +1076,6 @@ mod tests {
         let chat = Arc::new(tokio::sync::Mutex::new(ChatRuntime::with_changes(
             changes_tx,
         )));
-        chat.lock()
-            .await
-            .configure(dir.path().to_path_buf(), vec![7; 32])
-            .unwrap();
-
-        let (arrived_tx, arrived_rx) = oneshot::channel();
-        let (release_tx, release_rx) = oneshot::channel();
-        let (finished_tx, finished_rx) = oneshot::channel();
-        let gate = Arc::new(std::sync::Mutex::new(Some(SignOutGate {
-            arrived: arrived_tx,
-            release: release_rx,
-            finished: finished_tx,
-        })));
-
-        let watcher_cancel = tokio_util::sync::CancellationToken::new();
-        let watcher = tokio::spawn(run_session_watcher(
-            account.clone(),
-            account.identity_stream(),
-            chat.clone(),
-            state_tx,
-            watcher_cancel.clone(),
-            Some(gate),
-        ));
 
         let session_a = stored("refresh-a");
         let mut session_b = stored("refresh-b");
@@ -1069,6 +1086,50 @@ mod tests {
             handle: "bob".into(),
             email: "bob@example.test".into(),
         };
+
+        let (arrived_tx, arrived_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let (finished_tx, finished_rx) = oneshot::channel();
+        let gate = Arc::new(std::sync::Mutex::new(Some((
+            arrived_tx,
+            release_rx,
+            finished_tx,
+        ))));
+        let a_uid = session_a.user_id;
+        {
+            let mut guard = chat.lock().await;
+            guard
+                .configure(dir.path().to_path_buf(), vec![7; 32])
+                .unwrap();
+            guard.me_delete_hook = Some(Arc::new(move |uid| {
+                let gate = gate.clone();
+                Box::pin(async move {
+                    let taken = if uid == a_uid {
+                        gate.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    } else {
+                        None
+                    };
+                    if let Some((arrived, release, finished)) = taken {
+                        let _ = arrived.send(());
+                        let _ = release.await;
+                        let _ = finished.send(());
+                    }
+                    Ok(())
+                })
+            }));
+        }
+
+        let (cycle_tx, mut cycle_rx) = mpsc::unbounded_channel();
+        let watcher_cancel = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn(run_session_watcher(
+            account.clone(),
+            account.identity_stream(),
+            chat.clone(),
+            state_tx,
+            watcher_cancel.clone(),
+            Some(cycle_tx),
+        ));
+
         // Pre-seed B's cached /me as from a prior online session.
         {
             let b_path = dir.path().join(format!("relay-{}.db", session_b.user_id));
@@ -1084,6 +1145,10 @@ mod tests {
 
         // Start A with a live driver and cached /me.
         account.restore(session_a.clone()).await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::Active(_)
+        ));
         let (tx_a, rx_a) = mpsc::channel(4);
         let (tx_b, rx_b) = mpsc::channel(4);
         let transport = Arc::new(ScriptTransport {
@@ -1130,14 +1195,31 @@ mod tests {
             state_rx.changed().await.unwrap();
         }
 
-        // Sign out A, and hold the watcher's sign-out processing at the gate.
+        // Sign out A, wait for SignedOut to publish and cleanup to pause inside A's deletion.
         account.logout().await.unwrap();
         arrived_rx.await.unwrap();
+        while *state_rx.borrow_and_update() != SyncState::SignedOut {
+            state_rx.changed().await.unwrap();
+        }
 
-        // While sign-out of A is held back, offline-restore B and run chat() flow for B.
+        // Record every state published from the moment B starts restoring.
+        let mut observe_rx = state_rx.clone();
+        observe_rx.borrow_and_update();
+        let seen_states = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_bg = seen_states.clone();
+        let observer = tokio::spawn(async move {
+            while observe_rx.changed().await.is_ok() {
+                seen_bg
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(observe_rx.borrow().clone());
+            }
+        });
+
+        // While cleanup of A is paused inside deletion, offline-restore B and open B's service.
         api_fake.refresh_error(CoreError::Network);
         assert_eq!(account.restore(session_b.clone()).await, Ok(session_b));
-        {
+        let svc_b = {
             let mut guard = chat.lock().await;
             let svc_b = guard.get(account.clone(), api()).await.unwrap();
             let stamp_b = account.session_stamp().await.unwrap();
@@ -1160,7 +1242,8 @@ mod tests {
                 .unwrap();
             guard.driver = Some(ctrl);
             guard.started_for = Some(stamp_b.identity);
-        }
+            svc_b
+        };
         tx_b.send(Ok(ServerFrame::SyncCaughtUp {
             request_id: None,
             payload: SyncCaughtUp {
@@ -1173,16 +1256,488 @@ mod tests {
             state_rx.changed().await.unwrap();
         }
 
-        // Now release the held-back sign-out of A and wait for reconciliation to finish.
+        // Release A's deletion and wait for both A's cycle and B's wakeup cycle to finish.
         release_tx.send(()).unwrap();
         finished_rx.await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::SignedOut { .. }
+        ));
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::Active(s) if s.identity.user_id == me_b.user_id
+        ));
 
-        // B stays active with its cached /me, live driver, and Live state.
-        let svc_b = chat.lock().await.get(account.clone(), api()).await.unwrap();
+        observer.abort();
+        let _ = observer.await;
+        assert!(
+            !seen_states
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&SyncState::SignedOut)
+        );
+        let current_b = chat.lock().await.get(account.clone(), api()).await.unwrap();
+        assert!(Arc::ptr_eq(&svc_b, &current_b));
         assert_eq!(svc_b.cached_me().await.unwrap(), Some(me_b));
         assert!(supervisor.is_live());
         assert!(!tx_b.is_closed());
         assert_eq!(*state_rx.borrow(), SyncState::Live);
+        assert!(account.pending_me_clears().is_empty());
+
+        let a_store =
+            relay_storage::Store::open(dir.path().join(format!("relay-{a_uid}.db")), &[7; 32])
+                .unwrap();
+        assert_eq!(a_store.setting(crate::chat::ME_KEY).unwrap(), None);
+
+        watcher_cancel.cancel();
+        let _ = watcher.await;
+    }
+
+    #[tokio::test]
+    async fn second_logout_before_watcher_polls_still_clears_me() {
+        let dir = tempfile::tempdir().unwrap();
+        let api_fake = Fake::default();
+        let account = Arc::new(AccountService::new(api_fake));
+        let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+
+        let (changes_tx, _) = tokio::sync::broadcast::channel(CHAT_CHANGE_CAPACITY);
+        let (state_tx, _) = tokio::sync::watch::channel(SyncState::SignedOut);
+        let chat = Arc::new(tokio::sync::Mutex::new(ChatRuntime::with_changes(
+            changes_tx,
+        )));
+        chat.lock()
+            .await
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+
+        let session_a = stored("refresh-a");
+        account.restore(session_a.clone()).await.unwrap();
+        {
+            let mut guard = chat.lock().await;
+            let svc_a = guard.get(account.clone(), api()).await.unwrap();
+            svc_a
+                .store_me(&Me {
+                    user_id: session_a.user_id,
+                    handle: "alice".into(),
+                    email: "alice@example.test".into(),
+                })
+                .await
+                .unwrap();
+        }
+
+        let (cycle_tx, mut cycle_rx) = mpsc::unbounded_channel();
+        let watcher_cancel = tokio_util::sync::CancellationToken::new();
+        let snapshots = account.identity_stream();
+        // Hold the chat mutex so the watcher cannot poll until both logouts happen.
+        let guard = chat.lock().await;
+        let watcher = tokio::spawn(run_session_watcher(
+            account.clone(),
+            snapshots,
+            chat.clone(),
+            state_tx,
+            watcher_cancel.clone(),
+            Some(cycle_tx),
+        ));
+
+        account.logout().await.unwrap();
+        account.logout().await.unwrap();
+        drop(guard);
+
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::SignedOut { .. }
+        ));
+        assert!(account.pending_me_clears().is_empty());
+
+        account.restore(session_a).await.unwrap();
+        let svc_a = chat.lock().await.get(account.clone(), api()).await.unwrap();
+        assert_eq!(svc_a.cached_me().await.unwrap(), None);
+
+        watcher_cancel.cancel();
+        let _ = watcher.await;
+    }
+
+    #[tokio::test]
+    async fn sign_out_seen_only_after_other_user_restored_clears_a_me_without_touching_b() {
+        let dir = tempfile::tempdir().unwrap();
+        let api_fake = Fake::default();
+        let account = Arc::new(AccountService::new(api_fake.clone()));
+        let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+
+        let (changes_tx, _) = tokio::sync::broadcast::channel(CHAT_CHANGE_CAPACITY);
+        let (state_tx, mut state_rx) = tokio::sync::watch::channel(SyncState::SignedOut);
+        let supervisor = DriverSupervisor::new(changes_tx.clone(), state_tx.clone());
+        let chat = Arc::new(tokio::sync::Mutex::new(ChatRuntime::with_changes(
+            changes_tx,
+        )));
+        chat.lock()
+            .await
+            .configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+
+        let session_a = stored("refresh-a");
+        let mut session_b = stored("refresh-b");
+        session_b.user_id = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+        session_b.session_id = "00000000-0000-0000-0000-000000000098".parse().unwrap();
+        let me_b = Me {
+            user_id: session_b.user_id,
+            handle: "bob".into(),
+            email: "bob@example.test".into(),
+        };
+
+        account.restore(session_a.clone()).await.unwrap();
+        {
+            let mut guard = chat.lock().await;
+            let svc_a = guard.get(account.clone(), api()).await.unwrap();
+            svc_a
+                .store_me(&Me {
+                    user_id: session_a.user_id,
+                    handle: "alice".into(),
+                    email: "alice@example.test".into(),
+                })
+                .await
+                .unwrap();
+        }
+        let snapshots = account.identity_stream();
+
+        // A signs out, then B is restored and opened before the watcher polls.
+        account.logout().await.unwrap();
+        account.restore(session_b.clone()).await.unwrap();
+        let (_tx_b, rx_b) = mpsc::channel(4);
+        let transport = Arc::new(ScriptTransport {
+            connections: std::sync::Mutex::new(vec![rx_b]),
+            connects: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let svc_b = {
+            let mut guard = chat.lock().await;
+            let svc_b = guard.get(account.clone(), api()).await.unwrap();
+            svc_b.store_me(&me_b).await.unwrap();
+            let stamp_b = account.session_stamp().await.unwrap();
+            let t = SharedScriptTransport(transport.clone());
+            let acc = account.clone();
+            let st = svc_b.store.clone();
+            let out = svc_b.outbound_signal();
+            let ctrl = supervisor
+                .start(
+                    tokio_util::sync::CancellationToken::new(),
+                    move |tok| {
+                        SyncDriver::spawn_stamped(t, FakeChatApi, acc, st, stamp_b, out, tok)
+                    },
+                    |fwd| tokio::spawn(fwd),
+                )
+                .unwrap();
+            guard.driver = Some(ctrl);
+            guard.started_for = Some(stamp_b.identity);
+            svc_b
+        };
+        _tx_b
+            .send(Ok(ServerFrame::SyncCaughtUp {
+                request_id: None,
+                payload: SyncCaughtUp {
+                    head: relay_domain::EventSeq(0),
+                },
+            }))
+            .await
+            .unwrap();
+        while *state_rx.borrow_and_update() != SyncState::Live {
+            state_rx.changed().await.unwrap();
+        }
+
+        let (cycle_tx, mut cycle_rx) = mpsc::unbounded_channel();
+        let watcher_cancel = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn(run_session_watcher(
+            account.clone(),
+            snapshots,
+            chat.clone(),
+            state_tx,
+            watcher_cancel.clone(),
+            Some(cycle_tx),
+        ));
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::Active(s) if s.identity.user_id == session_b.user_id
+        ));
+
+        assert!(supervisor.is_live());
+        assert_eq!(*state_rx.borrow(), SyncState::Live);
+        assert_eq!(svc_b.cached_me().await.unwrap(), Some(me_b));
+        assert!(account.pending_me_clears().is_empty());
+
+        // Later offline restore of A must show no old /me.
+        api_fake.refresh_error(CoreError::Network);
+        assert_eq!(account.restore(session_a.clone()).await, Ok(session_a));
+        let svc_a = chat.lock().await.get(account.clone(), api()).await.unwrap();
+        assert_eq!(svc_a.cached_me().await.unwrap(), None);
+
+        watcher_cancel.cancel();
+        let _ = watcher.await;
+    }
+
+    #[tokio::test]
+    async fn failed_me_deletion_is_retried_on_next_wake_and_next_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+
+        let (changes_tx, _) = tokio::sync::broadcast::channel(CHAT_CHANGE_CAPACITY);
+        let (state_tx, _) = tokio::sync::watch::channel(SyncState::SignedOut);
+        let chat = Arc::new(tokio::sync::Mutex::new(ChatRuntime::with_changes(
+            changes_tx,
+        )));
+
+        let session_a = stored("refresh-a");
+        let mut session_b = stored("refresh-b");
+        session_b.user_id = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+        session_b.session_id = "00000000-0000-0000-0000-000000000098".parse().unwrap();
+        let remaining_failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let failures_bg = remaining_failures.clone();
+        {
+            let mut guard = chat.lock().await;
+            guard
+                .configure(dir.path().to_path_buf(), vec![7; 32])
+                .unwrap();
+            guard.me_delete_hook = Some(Arc::new(move |_| {
+                let failures = failures_bg.clone();
+                Box::pin(async move {
+                    if failures
+                        .try_update(
+                            std::sync::atomic::Ordering::SeqCst,
+                            std::sync::atomic::Ordering::SeqCst,
+                            |n| n.checked_sub(1),
+                        )
+                        .is_ok()
+                    {
+                        return Err(CoreError::Storage);
+                    }
+                    Ok(())
+                })
+            }));
+        }
+
+        let (cycle_tx, mut cycle_rx) = mpsc::unbounded_channel();
+        let watcher_cancel = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn(run_session_watcher(
+            account.clone(),
+            account.identity_stream(),
+            chat.clone(),
+            state_tx,
+            watcher_cancel.clone(),
+            Some(cycle_tx),
+        ));
+
+        let me_a = Me {
+            user_id: session_a.user_id,
+            handle: "alice".into(),
+            email: "alice@example.test".into(),
+        };
+        let a_path = dir.path().join(format!("relay-{}.db", session_a.user_id));
+
+        // 1. Retry on next wake: fail on logout wake, succeed on next wake (B restore).
+        account.restore(session_a.clone()).await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::Active(_)
+        ));
+        chat.lock()
+            .await
+            .get(account.clone(), api())
+            .await
+            .unwrap()
+            .store_me(&me_a)
+            .await
+            .unwrap();
+        remaining_failures.store(1, std::sync::atomic::Ordering::SeqCst);
+        account.logout().await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::SignedOut { .. }
+        ));
+        assert_eq!(account.pending_me_clears().len(), 1);
+        assert!(
+            relay_storage::Store::open(&a_path, &[7; 32])
+                .unwrap()
+                .setting(crate::chat::ME_KEY)
+                .unwrap()
+                .is_some()
+        );
+
+        account.restore(session_b).await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::Active(_)
+        ));
+        assert!(account.pending_me_clears().is_empty());
+        assert_eq!(
+            relay_storage::Store::open(&a_path, &[7; 32])
+                .unwrap()
+                .setting(crate::chat::ME_KEY)
+                .unwrap(),
+            None
+        );
+
+        // 2. Retry on next open: fail on logout wake, restore wake, and first open;
+        //    the second open must clear /me before returning the service.
+        account.restore(session_a.clone()).await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::Active(_)
+        ));
+        chat.lock()
+            .await
+            .get(account.clone(), api())
+            .await
+            .unwrap()
+            .store_me(&me_a)
+            .await
+            .unwrap();
+        remaining_failures.store(3, std::sync::atomic::Ordering::SeqCst);
+        account.logout().await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::SignedOut { .. }
+        ));
+        account.restore(session_a).await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::Active(_)
+        ));
+        assert_eq!(account.pending_me_clears().len(), 1);
+        assert!(matches!(
+            chat.lock().await.get(account.clone(), api()).await,
+            Err(CoreError::Storage)
+        ));
+        assert_eq!(account.pending_me_clears().len(), 1);
+
+        let svc_a = chat.lock().await.get(account.clone(), api()).await.unwrap();
+        assert!(account.pending_me_clears().is_empty());
+        assert_eq!(svc_a.cached_me().await.unwrap(), None);
+
+        watcher_cancel.cancel();
+        let _ = watcher.await;
+    }
+
+    #[tokio::test]
+    async fn paused_cleanup_keeps_newer_sign_out_generation_for_same_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+
+        let (changes_tx, _) = tokio::sync::broadcast::channel(CHAT_CHANGE_CAPACITY);
+        let (state_tx, _) = tokio::sync::watch::channel(SyncState::SignedOut);
+        let chat = Arc::new(tokio::sync::Mutex::new(ChatRuntime::with_changes(
+            changes_tx,
+        )));
+
+        let session_a = stored("refresh-a");
+        let (arrived_tx, arrived_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let gate = Arc::new(std::sync::Mutex::new(Some((arrived_tx, release_rx))));
+        {
+            let mut guard = chat.lock().await;
+            guard
+                .configure(dir.path().to_path_buf(), vec![7; 32])
+                .unwrap();
+            guard.me_delete_hook = Some(Arc::new(move |_| {
+                let gate = gate.clone();
+                Box::pin(async move {
+                    let taken = gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some((arrived, release)) = taken {
+                        let _ = arrived.send(());
+                        let _ = release.await;
+                    }
+                    Ok(())
+                })
+            }));
+        }
+
+        let (cycle_tx, mut cycle_rx) = mpsc::unbounded_channel();
+        let watcher_cancel = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn(run_session_watcher(
+            account.clone(),
+            account.identity_stream(),
+            chat.clone(),
+            state_tx,
+            watcher_cancel.clone(),
+            Some(cycle_tx),
+        ));
+
+        account.restore(session_a.clone()).await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::Active(_)
+        ));
+        chat.lock()
+            .await
+            .get(account.clone(), api())
+            .await
+            .unwrap()
+            .store_me(&Me {
+                user_id: session_a.user_id,
+                handle: "alice".into(),
+                email: "alice@example.test".into(),
+            })
+            .await
+            .unwrap();
+
+        account.logout().await.unwrap();
+        arrived_rx.await.unwrap();
+
+        // While gen_1 cleanup is paused, A restores (gen_2) and signs out again.
+        account.restore(session_a).await.unwrap();
+        let gen_2 = account.session_stamp().await.unwrap().generation;
+        account.logout().await.unwrap();
+
+        release_tx.send(()).unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::SignedOut { .. }
+        ));
+        // gen_1 completion must not drop gen_2; the next watcher cycle drains gen_2.
+        assert_eq!(
+            account.pending_me_clear_for(stored("x").user_id),
+            Some(gen_2)
+        );
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::SignedOut { .. }
+        ));
+        assert!(account.pending_me_clears().is_empty());
+
+        watcher_cancel.cancel();
+        let _ = watcher.await;
+    }
+
+    #[tokio::test]
+    async fn signed_out_preserves_update_required_state() {
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let (changes_tx, _) = tokio::sync::broadcast::channel(CHAT_CHANGE_CAPACITY);
+        let (state_tx, state_rx) = tokio::sync::watch::channel(SyncState::UpdateRequired);
+        let chat = Arc::new(tokio::sync::Mutex::new(ChatRuntime::with_changes(
+            changes_tx,
+        )));
+
+        let (cycle_tx, mut cycle_rx) = mpsc::unbounded_channel();
+        let watcher_cancel = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn(run_session_watcher(
+            account.clone(),
+            account.identity_stream(),
+            chat,
+            state_tx,
+            watcher_cancel.clone(),
+            Some(cycle_tx),
+        ));
+
+        account.restore(stored("refresh-a")).await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::Active(_)
+        ));
+        account.logout().await.unwrap();
+        assert!(matches!(
+            cycle_rx.recv().await.unwrap(),
+            SessionSnapshot::SignedOut { .. }
+        ));
+        assert_eq!(*state_rx.borrow(), SyncState::UpdateRequired);
 
         watcher_cancel.cancel();
         let _ = watcher.await;
