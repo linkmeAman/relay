@@ -3,7 +3,10 @@ use super::{
     ports::{ChatApi, SyncReceiver, SyncSender, SyncTransport},
     store::StoreHandle,
 };
-use crate::{AccountApi, AccountService, CoreError, SessionIdentity};
+use crate::{
+    AccountApi, AccountService, CoreError, SessionIdentity,
+    account::session::{SessionSnapshot, SessionStamp},
+};
 use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber};
 use relay_network::ws::{DEAD_CONNECTION_TIMEOUT, Reconnector, ServerFrame as WireFrame, WsError};
 use relay_protocol::{ErrorCode, EventType, MessageSend, SyncAck, SyncHello, http::HistoryQuery};
@@ -116,20 +119,81 @@ impl SyncDriver {
         outbound: Arc<Notify>,
         cancel: CancellationToken,
     ) -> SyncHandle {
+        let mut identities = account.identity_stream();
+        let Some(session) = (*identities.borrow_and_update())
+            .active()
+            .filter(|s| s.identity == identity)
+        else {
+            return Self::stopped_handle(transport, api, store, outbound, cancel);
+        };
+        Self::spawn_with_stream(
+            transport, api, account, store, session, identities, outbound, cancel,
+        )
+    }
+
+    pub(crate) fn spawn_stamped<T: SyncTransport, A: ChatApi, B: AccountApi>(
+        transport: T,
+        api: A,
+        account: Arc<AccountService<B>>,
+        store: StoreHandle,
+        session: SessionStamp,
+        outbound: Arc<Notify>,
+        cancel: CancellationToken,
+    ) -> SyncHandle {
+        let mut identities = account.identity_stream();
+        if *identities.borrow_and_update() != SessionSnapshot::Active(session) {
+            return Self::stopped_handle(transport, api, store, outbound, cancel);
+        }
+        Self::spawn_with_stream(
+            transport, api, account, store, session, identities, outbound, cancel,
+        )
+    }
+
+    fn stopped_handle<T, A>(
+        transport: T,
+        api: A,
+        store: StoreHandle,
+        outbound: Arc<Notify>,
+        cancel: CancellationToken,
+    ) -> SyncHandle {
+        let _ = (transport, api, store, outbound, cancel);
+        let (_, changes_rx) = broadcast::channel(CHAT_CHANGE_CAPACITY);
+        let (_, state_rx) = watch::channel(SyncState::SignedOut);
+        SyncHandle {
+            changes: changes_rx,
+            state: state_rx,
+            _tasks: JoinSet::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_with_stream<T: SyncTransport, A: ChatApi, B: AccountApi>(
+        transport: T,
+        api: A,
+        account: Arc<AccountService<B>>,
+        store: StoreHandle,
+        session: SessionStamp,
+        mut identities: watch::Receiver<SessionSnapshot>,
+        outbound: Arc<Notify>,
+        cancel: CancellationToken,
+    ) -> SyncHandle {
         let (changes, changes_rx) = broadcast::channel(CHAT_CHANGE_CAPACITY);
         let (state, state_rx) = watch::channel(SyncState::Connecting);
         let mut tasks = JoinSet::new();
         tasks.spawn(async move {
+            if *identities.borrow() != SessionSnapshot::Active(session) {
+                state.send_replace(SyncState::SignedOut);
+                return;
+            }
             let driver = Driver {
                 api,
                 account,
                 store,
-                identity,
+                session,
                 changes,
                 state,
                 cancel,
             };
-            let mut identities = driver.account.identity_stream();
             let state = driver.state.clone();
             let run = driver.run(transport, outbound);
             tokio::pin!(run);
@@ -137,7 +201,9 @@ impl SyncDriver {
                 tokio::select! {
                     biased;
                     result = identities.changed() => {
-                        if result.is_err() || *identities.borrow_and_update() != Some(identity) {
+                        if result.is_err()
+                            || *identities.borrow_and_update() != SessionSnapshot::Active(session)
+                        {
                             state.send_replace(SyncState::SignedOut);
                             return;
                         }
@@ -274,7 +340,7 @@ struct Driver<A, B: AccountApi> {
     api: A,
     account: Arc<AccountService<B>>,
     store: StoreHandle,
-    identity: SessionIdentity,
+    session: SessionStamp,
     changes: broadcast::Sender<ChatChange>,
     state: watch::Sender<SyncState>,
     cancel: CancellationToken,
@@ -319,7 +385,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         return;
                     }
                     if !refresh_required {
-                        match cancellable(&self.cancel, self.account.access_token(self.identity))
+                        match cancellable(&self.cancel, self.account.access_token(self.session))
                             .await
                         {
                             Some(Ok(access)) if access.is_empty() => {
@@ -347,7 +413,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     match self
                         .account
                         .refresh_if_access_unchanged(
-                            self.identity,
+                            self.session,
                             used_access.as_deref(),
                             &self.cancel,
                         )
@@ -423,7 +489,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 Disconnect::Revoked | Disconnect::Socket(WsError::SessionRevoked) => {
                     // 4002 clears the local session, stops reconnecting and signals
                     // sign-out, with no further check (`CE-043`, `PRO-020`).
-                    self.account.clear_if(self.identity).await;
+                    self.account.clear_if(self.session).await;
                     self.state.send_replace(SyncState::SignedOut);
                     return;
                 }
@@ -442,7 +508,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 }
                 _ if self.cancel.is_cancelled() => return,
                 Disconnect::Socket(WsError::Unauthorized) => {
-                    let current = self.account.access_token(self.identity).await.ok();
+                    let current = self.account.access_token(self.session).await.ok();
                     // ADR-042: stop at the third rejected attempt that used a refreshed
                     // token, keeping the session, cursor and pending sends. Transport
                     // errors never reach this arm. A session that is gone or replaced
@@ -516,7 +582,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut sessions = self.account.session_stream();
         sessions.borrow_and_update();
         let Some(current) =
-            cancellable(&self.cancel, self.account.access_token(self.identity)).await
+            cancellable(&self.cancel, self.account.access_token(self.session)).await
         else {
             return Ok(Disconnect::Stop);
         };
@@ -534,7 +600,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             return Ok(Disconnect::Stop);
         }
         let Some(refresh_at) =
-            cancellable(&self.cancel, self.account.refresh_at(self.identity)).await
+            cancellable(&self.cancel, self.account.refresh_at(self.session)).await
         else {
             return Ok(Disconnect::Stop);
         };
@@ -613,7 +679,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 if self.cancel.is_cancelled() {
                                     return Ok(Disconnect::Stop);
                                 }
-                                let own = self.identity.user_id;
+                                let own = self.session.identity.user_id;
                                 self.store
                                     .run(move |s| {
                                         s.apply_batch_with_conversations(
@@ -644,7 +710,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         let Some(()) = super::snapshot::reset(
                             &self.api,
                             &self.account,
-                            self.identity,
+                            self.session,
                             &self.cancel,
                             &self.store,
                             head,
@@ -690,7 +756,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         else {
                             return Ok(Disconnect::Stop);
                         };
-                        if row.sender_id != self.identity.user_id
+                        if row.sender_id != self.session.identity.user_id
                             || row.client_message_id != client_message_id
                         {
                             return Err(CoreError::Internal.into());
@@ -698,7 +764,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         if self.cancel.is_cancelled() {
                             return Ok(Disconnect::Stop);
                         }
-                        let own = self.identity.user_id;
+                        let own = self.session.identity.user_id;
                         self.store
                             .run(move |s| s.upsert_confirmed(&row, own))
                             .await?;
@@ -764,7 +830,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 _ = sleep_until_deadline(refresh_at) => {
                     // Complete an already-started HTTPS rotation so the single-use
                     // replacement token is committed and published before exit.
-                    let refreshed = self.account.force_refresh(self.identity).await;
+                    let refreshed = self.account.force_refresh(self.session).await;
                     if self.cancel.is_cancelled() {
                         return Ok(Disconnect::Stop);
                     }
@@ -833,8 +899,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         else {
                             return Ok(Disconnect::Stop);
                         };
-                        let own =
-                            (m.sender_id == self.identity.user_id).then_some(m.client_message_id);
+                        let own = (m.sender_id == self.session.identity.user_id)
+                            .then_some(m.client_message_id);
                         cache.insert(event.event_seq, m);
                         own
                     } else {
@@ -886,7 +952,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         sender: &S,
     ) -> Result<Option<Option<tokio::time::Instant>>, Disconnect> {
         let Some(access_token) =
-            cancellable(&self.cancel, self.account.access_token(self.identity)).await
+            cancellable(&self.cancel, self.account.access_token(self.session)).await
         else {
             return Ok(None);
         };
@@ -900,7 +966,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         {
             return Ok(None);
         }
-        let Some(next) = cancellable(&self.cancel, self.account.refresh_at(self.identity)).await
+        let Some(next) = cancellable(&self.cancel, self.account.refresh_at(self.session)).await
         else {
             return Ok(None);
         };
@@ -946,7 +1012,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let before = seq.next().map_err(|_| CoreError::Internal)?;
         let Some(page) = self
             .account
-            .with_session_access_cancellable(self.identity, Some(&self.cancel), |access| {
+            .with_session_access_cancellable(self.session, Some(&self.cancel), |access| {
                 self.api.history(
                     access,
                     conversation,
@@ -1014,7 +1080,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         loop {
             let Some(page) = self
                 .account
-                .with_session_access_cancellable(self.identity, Some(&self.cancel), |access| {
+                .with_session_access_cancellable(self.session, Some(&self.cancel), |access| {
                     self.api.list_conversations(access, cursor.clone())
                 })
                 .await?

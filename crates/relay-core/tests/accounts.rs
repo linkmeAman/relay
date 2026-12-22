@@ -533,3 +533,26 @@ async fn interleaved_logout_and_login_during_gated_restore_serialize_cleanly() {
         );
     }
 }
+
+#[tokio::test]
+async fn refresh_not_signed_in_does_not_sign_out() {
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    service.restore(stored("saved-refresh")).await.unwrap();
+    let mut events = service.session_stream();
+    events.borrow_and_update();
+
+    api.device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+    api.refresh_error(CoreError::NotSignedIn);
+    assert_eq!(service.list_devices().await, Err(CoreError::NotSignedIn));
+    assert!(service.whoami().await.is_ok());
+    assert!(!events.has_changed().unwrap());
+
+    // Restore returning NotSignedIn from refresh does not emit SignedOut either.
+    api.refresh_error(CoreError::NotSignedIn);
+    assert_eq!(
+        service.restore(stored("saved-refresh")).await,
+        Err(CoreError::NotSignedIn)
+    );
+    assert!(!events.has_changed().unwrap());
+}

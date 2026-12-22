@@ -2,9 +2,49 @@ use relay_domain::{DeviceId, SessionId, UserId};
 use relay_protocol::http::LoginResponse;
 use std::{
     fmt,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::time::Instant;
+
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Monotonic process-wide session generation. Changes on every login, restore,
+/// replacement, and sign-out, but never on a token rotation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SessionGeneration(u64);
+
+impl SessionGeneration {
+    pub(crate) fn next() -> Self {
+        Self(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// Credential-free identity bound to one session generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SessionStamp {
+    pub identity: SessionIdentity,
+    pub generation: SessionGeneration,
+}
+
+/// Internal runtime session state carried on the single identity watch stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionSnapshot {
+    Active(SessionStamp),
+    SignedOut {
+        generation: SessionGeneration,
+        signed_out: Option<SessionStamp>,
+    },
+}
+
+impl SessionSnapshot {
+    pub(crate) fn active(self) -> Option<SessionStamp> {
+        match self {
+            Self::Active(stamp) => Some(stamp),
+            Self::SignedOut { .. } => None,
+        }
+    }
+}
 
 /// The only credential DTO handed to the platform secure-storage service.
 /// Never place this value in UI state or logs; access tokens are deliberately absent.
@@ -63,6 +103,8 @@ pub enum SessionEvent {
 
 /// In-memory credentials of the active session; never persisted as a whole.
 pub(super) struct Session {
+    /// Process-wide generation of this session instance.
+    pub generation: SessionGeneration,
     /// Short-lived bearer token for HTTP and WebSocket calls.
     pub access_token: String,
     /// Server-issued UTC access expiry, kept only in memory.
@@ -78,6 +120,7 @@ impl Session {
     pub fn new(value: LoginResponse, now: SystemTime) -> Self {
         let refresh_at = refresh_deadline(&value.access_expires_at, now);
         Self {
+            generation: SessionGeneration::next(),
             access_token: value.access_token,
             access_expires_at: value.access_expires_at,
             refresh_at,
@@ -87,6 +130,13 @@ impl Session {
                 session_id: value.session_id,
                 refresh_token: value.refresh_token,
             },
+        }
+    }
+
+    pub(super) fn stamp(&self) -> SessionStamp {
+        SessionStamp {
+            identity: self.stored.identity(),
+            generation: self.generation,
         }
     }
 }

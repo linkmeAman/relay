@@ -1,6 +1,6 @@
 //! ADR-029 reset: fetch everything before atomically replacing synced state.
 use super::{ports::ChatApi, store::StoreHandle, sync_driver::ChatChange};
-use crate::{AccountApi, AccountService, CoreError, SessionIdentity};
+use crate::{AccountApi, AccountService, CoreError, account::session::SessionStamp};
 use relay_domain::EventSeq;
 use relay_protocol::http::{HISTORY_DEFAULT_LIMIT, HistoryQuery};
 use relay_storage::{ConfirmedMessage, ConversationRow, Snapshot};
@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) async fn reset<A: ChatApi, B: AccountApi>(
     api: &A,
     account: &AccountService<B>,
-    identity: SessionIdentity,
+    session: SessionStamp,
     cancel: &CancellationToken,
     store: &StoreHandle,
     head: EventSeq,
@@ -26,7 +26,7 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
     let mut cursor = None;
     loop {
         let Some(page) = account
-            .with_session_access_cancellable(identity, Some(cancel), |access| {
+            .with_session_access_cancellable(session, Some(cancel), |access| {
                 api.list_conversations(access, cursor.clone())
             })
             .await?
@@ -53,7 +53,7 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
     }
     for conversation in &snapshot.conversations {
         let Some(page) = account
-            .with_session_access_cancellable(identity, Some(cancel), |access| {
+            .with_session_access_cancellable(session, Some(cancel), |access| {
                 api.history(
                     access,
                     conversation.id,

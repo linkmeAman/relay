@@ -2820,3 +2820,225 @@ async fn offline_restore_recovery_rejection_signs_out_and_keeps_pending() {
         assert_eq!(chat.conversations().await.unwrap().len(), 1);
     }
 }
+
+/// AccountApi wrapper whose `refresh` completes synchronously without yielding,
+/// allowing `A -> B -> A` to coalesce in `AccountService`'s watch channel before
+/// an existing `SyncDriver` task polls again.
+#[derive(Clone)]
+struct NoYieldAccountApi(support::Fake);
+
+impl relay_core::AccountApi for NoYieldAccountApi {
+    async fn register(&self, body: RegisterRequest) -> Result<(), CoreError> {
+        self.0.register(body).await
+    }
+    async fn verify_email(&self, body: VerifyEmailRequest) -> Result<(), CoreError> {
+        self.0.verify_email(body).await
+    }
+    async fn resend_verification(&self, body: VerifyEmailResendRequest) -> Result<(), CoreError> {
+        self.0.resend_verification(body).await
+    }
+    async fn me(&self, access: String) -> Result<MeResponse, CoreError> {
+        self.0.me(access).await
+    }
+    async fn login(&self, body: LoginRequest) -> Result<LoginResponse, CoreError> {
+        self.0.login(body).await
+    }
+    async fn refresh(&self, body: RefreshRequest) -> Result<RefreshResponse, CoreError> {
+        Ok(RefreshResponse {
+            access_token: format!("access-for-{}", body.refresh_token),
+            refresh_token: format!("rotated-{}", body.refresh_token),
+            access_expires_at: "2099-01-01T00:00:00Z".into(),
+        })
+    }
+    async fn list_devices(&self, access: String) -> Result<DeviceListResponse, CoreError> {
+        self.0.list_devices(access).await
+    }
+    async fn revoke_device(
+        &self,
+        access: String,
+        id: relay_core::DeviceId,
+    ) -> Result<(), CoreError> {
+        self.0.revoke_device(access, id).await
+    }
+    async fn lookup(
+        &self,
+        access: String,
+        handle: String,
+    ) -> Result<UserLookupResponse, CoreError> {
+        self.0.lookup(access, handle).await
+    }
+    async fn forgot_password(&self, body: PasswordResetRequest) -> Result<(), CoreError> {
+        self.0.forgot_password(body).await
+    }
+    async fn reset_password(&self, body: PasswordResetConfirm) -> Result<(), CoreError> {
+        self.0.reset_password(body).await
+    }
+}
+
+#[tokio::test]
+async fn coalesced_a_b_a_stops_old_driver_before_poll() {
+    use relay_protocol::SyncCaughtUp;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let account = Arc::new(AccountService::new(NoYieldAccountApi(
+        support::Fake::default(),
+    )));
+    let session_a = support::stored("refresh-a1");
+    let mut session_b = support::stored("refresh-b");
+    session_b.user_id = "00000000-0000-0000-0000-000000000091".parse().unwrap();
+    session_b.session_id = "00000000-0000-0000-0000-000000000092".parse().unwrap();
+
+    account.restore(session_a.clone()).await.unwrap();
+
+    let (tx_a, rx_a) = mpsc::channel(4);
+    let (accesses_tx, mut accesses) = mpsc::unbounded_channel();
+    let (auth_tx, _auths) = mpsc::unbounded_channel();
+    let (hello_tx, _hellos) = mpsc::unbounded_channel();
+    let cancel_a = CancellationToken::new();
+    let mut handle_a = SyncDriver::spawn(
+        RecordingTransport {
+            connections: Mutex::new([rx_a].into()),
+            accesses: accesses_tx.clone(),
+            auth: auth_tx.clone(),
+            hello: hello_tx.clone(),
+        },
+        FakeChat,
+        account.clone(),
+        store.clone(),
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel_a.clone(),
+    );
+    assert_eq!(accesses.recv().await.unwrap(), "access-for-refresh-a1");
+    tx_a.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(0) },
+    }))
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while *handle_a.state.borrow_and_update() != SyncState::Live {
+            handle_a.state.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    // Coalesce A -> B -> A with zero yields before `driver_a` polls again.
+    account.restore(session_b).await.unwrap();
+    let session_a2 = support::stored("refresh-a2");
+    account.restore(session_a2).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while handle_a.state.changed().await.is_ok() {}
+    })
+    .await
+    .unwrap();
+    assert!(
+        tx_a.is_closed(),
+        "coalesced A -> B -> A must stop A's old driver"
+    );
+
+    // Exactly one new driver for the new A generation connects and reaches Live.
+    let (tx_a2, rx_a2) = mpsc::channel(4);
+    let cancel_a2 = CancellationToken::new();
+    let mut handle_a2 = SyncDriver::spawn(
+        RecordingTransport {
+            connections: Mutex::new([rx_a2].into()),
+            accesses: accesses_tx,
+            auth: auth_tx,
+            hello: hello_tx,
+        },
+        FakeChat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel_a2.clone(),
+    );
+    assert_eq!(accesses.recv().await.unwrap(), "access-for-refresh-a2");
+    tx_a2
+        .send(Ok(ServerFrame::SyncCaughtUp {
+            request_id: None,
+            payload: SyncCaughtUp { head: EventSeq(0) },
+        }))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while *handle_a2.state.borrow_and_update() != SyncState::Live {
+            handle_a2.state.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    cancel_a2.cancel();
+}
+
+#[tokio::test]
+async fn token_rotation_does_not_restart_driver() {
+    use relay_protocol::SyncCaughtUp;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+        .await
+        .unwrap();
+    let api = support::Fake::default();
+    let account = Arc::new(AccountService::new(api.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+
+    let (tx, rx) = mpsc::channel(4);
+    let (accesses_tx, mut accesses) = mpsc::unbounded_channel();
+    let (auth_tx, mut auths) = mpsc::unbounded_channel();
+    let (hello_tx, _hellos) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut handle = SyncDriver::spawn(
+        RecordingTransport {
+            connections: Mutex::new([rx].into()),
+            accesses: accesses_tx,
+            auth: auth_tx,
+            hello: hello_tx,
+        },
+        FakeChat,
+        account.clone(),
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    assert_eq!(accesses.recv().await.unwrap(), "rotated-access");
+    tx.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(0) },
+    }))
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while *handle.state.borrow_and_update() != SyncState::Live {
+            handle.state.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    api.device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+    api.refresh_response(RefreshResponse {
+        access_token: "fresh-access".into(),
+        refresh_token: "fresh-refresh".into(),
+        access_expires_at: "2099-01-01T00:00:00Z".into(),
+    });
+    account.list_devices().await.unwrap();
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), auths.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .access_token,
+        "fresh-access"
+    );
+    assert!(accesses.try_recv().is_err(), "rotation must not reconnect");
+    assert!(!tx.is_closed(), "rotation must keep existing socket open");
+    assert_eq!(*handle.state.borrow_and_update(), SyncState::Live);
+    cancel.cancel();
+}

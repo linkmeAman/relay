@@ -184,6 +184,8 @@ fn runtime_requires_configuration_and_sign_in_and_clears_on_shutdown() {
     cold_offline_restore_opens_cached_chat_and_recovers_to_live();
     same_identity_offline_restore_keeps_waits_for_explicit_start();
     same_process_switch_to_offline_restored_account_stops_previous_driver_and_isolates_tokens();
+    coalesced_a_b_a_stops_old_driver_and_runs_one_new_driver();
+    token_rotation_keeps_driver_running_without_restart();
 }
 
 /// Polls `state` from a plain thread until it reads `want`.
@@ -917,4 +919,244 @@ fn same_process_switch_to_offline_restored_account_stops_previous_driver_and_iso
     let entries = log.lock().unwrap();
     assert_eq!(entries.len(), 6);
     assert!(entries.iter().all(|e| !e.ends_with("auth=Bearer :rt=")));
+}
+
+/// Coalesced `A -> B -> A` via `EngineRuntime`: stops A's old driver and runs
+/// exactly one new driver for the new A generation.
+fn coalesced_a_b_a_stops_old_driver_and_runs_one_new_driver() {
+    use ws_support::{ServerAction, WsMsg, start_server};
+
+    let upgrades = Arc::new(AtomicUsize::new(0));
+    let seen = upgrades.clone();
+    let (a1_closed_tx, a1_closed_rx) = std::sync::mpsc::channel::<()>();
+    let a1_closed_tx = std::sync::Mutex::new(a1_closed_tx);
+
+    // 0: restore A (access-a1)
+    // 1: WS A1 (closes when client stops)
+    // 2: restore B (access-b)
+    // 3: restore A again (access-a2)
+    // 4: WS A2 (stays open)
+    let (server_url, server) = start_server(5, move |idx, info| match idx {
+        0 => {
+            assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            ServerAction::Http {
+                status: 200,
+                body: r#"{"access_token":"access-a1","refresh_token":"refresh-a1-next","access_expires_at":"2099-01-01T00:00:00Z"}"#.into(),
+            }
+        }
+        1 => {
+            assert!(info.is_ws_upgrade);
+            assert_eq!(info.authorization.as_deref(), Some("Bearer access-a1"));
+            seen.fetch_add(1, Ordering::SeqCst);
+            let closed = a1_closed_tx.lock().unwrap().clone();
+            ServerAction::Ws(Box::new(move |mut conn| {
+                assert!(matches!(conn.recv(), Some(WsMsg::Text(_))));
+                conn.send_json(&serde_json::json!({
+                    "version": 1,
+                    "type": "sync.caught_up",
+                    "payload": { "head": 0 }
+                }));
+                while let Some(WsMsg::Text(_)) = conn.recv() {}
+                let _ = closed.send(());
+            }))
+        }
+        2 => {
+            assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            ServerAction::Http {
+                status: 200,
+                body: r#"{"access_token":"access-b","refresh_token":"refresh-b-next","access_expires_at":"2099-01-01T00:00:00Z"}"#.into(),
+            }
+        }
+        3 => {
+            assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            ServerAction::Http {
+                status: 200,
+                body: r#"{"access_token":"access-a2","refresh_token":"refresh-a2-next","access_expires_at":"2099-01-01T00:00:00Z"}"#.into(),
+            }
+        }
+        _ => {
+            assert!(info.is_ws_upgrade);
+            assert_eq!(info.authorization.as_deref(), Some("Bearer access-a2"));
+            seen.fetch_add(1, Ordering::SeqCst);
+            ServerAction::Ws(Box::new(move |mut conn| {
+                assert!(matches!(conn.recv(), Some(WsMsg::Text(_))));
+                conn.send_json(&serde_json::json!({
+                    "version": 1,
+                    "type": "sync.caught_up",
+                    "payload": { "head": 0 }
+                }));
+                while let Some(WsMsg::Text(_)) = conn.recv() {}
+            }))
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = EngineRuntime::start(EngineConfig {
+        server_url,
+        platform: "android".into(),
+        device_name: None,
+    })
+    .unwrap();
+    let runner = engine.clone();
+    let data_dir = dir.path().to_path_buf();
+    let (done, completion) = std::sync::mpsc::channel();
+    engine.spawn(async move {
+        runner.chat_configure(data_dir, vec![1; 32]).await.unwrap();
+        let account = runner.account().unwrap();
+        let mut state = runner.chat_state();
+
+        let session_a = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+            refresh_token: "refresh-a1".into(),
+        };
+        let session_b = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000012".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000013".parse().unwrap(),
+            refresh_token: "refresh-b".into(),
+        };
+
+        account.restore(session_a.clone()).await.unwrap();
+        runner.chat().await.unwrap();
+        next_state(&mut state, SyncState::Live).await;
+
+        account.restore(session_b).await.unwrap();
+        account
+            .restore(StoredSession {
+                refresh_token: "refresh-a2".into(),
+                ..session_a
+            })
+            .await
+            .unwrap();
+
+        tokio::task::spawn_blocking(move || {
+            let closed = a1_closed_rx.recv_timeout(std::time::Duration::from_secs(5));
+            assert!(closed.is_ok(), "A's old driver must stop on A -> B -> A");
+        })
+        .await
+        .unwrap();
+
+        runner.chat().await.unwrap();
+        next_state(&mut state, SyncState::Live).await;
+        // Repeated chat() must not start another driver.
+        runner.chat().await.unwrap();
+        assert_eq!(*state.borrow(), SyncState::Live);
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .unwrap();
+    assert_eq!(upgrades.load(Ordering::SeqCst), 2);
+    engine.shutdown().unwrap();
+    server.join().unwrap();
+}
+
+/// A token rotation on the active session forwards `auth.refresh` in-band and
+/// never restarts the running driver.
+fn token_rotation_keeps_driver_running_without_restart() {
+    use ws_support::{ServerAction, WsMsg, start_server};
+
+    let upgrades = Arc::new(AtomicUsize::new(0));
+    let seen = upgrades.clone();
+    let (auth_tx, auth_rx) = std::sync::mpsc::channel::<String>();
+    let auth_tx = std::sync::Mutex::new(auth_tx);
+
+    // 0: restore A -> access-1
+    // 1: WS upgrade (receives auth.refresh with access-2)
+    // 2: GET /v1/me -> 401
+    // 3: POST /v1/auth/refresh -> access-2
+    // 4: GET /v1/me -> 200
+    let (server_url, server) = start_server(5, move |idx, info| match idx {
+        0 => {
+            assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            ServerAction::Http {
+                status: 200,
+                body: r#"{"access_token":"access-1","refresh_token":"refresh-2","access_expires_at":"2099-01-01T00:00:00Z"}"#.into(),
+            }
+        }
+        1 => {
+            assert!(info.is_ws_upgrade);
+            assert_eq!(info.authorization.as_deref(), Some("Bearer access-1"));
+            seen.fetch_add(1, Ordering::SeqCst);
+            let auth_tx = auth_tx.lock().unwrap().clone();
+            ServerAction::Ws(Box::new(move |mut conn| {
+                assert!(matches!(conn.recv(), Some(WsMsg::Text(_))));
+                conn.send_json(&serde_json::json!({
+                    "version": 1,
+                    "type": "sync.caught_up",
+                    "payload": { "head": 0 }
+                }));
+                while let Some(WsMsg::Text(text)) = conn.recv() {
+                    if text.contains("auth.refresh") {
+                        let _ = auth_tx.send(text);
+                    }
+                }
+            }))
+        }
+        2 => {
+            assert_eq!(info.path_and_query, "/v1/me");
+            ServerAction::Http {
+                status: 401,
+                body: r#"{"code":"unauthorized","message":"expired"}"#.into(),
+            }
+        }
+        3 => {
+            assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            ServerAction::Http {
+                status: 200,
+                body: r#"{"access_token":"access-2","refresh_token":"refresh-3","access_expires_at":"2099-01-01T00:00:00Z"}"#.into(),
+            }
+        }
+        _ => {
+            assert_eq!(info.path_and_query, "/v1/me");
+            assert_eq!(info.authorization.as_deref(), Some("Bearer access-2"));
+            ServerAction::Http {
+                status: 200,
+                body: r#"{"user_id":"00000000-0000-0000-0000-000000000001","handle":"alice","email":"alice@example.test","email_verified_at":"2026-12-08T00:00:00Z","created_at":"2026-12-08T00:00:00Z"}"#.into(),
+            }
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = EngineRuntime::start(EngineConfig {
+        server_url,
+        platform: "android".into(),
+        device_name: None,
+    })
+    .unwrap();
+    let runner = engine.clone();
+    let data_dir = dir.path().to_path_buf();
+    let (done, completion) = std::sync::mpsc::channel();
+    engine.spawn(async move {
+        runner.chat_configure(data_dir, vec![1; 32]).await.unwrap();
+        let account = runner.account().unwrap();
+        let mut state = runner.chat_state();
+        let stored = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+            refresh_token: "refresh-1".into(),
+        };
+        account.restore(stored).await.unwrap();
+        runner.chat().await.unwrap();
+        next_state(&mut state, SyncState::Live).await;
+
+        let me = runner.account_me().await.unwrap();
+        assert_eq!(me.handle, "alice");
+        runner.chat().await.unwrap();
+        assert_eq!(*state.borrow(), SyncState::Live);
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(std::time::Duration::from_secs(15))
+        .unwrap();
+    let frame = auth_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(frame.contains("access-2"));
+    assert_eq!(upgrades.load(Ordering::SeqCst), 1);
+    engine.shutdown().unwrap();
+    server.join().unwrap();
 }
