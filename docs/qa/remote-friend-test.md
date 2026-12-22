@@ -46,5 +46,5 @@ Send the owner step numbers, pass/fail, approximate times, phone model, Android 
 - If the server cannot be reached, confirm both server and tunnel are running, the machine is awake, and both phones have the current HTTPS URL. Check connectivity on each phone.
 - Mailpit only receives messages on the owner's machine; use the phone-code alternative or configure the chosen real SMTP provider. Check spam and request a fresh code when needed.
 - No push notifications exist yet: keep Relay open and connected. Sleep or backgrounding can interrupt delivery.
-- Offline reconnect and network-change recovery can stall; ADR-036 is proposed and not implemented. Restart the app and report the failure rather than assuming the message was lost.
+- Network-change recovery can still wait for the 15 s WebSocket connect timeout and reconnect backoff (the Android network-change callback in ADR-036 is deferred). Restart the app if recovery stalls and report the failure rather than assuming the message was lost.
 - Android backup can restore an unusable encrypted database key or secure storage. Do not clear data or reinstall to troubleshoot without considering possible local data loss.
