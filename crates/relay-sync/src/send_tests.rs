@@ -517,3 +517,22 @@ fn unanswered_paced_send_times_out_into_a_reconnect() {
         "a fresh attempt"
     );
 }
+
+#[test]
+fn pacing_carried_to_a_fresh_machine_sends_one_at_a_time_after_catch_up() {
+    let mut m = SyncMachine::new(EventSeq(0));
+    for n in 1..=3 {
+        m.handle(send(n));
+    }
+    assert!(
+        m.handle(Input::PaceSends).is_empty(),
+        "nothing before catch-up"
+    );
+    m.handle(Input::Connected);
+    assert_eq!(sent(&m.handle(caught(0))), vec![id(1)], "no burst");
+    assert!(m.is_pacing());
+    assert_eq!(sent(&m.handle(accepted(1, 1))), vec![id(2)]);
+    assert_eq!(sent(&m.handle(accepted(2, 2))), vec![id(3)]);
+    assert!(sent(&m.handle(accepted(3, 3))).is_empty());
+    assert!(!m.is_pacing(), "pacing ends once the queue drains");
+}

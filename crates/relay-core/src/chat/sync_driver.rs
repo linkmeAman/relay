@@ -238,6 +238,9 @@ struct Wakeups<'a> {
     /// End of the current `rate_limited` wait. It outlives the socket so a reconnect
     /// cannot cut it short (PRO-018).
     send_pause: Option<PauseUntil>,
+    /// The last socket was still pacing sends; the next one keeps pacing until the
+    /// queue drains instead of bursting it again after catch-up.
+    paced: bool,
 }
 
 struct Driver<A, B: AccountApi> {
@@ -261,6 +264,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut wakeups = Wakeups {
             outbound: &outbound,
             send_pause: None,
+            paced: false,
         };
         loop {
             self.state.send_replace(SyncState::Connecting);
@@ -415,10 +419,11 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         wakeups: &mut Wakeups<'_>,
         access: &str,
     ) -> Disconnect {
-        match self
+        let result = self
             .connected_inner(machine, conversations, sender, receiver, wakeups, access)
-            .await
-        {
+            .await;
+        wakeups.paced = machine.is_pacing();
+        match result {
             Ok(result) => result,
             Err(
                 error @ (Disconnect::Revoked
@@ -472,6 +477,9 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         if wakeups.send_pause.is_some() {
             // The previous socket failed mid-wait; this one still owes the rest of it.
             machine.handle(Input::SendsPaused);
+        } else if wakeups.paced {
+            // Nothing can be in flight before catch-up, so this emits no send yet.
+            machine.handle(Input::PaceSends);
         }
         let mut actions: VecDeque<_> = machine.handle(Input::Connected).into();
         let mut publish_live = false;

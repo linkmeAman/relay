@@ -80,6 +80,11 @@ impl SyncMachine {
     pub fn paced_send_in_flight(&self) -> Option<(ClientMessageId, u64)> {
         self.pacing.in_flight.map(|id| (id, self.pacing.attempts))
     }
+    /// Whether sends still go one at a time after a rate limit; the caller carries this
+    /// to the next socket with [`Input::PaceSends`] until the queue drains.
+    pub fn is_pacing(&self) -> bool {
+        self.pacing.paced
+    }
     /// Last cursor acknowledged by the persistence adapter.
     pub fn cursor(&self) -> EventSeq {
         self.cursor
@@ -132,6 +137,10 @@ impl SyncMachine {
                 self.pacing.paced = true;
                 self.pacing.paused = true;
                 Vec::new()
+            }
+            Input::PaceSends => {
+                self.pacing.paced = true;
+                self.pump()
             }
             Input::SendsResumed => {
                 self.pacing.paused = false;

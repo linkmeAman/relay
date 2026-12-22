@@ -70,6 +70,9 @@ pub enum Input {
     SendsPaused,
     /// The `retry_after_ms` wait from [`Action::PauseSends`] elapsed; resume sending.
     SendsResumed,
+    /// An earlier socket was still pacing when it closed: keep sending one at a time,
+    /// without a wait, until the pending queue drains (SEC-020 burst stays spent).
+    PaceSends,
     /// The paced send from [`SyncMachine::paced_send_in_flight`] got no acceptance, echo
     /// or error within the caller's bound; a stale ID is ignored.
     ///

@@ -785,3 +785,69 @@ async fn unanswered_paced_send_reconnects_after_the_dead_connection_bound() {
     wait_for_pending(&h.chat, &mut handle.changes, 0).await;
     assert_eq!(confirmed_order(&h.path, h.conversation), [only]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn paced_send_timeout_reconnect_keeps_pacing_instead_of_bursting() {
+    let h = harness().await;
+    let mut ids = Vec::new();
+    for n in 0..30 {
+        ids.push(h.chat.send(h.conversation, format!("m{n}")).await.unwrap());
+    }
+    let (first_frames, first): (Frames, _) = mpsc::channel(256);
+    let (second_frames, second): (Frames, _) = mpsc::channel(256);
+    first_frames.send(caught_up()).await.unwrap();
+    second_frames.send(caught_up()).await.unwrap();
+    let (sent, mut sends) = mpsc::unbounded_channel();
+    let connects = Arc::new(AtomicUsize::new(0));
+    let mut handle = SyncDriver::spawn(
+        PacedTransport {
+            connections: Mutex::new([first, second].into()),
+            sent,
+            connects: connects.clone(),
+            requests: Arc::default(),
+            connected_at: Arc::default(),
+        },
+        ServerChat(h.messages.clone()),
+        h.account.clone(),
+        h.store.clone(),
+        identity(),
+        h.chat.outbound_signal(),
+        CancellationToken::new(),
+    );
+    // Another device spent the shared bucket: the whole first burst is refused.
+    let mut server = FakeServer::new(0, h.messages.clone(), h.conversation);
+    for expected in &ids {
+        let sent = sends.recv().await.unwrap();
+        assert_eq!(sent.message.client_message_id, *expected);
+        first_frames
+            .send(Ok(server.refuse(&sent, 100)))
+            .await
+            .unwrap();
+    }
+    // The paced resend is dropped silently, so the 45 s bound reconnects.
+    let dropped = tokio::time::timeout(GUARD, sends.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dropped.message.client_message_id, ids[0]);
+    let mut server = FakeServer::new(BURST, h.messages.clone(), h.conversation);
+    for expected in &ids {
+        let sent = tokio::time::timeout(GUARD, sends.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(connects.load(Ordering::SeqCst), 2);
+        assert_eq!(sent.message.client_message_id, *expected);
+        // One at a time: nothing else leaves until this one is answered.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), sends.recv())
+                .await
+                .is_err(),
+            "the reconnected socket burst its queue"
+        );
+        second_frames.send(Ok(server.answer(&sent))).await.unwrap();
+    }
+    wait_for_pending(&h.chat, &mut handle.changes, 0).await;
+    assert_eq!(confirmed_order(&h.path, h.conversation), ids);
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
+}
