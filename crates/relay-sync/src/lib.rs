@@ -19,10 +19,23 @@ pub struct SyncMachine {
     buffered: Vec<(Event, Option<ClientMessageId>)>,
     applying: Vec<(Event, Option<ClientMessageId>)>,
     pending: Vec<PendingSend>,
+    pacing: Pacing,
     // shortcut: completed IDs live until drop; use durable lookups if long sessions need bounded caches.
     completed_clients: Vec<ClientMessageId>,
     failed_clients: Vec<ClientMessageId>,
     confirmed_messages: Vec<MessageId>,
+}
+
+/// Send pacing after `rate_limited` (PRO-018): the connection stays open, sends wait out
+/// `retry_after_ms`, then go one at a time in creation order until the queue drains.
+#[derive(Default)]
+struct Pacing {
+    /// A rate limit was seen; send stop-and-wait until no pending send remains.
+    paced: bool,
+    /// The caller is waiting out `retry_after_ms`; no send may leave until resumed.
+    paused: bool,
+    /// The paced send awaiting its acceptance, failure or own-event echo.
+    in_flight: Option<ClientMessageId>,
 }
 
 struct PendingSend {
@@ -54,6 +67,7 @@ impl SyncMachine {
             buffered: Vec::new(),
             applying: Vec::new(),
             pending: Vec::new(),
+            pacing: Pacing::default(),
             completed_clients: Vec::new(),
             failed_clients: Vec::new(),
             confirmed_messages: Vec::new(),
@@ -94,13 +108,27 @@ impl SyncMachine {
                     conversation_id,
                     body,
                 };
-                let actions = if self.live {
-                    vec![pending.action()]
+                self.pending.push(pending);
+                if self.pacing.paced {
+                    self.pump()
+                } else if self.live {
+                    self.pending
+                        .last()
+                        .map(PendingSend::action)
+                        .into_iter()
+                        .collect()
                 } else {
                     Vec::new()
-                };
-                self.pending.push(pending);
-                actions
+                }
+            }
+            Input::SendsPaused => {
+                self.pacing.paced = true;
+                self.pacing.paused = true;
+                Vec::new()
+            }
+            Input::SendsResumed => {
+                self.pacing.paused = false;
+                self.pump()
             }
             Input::BatchApplied { up_to } => self.applied(up_to),
             Input::BatchFailed if !self.applying.is_empty() => {
@@ -140,6 +168,8 @@ impl SyncMachine {
         self.live = false;
         self.caught_up = None;
         self.buffered.clear();
+        // A pause outlives the socket: the caller still owes the full retry_after_ms.
+        self.pacing.in_flight = None;
         vec![Action::Reconnect { retry_after_ms }]
     }
 
@@ -256,7 +286,34 @@ impl SyncMachine {
             return Vec::new();
         }
         self.live = true;
+        if self.pacing.paced {
+            // Sends from before catch-up are resent here (CE-034), so none is in flight.
+            self.pacing.in_flight = None;
+            return self.pump();
+        }
         self.pending.iter().map(PendingSend::action).collect()
+    }
+
+    /// Emits the oldest pending send while paced, unless one is in flight or paused.
+    fn pump(&mut self) -> Vec<Action> {
+        if !self.pacing.paced || self.pacing.paused || !self.live || self.pacing.in_flight.is_some()
+        {
+            return Vec::new();
+        }
+        let Some(next) = self.pending.first() else {
+            self.pacing.paced = false;
+            return Vec::new();
+        };
+        self.pacing.in_flight = Some(next.client_message_id);
+        vec![next.action()]
+    }
+
+    /// Frees the paced slot if `id` held it and sends the next pending message.
+    fn settled(&mut self, id: ClientMessageId) -> Vec<Action> {
+        if self.pacing.in_flight == Some(id) {
+            self.pacing.in_flight = None;
+        }
+        self.pump()
     }
 
     fn confirm(
@@ -279,20 +336,31 @@ impl SyncMachine {
         self.confirmed_messages.push(message);
         self.pending.remove(index);
         self.completed_clients.push(id);
-        vec![Action::MarkConfirmed {
+        let mut actions = vec![Action::MarkConfirmed {
             client_message_id: id,
             message_id: message,
             sequence_number: sequence,
-        }]
+        }];
+        actions.extend(self.settled(id));
+        actions
     }
 
     fn error(&mut self, id: Option<ClientMessageId>, error: ErrorFrame) -> Vec<Action> {
+        if error.code == ErrorCode::RateLimited
+            && let Some(retry_after_ms) = error.retry_after_ms
+        {
+            // Keep the socket (PRO-018, CE-037): the rejected send and any frame the
+            // server dropped in the same streak stay pending and go again after the wait,
+            // reusing their client_message_id, so duplicates are idempotent.
+            self.pacing.paced = true;
+            self.pacing.paused = true;
+            self.pacing.in_flight = None;
+            return vec![Action::PauseSends { retry_after_ms }];
+        }
         if error.code.retryable() {
-            return self.reconnect(if error.code == ErrorCode::RateLimited {
-                error.retry_after_ms
-            } else {
-                None
-            });
+            // `unavailable`, `internal`, and a `rate_limited` frame missing its required
+            // hint (PRO-017) resync on a fresh socket after the default backoff.
+            return self.reconnect(None);
         }
         if matches!(
             error.code,
@@ -304,10 +372,12 @@ impl SyncMachine {
         {
             let pending = self.pending.remove(index);
             self.failed_clients.push(pending.client_message_id);
-            return vec![Action::MarkFailed {
+            let mut actions = vec![Action::MarkFailed {
                 client_message_id: pending.client_message_id,
                 code: error.code,
             }];
+            actions.extend(self.settled(pending.client_message_id));
+            return actions;
         }
         if matches!(
             error.code,

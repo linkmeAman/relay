@@ -145,7 +145,7 @@ impl SyncDriver {
     }
 }
 
-/// Waits for a scheduled access rotation; no deadline waits forever.
+/// Waits for a scheduled deadline (access rotation or send pause); none waits forever.
 async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -206,6 +206,15 @@ impl From<WsError> for Disconnect {
     }
 }
 
+/// Local wake-ups for a connected loop, besides inbound frames.
+struct Wakeups<'a> {
+    /// Signalled when a pending send is queued or requeued.
+    outbound: &'a Notify,
+    /// End of the current `rate_limited` wait. It outlives the socket so a reconnect
+    /// cannot cut it short (PRO-018).
+    send_pause: Option<tokio::time::Instant>,
+}
+
 struct Driver<A, B: AccountApi> {
     api: A,
     account: Arc<AccountService<B>>,
@@ -224,6 +233,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut refresh_required = false;
         let mut used_access = None;
         let mut sample = 0_u64;
+        let mut wakeups = Wakeups {
+            outbound: &outbound,
+            send_pause: None,
+        };
         loop {
             self.state.send_replace(SyncState::Connecting);
             let setup = tokio::select! {
@@ -307,7 +320,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     &mut conversations,
                                     &sender,
                                     &mut receiver,
-                                    &outbound,
+                                    &mut wakeups,
                                     &access,
                                 )
                                 .await;
@@ -374,11 +387,11 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         conversations: &mut HashMap<ClientMessageId, ConversationId>,
         sender: &S,
         receiver: &mut R,
-        outbound: &Notify,
+        wakeups: &mut Wakeups<'_>,
         access: &str,
     ) -> Disconnect {
         match self
-            .connected_inner(machine, conversations, sender, receiver, outbound, access)
+            .connected_inner(machine, conversations, sender, receiver, wakeups, access)
             .await
         {
             Ok(result) => result,
@@ -397,7 +410,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         conversations: &mut HashMap<ClientMessageId, ConversationId>,
         sender: &S,
         receiver: &mut R,
-        outbound: &Notify,
+        wakeups: &mut Wakeups<'_>,
         access: &str,
     ) -> Result<Disconnect, Disconnect> {
         if self.cancel.is_cancelled() {
@@ -431,6 +444,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut refresh_at = refresh_at?;
         let mut cache = HashMap::new();
         let mut requests = HashMap::new();
+        if wakeups.send_pause.is_some() {
+            // The previous socket failed mid-wait; this one still owes the rest of it.
+            machine.handle(Input::SendsPaused);
+        }
         let mut actions: VecDeque<_> = machine.handle(Input::Connected).into();
         let mut publish_live = false;
         let mut snapshot_head = None;
@@ -607,6 +624,17 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         let conversation = conversations.remove(&client_message_id);
                         let _ = self.changes.send(ChatChange::PendingChanged(conversation));
                     }
+                    Action::PauseSends { retry_after_ms } => {
+                        // Wait out the limit on this socket instead of reconnecting;
+                        // overlapping limits keep the latest deadline (PRO-018).
+                        let now = tokio::time::Instant::now();
+                        // Saturate like `tokio::time::sleep` so a hostile hint cannot panic.
+                        let until = now
+                            .checked_add(Duration::from_millis(retry_after_ms))
+                            .unwrap_or(now + Duration::from_secs(86_400 * 365 * 30));
+                        wakeups.send_pause =
+                            Some(wakeups.send_pause.map_or(until, |at| at.max(until)));
+                    }
                     Action::Reconnect { retry_after_ms } => {
                         return Ok(Disconnect::Retry(retry_after_ms));
                     }
@@ -654,8 +682,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     refresh_at = next;
                     continue;
                 }
+                _ = sleep_until_deadline(wakeups.send_pause) => {
+                    wakeups.send_pause = None;
+                    actions.extend(machine.handle(Input::SendsResumed));
+                    continue;
+                }
                 result = receiver.recv() => result?,
-                _ = outbound.notified() => {
+                _ = wakeups.outbound.notified() => {
                     let Some(loaded) = self.load_pending(machine, conversations).await? else {
                         return Ok(Disconnect::Stop);
                     };
