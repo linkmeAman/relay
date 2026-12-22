@@ -1,6 +1,6 @@
 # ADR-050: Claim Handles Only at Email Verification
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-051](ADR-051-mailbox-holder-password-at-verification.md) (listed clauses only; the rest stays in force)
 - **Date:** 2026-12-23
 - **Deciders:** project owner, 2026-12-23 (owner rule: accept when Claude, codex and codex2 agree; they agreed after a recorded multi-round review)
 - **Supersedes:** ADR-023 and ADR-031, only in the clauses listed below

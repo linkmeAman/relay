@@ -1,6 +1,6 @@
 # ADR-031: Six-Digit Email Codes, Resend, and `GET /v1/me` (amends ADR-023)
 
-- **Status:** Superseded by [ADR-050](ADR-050-uniform-handle-conflict.md) (listed clauses only; the rest stays in force)
+- **Status:** Superseded by [ADR-050](ADR-050-uniform-handle-conflict.md) and [ADR-051](ADR-051-mailbox-holder-password-at-verification.md) (listed clauses only; the rest stays in force)
 - **Date:** 2026-12-09
 - **Deciders:** project owner
 
