@@ -70,7 +70,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: write
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -78,12 +77,22 @@ jobs:
       - name: Run cargo-deny check
         if: hashFiles('Cargo.toml') != ''
         uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Install Rust toolchain
+        if: hashFiles('Cargo.lock') != ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1  # keep in sync with rust-toolchain.toml (WF-022)
+
+      - name: Install cargo-audit
+        if: hashFiles('Cargo.lock') != ''
+        run: cargo install cargo-audit --version 0.23.0 --locked
 
       - name: Run cargo-audit check
         if: hashFiles('Cargo.lock') != ''
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo audit
 
   audit-gate:
     name: Supply-chain and vulnerability audit
