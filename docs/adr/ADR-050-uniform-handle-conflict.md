@@ -1,9 +1,9 @@
 # ADR-050: Claim Handles Only at Email Verification
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-23
-- **Deciders:** project owner
-- **Supersedes on acceptance:** ADR-023 and ADR-031 only in the clauses listed below.
+- **Deciders:** project owner, 2026-12-23 (owner rule: accept when Claude, codex and codex2 agree; they agreed after a recorded multi-round review)
+- **Supersedes:** ADR-023 and ADR-031, only in the clauses listed below
 
 ## Context
 
@@ -27,8 +27,7 @@ Relay clients are the owner's phone and this Mac.
 **Handles are exclusive among verified, nondeleted users; email verification atomically
 claims the handle.** Keep pending registrations in `users`, with existing unique
 `lower(email)`, password hashes and `email_codes`; add no pending store or dummy
-reservations. These are proposed decisions, not implementation authority
-(DEC-001–004).
+reservations.
 
 ### Identity and observable behavior
 
@@ -140,13 +139,13 @@ code copy must tell recipients to ignore it and never complete an unfamiliar sig
 
 ### Supersession and migration
 
-On owner acceptance, mark ADR-023 and ADR-031 `Superseded by ADR-050` with links
+ADR-023 and ADR-031 are marked `Superseded by ADR-050` with links
 here and an explicit **listed clauses only** qualification, preserving their
 Accepted Decision text (DEC-012). This follows ADR-022's partial supersession of
 ADR-019: the prior status names the replacement, whose table preserves unaffected
 clauses. ADR-031 is not wholly replaced; preserve ADR-023's `Amended by: ADR-031`
 link and its code-over-token amendment. Nothing revives ADR-023's links, tokens or
-old lifetimes. This redraft edits neither record. Clause coverage:
+old lifetimes. Neither record's Decision text is edited. Clause coverage:
 
 | Record / clause | Replaced here | Retained here |
 |---|---|---|
@@ -188,7 +187,7 @@ version change; no old HTTP route or oracle-preserving compatibility mode.
    generic sign-in code recovery, and old/new server outcomes during transition.
    Update the phone and every Mac executable used (CLI/mobile as applicable).
    Record actual installed build/version and source revision for each, plus current
-   server revision, in deployment evidence; no revisions are asserted by this draft.
+   server revision, in deployment evidence; no revisions are asserted by this ADR.
    Confirm both installations run C and no other installs exist before switching.
 2. Exercise C against old and new servers, then briefly stop/drain the old server
    and in-flight auth/email tasks. Apply the forward migration and start the new
@@ -202,7 +201,7 @@ version change; no old HTTP route or oracle-preserving compatibility mode.
 This is a **one-cutover DEC-009 exception to BE-042's N-1 schema compatibility and
 two-release expand/contract requirement**: old handle lookups assume uniqueness
 and cannot safely coexist with this schema. Client-first installation does not
-make old server binaries compatible. Acceptance must authorize this bounded
+make old server binaries compatible. Acceptance authorizes this bounded
 in-place deployment; no waiver is recorded. Fresh/N-1-schema forward migration
 tests (BE-043/TST-037) remain required. Broader deployments require a new rollout
 decision; reconcile the changed governance wording before the next gate (DEC-013).
@@ -224,7 +223,7 @@ decision; reconcile the changed governance wording before the next gate (DEC-013
   account-deletion attribution must survive handle reuse. Use `security`, `migration`,
   `compat` and explicit compatibility notes where required (WF-010/PRO-005).
 
-### Required implementation evidence (not claimed by this draft)
+### Required implementation evidence (not claimed by this ADR)
 
 Use service/HTTP tests and real PostgreSQL constraints/transactions, with captured
 local mail and deterministic clocks/barriers; measure timing separately. Test the

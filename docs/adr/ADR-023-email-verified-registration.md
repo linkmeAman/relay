@@ -1,6 +1,6 @@
 # ADR-023: Email-Verified Registration and Account Recovery
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-050](ADR-050-uniform-handle-conflict.md) (listed clauses only; the rest stays in force)
 - **Date:** 2026-12-07
 - **Deciders:** project owner
 - **Amended by:** ADR-031 (codes replace tokens)
