@@ -4,10 +4,7 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 use axum::{
@@ -72,10 +69,10 @@ pub struct WsState<M, S, W> {
     send_limiter: SendLimiter,
     drain: CancellationToken,
     tasks: Arc<Mutex<JoinSet<io::Result<()>>>>,
-    in_flight_upgrades: Arc<AtomicUsize>,
-    upgrade_drained: Arc<tokio::sync::Notify>,
     close_metrics: Arc<dyn WsCloseMetrics>,
     hook: Option<UpgradeHook>,
+    #[cfg(test)]
+    before_admit_hook: Option<BeforeAdmitHook>,
     #[cfg(test)]
     replace_hook: Option<ReplaceHook>,
     #[cfg(test)]
@@ -83,9 +80,14 @@ pub struct WsState<M, S, W> {
 }
 
 #[cfg(test)]
+type BeforeAdmitHook = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+#[cfg(test)]
 #[derive(Clone, Default)]
 pub(super) struct WriteBlockProbe {
+    pub sink_accepted: Arc<tokio::sync::Notify>,
     pub sink_full: Arc<tokio::sync::Notify>,
+    pub sink_closed: Arc<tokio::sync::Notify>,
     pub write_pending: Arc<std::sync::atomic::AtomicBool>,
     pub write_blocked: Arc<tokio::sync::Notify>,
 }
@@ -100,10 +102,10 @@ impl<M, S, W> Clone for WsState<M, S, W> {
             send_limiter: self.send_limiter.clone(),
             drain: self.drain.clone(),
             tasks: Arc::clone(&self.tasks),
-            in_flight_upgrades: Arc::clone(&self.in_flight_upgrades),
-            upgrade_drained: Arc::clone(&self.upgrade_drained),
             close_metrics: Arc::clone(&self.close_metrics),
             hook: self.hook.clone(),
+            #[cfg(test)]
+            before_admit_hook: self.before_admit_hook.clone(),
             #[cfg(test)]
             replace_hook: self.replace_hook.clone(),
             #[cfg(test)]
@@ -134,10 +136,10 @@ where
             send_limiter: SendLimiter::default(),
             drain,
             tasks: Arc::new(Mutex::new(JoinSet::new())),
-            in_flight_upgrades: Arc::new(AtomicUsize::new(0)),
-            upgrade_drained: Arc::new(tokio::sync::Notify::new()),
             close_metrics: Arc::new(InMemoryCloseMetrics::default()),
             hook: None,
+            #[cfg(test)]
+            before_admit_hook: None,
             #[cfg(test)]
             replace_hook: None,
             #[cfg(test)]
@@ -171,6 +173,12 @@ where
     }
 
     #[cfg(test)]
+    pub(super) fn with_before_admit_hook(mut self, hook: BeforeAdmitHook) -> Self {
+        self.before_admit_hook = Some(hook);
+        self
+    }
+
+    #[cfg(test)]
     pub(super) fn with_write_probe(mut self, probe: WriteBlockProbe) -> Self {
         self.write_probe = Some(probe);
         self
@@ -183,7 +191,7 @@ where
     }
 
     /// Signals all live WebSocket connections to drain (`4010`) and awaits tracked
-    /// connection actor and socket-owner tasks (`BE-031`, `BE-034`, `ADR-052`).
+    /// connection actor, upgrade, and socket-owner tasks (`BE-031`, `BE-034`, `ADR-052`).
     pub async fn shutdown(&self) {
         self.drain.cancel();
         loop {
@@ -195,15 +203,7 @@ where
                 std::mem::take(&mut *guard)
             };
             if tasks.is_empty() {
-                if self.in_flight_upgrades.load(Ordering::Acquire) == 0 {
-                    break;
-                }
-                let notified = self.upgrade_drained.notified();
-                if self.in_flight_upgrades.load(Ordering::Acquire) == 0 {
-                    continue;
-                }
-                notified.await;
-                continue;
+                break;
             }
             while let Some(res) = tasks.join_next().await {
                 log_task_exit(res);
@@ -211,12 +211,33 @@ where
         }
     }
 
-    fn enter_upgrade_flight(&self) -> UpgradeFlightGuard {
-        self.in_flight_upgrades.fetch_add(1, Ordering::AcqRel);
-        UpgradeFlightGuard {
-            count: Arc::clone(&self.in_flight_upgrades),
-            drained: Arc::clone(&self.upgrade_drained),
+    fn admit_upgrade<P: AuthPorts, Sock: WsSocket>(
+        &self,
+        caller: AccessClaims,
+        family: SessionFamily,
+        pending: PendingConnection,
+        auth: Arc<AuthService<P>>,
+        socket_rx: oneshot::Receiver<Sock>,
+    ) -> bool {
+        let mut guard = self
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.drain.is_cancelled() {
+            drop(guard);
+            drop(pending);
+            return false;
         }
+        while let Some(res) = guard.try_join_next() {
+            log_task_exit(res);
+        }
+        let ws = self.clone();
+        guard.spawn(async move {
+            ws.serve_socket_with(caller, family, pending, auth, socket_rx)
+                .await;
+            Ok(())
+        });
+        true
     }
 
     async fn serve_socket_with<P: AuthPorts, Sock: WsSocket>(
@@ -225,17 +246,27 @@ where
         family: SessionFamily,
         pending: PendingConnection,
         auth: Arc<AuthService<P>>,
-        socket: Sock,
+        socket_rx: oneshot::Receiver<Sock>,
     ) {
         let mut deadline_rx = pending.handle().subscribe_close_deadline();
         if self.drain.is_cancelled() {
             pending.handle().trigger_close_deadline();
         }
         let mut active_deadline = deadline_rx.borrow_and_update().map(|(_, d)| d);
-        let pause = self.pause_at(UpgradeStage::Upgraded);
-        tokio::pin!(pause);
+        let ready = async {
+            let socket = socket_rx.await.ok()?;
+            self.pause_at(UpgradeStage::Upgraded).await;
+            Some(socket)
+        };
+        tokio::pin!(ready);
 
-        let expired = loop {
+        enum UpgradeWait<Sock> {
+            Ready(Sock),
+            Aborted,
+            Expired,
+        }
+
+        let outcome = loop {
             tokio::select! {
                 biased;
                 _ = self.drain.cancelled(), if active_deadline.is_none() => {
@@ -246,7 +277,7 @@ where
                     if changed.is_ok() {
                         active_deadline = deadline_rx.borrow_and_update().map(|(_, d)| d);
                     } else {
-                        break false;
+                        break UpgradeWait::Aborted;
                     }
                 }
                 _ = async {
@@ -255,35 +286,44 @@ where
                         None => std::future::pending::<()>().await,
                     }
                 } => {
-                    break true;
+                    break UpgradeWait::Expired;
                 }
-                () = &mut pause => {
-                    break false;
+                res = &mut ready => {
+                    break match res {
+                        Some(socket) => UpgradeWait::Ready(socket),
+                        None => UpgradeWait::Aborted,
+                    };
                 }
             }
         };
 
-        if expired {
-            let reason = if pending.handle().revoke.is_cancelled() {
-                CloseReason::SessionRevoked
-            } else if self.drain.is_cancelled() {
-                CloseReason::ServerDraining
-            } else {
-                CloseReason::PeerClosed
-            };
-            let started_at = deadline_rx
-                .borrow_and_update()
-                .map(|(s, _)| s)
-                .unwrap_or_else(Instant::now);
-            drop(pending);
-            drop(socket);
-            self.close_metrics.record_close(
-                reason,
-                CloseOutcome::DeadlineExpired,
-                Instant::now().saturating_duration_since(started_at),
-            );
-            return;
-        }
+        let socket = match outcome {
+            UpgradeWait::Ready(socket) => socket,
+            UpgradeWait::Aborted => {
+                drop(pending);
+                return;
+            }
+            UpgradeWait::Expired => {
+                let reason = if pending.handle().revoke.is_cancelled() {
+                    CloseReason::SessionRevoked
+                } else if self.drain.is_cancelled() {
+                    CloseReason::ServerDraining
+                } else {
+                    CloseReason::PeerClosed
+                };
+                let started_at = deadline_rx
+                    .borrow_and_update()
+                    .map(|(s, _)| s)
+                    .unwrap_or_else(Instant::now);
+                drop(pending);
+                self.close_metrics.record_close(
+                    reason,
+                    CloseOutcome::DeadlineExpired,
+                    Instant::now().saturating_duration_since(started_at),
+                );
+                return;
+            }
+        };
 
         let identity = pending.identity();
         tracing::info!(
@@ -324,7 +364,7 @@ where
             frames: out_tx,
             close_cmd: Some(close_cmd_tx),
             #[cfg(test)]
-            sink_full: self.write_probe.as_ref().map(|p| Arc::clone(&p.sink_full)),
+            write_probe: self.write_probe.clone(),
         };
         let make_handler = move |handle| {
             super::authentication::AuthenticatedHandler::new(
@@ -384,19 +424,6 @@ impl WsSocket for WebSocket {
     }
 }
 
-struct UpgradeFlightGuard {
-    count: Arc<AtomicUsize>,
-    drained: Arc<tokio::sync::Notify>,
-}
-
-impl Drop for UpgradeFlightGuard {
-    fn drop(&mut self) {
-        if self.count.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.drained.notify_waiters();
-        }
-    }
-}
-
 fn log_task_exit(res: Result<io::Result<()>, tokio::task::JoinError>) {
     if let Err(err) = res {
         tracing::warn!(error = %err, "websocket connection task failed");
@@ -415,60 +442,21 @@ async fn run_socket_owner<Sock: WsSocket>(
     #[cfg(test)] write_probe: Option<WriteBlockProbe>,
 ) -> io::Result<()> {
     let mut active_deadline = close_deadline_rx.borrow_and_update().map(|(_, d)| d);
+    let mut held: Option<io::Result<WsFrame>> = None;
     if active_deadline.is_none() {
-        'normal: loop {
-            let permit = tokio::select! {
-                biased;
-                changed = close_deadline_rx.changed() => {
-                    if changed.is_err() {
-                        return Ok(());
-                    }
-                    active_deadline = close_deadline_rx.borrow_and_update().map(|(_, d)| d);
-                    if active_deadline.is_some() {
-                        break 'normal;
-                    }
-                    continue;
-                }
-                item = out_rx.recv() => {
-                    let Some(msg) = item else {
-                        return Ok(());
-                    };
-                    if send_data_until_close(
-                        &mut socket,
-                        msg,
-                        &mut close_deadline_rx,
-                        &mut active_deadline,
-                        #[cfg(test)]
-                        write_probe.as_ref(),
-                    )
-                    .await?
-                    {
-                        break 'normal;
-                    }
-                    continue;
-                }
-                permit = in_tx.reserve() => {
-                    match permit {
-                        Ok(permit) => permit,
-                        Err(_) => break 'normal,
-                    }
-                }
-            };
-
+        loop {
             tokio::select! {
                 biased;
                 changed = close_deadline_rx.changed() => {
-                    drop(permit);
                     if changed.is_err() {
                         return Ok(());
                     }
                     active_deadline = close_deadline_rx.borrow_and_update().map(|(_, d)| d);
                     if active_deadline.is_some() {
-                        break 'normal;
+                        break;
                     }
                 }
                 item = out_rx.recv() => {
-                    drop(permit);
                     let Some(msg) = item else {
                         return Ok(());
                     };
@@ -482,31 +470,43 @@ async fn run_socket_owner<Sock: WsSocket>(
                     )
                     .await?
                     {
-                        break 'normal;
+                        break;
                     }
                 }
-                inbound = socket.recv() => {
+                // Two or more unread data frames in front of a Close are ordinary backpressure:
+                // that Close has not been received yet, and the 60 s idle trigger bounds it.
+                permit = in_tx.reserve(), if held.is_some() => {
+                    let Ok(permit) = permit else {
+                        break;
+                    };
+                    if let Some(frame) = held.take() {
+                        let is_err = frame.is_err();
+                        permit.send(frame);
+                        if is_err {
+                            return Ok(());
+                        }
+                    }
+                }
+                inbound = socket.recv(), if held.is_none() => {
                     match inbound {
                         Some(Ok(Message::Close(frame))) => {
-                            drop(permit);
                             handle.trigger_peer_close(frame.map(|f| f.code));
                             active_deadline =
                                 close_deadline_rx.borrow_and_update().map(|(_, d)| d);
-                            break 'normal;
+                            break;
                         }
                         Some(Ok(Message::Text(text))) => {
-                            permit.send(Ok(WsFrame::Text(text.to_string())));
+                            held = Some(Ok(WsFrame::Text(text.to_string())));
                         }
                         Some(Ok(Message::Ping(data) | Message::Pong(data))) => {
                             // axum/tungstenite already replies to Ping; forward as Pong to reset idle timer.
-                            permit.send(Ok(WsFrame::Pong(data.to_vec())));
+                            held = Some(Ok(WsFrame::Pong(data.to_vec())));
                         }
                         Some(Ok(Message::Binary(_))) => {
-                            permit.send(Ok(WsFrame::Text(String::new())));
+                            held = Some(Ok(WsFrame::Text(String::new())));
                         }
                         Some(Err(err)) => {
-                            permit.send(Err(io::Error::other(err)));
-                            return Ok(());
+                            held = Some(Err(io::Error::other(err)));
                         }
                         None => return Ok(()),
                     }
@@ -557,7 +557,9 @@ async fn send_data_until_close<Sock: WsSocket>(
         #[cfg(test)]
         if let Some(probe) = write_probe {
             let is_pending = poll.is_pending();
-            probe.write_pending.store(is_pending, Ordering::Release);
+            probe
+                .write_pending
+                .store(is_pending, std::sync::atomic::Ordering::Release);
             if is_pending {
                 probe.write_blocked.notify_one();
             }
@@ -613,7 +615,16 @@ struct AxumSink {
     frames: mpsc::Sender<Message>,
     close_cmd: Option<oneshot::Sender<CloseCommand>>,
     #[cfg(test)]
-    sink_full: Option<Arc<tokio::sync::Notify>>,
+    write_probe: Option<WriteBlockProbe>,
+}
+
+#[cfg(test)]
+impl Drop for AxumSink {
+    fn drop(&mut self) {
+        if let Some(probe) = &self.write_probe {
+            probe.sink_closed.notify_one();
+        }
+    }
 }
 
 impl AxumSink {
@@ -658,14 +669,24 @@ impl FrameSink for AxumSink {
                     return Ok(());
                 };
                 match self.frames.try_send(msg) {
-                    Ok(()) => Ok(()),
+                    Ok(()) => {
+                        #[cfg(test)]
+                        if let Some(probe) = &self.write_probe {
+                            probe.sink_accepted.notify_one();
+                        }
+                        Ok(())
+                    }
                     Err(mpsc::error::TrySendError::Closed(_)) => {
+                        #[cfg(test)]
+                        if let Some(probe) = &self.write_probe {
+                            probe.sink_closed.notify_one();
+                        }
                         Err(io::Error::new(io::ErrorKind::BrokenPipe, "socket closed"))
                     }
                     Err(mpsc::error::TrySendError::Full(msg)) => {
                         #[cfg(test)]
-                        if let Some(notify) = &self.sink_full {
-                            notify.notify_one();
+                        if let Some(probe) = &self.write_probe {
+                            probe.sink_full.notify_one();
                         }
                         self.frames
                             .send(msg)
@@ -736,18 +757,18 @@ where
     W: WakeBus + 'static,
 {
     if ws_state.drain.is_cancelled() {
-        return drain_refusal();
+        return ApiError::Internal.into_response();
     }
     tokio::select! {
         biased;
-        _ = ws_state.drain.cancelled() => return drain_refusal(),
+        _ = ws_state.drain.cancelled() => return ApiError::Internal.into_response(),
         () = ws_state.pause_at(UpgradeStage::Authenticated) => {}
     }
     // Bind the socket to its refresh-token family so in-band refreshes from rotated
     // sessions are accepted and family revocation still reaches it (ADR-017).
     let family = tokio::select! {
         biased;
-        _ = ws_state.drain.cancelled() => return drain_refusal(),
+        _ = ws_state.drain.cancelled() => return ApiError::Internal.into_response(),
         res = state.auth.session_family(caller.session_id) => match res {
             Ok(family) => family,
             Err(err) => return refuse(&caller, "session_family", err),
@@ -768,7 +789,7 @@ where
         biased;
         _ = ws_state.drain.cancelled() => {
             drop(pending);
-            return drain_refusal();
+            return ApiError::Internal.into_response();
         }
         _ = pending.handle().revoke.cancelled() => {
             drop(pending);
@@ -782,29 +803,25 @@ where
     }
     if ws_state.drain.is_cancelled() {
         drop(pending);
-        return drain_refusal();
+        return ApiError::Internal.into_response();
     }
     if pending.handle().revoke.is_cancelled() {
         drop(pending);
         return refuse(&caller, "session_recheck", AuthServiceError::Unauthorized);
     }
-    let upgrade_guard = ws_state.enter_upgrade_flight();
+    #[cfg(test)]
+    if let Some(hook) = &ws_state.before_admit_hook {
+        hook().await;
+    }
+    let (socket_tx, socket_rx) = oneshot::channel();
+    if !ws_state.admit_upgrade(caller, family, pending, state.auth, socket_rx) {
+        return ApiError::Internal.into_response();
+    }
     ws.max_frame_size(MAX_FRAME_BYTES)
         .max_message_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
-            let _guard = upgrade_guard;
-            ws_state
-                .serve_socket_with(caller, family, pending, state.auth, socket)
-                .await;
+            let _ = socket_tx.send(socket);
         })
-}
-
-fn drain_refusal() -> Response {
-    (
-        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        [(axum::http::header::CONNECTION, "close")],
-    )
-        .into_response()
 }
 
 /// Maps a refused upgrade to its unchanged HTTP error, logging the failed `stage` of an
@@ -1722,10 +1739,8 @@ mod tests {
         ws_state.shutdown().await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn peer_close_interrupts_blocked_handler_stops_reading_and_unregisters_within_deadline() {
+    async fn assert_peer_close_with_blocked_handler(queued_before_close: usize) {
         use std::sync::atomic::{AtomicBool, Ordering};
-        use tokio_util::sync::CancellationToken;
 
         struct DropNotifier(Option<oneshot::Sender<()>>);
         impl Drop for DropNotifier {
@@ -1758,6 +1773,7 @@ mod tests {
 
         struct PeerCloseSocket {
             step: usize,
+            queued_before_close: usize,
             handler_entered: Option<oneshot::Receiver<()>>,
             read_after_close: Arc<AtomicBool>,
             block_close: bool,
@@ -1776,38 +1792,41 @@ mod tests {
 
         impl WsSocket for PeerCloseSocket {
             async fn recv(&mut self) -> Option<Result<Message, axum::Error>> {
-                match self.step {
-                    0 => {
-                        self.step = 1;
-                        let msg = serde_json::json!({
-                            "version": 1,
-                            "type": "message.send",
-                            "request_id": "00000000-0000-7000-8000-000000000001",
-                            "payload": {
-                                "client_message_id": "00000000-0000-7000-8000-000000000002",
-                                "conversation_id": "00000000-0000-7000-8000-000000000003",
-                                "content_type": "text/plain",
-                                "body": "blocked"
-                            }
-                        })
-                        .to_string();
-                        Some(Ok(Message::Text(msg.into())))
-                    }
-                    1 => {
-                        self.step = 2;
-                        if let Some(rx) = self.handler_entered.take() {
-                            let _ = rx.await;
+                let text_frame = || {
+                    let msg = serde_json::json!({
+                        "version": 1,
+                        "type": "message.send",
+                        "request_id": "00000000-0000-7000-8000-000000000001",
+                        "payload": {
+                            "client_message_id": "00000000-0000-7000-8000-000000000002",
+                            "conversation_id": "00000000-0000-7000-8000-000000000003",
+                            "content_type": "text/plain",
+                            "body": "blocked"
                         }
-                        Some(Ok(Message::Close(Some(CloseFrame {
-                            code: self.close_code,
-                            reason: Utf8Bytes::default(),
-                        }))))
-                    }
-                    _ => {
-                        self.read_after_close.store(true, Ordering::SeqCst);
-                        std::future::pending().await
-                    }
+                    })
+                    .to_string();
+                    Some(Ok(Message::Text(msg.into())))
+                };
+                if self.step == 0 {
+                    self.step = 1;
+                    return text_frame();
                 }
+                if let Some(rx) = self.handler_entered.take() {
+                    let _ = rx.await;
+                }
+                if self.step <= self.queued_before_close {
+                    self.step += 1;
+                    return text_frame();
+                }
+                if self.step == self.queued_before_close + 1 {
+                    self.step += 1;
+                    return Some(Ok(Message::Close(Some(CloseFrame {
+                        code: self.close_code,
+                        reason: Utf8Bytes::default(),
+                    }))));
+                }
+                self.read_after_close.store(true, Ordering::SeqCst);
+                std::future::pending().await
             }
 
             async fn send(&mut self, msg: Message) -> Result<(), axum::Error> {
@@ -1853,6 +1872,7 @@ mod tests {
                 Arc::clone(&state.auth),
                 PeerCloseSocket {
                     step: 0,
+                    queued_before_close,
                     handler_entered: Some(entered_rx),
                     read_after_close: Arc::clone(&read_after_close),
                     block_close,
@@ -1908,6 +1928,16 @@ mod tests {
             }
             assert!(!read_after_close.load(Ordering::SeqCst));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn peer_close_interrupts_blocked_handler_stops_reading_and_unregisters_within_deadline() {
+        assert_peer_close_with_blocked_handler(0).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn peer_close_behind_full_inbound_queue_unregisters_within_deadline() {
+        assert_peer_close_with_blocked_handler(INBOUND_CHANNEL_CAPACITY).await;
     }
 
     #[tokio::test]
@@ -2110,7 +2140,10 @@ mod tests {
             }
             .unwrap();
             if by_drain {
-                assert_eq!(response.status(), 503);
+                assert_eq!(response.status(), 500);
+                let body: serde_json::Value =
+                    serde_json::from_slice(response.body().as_deref().unwrap()).unwrap();
+                assert_eq!(body["code"], "internal");
             } else {
                 assert_eq!(response.status(), 401);
                 let body: serde_json::Value =
@@ -2160,26 +2193,22 @@ mod tests {
                 session_id: claims.session_id,
                 family: Some(FAMILY),
             });
+            let (socket_tx, socket_rx) = oneshot::channel();
+            let _ = socket_tx.send(FakeSocket {
+                block_data: false,
+                block_close: false,
+                data_entered: None,
+                close_entered: None,
+                sent: Arc::new(Mutex::new(Vec::new())),
+                dropped: Some(dropped_tx),
+            });
             let serve_task = tokio::spawn({
                 let ws_state = ws_state.clone();
                 let auth = Arc::clone(&state.auth);
                 let claims = claims.clone();
                 async move {
                     ws_state
-                        .serve_socket_with(
-                            claims,
-                            FAMILY,
-                            pending,
-                            auth,
-                            FakeSocket {
-                                block_data: false,
-                                block_close: false,
-                                data_entered: None,
-                                close_entered: None,
-                                sent: Arc::new(Mutex::new(Vec::new())),
-                                dropped: Some(dropped_tx),
-                            },
-                        )
+                        .serve_socket_with(claims, FAMILY, pending, auth, socket_rx)
                         .await;
                 }
             });
@@ -2240,25 +2269,21 @@ mod tests {
                 session_id: claims.session_id,
                 family: Some(FAMILY),
             });
+            let (socket_tx, socket_rx) = oneshot::channel();
+            let _ = socket_tx.send(FakeSocket {
+                block_data: false,
+                block_close: false,
+                data_entered: None,
+                close_entered: None,
+                sent: Arc::new(Mutex::new(Vec::new())),
+                dropped: Some(dropped_tx),
+            });
             let serve_task = tokio::spawn({
                 let ws_state = ws_state.clone();
                 let auth = Arc::clone(&state.auth);
                 async move {
                     ws_state
-                        .serve_socket_with(
-                            claims,
-                            FAMILY,
-                            pending,
-                            auth,
-                            FakeSocket {
-                                block_data: false,
-                                block_close: false,
-                                data_entered: None,
-                                close_entered: None,
-                                sent: Arc::new(Mutex::new(Vec::new())),
-                                dropped: Some(dropped_tx),
-                            },
-                        )
+                        .serve_socket_with(claims, FAMILY, pending, auth, socket_rx)
                         .await;
                 }
             });
@@ -2323,26 +2348,22 @@ mod tests {
                 session_id: claims.session_id,
                 family: Some(FAMILY),
             });
+            let (socket_tx, socket_rx) = oneshot::channel();
+            let _ = socket_tx.send(FakeSocket {
+                block_data: false,
+                block_close: true,
+                data_entered: None,
+                close_entered: None,
+                sent: Arc::new(Mutex::new(Vec::new())),
+                dropped: Some(dropped_tx),
+            });
             let serve_task = tokio::spawn({
                 let ws_state = ws_state.clone();
                 let auth = Arc::clone(&state.auth);
                 let claims = claims.clone();
                 async move {
                     ws_state
-                        .serve_socket_with(
-                            claims,
-                            FAMILY,
-                            pending,
-                            auth,
-                            FakeSocket {
-                                block_data: false,
-                                block_close: true,
-                                data_entered: None,
-                                close_entered: None,
-                                sent: Arc::new(Mutex::new(Vec::new())),
-                                dropped: Some(dropped_tx),
-                            },
-                        )
+                        .serve_socket_with(claims, FAMILY, pending, auth, socket_rx)
                         .await;
                 }
             });
@@ -2442,6 +2463,19 @@ mod tests {
                 })
                 .await;
                 assert!(closed.is_ok(), "revoked Upgraded hook must drop socket");
+                tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                    loop {
+                        let mut tasks = std::mem::take(&mut *ws_state.tasks.lock().unwrap());
+                        if tasks.is_empty() {
+                            break;
+                        }
+                        while let Some(res) = tasks.join_next().await {
+                            res.unwrap().unwrap();
+                        }
+                    }
+                })
+                .await
+                .expect("revoked upgrade task must exit");
                 assert_eq!(
                     metrics.deadline_expiries(super::super::CloseReason::SessionRevoked),
                     1
@@ -2457,8 +2491,205 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn drain_between_last_check_and_admission_refuses_500_and_leaves_no_tasks() {
+        use tokio_tungstenite::tungstenite::{Error as WsError, client::IntoClientRequest};
+
+        let (state, keys, claims, _sessions) = refresh_state();
+        let token = keys.issue(&claims).unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let hook_entered = Arc::clone(&entered);
+        let hook_release = Arc::clone(&release);
+        let hook: BeforeAdmitHook = Arc::new(move || {
+            let hook_entered = Arc::clone(&hook_entered);
+            let hook_release = Arc::clone(&hook_release);
+            Box::pin(async move {
+                hook_entered.notify_one();
+                hook_release.notified().await;
+            })
+        });
+        let registry = ConnectionRegistry::default();
+        let ws_state = WsState::new(
+            Arc::new(UnusedSender),
+            Arc::new(UnusedSyncer),
+            Arc::new(InProcessWakeBus::default()),
+            registry.clone(),
+            CancellationToken::new(),
+        )
+        .with_before_admit_hook(hook);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}{}", listener.local_addr().unwrap(), paths::WS);
+        let stop = CancellationToken::new();
+        let server = tokio::spawn(crate::transport::http::serve(
+            listener,
+            router(state, ws_state.clone()),
+            stop.clone(),
+        ));
+
+        let mut request = url.into_client_request().unwrap();
+        request.headers_mut().insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        let connect = tokio::spawn(tokio_tungstenite::connect_async(request));
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+            .await
+            .expect("before_admit hook must be entered");
+        assert_eq!(registry.pending_len(), 1);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), ws_state.shutdown())
+            .await
+            .expect("shutdown must return immediately when no upgrade is admitted");
+        release.notify_one();
+
+        let res = tokio::time::timeout(std::time::Duration::from_secs(5), connect)
+            .await
+            .expect("upgrade must fail on drain")
+            .unwrap();
+        let response = match res {
+            Err(WsError::Http(response)) => response,
+            other => panic!("expected HTTP 500 refusal, got {other:?}"),
+        };
+        assert_eq!(response.status(), 500);
+        let body: serde_json::Value =
+            serde_json::from_slice(response.body().as_deref().unwrap()).unwrap();
+        assert_eq!(body["code"], "internal");
+        assert_eq!(registry.pending_len(), 0);
+        assert!(registry.is_empty());
+        assert!(ws_state.tasks.lock().unwrap().is_empty());
+
+        stop.cancel();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn upgrade_wait_without_socket_clears_reservation_and_finishes_within_deadline_on_revocation_and_drain()
+     {
+        for by_drain in [false, true] {
+            let (state, _keys, claims, _sessions) = refresh_state();
+            let metrics = Arc::new(InMemoryCloseMetrics::default());
+            let registry = ConnectionRegistry::default();
+            let ws_state = WsState::new(
+                Arc::new(UnusedSender),
+                Arc::new(UnusedSyncer),
+                Arc::new(InProcessWakeBus::default()),
+                registry.clone(),
+                CancellationToken::new(),
+            )
+            .with_close_metrics(Arc::clone(&metrics) as Arc<dyn WsCloseMetrics>);
+
+            let pending = registry.reserve(ConnectionIdentity {
+                user_id: claims.user_id,
+                device_id: claims.device_id,
+                session_id: claims.session_id,
+                family: Some(FAMILY),
+            });
+            let (_socket_tx, socket_rx) = oneshot::channel::<FakeSocket>();
+            assert!(ws_state.admit_upgrade(
+                claims.clone(),
+                FAMILY,
+                pending,
+                Arc::clone(&state.auth),
+                socket_rx,
+            ));
+            assert_eq!(registry.pending_len(), 1);
+            assert_eq!(ws_state.tasks.lock().unwrap().len(), 1);
+
+            if by_drain {
+                let shutdown = ws_state.shutdown();
+                tokio::pin!(shutdown);
+                assert!(futures_util::poll!(&mut shutdown).is_pending());
+                tokio::time::advance(
+                    super::super::CLOSE_TIMEOUT - std::time::Duration::from_millis(1),
+                )
+                .await;
+                assert!(futures_util::poll!(&mut shutdown).is_pending());
+                assert_eq!(registry.pending_len(), 1);
+                tokio::time::advance(std::time::Duration::from_millis(1)).await;
+                shutdown.await;
+                assert_eq!(
+                    metrics.deadline_expiries(super::super::CloseReason::ServerDraining),
+                    1
+                );
+            } else {
+                registry.revoke_session(claims.session_id);
+                tokio::time::advance(
+                    super::super::CLOSE_TIMEOUT - std::time::Duration::from_millis(1),
+                )
+                .await;
+                tokio::task::yield_now().await;
+                assert_eq!(registry.pending_len(), 1);
+                tokio::time::advance(std::time::Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
+                assert_eq!(registry.pending_len(), 0);
+                ws_state.shutdown().await;
+                assert_eq!(
+                    metrics.deadline_expiries(super::super::CloseReason::SessionRevoked),
+                    1
+                );
+            }
+            assert_eq!(registry.pending_len(), 0);
+            assert!(ws_state.tasks.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_upgrade_dropped_sender_frees_reservation_at_once() {
+        let (state, _keys, claims, _sessions) = refresh_state();
+        let metrics = Arc::new(InMemoryCloseMetrics::default());
+        let registry = ConnectionRegistry::default();
+        let ws_state = WsState::new(
+            Arc::new(UnusedSender),
+            Arc::new(UnusedSyncer),
+            Arc::new(InProcessWakeBus::default()),
+            registry.clone(),
+            CancellationToken::new(),
+        )
+        .with_close_metrics(Arc::clone(&metrics) as Arc<dyn WsCloseMetrics>);
+
+        let pending = registry.reserve(ConnectionIdentity {
+            user_id: claims.user_id,
+            device_id: claims.device_id,
+            session_id: claims.session_id,
+            family: Some(FAMILY),
+        });
+        let (socket_tx, socket_rx) = oneshot::channel::<FakeSocket>();
+        assert!(ws_state.admit_upgrade(
+            claims,
+            FAMILY,
+            pending,
+            Arc::clone(&state.auth),
+            socket_rx
+        ));
+        assert_eq!(registry.pending_len(), 1);
+        drop(socket_tx);
+
+        tokio::time::timeout(std::time::Duration::from_millis(50), async {
+            let mut tasks = std::mem::take(&mut *ws_state.tasks.lock().unwrap());
+            while let Some(res) = tasks.join_next().await {
+                res.unwrap().unwrap();
+            }
+        })
+        .await
+        .expect("dropped sender must free reservation and finish task at once");
+        assert_eq!(registry.pending_len(), 0);
+        assert!(ws_state.tasks.lock().unwrap().is_empty());
+        assert_eq!(
+            metrics.deadline_expiries(super::super::CloseReason::SessionRevoked),
+            0
+        );
+        assert_eq!(
+            metrics.deadline_expiries(super::super::CloseReason::ServerDraining),
+            0
+        );
+    }
+
+    #[tokio::test]
     async fn real_loopback_blocked_socket_owner_drops_socket_and_finishes_within_bound() {
         use futures_util::StreamExt;
+        use std::sync::atomic::Ordering;
         use tokio_tungstenite::tungstenite::{Message as TungMsg, client::IntoClientRequest};
 
         for by_drain in [false, true] {
@@ -2509,27 +2740,36 @@ mod tests {
 
             // Peer never reads; fill small TCP buffers and the socket-owner queue until a write really blocks.
             let payload = "x".repeat(60 * 1024);
-            let sink_full = write_probe.sink_full.notified();
-            tokio::pin!(sink_full);
-            let mut sent_frames = 0usize;
-            loop {
-                if sent_frames < 240 {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let mut sent_frames = 0usize;
+                loop {
+                    assert!(
+                        sent_frames < 240,
+                        "socket write must block before filling outbound queue"
+                    );
+                    let accepted = write_probe.sink_accepted.notified();
+                    let full = write_probe.sink_full.notified();
+                    let closed = write_probe.sink_closed.notified();
+                    tokio::pin!(accepted, full, closed);
                     registry.send_to_user(claims.user_id, WsFrame::Text(payload.clone()));
                     sent_frames += 1;
+                    tokio::select! {
+                        biased;
+                        () = &mut full => break,
+                        () = &mut closed => panic!("sink closed before write blocked"),
+                        () = &mut accepted => {}
+                    }
                 }
-                tokio::select! {
-                    biased;
-                    () = &mut sink_full => break,
-                    () = tokio::task::yield_now() => {}
+                loop {
+                    let blocked = write_probe.write_blocked.notified();
+                    if write_probe.write_pending.load(Ordering::Acquire) {
+                        break;
+                    }
+                    blocked.await;
                 }
-            }
-            while !write_probe.write_pending.load(Ordering::Acquire) {
-                write_probe.write_blocked.notified().await;
-            }
-            assert!(
-                sent_frames < 240,
-                "socket write must block before filling outbound queue"
-            );
+            })
+            .await
+            .expect("real socket did not block within 10s");
             // Queue one extra unsent frame to prove queued items are discarded too.
             registry.send_to_user(claims.user_id, WsFrame::Text("unsent".into()));
 
