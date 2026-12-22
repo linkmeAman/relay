@@ -304,7 +304,12 @@ async fn execute_authenticated(
         _ => None,
     };
     let api = ApiClient::new(state.server_url.clone())?;
-    if command == Command::Refresh || needs_refresh(session, OffsetDateTime::now_utc())? {
+    // `listen` creates its persistent `Shutdown` listener before `ensure_fresh_listen_session`,
+    // so skipping the preflight refresh keeps the very first startup refresh Ctrl-C safe.
+    if command == Command::Refresh
+        || (!matches!(command, Command::Listen(_))
+            && needs_refresh(session, OffsetDateTime::now_utc())?)
+    {
         refresh(&api, store, state).await?;
     }
     let session = state.session.as_ref().ok_or(Error::SessionRequired)?;

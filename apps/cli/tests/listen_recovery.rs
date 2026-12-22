@@ -22,7 +22,7 @@ use cli_support::{
     send_sigint, stdout_lines,
 };
 use serde_json::{Value, json};
-use ws_support::{RequestInfo, ServerAction, WsConn, WsMsg, start_server};
+use ws_support::{RequestInfo, ServerAction, WsConn, WsMsg, start_server, start_stoppable_server};
 
 const PEER: &str = "019b0000-0000-7000-8000-000000000011";
 const WAIT: Duration = Duration::from_secs(10);
@@ -415,16 +415,10 @@ fn listen_renews_access_in_band_before_expiry() {
         )
     };
     let (result_tx, result_rx) = mpsc::channel();
-    let (url, server) = start_server(4, move |idx, info| match idx {
-        // Startup refreshes: the server only issues four-second access tokens.
-        0 => short_lived(&info, "test-refresh", "rotated-access", "rotated-refresh"),
-        1 => short_lived(
-            &info,
-            "rotated-refresh",
-            "renewed-access",
-            "renewed-refresh",
-        ),
-        2 => {
+    let (url, server) = start_server(3, move |idx, info| match idx {
+        // Startup refresh: the server only issues four-second access tokens.
+        0 => short_lived(&info, "test-refresh", "renewed-access", "renewed-refresh"),
+        1 => {
             assert_eq!(info.authorization.as_deref(), Some("Bearer renewed-access"));
             let result_tx = result_tx.clone();
             ServerAction::Ws(Box::new(move |mut conn| {
@@ -450,7 +444,7 @@ fn listen_renews_access_in_band_before_expiry() {
                 let _ = drain_text(&mut conn);
             }))
         }
-        3 => refresh_reply(&info, "renewed-refresh", "fresh-access", "fresh-refresh"),
+        2 => refresh_reply(&info, "renewed-refresh", "fresh-access", "fresh-refresh"),
         _ => panic!("unexpected connection {idx}"),
     });
     let cli = Cli::new("listen-in-band-renewal");
@@ -1143,28 +1137,15 @@ fn listen_snapshot_401_has_own_bound_of_three_and_resets_on_caught_up() {
 fn listen_reconnects_with_in_band_rotated_token_before_refreshing_and_counts() {
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
-    let (url, _server) = start_server(10, move |idx, info| {
+    let (url, server) = start_stoppable_server(9, move |idx, info| {
         seen.fetch_add(1, Ordering::SeqCst);
         match idx {
-            // Startup (`execute_authenticated` + `ensure_fresh_listen_session`) issues a 4s token
-            // so in-band renewal triggers promptly.
+            // Startup (`ensure_fresh_listen_session`) issues a 4s token so in-band renewal
+            // triggers promptly.
             0 => {
                 assert!(!info.is_ws_upgrade);
                 assert_eq!(info.path_and_query, "/v1/auth/refresh");
                 assert_eq!(info.body, json!({"refresh_token": "test-refresh"}));
-                http(
-                    200,
-                    json!({
-                        "access_token": "setup-access",
-                        "refresh_token": "setup-refresh",
-                        "access_expires_at": rfc3339_in(4)
-                    }),
-                )
-            }
-            1 => {
-                assert!(!info.is_ws_upgrade);
-                assert_eq!(info.path_and_query, "/v1/auth/refresh");
-                assert_eq!(info.body, json!({"refresh_token": "setup-refresh"}));
                 http(
                     200,
                     json!({
@@ -1175,7 +1156,7 @@ fn listen_reconnects_with_in_band_rotated_token_before_refreshing_and_counts() {
                 )
             }
             // Socket 0 connects with short-access, waits for auth.refresh("inband-access"), then sends 4001.
-            2 => {
+            1 => {
                 assert!(info.is_ws_upgrade);
                 assert_eq!(info.authorization.as_deref(), Some("Bearer short-access"));
                 ServerAction::Ws(Box::new(|mut conn| {
@@ -1189,7 +1170,7 @@ fn listen_reconnects_with_in_band_rotated_token_before_refreshing_and_counts() {
             }
             // In-band renewal rotates short-refresh -> inband-access (short-lived too, to ensure
             // ensure_fresh_listen_session does not spend it before trying it on the next socket!).
-            3 => {
+            2 => {
                 assert!(!info.is_ws_upgrade);
                 assert_eq!(info.path_and_query, "/v1/auth/refresh");
                 assert_eq!(info.body, json!({"refresh_token": "short-refresh"}));
@@ -1205,7 +1186,7 @@ fn listen_reconnects_with_in_band_rotated_token_before_refreshing_and_counts() {
             // Must reconnect directly with Bearer inband-access without refreshing first!
             // That previous rejection counted as the first (refresh_requested=true, count=0);
             // this rejection is count 1 -> refresh.
-            4 => {
+            3 => {
                 assert!(info.is_ws_upgrade);
                 assert_eq!(info.authorization.as_deref(), Some("Bearer inband-access"));
                 ServerAction::Ws(Box::new(|mut conn| {
@@ -1214,9 +1195,9 @@ fn listen_reconnects_with_in_band_rotated_token_before_refreshing_and_counts() {
                     let _ = conn.recv();
                 }))
             }
-            5 => refresh_reply(&info, "inband-refresh", "access-2", "refresh-2"),
+            4 => refresh_reply(&info, "inband-refresh", "access-2", "refresh-2"),
             // Count 2 -> refresh.
-            6 => {
+            5 => {
                 assert!(info.is_ws_upgrade);
                 assert_eq!(info.authorization.as_deref(), Some("Bearer access-2"));
                 ServerAction::Ws(Box::new(|mut conn| {
@@ -1225,9 +1206,9 @@ fn listen_reconnects_with_in_band_rotated_token_before_refreshing_and_counts() {
                     let _ = conn.recv();
                 }))
             }
-            7 => refresh_reply(&info, "refresh-2", "access-3", "refresh-3"),
+            6 => refresh_reply(&info, "refresh-2", "access-3", "refresh-3"),
             // Count 3 -> stops with connection failed (exit 4).
-            8 => {
+            7 => {
                 assert!(info.is_ws_upgrade);
                 assert_eq!(info.authorization.as_deref(), Some("Bearer access-3"));
                 ServerAction::Ws(Box::new(|mut conn| {
@@ -1248,8 +1229,9 @@ fn listen_reconnects_with_in_band_rotated_token_before_refreshing_and_counts() {
         String::from_utf8_lossy(&output.stdout),
         "connection failed\n"
     );
-    assert_eq!(requests.load(Ordering::SeqCst), 9);
+    assert_eq!(requests.load(Ordering::SeqCst), 8);
     assert_eq!(cli.state()["session"]["refresh_token"], "refresh-3");
+    server.shutdown();
 }
 
 /// Finding 5 (external rotation): if another command rotated the session while `listen`
@@ -1350,7 +1332,7 @@ fn listen_sigint_during_refresh_retry_backoff_exits_cleanly() {
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
     let (refresh_tx, refresh_rx) = mpsc::channel();
-    let (url, _server) = start_server(8, move |idx, info| {
+    let (url, server) = start_stoppable_server(8, move |idx, info| {
         seen.fetch_add(1, Ordering::SeqCst);
         if idx == 0 {
             assert!(info.is_ws_upgrade);
@@ -1396,6 +1378,7 @@ fn listen_sigint_during_refresh_retry_backoff_exits_cleanly() {
         "listener should not exhaust all refresh retries after SIGINT"
     );
     assert_eq!(cli.state()["session"]["refresh_token"], "test-refresh");
+    server.shutdown();
 }
 
 #[test]
@@ -1406,7 +1389,7 @@ fn listen_sigint_during_gated_refresh_saves_rotation_and_exits_cleanly() {
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let release_rx = Arc::new(Mutex::new(release_rx));
 
-    let (url, _server) = start_server(3, move |idx, info| {
+    let (url, server) = start_stoppable_server(3, move |idx, info| {
         seen.fetch_add(1, Ordering::SeqCst);
         match idx {
             0 => {
@@ -1449,6 +1432,7 @@ fn listen_sigint_during_gated_refresh_saves_rotation_and_exits_cleanly() {
     let saved = cli.state();
     assert_eq!(saved["session"]["access_token"], "rotated-access");
     assert_eq!(saved["session"]["refresh_token"], "rotated-refresh");
+    server.shutdown();
 }
 
 #[test]
@@ -1459,30 +1443,17 @@ fn listen_sigint_during_gated_startup_refresh_saves_rotation_and_exits_cleanly()
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let release_rx = Arc::new(Mutex::new(release_rx));
 
-    let (url, _server) = start_server(3, move |idx, info| {
+    let (url, server) = start_stoppable_server(2, move |idx, info| {
         seen.fetch_add(1, Ordering::SeqCst);
         match idx {
-            // Startup pre-check in `execute_authenticated` returns a short-lived token so
-            // `ensure_fresh_listen_session` inside `listen` must refresh again.
+            // Gate the very first refresh of `listen` (`ensure_fresh_listen_session`), after
+            // `Shutdown` is already registered.
             0 => {
-                assert!(!info.is_ws_upgrade);
-                assert_eq!(info.path_and_query, "/v1/auth/refresh");
-                assert_eq!(info.body, json!({"refresh_token": "test-refresh"}));
-                http(
-                    200,
-                    json!({
-                        "access_token": "setup-access",
-                        "refresh_token": "setup-refresh",
-                        "access_expires_at": rfc3339_in(30)
-                    }),
-                )
-            }
-            1 => {
                 assert!(!info.is_ws_upgrade);
                 assert_eq!(info.path_and_query, "/v1/auth/refresh");
                 refresh_tx.send(()).unwrap();
                 release_rx.lock().unwrap().recv().unwrap();
-                refresh_reply(&info, "setup-refresh", "rotated-access", "rotated-refresh")
+                refresh_reply(&info, "test-refresh", "rotated-access", "rotated-refresh")
             }
             _ => panic!("unexpected connection {idx}: {}", info.path_and_query),
         }
@@ -1505,8 +1476,9 @@ fn listen_sigint_during_gated_startup_refresh_saves_rotation_and_exits_cleanly()
     );
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
-    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
     let saved = cli.state();
     assert_eq!(saved["session"]["access_token"], "rotated-access");
     assert_eq!(saved["session"]["refresh_token"], "rotated-refresh");
+    server.shutdown();
 }

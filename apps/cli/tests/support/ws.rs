@@ -3,8 +3,11 @@
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
-    sync::Arc,
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -143,17 +146,82 @@ fn send_ws_frame_res(
     stream.flush()
 }
 
+pub struct ServerHandle {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ServerHandle {
+    pub fn shutdown(mut self) {
+        self.stop_and_join();
+    }
+
+    fn stop_and_join(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if !thread::panicking()
+            && let Some(thread) = self.thread.take()
+        {
+            thread.join().unwrap();
+        }
+    }
+}
+
 pub fn start_server<F>(steps: usize, handler: F) -> (String, JoinHandle<()>)
 where
     F: Fn(usize, RequestInfo) -> ServerAction + Send + Sync + 'static,
 {
+    let (url, _, _, thread) = spawn_server(steps, handler);
+    (url, thread)
+}
+
+pub fn start_stoppable_server<F>(steps: usize, handler: F) -> (String, ServerHandle)
+where
+    F: Fn(usize, RequestInfo) -> ServerAction + Send + Sync + 'static,
+{
+    let (url, addr, stop, thread) = spawn_server(steps, handler);
+    (
+        url,
+        ServerHandle {
+            addr,
+            stop,
+            thread: Some(thread),
+        },
+    )
+}
+
+fn spawn_server<F>(
+    steps: usize,
+    handler: F,
+) -> (String, SocketAddr, Arc<AtomicBool>, JoinHandle<()>)
+where
+    F: Fn(usize, RequestInfo) -> ServerAction + Send + Sync + 'static,
+{
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}");
     let handler = Arc::new(handler);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
     let thread = thread::spawn(move || {
         let mut children = Vec::with_capacity(steps);
         for idx in 0..steps {
             let (stream, _) = listener.accept().unwrap();
+            if stop_srv.load(Ordering::SeqCst) {
+                drop(stream);
+                break;
+            }
             let handler = Arc::clone(&handler);
             children.push(thread::spawn(move || {
                 handle_connection(idx, stream, handler);
@@ -163,7 +231,7 @@ where
             child.join().unwrap();
         }
     });
-    (url, thread)
+    (url, addr, stop, thread)
 }
 
 fn handle_connection<F>(idx: usize, mut stream: TcpStream, handler: Arc<F>)
