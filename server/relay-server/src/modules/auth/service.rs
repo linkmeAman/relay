@@ -1076,6 +1076,8 @@ mod service_tests {
         pause_lock_newest: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         pause_claim: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         pause_commit: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+        /// Holds the last write of a promotion, before its final expiry check.
+        pause_revoke_sessions: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         committed: Option<Arc<tokio::sync::Notify>>,
         /// Transactions begun so far; shared by every clone of the state.
         begins: Arc<AtomicU64>,
@@ -1559,6 +1561,11 @@ mod service_tests {
             id: UserId,
             _: OffsetDateTime,
         ) -> Result<(), AuthError> {
+            let pause = self.0.lock().unwrap().pause_revoke_sessions.take();
+            if let Some((reached, resume)) = pause {
+                reached.notify_one();
+                resume.notified().await;
+            }
             if self.0.lock().unwrap().fail_step == Some("revoke_sessions") {
                 self.0.lock().unwrap().fail_step = None;
                 return Err(AuthError::Storage(StorageError));
@@ -2757,10 +2764,84 @@ mod service_tests {
         assert!(!logs.contains(chosen_pw));
     }
 
+    /// A pending registration with a device and session that promotion would
+    /// revoke, so a partial rollback is visible.
+    async fn pending_with_session(address: &str, wanted: &str) -> (AuthService<Ports>, String) {
+        let s = harness();
+        s.register(
+            handle(wanted),
+            Email::parse(address).unwrap(),
+            password("provisional-pw"),
+        )
+        .await
+        .unwrap();
+        let code = last_verify_code(&s).await;
+        seed_session(&s, 0);
+        (s, code)
+    }
+
+    fn seed_session(s: &AuthService<Ports>, user: usize) {
+        let now = s.now();
+        let mut state = s.ports.fake.0.lock().unwrap();
+        let user = state.users[user].record.id;
+        let device_id = DeviceId(Uuid::from_u128(500));
+        state.devices.push((
+            user,
+            DeviceRow {
+                id: device_id,
+                platform: Platform::Ios,
+                name: None,
+                created_at: now,
+                last_seen_at: None,
+            },
+        ));
+        state.sessions.push(Session {
+            session: NewSession {
+                id: SessionId(Uuid::from_u128(501)),
+                device_id,
+                family_id: Uuid::from_u128(502),
+                refresh_token_hash: [5; 32],
+                expires_at: now + Duration::days(30),
+                created_at: now,
+            },
+            user,
+            rotated: false,
+            revoked: false,
+        });
+    }
+
+    /// Everything promotion writes: handle, hash, verification, code state,
+    /// devices and sessions.
+    fn promotion_state(s: &AuthService<Ports>) -> String {
+        let state = s.ports.fake.0.lock().unwrap();
+        let users: Vec<_> = state
+            .users
+            .iter()
+            .map(|u| {
+                (
+                    u.handle.as_str(),
+                    &u.record.password_hash,
+                    u.record.email_verified_at,
+                )
+            })
+            .collect();
+        let codes: Vec<_> = state.codes.iter().map(|c| (c.attempts, c.used)).collect();
+        let sessions: Vec<_> = state.sessions.iter().map(|row| row.revoked).collect();
+        format!(
+            "{users:?} {codes:?} {sessions:?} devices={} kicks={}",
+            state.devices.len(),
+            state.kicked_users.len()
+        )
+    }
+
     #[tokio::test]
+    #[allow(clippy::panic)]
     async fn atomic_promotion_faults_and_expiry_unit() {
-        // 1. Fault injection at each transaction write/commit step rolls back completely and allows clean retry.
+        use std::sync::atomic::AtomicUsize;
+        // 1. A failure at each write, at hashing and at commit changes nothing,
+        // and the same code then succeeds.
         for step in [
+            "hash",
             "claim",
             "consume",
             "invalidate",
@@ -2768,76 +2849,74 @@ mod service_tests {
             "revoke_sessions",
             "commit",
         ] {
-            let s = harness();
-            s.register(
-                handle("alice"),
-                Email::parse("a@example.com").unwrap(),
-                password("provisional-pw"),
-            )
-            .await
-            .unwrap();
-            let code = last_verify_code(&s).await;
-            s.ports.fake.0.lock().unwrap().fail_step = Some(step);
+            let (mut s, code) = pending_with_session("a@example.com", "alice").await;
+            if step == "hash" {
+                // Job 1 checks the code; job 2 hashes the chosen password. A
+                // panic in the blocking job is the hasher's failure path.
+                let jobs = AtomicUsize::new(0);
+                s.hasher.on_start = Some(Arc::new(move || {
+                    if jobs.fetch_add(1, Ordering::SeqCst) == 1 {
+                        panic!("injected hashing failure");
+                    }
+                }));
+            } else {
+                s.ports.fake.0.lock().unwrap().fail_step = Some(step);
+            }
+            let before = promotion_state(&s);
             assert_eq!(
-                s.verify_email("a@example.com", &code, "chosen-pw-after-fault", None)
-                    .await,
+                s.verify_email(
+                    "a@example.com",
+                    &code,
+                    "chosen-pw-after-fault",
+                    Some("replacement")
+                )
+                .await,
                 Err(Error::Internal),
                 "step={step}"
             );
-            {
-                let state = s.ports.fake.0.lock().unwrap();
-                assert!(
-                    state.users[0].record.email_verified_at.is_none(),
-                    "step={step}"
-                );
-                assert!(!state.codes[0].used, "step={step}");
-                assert!(state.kicked_users.is_empty(), "step={step}");
-            }
-            s.verify_email("a@example.com", &code, "chosen-pw-after-fault", None)
-                .await
-                .unwrap();
+            assert_eq!(promotion_state(&s), before, "step={step}");
+            s.verify_email(
+                "a@example.com",
+                &code,
+                "chosen-pw-after-fault",
+                Some("replacement"),
+            )
+            .await
+            .unwrap();
             assert!(
                 s.login(
-                    handle("alice"),
+                    handle("replacement"),
                     password("chosen-pw-after-fault"),
                     Platform::Ios,
                     None
                 )
                 .await
-                .is_ok()
+                .is_ok(),
+                "step={step}"
             );
         }
 
-        // 2. Expiry during waits (begin, lock_active, lock_newest, claim) rolls back and returns InvalidCode.
-        for wait_point in ["begin", "lock_active", "lock_newest", "claim"] {
-            let s = Arc::new(harness());
-            s.register(
-                handle("alice"),
-                Email::parse("a@example.com").unwrap(),
-                password("provisional-pw"),
-            )
-            .await
-            .unwrap();
-            let code = last_verify_code(&s).await;
+        // 2. The code expires while waiting for the transaction, the user lock,
+        // the code lock, the unique index or the last write.
+        for wait_point in ["begin", "user", "code", "index", "last_write"] {
+            let (s, code) = pending_with_session("a@example.com", "alice").await;
+            let s = Arc::new(s);
             let reached = Arc::new(tokio::sync::Notify::new());
             let resume = Arc::new(tokio::sync::Notify::new());
+            let pause = Some((reached.clone(), resume.clone()));
             {
                 let mut state = s.ports.fake.0.lock().unwrap();
                 match wait_point {
-                    "begin" => state.pause_begin = Some((reached.clone(), resume.clone())),
-                    "lock_active" => {
-                        state.pause_lock_active = Some((reached.clone(), resume.clone()))
-                    }
-                    "lock_newest" => {
-                        state.pause_lock_newest = Some((reached.clone(), resume.clone()))
-                    }
-                    "claim" => state.pause_claim = Some((reached.clone(), resume.clone())),
-                    _ => unreachable!(),
+                    "begin" => state.pause_begin = pause,
+                    "user" => state.pause_lock_active = pause,
+                    "code" => state.pause_lock_newest = pause,
+                    "index" => state.pause_claim = pause,
+                    _ => state.pause_revoke_sessions = pause,
                 }
             }
+            let before = promotion_state(&s);
             let task = tokio::spawn({
                 let s = s.clone();
-                let code = code.clone();
                 async move {
                     s.verify_email("a@example.com", &code, "chosen-pw-expired", None)
                         .await
@@ -2851,49 +2930,128 @@ mod service_tests {
                 Err(Error::InvalidCode),
                 "wait_point={wait_point}"
             );
-            assert!(
-                s.ports.fake.0.lock().unwrap().users[0]
-                    .record
-                    .email_verified_at
-                    .is_none(),
-                "wait_point={wait_point}"
-            );
+            assert_eq!(promotion_state(&s), before, "wait_point={wait_point}");
         }
 
-        // 3. Expiry during claim index wait ending in collision MUST return InvalidCode (400), NOT HandleTaken (409).
-        let s = Arc::new(harness());
-        s.register(
-            handle("shared_h"),
-            Email::parse("winner@example.com").unwrap(),
-            password("provisional-1"),
-        )
-        .await
-        .unwrap();
-        let win_code = last_verify_code(&s).await;
-        s.register(
-            handle("shared_h"),
-            Email::parse("loser@example.com").unwrap(),
-            password("provisional-2"),
-        )
-        .await
-        .unwrap();
-        let lose_code = last_verify_code(&s).await;
-        s.verify_email("winner@example.com", &win_code, "winner-pw-123", None)
+        // 3. The code expires while the chosen password is being hashed.
+        let (mut s, code) = pending_with_session("a@example.com", "alice").await;
+        let jobs = AtomicUsize::new(0);
+        let clock = s.ports.clock.clone();
+        s.hasher.on_start = Some(Arc::new(move || {
+            if jobs.fetch_add(1, Ordering::SeqCst) == 1 {
+                clock.0.fetch_add(30 * 60, Ordering::SeqCst);
+            }
+        }));
+        let before = promotion_state(&s);
+        assert_eq!(
+            s.verify_email("a@example.com", &code, "chosen-pw-expired", None)
+                .await,
+            Err(Error::InvalidCode)
+        );
+        assert_eq!(promotion_state(&s), before);
+
+        // 4. A claim that loses to another account: 409 while the code is live,
+        // but expiry during the index wait wins over handle_taken. Either way
+        // the loser is unchanged.
+        for expire in [false, true] {
+            let s = Arc::new(harness());
+            s.register(
+                handle("shared_h"),
+                Email::parse("winner@example.com").unwrap(),
+                password("provisional-1"),
+            )
             .await
             .unwrap();
+            let win_code = last_verify_code(&s).await;
+            s.register(
+                handle("shared_h"),
+                Email::parse("loser@example.com").unwrap(),
+                password("provisional-2"),
+            )
+            .await
+            .unwrap();
+            let lose_code = last_verify_code(&s).await;
+            s.verify_email("winner@example.com", &win_code, "winner-pw-123", None)
+                .await
+                .unwrap();
+            seed_session(&s, 1);
+            let reached = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            s.ports.fake.0.lock().unwrap().pause_claim = Some((reached.clone(), resume.clone()));
+            let before = promotion_state(&s);
+            let task = tokio::spawn({
+                let s = s.clone();
+                async move {
+                    s.verify_email("loser@example.com", &lose_code, "loser-pw-123", None)
+                        .await
+                }
+            });
+            reached.notified().await;
+            if expire {
+                s.ports.clock.0.fetch_add(30 * 60, Ordering::SeqCst);
+            }
+            resume.notify_one();
+            let expected = if expire {
+                Error::InvalidCode
+            } else {
+                Error::HandleTaken
+            };
+            assert_eq!(task.await.unwrap(), Err(expected));
+            assert_eq!(promotion_state(&s), before);
+        }
+    }
+
+    /// A login with the registration password is held in its password check
+    /// while verification replaces that password. A pending account is never a
+    /// login candidate, so this login cannot reach the user lock; the reset
+    /// case that does is `reset_between_password_verification_and_lock_rejects_login`.
+    #[tokio::test]
+    async fn login_overlapping_verification_rejects_the_registration_password() {
+        use std::sync::atomic::AtomicUsize;
+        let mut s = harness();
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("provisional-pw"),
+        )
+        .await
+        .unwrap();
+        let code = last_verify_code(&s).await;
         let reached = Arc::new(tokio::sync::Notify::new());
-        let resume = Arc::new(tokio::sync::Notify::new());
-        s.ports.fake.0.lock().unwrap().pause_claim = Some((reached.clone(), resume.clone()));
-        let task = tokio::spawn({
+        let (resume, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let jobs = AtomicUsize::new(0);
+        s.hasher.on_start = Some(Arc::new({
+            let reached = reached.clone();
+            move || {
+                if jobs.fetch_add(1, Ordering::SeqCst) == 0 {
+                    reached.notify_one();
+                    held.lock().unwrap().recv().unwrap();
+                }
+            }
+        }));
+        let s = Arc::new(s);
+        let login = tokio::spawn({
             let s = s.clone();
             async move {
-                s.verify_email("loser@example.com", &lose_code, "loser-pw-123", None)
-                    .await
+                s.login(
+                    handle("alice"),
+                    password("provisional-pw"),
+                    Platform::Ios,
+                    None,
+                )
+                .await
             }
         });
         reached.notified().await;
-        s.ports.clock.0.fetch_add(30 * 60, Ordering::SeqCst);
-        resume.notify_one();
-        assert_eq!(task.await.unwrap(), Err(Error::InvalidCode));
+        s.verify_email("a@example.com", &code, "chosen-verify-pw", None)
+            .await
+            .unwrap();
+        resume.send(()).unwrap();
+        assert!(matches!(
+            login.await.unwrap(),
+            Err(Error::InvalidCredentials)
+        ));
+        assert!(s.ports.fake.0.lock().unwrap().sessions.is_empty());
     }
 }

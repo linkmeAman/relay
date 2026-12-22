@@ -15,6 +15,9 @@ pub struct PasswordHasherPool {
     semaphore: Arc<Semaphore>,
     #[cfg(test)]
     pub(super) on_start: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Records which kind of Argon2 job was requested, for proof-ordering tests.
+    #[cfg(test)]
+    pub(super) trace: Option<Arc<std::sync::Mutex<Vec<&'static str>>>>,
 }
 
 impl PasswordHasherPool {
@@ -24,6 +27,8 @@ impl PasswordHasherPool {
             semaphore: Arc::new(Semaphore::new(permits)),
             #[cfg(test)]
             on_start: None,
+            #[cfg(test)]
+            trace: None,
         }
     }
 
@@ -34,11 +39,15 @@ impl PasswordHasherPool {
 
     /// Hashes a validated password using the accepted Argon2id baseline.
     pub async fn hash(&self, password: Password) -> Result<String, AuthError> {
+        #[cfg(test)]
+        self.note("hash_password");
         self.run(move || hash_password(password.expose())).await
     }
 
     /// Verifies a password; absent users take the same Argon2 path and return false.
     pub async fn verify(&self, password: &Password, hash: Option<&str>) -> Result<bool, AuthError> {
+        #[cfg(test)]
+        self.note("verify_password");
         let password = password.clone();
         let known_user = hash.is_some();
         let hash = hash.unwrap_or(DUMMY_PASSWORD_HASH).to_owned();
@@ -48,6 +57,8 @@ impl PasswordHasherPool {
 
     /// Hashes a six-digit email code with the same Argon2id baseline (ADR-031).
     pub async fn hash_code(&self, code: &EmailCode) -> Result<String, AuthError> {
+        #[cfg(test)]
+        self.note("hash_code");
         let digits = code.as_str().to_owned();
         self.run(move || hash_password(&digits)).await
     }
@@ -61,9 +72,24 @@ impl PasswordHasherPool {
     ) -> Result<bool, AuthError> {
         let digits = code.as_str().to_owned();
         let known = hash.is_some();
+        #[cfg(test)]
+        self.note(if known {
+            "verify_code"
+        } else {
+            "verify_code_dummy"
+        });
         let hash = hash.unwrap_or(DUMMY_PASSWORD_HASH).to_owned();
         self.run(move || verify_password(&digits, &hash).map(|valid| valid && known))
             .await
+    }
+
+    #[cfg(test)]
+    fn note(&self, job: &'static str) {
+        if let Some(trace) = &self.trace
+            && let Ok(mut trace) = trace.lock()
+        {
+            trace.push(job);
+        }
     }
 
     async fn run<T: Send + 'static>(

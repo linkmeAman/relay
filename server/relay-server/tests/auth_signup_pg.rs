@@ -1089,40 +1089,42 @@ async fn verify_reset_resend_concurrency() {
     r_statuses.sort();
     assert_eq!(r_statuses, [204, 409]);
 
-    // Conflict -> wrong guesses -> burn at <= 5!
+    // Conflict -> wrong guesses -> burn at five. The conflict charged nothing.
     let (burn_email, burn_code) = if s1_is_winner(&pool, "c3@example.com").await {
         (loser_email, loser_code)
     } else {
         ("c3@example.com", c3_code)
     };
+    assert_eq!(verify_code_state(&pool, burn_email).await, (0, false));
     let wrong = if burn_code == "000000" {
         "000001"
     } else {
         "000000"
     };
-    for _ in 0..5 {
-        assert_eq!(
-            post_json(
-                addr,
-                "/v1/auth/verify-email",
-                &json!({"email": burn_email, "code": wrong, "new_password": "burn-pw"}),
-            )
-            .await
-            .0,
-            400
-        );
-    }
-    // Even with a free replacement handle, the burned code now fails with 400 invalid_code.
-    assert_eq!(
-        post_json(
+    for guess in 1..=5 {
+        let (status, _, body) = post_json(
             addr,
             "/v1/auth/verify-email",
-            &json!({"email": burn_email, "code": burn_code, "new_password": "burn-pw", "handle": "free_after_burn"}),
+            &json!({"email": burn_email, "code": wrong, "new_password": "burn-password"}),
         )
-        .await
-        .0,
-        400
-    );
+        .await;
+        assert_eq!(status, 400);
+        assert_eq!(error_code(&body), "invalid_code");
+        assert_eq!(
+            verify_code_state(&pool, burn_email).await,
+            (guess, guess == 5)
+        );
+    }
+    // Even with a free replacement handle, the burned code now fails.
+    let (status, _, body) = post_json(
+        addr,
+        "/v1/auth/verify-email",
+        &json!({"email": burn_email, "code": burn_code, "new_password": "burn-password", "handle": "free_after_burn"}),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(error_code(&body), "invalid_code");
+    assert_eq!(verify_code_state(&pool, burn_email).await, (5, true));
 
     // 2. Mixed reset/verify/resend completes within 5s without deadlock.
     assert_eq!(
@@ -1577,6 +1579,35 @@ struct OracleTranscript {
     lookup_after: u16,
     login_q2_after: u16,
     repeat_verify_occupied: (u16, String),
+    /// Response headers of every probe step, without `date`.
+    headers: Vec<Vec<(String, String)>>,
+    /// Every mail to A, subject and body, with its code masked.
+    a_mails: Vec<(String, String)>,
+    /// Status and `Retry-After` of further failed logins on H, exposing the
+    /// delay streak and what is left of the login window.
+    login_limits: Vec<(u16, Option<String>)>,
+}
+
+fn header_value(headers: &[(String, String)], name: &str) -> Option<String> {
+    headers
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
+}
+
+fn mask_code(mail: &OutgoingEmail) -> (String, String) {
+    let code = if mail.subject.ends_with("is your Relay code") {
+        mail.subject.split_whitespace().next()
+    } else {
+        mail.text_body.lines().next()
+    }
+    .unwrap();
+    assert_eq!(code.len(), 6);
+    assert!(code.bytes().all(|b| b.is_ascii_digit()));
+    (
+        mail.subject.replace(code, "<code>"),
+        mail.text_body.replace(code, "<code>"),
+    )
 }
 
 async fn run_world_sequence(world: &str) -> OracleTranscript {
@@ -1826,10 +1857,56 @@ async fn run_world_sequence(world: &str) -> OracleTranscript {
     )
     .await;
 
+    let headers = [
+        &reg_e,
+        &login_hp_before,
+        &reg_a,
+        &login_hp_after,
+        &login_hq_after,
+        &resend_a,
+        &reset_req_a,
+        &resend_e,
+        &reset_req_e,
+        &repeat_verify_occupied,
+    ]
+    .map(|response| {
+        response
+            .1
+            .iter()
+            .filter(|(name, _)| name != "date")
+            .cloned()
+            .collect()
+    })
+    .to_vec();
+    let a_mails = sender
+        .messages_snapshot()
+        .iter()
+        .filter(|m| m.to == a_email)
+        .map(mask_code)
+        .collect();
+
+    let mut login_limits = Vec::new();
+    for _ in 0..12 {
+        advance_clock(&offset, 60);
+        for _ in 0..2 {
+            // The second attempt comes at once, inside the delay of the first.
+            let (status, headers, _) = post_json(
+                addr,
+                "/v1/auth/login",
+                &json!({"handle": "probe_h", "password": p_pw, "device": {"platform": "ios"}}),
+            )
+            .await;
+            login_limits.push((status, header_value(&headers, "retry-after")));
+        }
+    }
+
     drain.cancel();
     server.await.unwrap().unwrap();
 
     OracleTranscript {
+        headers,
+        a_mails,
+        login_limits,
         reg_e: (reg_e.0, reg_e.2),
         login_hp_before: (login_hp_before.0, login_hp_before.2),
         lookup_before,
@@ -1879,6 +1956,13 @@ async fn two_email_world_oracle() {
         error_code(&baseline.repeat_verify_occupied.1),
         "invalid_code"
     );
+
+    assert_eq!(baseline.a_mails.len(), baseline.a_mail_count_after_resends);
+    assert!(baseline.a_mails.len() > baseline.a_mail_count);
+    // Both kinds of refusal appear: the credential failure and the limit.
+    for status in [401, 429] {
+        assert!(baseline.login_limits.iter().any(|(s, _)| *s == status));
+    }
 
     for world in ["pending", "verified", "deleted"] {
         let observed = run_world_sequence(world).await;
@@ -2015,6 +2099,296 @@ async fn oracle_interleavings_and_limits() {
     }
     auth.flush_email().await;
     assert_eq!(sender.verify_codes_for("dup.race@example.com").len(), 1);
+
+    drain.cancel();
+    server.await.unwrap().unwrap();
+}
+
+/// Attempts and burned state of the user's newest verification code, as committed.
+async fn verify_code_state(pool: &PgPool, email: &str) -> (i32, bool) {
+    sqlx::query_as(
+        "SELECT c.attempts, c.used_at IS NOT NULL
+           FROM email_codes c JOIN users u ON u.id = c.user_id
+          WHERE lower(u.email) = lower($1) AND c.purpose = 'verify_email'
+          ORDER BY c.created_at DESC LIMIT 1",
+    )
+    .bind(email)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Every row promotion may write, as committed.
+async fn promotion_rows(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT concat_ws('|', 'user', id, handle, password_hash, email_verified_at) FROM users
+         UNION ALL
+         SELECT concat_ws('|', 'code', id, purpose, attempts, used_at, expires_at) FROM email_codes
+         UNION ALL
+         SELECT concat_ws('|', 'device', id, revoked_at) FROM devices
+         UNION ALL
+         SELECT concat_ws('|', 'session', id, revoked_at) FROM sessions
+         ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Real PostgreSQL errors at each write of the promotion and at its commit.
+/// Hashing failure and expiry need a controlled hasher and clock, so they are
+/// in the service tests (`atomic_promotion_faults_and_expiry_unit`).
+#[tokio::test]
+async fn promotion_rolls_back_at_every_write_and_at_commit() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let auth = make_auth(pool.clone(), &sender, kicker.clone());
+    let (addr, _offset, drain, server) = start_server(auth.clone()).await;
+
+    for (path, body) in [
+        (
+            "/v1/auth/register",
+            json!({"handle": "fault_h", "email": "fault@example.com", "password": "provisional-pw"}),
+        ),
+        (
+            "/v1/auth/password-reset/request",
+            json!({"email": "fault@example.com"}),
+        ),
+    ] {
+        assert_eq!(post_json(addr, path, &body).await.0, 202);
+    }
+    auth.flush_email().await;
+    let code = sender.last_verify_code_for("fault@example.com");
+
+    // One live device with a session, and a live session on a revoked device,
+    // which only the revoke-all-sessions write reaches.
+    for (revoked, hash) in [(false, 1_u8), (true, 2_u8)] {
+        let device = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO devices (id, user_id, platform, revoked_at)
+             SELECT $1, id, 'android', CASE WHEN $2 THEN now() END FROM users",
+        )
+        .bind(device)
+        .bind(revoked)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (id, device_id, family_id, refresh_token_hash, expires_at)
+             VALUES ($1, $2, $3, $4, now() + interval '1 day')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(device)
+        .bind(Uuid::now_v7())
+        .bind(vec![hash; 32])
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "CREATE FUNCTION inject_fault() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'injected fault'; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let request = json!({
+        "email": "fault@example.com",
+        "code": code,
+        "new_password": "chosen-after-faults",
+        "handle": "fault_new",
+    });
+    let before = promotion_rows(&pool).await;
+    for (table, trigger) in [
+        (
+            "users",
+            "CREATE TRIGGER fault BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION inject_fault()",
+        ),
+        (
+            "email_codes",
+            "CREATE TRIGGER fault BEFORE UPDATE ON email_codes FOR EACH ROW
+             WHEN (OLD.purpose = 'verify_email') EXECUTE FUNCTION inject_fault()",
+        ),
+        (
+            "email_codes",
+            "CREATE TRIGGER fault BEFORE UPDATE ON email_codes FOR EACH ROW
+             WHEN (OLD.purpose = 'reset_password') EXECUTE FUNCTION inject_fault()",
+        ),
+        (
+            "devices",
+            "CREATE TRIGGER fault BEFORE UPDATE ON devices FOR EACH ROW EXECUTE FUNCTION inject_fault()",
+        ),
+        (
+            "sessions",
+            "CREATE TRIGGER fault BEFORE UPDATE ON sessions FOR EACH ROW
+             WHEN (OLD.refresh_token_hash = decode(repeat('02', 32), 'hex'))
+             EXECUTE FUNCTION inject_fault()",
+        ),
+        // Deferred, so every write succeeds and the commit itself fails.
+        (
+            "users",
+            "CREATE CONSTRAINT TRIGGER fault AFTER UPDATE ON users DEFERRABLE INITIALLY DEFERRED
+             FOR EACH ROW EXECUTE FUNCTION inject_fault()",
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(trigger))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, _, _) = post_json(addr, "/v1/auth/verify-email", &request).await;
+        assert_eq!(status, 500, "{trigger}");
+        assert_eq!(promotion_rows(&pool).await, before, "{trigger}");
+        assert!(kicker.users.lock().unwrap().is_empty(), "{trigger}");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP TRIGGER fault ON {table}"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // The same code is still usable.
+    assert_eq!(
+        post_json(addr, "/v1/auth/verify-email", &request).await.0,
+        204
+    );
+    assert_eq!(kicker.users.lock().unwrap().len(), 1);
+
+    drain.cancel();
+    server.await.unwrap().unwrap();
+}
+
+/// Sends the requests while the test holds every user row, waits until all of
+/// them queue on a lock, then releases it: they overlap on every run.
+async fn race_behind_user_lock(
+    pool: &PgPool,
+    address: SocketAddr,
+    path: &'static str,
+    bodies: Vec<Value>,
+) -> Vec<(u16, String)> {
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users FOR UPDATE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let count = i64::try_from(bodies.len()).unwrap();
+    let mut tasks = JoinSet::new();
+    for body in bodies {
+        tasks.spawn(async move {
+            let (status, _, body) = post_json(address, path, &body).await;
+            (status, body)
+        });
+    }
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                  WHERE wait_event_type = 'Lock' AND datname = current_database()",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting >= count {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("every request must reach the lock barrier");
+    blocker.commit().await.unwrap();
+    tasks.join_all().await
+}
+
+#[tokio::test]
+async fn overlapping_verifies_guesses_and_resends() {
+    let (_container, small_pool) = setup_db().await;
+    // Ten waiting requests, the lock holder and the observer each need a connection.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(16)
+        .connect_with((*small_pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let sender = RecordingEmailSender::default();
+    let auth = make_auth(pool.clone(), &sender, RecordingKicker::default());
+    let (addr, _offset, drain, server) = start_server(auth.clone()).await;
+
+    for (handle, email) in [
+        ("twice_h", "twice@example.com"),
+        ("guess_h", "guess@example.com"),
+        ("resend_h", "resend@example.com"),
+    ] {
+        assert_eq!(
+            post_json(
+                addr,
+                "/v1/auth/register",
+                &json!({"handle": handle, "email": email, "password": "provisional-pw"}),
+            )
+            .await
+            .0,
+            202
+        );
+    }
+    auth.flush_email().await;
+
+    // Two correct verifications: one wins, the other finds the account verified.
+    let body = json!({
+        "email": "twice@example.com",
+        "code": sender.last_verify_code_for("twice@example.com"),
+        "new_password": "chosen-password",
+    });
+    let mut results = race_behind_user_lock(
+        &pool,
+        addr,
+        "/v1/auth/verify-email",
+        vec![body.clone(), body],
+    )
+    .await;
+    results.sort();
+    assert_eq!(results[0].0, 204);
+    assert_eq!(results[1].0, 400);
+    assert_eq!(error_code(&results[1].1), "invalid_code");
+
+    // Ten wrong guesses: the code burns at five and counts no further.
+    let code = sender.last_verify_code_for("guess@example.com");
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let body = json!({
+        "email": "guess@example.com",
+        "code": wrong,
+        "new_password": "chosen-password",
+    });
+    let results = race_behind_user_lock(&pool, addr, "/v1/auth/verify-email", vec![body; 10]).await;
+    for (status, body) in results {
+        assert_eq!(status, 400);
+        assert_eq!(error_code(&body), "invalid_code");
+    }
+    assert_eq!(
+        verify_code_state(&pool, "guess@example.com").await,
+        (5, true)
+    );
+
+    // Five resends after the cooldown issue one code.
+    sqlx::query("UPDATE email_codes SET created_at = created_at - interval '61 seconds'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let body = json!({"email": "resend@example.com"});
+    let results =
+        race_behind_user_lock(&pool, addr, "/v1/auth/verify-email/resend", vec![body; 5]).await;
+    assert!(results.iter().all(|(status, _)| *status == 202));
+    auth.flush_email().await;
+    assert_eq!(sender.verify_codes_for("resend@example.com").len(), 2);
+    let codes: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE c.used_at IS NULL)
+           FROM email_codes c JOIN users u ON u.id = c.user_id
+          WHERE u.email = 'resend@example.com'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(codes, (2, 1));
 
     drain.cancel();
     server.await.unwrap().unwrap();

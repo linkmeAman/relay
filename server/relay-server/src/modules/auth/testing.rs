@@ -67,6 +67,9 @@ struct State {
     fail_reads: bool,
     pause_begin: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     pause_find: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    /// Port calls in order; shared by every clone of the state, so calls made
+    /// inside a transaction that is later dropped are still recorded.
+    trace: Arc<Mutex<Vec<&'static str>>>,
 }
 #[derive(Clone, Default)]
 pub struct Fake(Arc<Mutex<State>>);
@@ -74,6 +77,7 @@ pub struct TxFake(State);
 impl UnitOfWork for Fake {
     type Tx = TxFake;
     async fn begin(&self) -> Result<TxFake, StorageError> {
+        self.note("begin");
         let pause = self.0.lock().unwrap().pause_begin.take();
         if let Some((reached, resume)) = pause {
             reached.notify_one();
@@ -82,6 +86,7 @@ impl UnitOfWork for Fake {
         Ok(TxFake(self.0.lock().unwrap().clone()))
     }
     async fn commit(&self, tx: TxFake) -> Result<(), StorageError> {
+        self.note("commit");
         *self.0.lock().unwrap() = tx.0;
         Ok(())
     }
@@ -113,6 +118,7 @@ impl UserRepository<TxFake> for Fake {
         Ok(CreateUserOutcome::Created)
     }
     async fn find(&self, lookup: UserLookup<'_>) -> Result<Option<UserRecord>, UsersError> {
+        self.note("find");
         let pause = self.0.lock().unwrap().pause_find.take();
         if let Some((reached, resume)) = pause {
             reached.notify_one();
@@ -138,6 +144,7 @@ impl UserRepository<TxFake> for Fake {
         &self,
         handle: &Handle,
     ) -> Result<Option<(UserId, Handle)>, UsersError> {
+        self.note("occupancy");
         Ok(self
             .0
             .lock()
@@ -156,6 +163,7 @@ impl UserRepository<TxFake> for Fake {
         tx: &mut TxFake,
         id: UserId,
     ) -> Result<Option<LockedUser>, UsersError> {
+        self.note("lock_user");
         Ok(tx
             .0
             .users
@@ -175,6 +183,7 @@ impl UserRepository<TxFake> for Fake {
         password_hash: String,
         at: OffsetDateTime,
     ) -> Result<ClaimHandleOutcome, UsersError> {
+        self.note("claim");
         let taken = tx.0.users.iter().any(|u| {
             u.record.id != id
                 && &u.handle == handle
@@ -202,6 +211,7 @@ impl UserRepository<TxFake> for Fake {
         id: UserId,
         hash: String,
     ) -> Result<bool, UsersError> {
+        self.note("update_password");
         if let Some(u) =
             tx.0.users
                 .iter_mut()
@@ -250,6 +260,7 @@ impl DeviceRepository<TxFake> for Fake {
         tx: &mut TxFake,
         user: UserId,
     ) -> Result<Vec<DeviceId>, DevicesError> {
+        self.note("revoke_devices");
         Ok(tx
             .0
             .devices
@@ -344,6 +355,7 @@ impl EmailCodeRepository<TxFake> for Fake {
         purpose: EmailCodePurpose,
         now: OffsetDateTime,
     ) -> Result<Option<EmailCodeRow>, AuthError> {
+        self.note("lock_code");
         let newest =
             tx.0.codes
                 .iter()
@@ -367,6 +379,7 @@ impl EmailCodeRepository<TxFake> for Fake {
         id: Uuid,
         _: OffsetDateTime,
     ) -> Result<(), AuthError> {
+        self.note("record_failure");
         if let Some(row) = tx.0.codes.iter_mut().find(|row| row.code.id == id) {
             row.attempts += 1;
             if row.attempts >= 5 {
@@ -376,6 +389,7 @@ impl EmailCodeRepository<TxFake> for Fake {
         Ok(())
     }
     async fn consume(&self, tx: &mut TxFake, id: Uuid, _: OffsetDateTime) -> Result<(), AuthError> {
+        self.note("consume");
         if let Some(row) = tx.0.codes.iter_mut().find(|row| row.code.id == id) {
             row.used = true;
         }
@@ -387,6 +401,7 @@ impl EmailCodeRepository<TxFake> for Fake {
         user_id: UserId,
         _: OffsetDateTime,
     ) -> Result<(), AuthError> {
+        self.note("invalidate");
         for row in &mut tx.0.codes {
             if row.code.user_id == user_id && !row.used {
                 row.used = true;
@@ -486,6 +501,7 @@ impl SessionRepository<TxFake> for Fake {
         id: UserId,
         _: OffsetDateTime,
     ) -> Result<(), AuthError> {
+        self.note("revoke_sessions");
         for s in &mut tx.0.sessions {
             if s.user == id {
                 s.revoked = true;
@@ -525,6 +541,7 @@ impl SessionKicker for Fake {
         self.0.lock().unwrap().kicked_devices.push(id);
     }
     fn kick_user(&self, id: UserId) {
+        self.note("kick_user");
         self.0.lock().unwrap().kicked_users.push(id);
     }
 }
@@ -615,9 +632,15 @@ pub fn harness() -> (AuthService<Ports>, TestEmail, Fake) {
     };
     let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
     let email = ports.email.clone();
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut hasher = PasswordHasherPool::new(2);
+    #[cfg(test)]
+    {
+        hasher.trace = Some(fake.0.lock().unwrap().trace.clone());
+    }
     let service = AuthService::new(
         ports,
-        PasswordHasherPool::new(2),
+        hasher,
         TokenKeyring::new("key".into(), vec![("key".into(), pair.secret)]).unwrap(),
         "https://relay.example".into(),
     );
@@ -625,6 +648,51 @@ pub fn harness() -> (AuthService<Ports>, TestEmail, Fake) {
 }
 
 impl Fake {
+    fn note(&self, call: &'static str) {
+        let trace = self.0.lock().unwrap().trace.clone();
+        trace.lock().unwrap().push(call);
+    }
+    /// Takes every port call and Argon2 job recorded since the last take.
+    pub fn take_trace(&self) -> Vec<&'static str> {
+        let trace = self.0.lock().unwrap().trace.clone();
+        std::mem::take(&mut *trace.lock().unwrap())
+    }
+    pub fn delete_user(&self, email: &str) {
+        for user in &mut self.0.lock().unwrap().users {
+            if user.record.email.normalized() == email {
+                user.record.deleted_at = Some(OffsetDateTime::UNIX_EPOCH);
+            }
+        }
+    }
+    /// Expires, or marks used, every code of the user with this email.
+    pub fn retire_codes(&self, email: &str, expire: bool) {
+        let mut state = self.0.lock().unwrap();
+        let ids: Vec<UserId> = state
+            .users
+            .iter()
+            .filter(|u| u.record.email.normalized() == email)
+            .map(|u| u.record.id)
+            .collect();
+        for row in &mut state.codes {
+            if ids.contains(&row.code.user_id) {
+                if expire {
+                    row.code.expires_at = OffsetDateTime::UNIX_EPOCH;
+                } else {
+                    row.used = true;
+                }
+            }
+        }
+    }
+    /// Wrong attempts counted across every code.
+    pub fn attempts(&self) -> i32 {
+        self.0
+            .lock()
+            .unwrap()
+            .codes
+            .iter()
+            .map(|c| c.attempts)
+            .sum()
+    }
     /// Holds the next user lookup (login's first step) until `resume` is notified;
     /// `reached` is notified when it starts waiting.
     pub fn pause_next_find(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
