@@ -128,7 +128,8 @@ On close `4012` (`ADR-040`: a newer connection of this device replaced this
 one), `listen` prints `replaced` and exits with status 3; `send` exits with
 status 3 too. Neither refreshes, reconnects or clears anything: the saved
 session and cursor stay, and running the command again reconnects. The
-connection lock below stays in force. The server does not send `4012` yet.
+connection lock below stays in force. In production, the server emits `4012`
+only after the owner's phone and Mac clients are upgraded (`ADR-040`).
 
 On close `4001` (or a `401` upgrade), `listen` refreshes (or reconnects with a
 token already rotated in-band or by another command before refreshing) and

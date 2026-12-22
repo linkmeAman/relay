@@ -4,15 +4,17 @@ mod authentication;
 mod connection;
 pub mod handler;
 pub mod kicker;
+mod metrics;
 mod rate_limit;
 mod registry;
 mod upgrade;
 
 pub use connection::{
-    FrameSink, FrameSource, HEARTBEAT_INTERVAL, IDLE_TIMEOUT, InboundHandler, ReplaceHook,
-    ReplaceStage, WsFrame, spawn, spawn_with,
+    CLOSE_TIMEOUT, FrameSink, FrameSource, HEARTBEAT_INTERVAL, IDLE_TIMEOUT, InboundHandler,
+    WsFrame, spawn, spawn_with,
 };
 pub use handler::{EventSyncer, MessageSender, WsHandler};
+pub use metrics::{CloseOutcome, CloseReason, InMemoryCloseMetrics, WsCloseMetrics};
 pub use rate_limit::SendLimiter;
 pub use registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry};
 pub use upgrade::{UpgradeHook, UpgradeStage, WsState, router};
@@ -23,7 +25,7 @@ mod tests {
     use super::*;
     use crate::transport::ws::{ConnectionIdentity, ConnectionRegistry};
     use relay_protocol::{CloseCode, limits::OUTBOUND_BUFFER_FRAMES};
-    use std::{io, time::Duration};
+    use std::{io, sync::Arc, time::Duration};
     use tokio::{sync::mpsc, task::JoinSet, time::advance};
     use tokio_util::sync::CancellationToken;
 
@@ -38,17 +40,32 @@ mod tests {
     struct Sink {
         frames: mpsc::Sender<WsFrame>,
         blocked: bool,
+        block_close: bool,
+        close_delay: Option<Duration>,
     }
 
     impl FrameSink for Sink {
         async fn send(&mut self, frame: WsFrame) -> io::Result<()> {
-            if self.blocked {
+            if matches!(frame, WsFrame::Close(_)) {
+                if self.block_close {
+                    std::future::pending::<()>().await;
+                }
+                if let Some(delay) = self.close_delay {
+                    tokio::time::sleep(delay).await;
+                }
+            } else if self.blocked {
                 std::future::pending::<()>().await;
             }
             self.frames.send(frame).await.map_err(io::Error::other)
         }
 
         async fn close(&mut self, code: CloseCode) -> io::Result<()> {
+            if self.block_close {
+                std::future::pending::<()>().await;
+            }
+            if let Some(delay) = self.close_delay {
+                tokio::time::sleep(delay).await;
+            }
             self.frames
                 .send(WsFrame::Close(Some(code.as_u16())))
                 .await
@@ -68,6 +85,7 @@ mod tests {
         registry: ConnectionRegistry,
         tasks: JoinSet<io::Result<()>>,
         drain: CancellationToken,
+        metrics: Arc<InMemoryCloseMetrics>,
     }
 
     fn identity(n: u128) -> ConnectionIdentity {
@@ -85,6 +103,7 @@ mod tests {
                 registry: ConnectionRegistry::default(),
                 tasks: JoinSet::new(),
                 drain: CancellationToken::new(),
+                metrics: Arc::new(InMemoryCloseMetrics::default()),
             }
         }
 
@@ -97,9 +116,23 @@ mod tests {
             mpsc::Sender<io::Result<WsFrame>>,
             mpsc::Receiver<WsFrame>,
         ) {
+            self.connect_with_sink(id, blocked, false, None)
+        }
+
+        fn connect_with_sink(
+            &mut self,
+            id: ConnectionIdentity,
+            blocked: bool,
+            block_close: bool,
+            close_delay: Option<Duration>,
+        ) -> (
+            ConnectionHandle,
+            mpsc::Sender<io::Result<WsFrame>>,
+            mpsc::Receiver<WsFrame>,
+        ) {
             let (in_tx, in_rx) = mpsc::channel(8);
             let (out_tx, out_rx) = mpsc::channel(16);
-            let handle = spawn(
+            let handle = connection::spawn_with_metrics(
                 &mut self.tasks,
                 self.registry.clone(),
                 id,
@@ -107,9 +140,12 @@ mod tests {
                 Sink {
                     frames: out_tx,
                     blocked,
+                    block_close,
+                    close_delay,
                 },
-                Echo,
+                |_| Echo,
                 self.drain.clone(),
+                Arc::clone(&self.metrics) as Arc<dyn WsCloseMetrics>,
             );
             (handle, in_tx, out_rx)
         }
@@ -430,6 +466,8 @@ mod tests {
                 Sink {
                     frames: sink,
                     blocked,
+                    block_close: false,
+                    close_delay: None,
                 },
                 Expiring(tokio::time::Instant::now() + Duration::from_secs(5)),
                 f.drain.clone(),
@@ -449,6 +487,8 @@ mod tests {
             assert!(f.registry.is_empty());
         }
     }
+
+    use connection::{ReplaceHook, ReplaceStage};
 
     struct ReplaceBarrier {
         armed: std::sync::Mutex<Option<ArmedReplace>>,
@@ -527,6 +567,20 @@ mod tests {
             mpsc::Sender<io::Result<WsFrame>>,
             mpsc::Receiver<WsFrame>,
         ) {
+            self.connect_with_replace_hook_sink(id, hook, false, false)
+        }
+
+        fn connect_with_replace_hook_sink(
+            &mut self,
+            id: ConnectionIdentity,
+            hook: ReplaceHook,
+            blocked: bool,
+            block_close: bool,
+        ) -> (
+            ConnectionHandle,
+            mpsc::Sender<io::Result<WsFrame>>,
+            mpsc::Receiver<WsFrame>,
+        ) {
             let (in_tx, in_rx) = mpsc::channel(8);
             let (out_tx, out_rx) = mpsc::channel(16);
             let handle = connection::spawn_with_replace_hook(
@@ -536,10 +590,13 @@ mod tests {
                 Source(in_rx),
                 Sink {
                     frames: out_tx,
-                    blocked: false,
+                    blocked,
+                    block_close,
+                    close_delay: None,
                 },
                 |_| Echo,
                 self.drain.clone(),
+                Arc::clone(&self.metrics) as Arc<dyn WsCloseMetrics>,
                 hook,
             );
             (handle, in_tx, out_rx)
@@ -757,51 +814,81 @@ mod tests {
         }
     }
 
-    /// Proves `closing` needs no independent cap: every entry is owned by a live
-    /// connection task (`Registration`) and is reclaimed immediately on abort or exit.
+    /// Proves `closing` stays bounded under the 2-second deadline without task aborts when
+    /// a non-reading peer blocks close sends and the same device reconnects repeatedly (`ADR-052`).
     #[tokio::test(start_paused = true)]
-    async fn ws_closing_entries_are_owned_by_live_tasks_and_cleared_on_abort() {
-        // Case A: abort displaced tasks before they are even polled (before commit).
+    async fn ws_closing_set_stays_bounded_when_non_reading_peer_blocks_close_and_device_reconnects_repeatedly()
+     {
+        // Case A: non-reading peer blocks close sends while the same device reconnects in bursts.
         {
             let mut f = Fixture::new();
+            let mut keep_alive = Vec::new();
+            for burst in 0..3_u128 {
+                for step in 0..4_u128 {
+                    let session = burst * 10 + step + 1;
+                    let conn =
+                        f.connect_with_sink(device_session(2, session, 100), true, true, None);
+                    keep_alive.push(conn);
+                    tokio::task::yield_now().await;
+                }
+                // Before the 2s deadline, only the latest connection is live; prior ones are closing.
+                assert_eq!(f.registry.len(), 1);
+                advance(CLOSE_TIMEOUT - Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
+                let expected_tasks = if burst == 0 { 4 } else { 5 };
+                assert_eq!(f.tasks.len(), expected_tasks);
+
+                // At the 2s deadline, every displaced connection exits cleanly without aborts.
+                advance(Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
+                while let Some(res) = f.tasks.try_join_next() {
+                    res.unwrap().unwrap();
+                }
+                assert_eq!(f.tasks.len(), 1);
+                assert_eq!(f.registry.len(), 1);
+                assert_eq!(f.registry.closing_len(), 0);
+            }
+            assert_eq!(
+                f.metrics.deadline_expiries(CloseReason::ConnectionReplaced),
+                11
+            );
+            f.finish().await;
+        }
+
+        // Case B: already-closing (4008) non-reading connections are displaced repeatedly and sit
+        // in `closing` until their 2-second deadline expires without task aborts.
+        {
+            let mut f = Fixture::new();
+            let mut keep_alive = Vec::new();
             for session in 1..=5_u128 {
-                let (_, _in, _out) = f.connect(device_session(2, session, 100), false);
+                let (h, in_tx, out_rx) =
+                    f.connect_with_sink(device_session(2, session, 100), true, true, None);
+                tokio::task::yield_now().await;
+                if session < 5 {
+                    for _ in 0..=OUTBOUND_BUFFER_FRAMES {
+                        let _ = h.try_send(WsFrame::Text("fill".into()));
+                    }
+                    tokio::task::yield_now().await;
+                }
+                keep_alive.push((h, in_tx, out_rx));
             }
             assert_eq!(f.registry.len(), 1);
             assert_eq!(f.registry.closing_len(), 4);
-            assert!(f.registry.closing_len() <= f.tasks.len());
 
-            f.tasks.abort_all();
-            while let Some(res) = f.tasks.join_next().await {
-                assert!(res.unwrap_err().is_cancelled());
+            advance(CLOSE_TIMEOUT - Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(f.registry.closing_len(), 4);
+
+            advance(Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            while let Some(res) = f.tasks.try_join_next() {
+                res.unwrap().unwrap();
             }
-            assert!(f.registry.is_empty());
+            assert_eq!(f.registry.len(), 1);
             assert_eq!(f.registry.closing_len(), 0);
-        }
-
-        // Case B: abort displaced tasks while paused inside BeforeCommit in closing.
-        {
-            let mut f = Fixture::new();
-            let barrier_a = ReplaceBarrier::new();
-            let barrier_b = ReplaceBarrier::new();
-            let (reached_a, _release_a) = barrier_a.arm(ReplaceStage::BeforeCommit);
-            let (reached_b, _release_b) = barrier_b.arm(ReplaceStage::BeforeCommit);
-            let (_, _in_a, _out_a) =
-                f.connect_with_replace_hook(device_session(2, 10, 100), barrier_a.hook());
-            let (_, _in_b, _out_b) =
-                f.connect_with_replace_hook(device_session(2, 11, 100), barrier_b.hook());
-            reached_a.await.unwrap();
-            let (_, _in_c, _out_c) = f.connect(device_session(2, 12, 100), false);
-            reached_b.await.unwrap();
-            assert_eq!(f.registry.closing_len(), 2);
-            assert!(f.registry.closing_len() < f.tasks.len());
-
-            f.tasks.abort_all();
-            while let Some(res) = f.tasks.join_next().await {
-                assert!(res.unwrap_err().is_cancelled());
-            }
-            assert!(f.registry.is_empty());
-            assert_eq!(f.registry.closing_len(), 0);
+            assert_eq!(f.tasks.len(), 1);
+            assert_eq!(f.metrics.deadline_expiries(CloseReason::SlowConsumer), 4);
+            f.finish().await;
         }
     }
 
@@ -843,6 +930,381 @@ mod tests {
             assert_eq!(out_b.recv().await, Some(WsFrame::Close(Some(4010))));
             assert!(f.registry.is_empty());
             assert_eq!(f.registry.closing_len(), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_every_close_reason_completes_before_deadline_and_expires_at_two_seconds() {
+        struct ScriptedHandler {
+            auth_at: Option<tokio::time::Instant>,
+            reply_close: Option<u16>,
+        }
+        impl InboundHandler for ScriptedHandler {
+            async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
+                Ok(self.reply_close.map(|c| WsFrame::Close(Some(c))))
+            }
+            fn auth_deadline(&self) -> Option<tokio::time::Instant> {
+                self.auth_at
+            }
+        }
+
+        let cases = [
+            (CloseReason::Unauthorized, Some(4001)),
+            (CloseReason::SessionRevoked, Some(4002)),
+            (CloseReason::ProtocolViolation, Some(4003)),
+            (CloseReason::SlowConsumer, Some(4008)),
+            (CloseReason::RateLimited, Some(4009)),
+            (CloseReason::ServerDraining, Some(4010)),
+            (CloseReason::ConnectionReplaced, Some(4012)),
+            (CloseReason::IdleTimeout, Some(1000)),
+            (CloseReason::PeerClosed, Some(1000)),
+        ];
+
+        for (reason, expected_code) in cases {
+            for expire in [false, true] {
+                let mut f = Fixture::new();
+                let id = device_session(2, 10, 100);
+                let (in_tx, in_rx) = mpsc::channel(8);
+                let (out_tx, mut out_rx) = mpsc::channel(16);
+                let auth_at = (reason == CloseReason::Unauthorized)
+                    .then(|| tokio::time::Instant::now() + Duration::from_secs(5));
+                let reply_close = (reason == CloseReason::RateLimited).then_some(4009);
+                let close_delay = (!expire).then(|| Duration::from_millis(500));
+                let handle = connection::spawn_with_metrics(
+                    &mut f.tasks,
+                    f.registry.clone(),
+                    id,
+                    Source(in_rx),
+                    Sink {
+                        frames: out_tx,
+                        blocked: false,
+                        block_close: expire,
+                        close_delay,
+                    },
+                    |_| ScriptedHandler {
+                        auth_at,
+                        reply_close,
+                    },
+                    f.drain.clone(),
+                    Arc::clone(&f.metrics) as Arc<dyn WsCloseMetrics>,
+                );
+                tokio::task::yield_now().await;
+
+                let mut _replacement = None;
+                match reason {
+                    CloseReason::Unauthorized => advance(Duration::from_secs(5)).await,
+                    CloseReason::SessionRevoked => f.registry.revoke_session(id.session_id),
+                    CloseReason::ProtocolViolation => handle.trigger_protocol_close(
+                        WsFrame::Text(r#"{"type":"error"}"#.into()),
+                        CloseCode::ProtocolViolation,
+                    ),
+                    CloseReason::SlowConsumer => {
+                        for _ in 0..=OUTBOUND_BUFFER_FRAMES {
+                            let _ = handle.try_send(WsFrame::Text("x".into()));
+                        }
+                    }
+                    CloseReason::RateLimited => {
+                        in_tx.send(Ok(WsFrame::Text("flood".into()))).await.unwrap();
+                    }
+                    CloseReason::ServerDraining => f.drain.cancel(),
+                    CloseReason::ConnectionReplaced => {
+                        _replacement = Some(f.connect(device_session(2, 11, 101), false));
+                    }
+                    CloseReason::IdleTimeout => advance(IDLE_TIMEOUT).await,
+                    CloseReason::PeerClosed => {
+                        in_tx.send(Ok(WsFrame::Close(Some(1000)))).await.unwrap();
+                    }
+                }
+                tokio::task::yield_now().await;
+
+                if expire {
+                    advance(CLOSE_TIMEOUT - Duration::from_millis(1)).await;
+                    tokio::task::yield_now().await;
+                    assert!(
+                        f.tasks.try_join_next().is_none(),
+                        "{reason:?} expired too early"
+                    );
+                    advance(Duration::from_millis(1)).await;
+                    tokio::task::yield_now().await;
+                    let completed = f.tasks.try_join_next().expect("must exit at 2s");
+                    completed.unwrap().unwrap();
+                    assert_eq!(f.metrics.deadline_expiries(reason), 1, "{reason:?}");
+                    assert_eq!(
+                        f.metrics
+                            .last_duration(reason, CloseOutcome::DeadlineExpired),
+                        Some(CLOSE_TIMEOUT),
+                        "{reason:?}"
+                    );
+                } else {
+                    advance(Duration::from_millis(499)).await;
+                    tokio::task::yield_now().await;
+                    assert!(
+                        f.tasks.try_join_next().is_none(),
+                        "{reason:?} completed before 500ms"
+                    );
+                    advance(Duration::from_millis(1)).await;
+                    tokio::task::yield_now().await;
+                    let completed = f.tasks.try_join_next().expect("must exit at 500ms");
+                    completed.unwrap().unwrap();
+                    let mut saw_close = None;
+                    while let Ok(frame) = out_rx.try_recv() {
+                        if let WsFrame::Close(code) = frame {
+                            saw_close = code;
+                        }
+                    }
+                    assert_eq!(saw_close, expected_code, "{reason:?}");
+                    assert_eq!(
+                        f.metrics.attempts(reason, CloseOutcome::Completed),
+                        1,
+                        "{reason:?}"
+                    );
+                    assert_eq!(f.metrics.deadline_expiries(reason), 0, "{reason:?}");
+                    assert_eq!(
+                        f.metrics.last_duration(reason, CloseOutcome::Completed),
+                        Some(Duration::from_millis(500)),
+                        "{reason:?}"
+                    );
+                }
+                assert_eq!(f.registry.closing_len(), 0, "{reason:?}");
+                f.finish().await;
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_4003_blocked_preface_or_close_send_expires_at_two_seconds() {
+        // Blocked preface send expires at 2s.
+        {
+            let mut f = Fixture::new();
+            let (handle, _in, mut out) =
+                f.connect_with_sink(device_session(2, 10, 100), true, false, None);
+            tokio::task::yield_now().await;
+            handle.trigger_protocol_close(
+                WsFrame::Text("unsupported".into()),
+                CloseCode::ProtocolViolation,
+            );
+            advance(CLOSE_TIMEOUT - Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            assert!(f.tasks.try_join_next().is_none());
+            advance(Duration::from_millis(1)).await;
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert!(out.try_recv().is_err());
+            assert_eq!(
+                f.metrics.deadline_expiries(CloseReason::ProtocolViolation),
+                1
+            );
+        }
+        // Preface succeeds, then blocked 4003 close send expires at 2s.
+        {
+            let mut f = Fixture::new();
+            let (handle, _in, mut out) =
+                f.connect_with_sink(device_session(2, 11, 100), false, true, None);
+            tokio::task::yield_now().await;
+            handle.trigger_protocol_close(
+                WsFrame::Text("unsupported".into()),
+                CloseCode::ProtocolViolation,
+            );
+            assert_eq!(out.recv().await, Some(WsFrame::Text("unsupported".into())));
+            advance(CLOSE_TIMEOUT - Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            assert!(f.tasks.try_join_next().is_none());
+            advance(Duration::from_millis(1)).await;
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(
+                f.metrics.deadline_expiries(CloseReason::ProtocolViolation),
+                1
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_ordinary_writes_have_no_deadline_and_close_trigger_interrupts_blocked_write() {
+        // An in-flight ordinary data write stays blocked for 10 seconds without timing out,
+        // then is immediately interrupted by a close trigger and delivers the close code
+        // (or expires 2 seconds after the trigger if close itself is blocked).
+        for block_close in [false, true] {
+            let mut f = Fixture::new();
+            let id = device_session(2, 10, 100);
+            let (handle, in_tx, mut out) = f.connect_with_sink(id, true, block_close, None);
+            handle
+                .try_send(WsFrame::Text("blocked-write".into()))
+                .unwrap();
+            tokio::task::yield_now().await;
+
+            // Ordinary write stays open across 10s (with inbound pongs keeping idle reset).
+            for _ in 0..5 {
+                advance(Duration::from_secs(2)).await;
+                in_tx.send(Ok(WsFrame::Pong(vec![1]))).await.unwrap();
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(f.registry.len(), 1);
+            assert!(f.tasks.try_join_next().is_none());
+            assert_eq!(f.metrics.total_attempts(), 0);
+
+            // Now fire a close trigger at t = 10s.
+            f.registry.revoke_session(id.session_id);
+            tokio::task::yield_now().await;
+            if block_close {
+                advance(CLOSE_TIMEOUT - Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
+                assert!(f.tasks.try_join_next().is_none());
+                advance(Duration::from_millis(1)).await;
+                f.tasks.join_next().await.unwrap().unwrap().unwrap();
+                assert_eq!(f.metrics.deadline_expiries(CloseReason::SessionRevoked), 1);
+                assert_eq!(
+                    f.metrics
+                        .last_duration(CloseReason::SessionRevoked, CloseOutcome::DeadlineExpired),
+                    Some(CLOSE_TIMEOUT)
+                );
+            } else {
+                assert_eq!(out.recv().await, Some(WsFrame::Close(Some(4002))));
+                f.tasks.join_next().await.unwrap().unwrap().unwrap();
+                assert_eq!(
+                    f.metrics
+                        .attempts(CloseReason::SessionRevoked, CloseOutcome::Completed),
+                    1
+                );
+            }
+            assert!(f.registry.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_replacement_after_another_close_does_not_restart_deadline_or_override_code() {
+        // Case A: 4008 slow-consumer close starts at t = 0 (blocked); B replaces A at t = 1.2s.
+        // A's deadline still expires at t = 2.0s (0.8s after B), not t = 3.2s.
+        {
+            let mut f = Fixture::new();
+            let (h_a, _in_a, _out_a) =
+                f.connect_with_sink(device_session(2, 10, 100), true, true, None);
+            tokio::task::yield_now().await;
+            for _ in 0..=OUTBOUND_BUFFER_FRAMES {
+                let _ = h_a.try_send(WsFrame::Text("fill".into()));
+            }
+            tokio::task::yield_now().await;
+
+            advance(Duration::from_millis(1200)).await;
+            let (_h_b, _in_b, mut out_b) = f.connect(device_session(2, 11, 100), false);
+            assert_eq!(f.registry.closing_len(), 1);
+
+            advance(Duration::from_millis(799)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(f.registry.closing_len(), 1);
+
+            advance(Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            f.tasks
+                .try_join_next()
+                .expect("A must finish at t=2s")
+                .unwrap()
+                .unwrap();
+            assert_eq!(f.registry.closing_len(), 0);
+            assert_eq!(f.registry.len(), 1);
+            assert_eq!(f.metrics.deadline_expiries(CloseReason::SlowConsumer), 1);
+            assert_eq!(
+                f.metrics
+                    .attempts(CloseReason::ConnectionReplaced, CloseOutcome::Completed),
+                0
+            );
+            f.registry.send_to_user(
+                device_session(2, 11, 100).user_id,
+                WsFrame::Text("b".into()),
+            );
+            assert_eq!(out_b.recv().await, Some(WsFrame::Text("b".into())));
+            f.finish().await;
+        }
+
+        // Case B: 4008 close completes at t = 1.5s after B displaced A at t = 1.2s -> A still
+        // emits its original 4008 (not 4012) and clears `closing`.
+        {
+            let mut f = Fixture::new();
+            let (h_a, _in_a, mut out_a) = f.connect_with_sink(
+                device_session(2, 10, 100),
+                false,
+                false,
+                Some(Duration::from_millis(1500)),
+            );
+            tokio::task::yield_now().await;
+            for _ in 0..=OUTBOUND_BUFFER_FRAMES {
+                let _ = h_a.try_send(WsFrame::Text("fill".into()));
+            }
+            tokio::task::yield_now().await;
+
+            advance(Duration::from_millis(1200)).await;
+            let (_h_b, _in_b, _out_b) = f.connect(device_session(2, 11, 100), false);
+            assert_eq!(f.registry.closing_len(), 1);
+
+            advance(Duration::from_millis(300)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4008))));
+            f.tasks
+                .try_join_next()
+                .expect("A finishes at 1.5s")
+                .unwrap()
+                .unwrap();
+            assert_eq!(f.registry.closing_len(), 0);
+            assert_eq!(f.registry.len(), 1);
+            f.finish().await;
+        }
+
+        // Case C: Replacement starts at t = 0, held in BeforeCommit until t = 1.0s when revocation
+        // arrives; revocation does NOT extend the deadline (still expires at t = 2.0s) and wins
+        // as 4002 when writable.
+        {
+            let mut f = Fixture::new();
+            let barrier = ReplaceBarrier::new();
+            let (reached, release) = barrier.arm(ReplaceStage::BeforeCommit);
+            let (_, _in_a, _out_a) = f.connect_with_replace_hook_sink(
+                device_session(2, 10, 100),
+                barrier.hook(),
+                false,
+                true,
+            );
+            let (_, _in_b, _out_b) = f.connect(device_session(2, 11, 101), false);
+            reached.await.unwrap();
+            advance(Duration::from_millis(1000)).await;
+            f.registry
+                .revoke_session(device_session(2, 10, 100).session_id);
+            release.send(()).unwrap();
+            advance(Duration::from_millis(999)).await;
+            tokio::task::yield_now().await;
+            assert!(f.tasks.try_join_next().is_none());
+            advance(Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            f.tasks
+                .try_join_next()
+                .expect("must expire at t=2s")
+                .unwrap()
+                .unwrap();
+            assert_eq!(f.metrics.deadline_expiries(CloseReason::SessionRevoked), 1);
+            assert_eq!(f.registry.closing_len(), 0);
+            f.finish().await;
+        }
+
+        // Case D: BeforeCommit itself stalls past 2s -> expires at t = 2.0s and clears closing.
+        {
+            let mut f = Fixture::new();
+            let barrier = ReplaceBarrier::new();
+            let (reached, _release) = barrier.arm(ReplaceStage::BeforeCommit);
+            let (_, _in_a, _out_a) =
+                f.connect_with_replace_hook(device_session(2, 10, 100), barrier.hook());
+            let (_, _in_b, _out_b) = f.connect(device_session(2, 11, 101), false);
+            reached.await.unwrap();
+            assert_eq!(f.registry.closing_len(), 1);
+            advance(CLOSE_TIMEOUT).await;
+            tokio::task::yield_now().await;
+            f.tasks
+                .try_join_next()
+                .expect("BeforeCommit stall expires at 2s")
+                .unwrap()
+                .unwrap();
+            assert_eq!(f.registry.closing_len(), 0);
+            assert_eq!(f.registry.len(), 1);
+            assert_eq!(
+                f.metrics.deadline_expiries(CloseReason::ConnectionReplaced),
+                1
+            );
+            f.finish().await;
         }
     }
 }

@@ -187,13 +187,15 @@ pub async fn run() -> anyhow::Result<()> {
             background_token.clone(),
         );
     }
+    let ws_close_metrics = Arc::new(crate::transport::ws::InMemoryCloseMetrics::default());
     let ws_state = WsState::new(
         messaging,
         sync,
         Arc::clone(&wake_bus),
         registry,
         ws_drain_token,
-    );
+    )
+    .with_close_metrics(ws_close_metrics);
     let serve_result = serve_with_ordered_drain(
         listener,
         http::router_with_chat(state, conversations, ws_state.clone())

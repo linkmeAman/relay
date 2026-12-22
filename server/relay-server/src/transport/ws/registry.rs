@@ -1,4 +1,4 @@
-use super::WsFrame;
+use super::{WsFrame, connection::CLOSE_TIMEOUT};
 use crate::modules::auth::SessionFamily;
 use relay_domain::{DeviceId, SessionId, UserId};
 use relay_protocol::{CloseCode, limits::OUTBOUND_BUFFER_FRAMES};
@@ -6,7 +6,10 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
-use tokio::sync::mpsc;
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Authenticated identity supplied by the caller before spawning a connection.
@@ -28,11 +31,15 @@ pub struct ConnectionHandle {
     pub(super) revoke: CancellationToken,
     pub(super) replace: CancellationToken,
     pub(super) overflow: CancellationToken,
+    pub(super) protocol_close_token: CancellationToken,
+    pub(super) protocol_close: Arc<Mutex<Option<(WsFrame, CloseCode)>>>,
+    close_deadline: watch::Sender<Option<(Instant, Instant)>>,
 }
 
 impl ConnectionHandle {
     pub(super) fn channel(conn_id: u64) -> (Self, mpsc::Receiver<WsFrame>) {
         let (outbound, receiver) = mpsc::channel(OUTBOUND_BUFFER_FRAMES);
+        let (close_deadline, _) = watch::channel(None);
         (
             Self {
                 conn_id,
@@ -40,18 +47,92 @@ impl ConnectionHandle {
                 revoke: CancellationToken::new(),
                 replace: CancellationToken::new(),
                 overflow: CancellationToken::new(),
+                protocol_close_token: CancellationToken::new(),
+                protocol_close: Arc::new(Mutex::new(None)),
+                close_deadline,
             },
             receiver,
         )
+    }
+
+    /// Starts the single 2-second closure deadline if no earlier close trigger already started it,
+    /// and returns `(started_at, deadline)` (`ADR-052`).
+    pub(super) fn trigger_close_deadline(&self) -> (Instant, Instant) {
+        let mut recorded = None;
+        self.close_deadline.send_if_modified(|slot| {
+            if let Some(pair) = *slot {
+                recorded = Some(pair);
+                false
+            } else {
+                let now = Instant::now();
+                let pair = (now, now + CLOSE_TIMEOUT);
+                *slot = Some(pair);
+                recorded = Some(pair);
+                true
+            }
+        });
+        recorded.unwrap_or_else(|| {
+            let now = Instant::now();
+            (now, now + CLOSE_TIMEOUT)
+        })
+    }
+
+    /// Subscribes to the connection's closure `(started_at, deadline)` watch (`ADR-052`).
+    pub(super) fn subscribe_close_deadline(&self) -> watch::Receiver<Option<(Instant, Instant)>> {
+        self.close_deadline.subscribe()
+    }
+
+    /// Initiates a protocol-violation close (`4003`) with a preface error frame (`PRO-016`),
+    /// starting the single 2-second closure deadline immediately (`ADR-052`).
+    pub(super) fn trigger_protocol_close(&self, preface: WsFrame, code: CloseCode) {
+        self.trigger_close_deadline();
+        let mut slot = self
+            .protocol_close
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some((preface, code));
+        }
+        drop(slot);
+        self.protocol_close_token.cancel();
+    }
+
+    fn revoke_target(&self) -> RevokeTarget {
+        RevokeTarget {
+            revoke: self.revoke.clone(),
+            close_deadline: self.close_deadline.clone(),
+        }
     }
 
     /// All outbound producers use this method so saturation signals a 4008 close.
     pub fn try_send(&self, frame: WsFrame) -> Result<(), mpsc::error::TrySendError<WsFrame>> {
         let result = self.outbound.try_send(frame);
         if matches!(result, Err(mpsc::error::TrySendError::Full(_))) {
+            self.trigger_close_deadline();
             self.overflow.cancel();
         }
         result
+    }
+}
+
+#[derive(Clone)]
+struct RevokeTarget {
+    revoke: CancellationToken,
+    close_deadline: watch::Sender<Option<(Instant, Instant)>>,
+}
+
+impl RevokeTarget {
+    fn revoke(&self) {
+        self.close_deadline.send_if_modified(|slot| {
+            if slot.is_some() {
+                false
+            } else {
+                let now = Instant::now();
+                *slot = Some((now, now + CLOSE_TIMEOUT));
+                true
+            }
+        });
+        self.revoke.cancel();
     }
 }
 
@@ -63,10 +144,10 @@ struct Connections {
     live: LiveConnections,
     /// Connections reserved by [`ConnectionRegistry::reserve`] and not yet admitted:
     /// revocation reaches them, fan-out does not, and they displace nothing.
-    pending: HashMap<u64, (ConnectionIdentity, CancellationToken)>,
+    pending: HashMap<u64, (ConnectionIdentity, RevokeTarget)>,
     /// Displaced connections still closing until close-commit or task teardown:
     /// every revocation scope still reaches them, while fan-out goes only to `live`.
-    closing: HashMap<u64, (ConnectionIdentity, CancellationToken)>,
+    closing: HashMap<u64, (ConnectionIdentity, RevokeTarget)>,
     next_id: u64,
 }
 
@@ -97,7 +178,7 @@ impl ConnectionRegistry {
             let (handle, outbound) = ConnectionHandle::channel(id);
             connections
                 .pending
-                .insert(id, (identity, handle.revoke.clone()));
+                .insert(id, (identity, handle.revoke_target()));
             (id, handle, outbound)
         };
         PendingConnection {
@@ -157,18 +238,18 @@ impl ConnectionRegistry {
         let live = connections
             .live
             .values()
-            .map(|(identity, handle)| (identity, &handle.revoke));
+            .map(|(identity, handle)| (identity, handle.revoke_target()));
         let pending = connections
             .pending
             .values()
-            .map(|(identity, revoke)| (identity, revoke));
+            .map(|(identity, target)| (identity, target.clone()));
         let closing = connections
             .closing
             .values()
-            .map(|(identity, revoke)| (identity, revoke));
-        for (identity, revoke) in live.chain(pending).chain(closing) {
+            .map(|(identity, target)| (identity, target.clone()));
+        for (identity, target) in live.chain(pending).chain(closing) {
             if revoked(identity) {
-                revoke.cancel();
+                target.revoke();
             }
         }
     }
@@ -256,7 +337,10 @@ impl PendingConnection {
             {
                 connections
                     .closing
-                    .insert(previous.conn_id, (prev_identity, previous.revoke.clone()));
+                    .insert(previous.conn_id, (prev_identity, previous.revoke_target()));
+                // Bound displaced closure from closing-set entry unless an earlier
+                // close trigger already started the deadline (`ADR-052`).
+                previous.trigger_close_deadline();
                 if !previous.revoke.is_cancelled() {
                     previous.replace.cancel();
                 }
