@@ -191,7 +191,14 @@ impl<P: AuthPorts> AuthService<P> {
             .map_err(|_| Error::Internal)?
         {
             CreateUserOutcome::HandleTaken => return Err(Error::HandleTaken),
-            CreateUserOutcome::EmailTaken => return Ok(()),
+            CreateUserOutcome::EmailTaken => {
+                // A taken email answers the same 202 as a new one, so it must also
+                // cost the same: a new account hashes a fresh code with Argon2 in
+                // `issue_code`, so hash a throwaway code here too. Nothing is written
+                // and no email is sent (SEC-003, ADR-031).
+                drop(tx);
+                return self.dummy_issue().await;
+            }
             CreateUserOutcome::Created => {}
         }
         let code = self
@@ -1829,6 +1836,50 @@ mod service_tests {
         assert_eq!(task.await.unwrap(), Ok(()));
         s.flush_email().await;
         assert_eq!(s.ports.fake.0.lock().unwrap().codes.len(), 1);
+        assert_eq!(s.ports.email.messages().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn register_with_taken_email_hashes_like_a_new_account_without_side_effects() {
+        use std::sync::atomic::AtomicUsize;
+        let mut s = harness();
+        let calls = Arc::new(AtomicUsize::new(0));
+        s.hasher.on_start = Some(Arc::new({
+            let calls = calls.clone();
+            move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        s.flush_email().await;
+        // A new account runs two Argon2 jobs: the password and the verification code.
+        let new_account = calls.load(Ordering::SeqCst);
+        assert_eq!(new_account, 2);
+        let (users, codes) = {
+            let state = s.ports.fake.0.lock().unwrap();
+            (state.users.len(), state.codes.len())
+        };
+        s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+        // The same 202 for a taken email (case-folded) must cost the same Argon2 work,
+        // so its response time does not reveal that the account exists.
+        s.register(
+            handle("mallory"),
+            Email::parse("A@Example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        s.flush_email().await;
+        assert_eq!(calls.load(Ordering::SeqCst) - new_account, new_account);
+        let state = s.ports.fake.0.lock().unwrap().clone();
+        assert_eq!(state.users.len(), users);
+        assert_eq!(state.codes.len(), codes);
         assert_eq!(s.ports.email.messages().await.len(), 1);
     }
 
