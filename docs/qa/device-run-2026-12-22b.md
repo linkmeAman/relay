@@ -68,3 +68,25 @@ The server and CLI were rebuilt at `8a15d5c` (#41 with the ADR-047 failure delay
 | L6 | `SEC-001`: server log | PASS | 51 records. No message bodies, handles, test emails, passwords, tokens or `Bearer`. The only IP is the server's bind address in the startup line. 0 WARN or ERROR. Login statuses: 10 × 401, 16 × 429, 5 × 200, exactly as the steps predict |
 
 **Observation LOG-1:** during the concurrent logins (L4), two JSON request-log records were written onto one line with a single newline after both. The content is clean, but a strict line-by-line JSON log parser fails on that line. Recorded for triage. It does not affect `SEC-001`.
+
+## Phone run at main 9dc884e
+
+The pending phone rows were run on `main` at `9dc884e` (#40 and #41 merged). The server, CLI and debug APK were all built from that commit using cached dependencies only, and the APK was installed with `adb install -r`. The server ran on a fresh, migrated database, and the phone reached it through `adb reverse`. Account `A` was on the phone and account `B` on the CLI (listener and sender profiles).
+
+The Mac was on the phone's mobile hotspot, so airplane mode was never used. Offline was produced by stopping the server. Temporary screen settings (30-minute timeout, screensaver off, stay awake on USB) were applied with the owner's approval. All of them were restored and checked afterwards: timeout 120000, screensaver 1, stay-awake 0, airplane mode 0, Wi-Fi and data on.
+
+| Row | Step | Result | Observation |
+|---|---|---|---|
+| P1 | Sign-up with email code | PASS | Cold start onto Welcome. Username, email and password steps, then the code step. The code arrived 268 ms after the register 202, verified automatically at 6 digits, then signed in to the empty Chats. Exactly one register request was sent |
+| P1b | Sign out and sign in | PASS | Sign-out returned to Welcome. Sign-in with the correct password got login 200 and opened Chats |
+| P1c | Live chat both ways | PASS | A phone message showed "Sent" and arrived live on the CLI listener. A CLI message appeared live in the open chat |
+| P1d | History after force-stop | PASS | After force-stop and cold relaunch, both messages were shown in order |
+| P1e | Offline send | PASS | With the server stopped: a "Sending" clock and "Waiting for network…". After the restart the message turned "Sent" and arrived exactly once. That took about 43 s after the restart, because the client's backoff had grown during the outage of about 15 s |
+| P2 | Login delay and limit on the phone (`SEC-018`, ADR-047) | PASS (UI-1) | The server answered wrong password 401, wrong password 401, then 429 for a second tap 0.5 s later. After waiting, a wrong password got 401 again, then the correct password got 200. The app made exactly one request per tap (no loop), did not sign out or crash, and kept the form usable. **For 429 the banner reads "Something went wrong on our side. Try again."** (see UI-1) |
+| P4 | WebSocket connect window while backgrounded (`SEC-021`) | PASS | With Relay in the background, CLI sends filled the 20-per-minute window, and the next connect got 429. Relay was foregrounded at 16:33:05 UTC. The window reopened at 16:33:37, 60 s after the oldest admitted connect (the phone's own sign-in). The phone's refused attempts in between got 429. The phone reconnected at 16:33:54, about 50 s after foregrounding and 17 s after the window reopened, with no sign-out. All 20 messages sent during the block then showed as unread, and a new CLI message arrived live |
+| PS | `SEC-001`: app logcat | PASS | 1,408 lines from the Relay processes: no message bodies, handles, test emails, tokens or passwords. The only IP is the debug-only Dart VM service line. Warnings are Android framework messages (input connection, typeface) |
+| SS | `SEC-001`: server log | PASS | 162 lines, same search, 0 hits. The only IP is the server's own bind address at startup. The 9 WARN lines are sqlx slow-statement and slow-acquire timings with SQL text only, caused by host memory pressure |
+
+**UI-1 — login rate limit shows a misleading message:** on `rate_limited` (429) at sign-in, the app shows "Something went wrong on our side. Try again.", which suggests a server fault. It doesn't say to wait, and it ignores `Retry-After`. Login otherwise behaves correctly. Recorded for triage: the app should map `rate_limited` to a "wait and try again" message.
+
+**Observation — WebSocket recovery waits on backoff, not `Retry-After`:** consistent with the client-core observation above, the phone reconnected about 17 s after the window reopened. Recovery is reliable, but a client that honoured `Retry-After` would return sooner.
