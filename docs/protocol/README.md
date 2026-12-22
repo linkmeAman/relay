@@ -68,3 +68,17 @@ its tests pin every number (`ws_close_codes_match_protocol_table`).
   replaced connection with `4002`, so this is additive on envelope version `1`
   (`PRO-013`): no frame, field or existing close code changes meaning.
 
+## Close code `4001`: bounded recovery (`ADR-042`, `PRO-020`, `CE-043`)
+
+`4001` (or an upgrade `401`) still refreshes the access token and reconnects.
+The first rejection only asks for a refresh. Each later rejected connection
+attempt that used a token from a completed HTTPS refresh (the client's own, or
+an in-band or external rotation) counts once; at three the core driver stops in
+`SyncState::ConnectionFailed` (bridge state `connection_failed`) and keeps the
+credentials, cursor and pending sends. Transport errors neither count nor reset.
+Only `sync.caught_up`, a lifecycle resume or an explicit retry (`chat_reconnect`)
+resets the count; an upgrade, a refresh, a send or a retry timer never does.
+A rejected refresh and `4002` still sign out, and `4003` still asks for an
+update. The CLI `listen` applies the same rule, prints `connection failed` and
+exits with status 4; a new invocation is the explicit retry. No wire format
+changes.

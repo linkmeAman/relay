@@ -29,6 +29,9 @@ const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 const HISTORY_MAX_ATTEMPTS: u32 = 4;
 /// Snapshots applied back to back without any event in between before giving up.
 const RESET_MAX_ATTEMPTS: u32 = 2;
+/// Rejected connection attempts that used a refreshed token before `listen` stops
+/// (ADR-042). The first rejection only asks for a refresh and does not count.
+const AUTH_FAILURE_LIMIT: u32 = 3;
 /// Renew this long before access expiry, matching the one-shot commands' 60 s window.
 const RENEW_LEAD: Duration = Duration::from_secs(60);
 /// Pause after a renewal (or a transient renewal failure) before the next attempt.
@@ -93,7 +96,11 @@ pub(crate) async fn listen(
 /// Retry bookkeeping and snapshot deduplication state that survives reconnects.
 #[derive(Default)]
 struct Flags {
+    /// A `4001`/`401` already asked for a refresh since the last `sync.caught_up`, so
+    /// every later attempt uses a refreshed token (ADR-042).
     refreshed_for_4001: bool,
+    /// Rejected attempts since then that used a refreshed token (ADR-042).
+    auth_failures: u32,
     resets_applied: u32,
     /// Messages already rendered by the active `sync.reset_required` snapshot, keyed by
     /// `(conversation_id, message_id)` so catch-up replay commits and acknowledges them without
@@ -124,6 +131,7 @@ async fn listen_with_schedule(
     let mut reconnector = Reconnector::new(schedule);
     let mut flags = Flags {
         refreshed_for_4001: false,
+        auth_failures: 0,
         resets_applied: 0,
         suppressed_snapshot_messages: HashSet::new(),
     };
@@ -240,8 +248,10 @@ async fn listen_with_schedule(
     }
 }
 
-/// Refreshes once per run of `4001`/`401` rejections; a second rejection in a row ends the
-/// listener instead of looping.
+/// Refreshes after a `4001`/`401` rejection. The first rejection since `sync.caught_up`
+/// only refreshes; the third later one ends the listener with the saved session kept
+/// instead of looping (ADR-042). Each rejection ends one connection attempt, so it
+/// counts once. A rejected refresh still signs out inside `renew`.
 async fn recover_unauthorized(
     api: &ApiClient,
     store: &Store,
@@ -249,7 +259,11 @@ async fn recover_unauthorized(
     flags: &mut Flags,
 ) -> Result<(), Error> {
     if flags.refreshed_for_4001 {
-        return Err(Error::Ws(WsError::Unauthorized));
+        flags.auth_failures += 1;
+        if flags.auth_failures >= AUTH_FAILURE_LIMIT {
+            println!("connection failed");
+            return Err(Error::ConnectionFailed);
+        }
     }
     renew(api, store, state, Renewal::UnlessNewerOnDisk).await?;
     flags.refreshed_for_4001 = true;
@@ -335,7 +349,10 @@ impl Connection<'_> {
                         }
                     }
                     Ok(ServerFrame::SyncCaughtUp { payload, .. }) => {
+                        // Only caught-up resets the ADR-042 count, never an upgrade,
+                        // an acknowledged event or a refresh.
                         flags.refreshed_for_4001 = false;
+                        flags.auth_failures = 0;
                         flags.resets_applied = 0;
                         flags.suppressed_snapshot_messages.clear();
                         println!("caught up at {}", payload.head.0);
@@ -423,7 +440,6 @@ impl Connection<'_> {
         {
             return Ok(Some(ListenStep::TransientDrop));
         }
-        flags.refreshed_for_4001 = false;
         flags.resets_applied = 0;
         // Another command rotated the session: move this socket onto the newer token.
         if adopted && send_auth_refresh(self.sender, state).await.is_err() {

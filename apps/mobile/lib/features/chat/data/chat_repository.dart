@@ -17,7 +17,9 @@ final chatRepositoryProvider = Provider<ChatRepository>(
 /// local data stays as it is (ADR-029). `replaced` is the server's close 4012:
 /// a newer connection of this device took over, so the engine stopped while
 /// keeping the session; only [ChatRepository.reconnect] or a resume restarts it
-/// (ADR-040).
+/// (ADR-040). `connectionFailed` is the same kind of stop after the server
+/// rejected three connections that used a refreshed token: the session is kept
+/// and only a retry or a resume tries again (ADR-042, UID-023).
 enum ConnectionPhase {
   live,
   connecting,
@@ -26,6 +28,7 @@ enum ConnectionPhase {
   updateRequired,
   serverUpdateNeeded,
   replaced,
+  connectionFailed,
 }
 
 abstract class ChatRepository {
@@ -61,12 +64,12 @@ abstract class ChatRepository {
   Future<void> discard(String conversationId, String clientMessageId);
 
   /// What the engine can do now: `live`, `connecting`, `updating`, `offline`,
-  /// `updateRequired`, `serverUpdateNeeded` or `replaced` (UID-018, UID-022,
-  /// ADR-029, ADR-040).
+  /// `updateRequired`, `serverUpdateNeeded`, `replaced` or `connectionFailed`
+  /// (UID-018, UID-022, UID-023, ADR-029, ADR-040, ADR-042).
   Stream<ConnectionPhase> watchConnection();
 
-  /// Reconnects after `replaced` with the same session; nothing else restarts
-  /// a replaced engine (ADR-040).
+  /// Reconnects after `replaced` or retries after `connectionFailed` with the
+  /// same session; nothing else restarts such an engine (ADR-040, ADR-042).
   Future<void> reconnect();
 
   /// Whether [handle] belongs to the signed-in account, so the new chat form can

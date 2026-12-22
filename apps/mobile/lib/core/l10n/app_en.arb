@@ -402,6 +402,14 @@
   "@connectionReconnect": {
     "description": "Screen-reader hint for what tapping the replaced-connection banner does (ADR-040)."
   },
+  "connectionFailed": "Can't connect – Retry",
+  "@connectionFailed": {
+    "description": "Tappable connection banner after the server rejected three connection attempts that used refreshed credentials (ADR-042, UID-023). The session is kept; tapping retries. No sign-out and no modal."
+  },
+  "connectionRetry": "Retry",
+  "@connectionRetry": {
+    "description": "Screen-reader hint for what tapping the can't-connect banner does (ADR-042)."
+  },
   "newChatSearchHint": "friend_username",
   "@newChatSearchHint": {
     "description": "Hint of the New chat search field, after the @ prefix (design/14 §2)."

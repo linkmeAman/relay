@@ -110,7 +110,7 @@ the server needs an upgrade.
 new access token on the open socket, so the server does not close it with
 `4001`. If another command already saved newer tokens, it sends those instead.
 A renewal that fails transiently (no response, `429`, `5xx`) is retried after 5 s. `listen` still
-refreshes once on close `4001`, clears the session on close `4002` (unless
+refreshes on close `4001`, clears the session on close `4002` (unless
 another command already saved a different session), reconnects with
 `Reconnector` backoff (max 5 attempts), and exits cleanly on Ctrl-C.
 
@@ -119,6 +119,14 @@ one), `listen` prints `replaced` and exits with status 3; `send` exits with
 status 3 too. Neither refreshes, reconnects or clears anything: the saved
 session and cursor stay, and running the command again reconnects. The
 connection lock below stays in force. The server does not send `4012` yet.
+
+On close `4001` (or a `401` upgrade or history read), `listen` refreshes and
+reconnects. The first rejection since `sync.caught_up` only refreshes; after
+the third later rejection, each made with a refreshed token, `listen` prints
+`connection failed` and exits with status 4 (`ADR-042`). The saved session and
+cursor stay, so running `listen` again retries with a fresh count. Transient
+drops do not count, and only `sync.caught_up` resets the count. A rejected
+refresh still clears the session as before.
 
 On close `4002`, both `send` and `listen` clear the saved session at once and
 exit with `session_revoked`; they do not check the session first (`CE-043`,
@@ -176,6 +184,7 @@ features, CLI commands/platform, configuration paths and refresh window.
 | WS listen `message.new` body lookup, `me`/`them`/unavailable formatting | `live::tests::formats_message_body_lines_for_me_them_and_unavailable`, `relay-cli/tests/live.rs::listen_fetches_and_prints_message_body_and_handles_unavailable` |
 | WS listen `4002` session clear, `4001` refresh, `sync.reset_required`, 5-attempt cap | `listen_clears_session_on_4002_and_exits_nonzero`, `listen_refreshes_once_on_4001_and_reconnects`, `listen_handles_sync_reset_required_and_reconnects_at_zero`, `live::tests::listen_transient_drops_exhaust_five_reconnect_attempts` |
 | `4002` during `send` clears the session without a `GET /v1/me` check; `send` and a second `listen` refuse while `listen` runs on one config directory, open no socket, and work again after the listener dies | `relay-cli/tests/live.rs::send_clears_session_on_4002_without_checking_me`, `relay-cli/tests/listen_recovery.rs::send_refuses_while_listen_runs_and_works_after_the_listener_dies`, `session::tests::connection_lock_is_exclusive_and_released_on_drop` |
+| `4001` after a refresh: the third counted rejection stops `listen` with `connection failed` and exit status 4, keeps the session and cursor; transient drops neither count nor reset; `sync.caught_up` resets | `relay-cli/tests/live.rs::listen_stops_after_three_post_refresh_rejections_and_keeps_session`, `relay-cli/tests/live.rs::listen_caught_up_resets_the_post_refresh_rejection_count`, `tests::connection_failed_has_its_own_message_and_exit_status` |
 | `4012` stops `listen` with `replaced` and exit status 3, keeps the session and cursor, makes no second connection, and a later `listen` resumes; `send` keeps the session and does not retry | `relay-cli/tests/live.rs::listen_stops_on_4012_keeps_session_and_does_not_reconnect`, `relay-cli/tests/live.rs::send_keeps_session_on_4012_without_retrying`, `tests::replaced_has_its_own_message_and_exit_status` |
 
 The initial parser, origin-validation and file-permission tests were run red

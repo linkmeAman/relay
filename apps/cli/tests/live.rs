@@ -479,6 +479,156 @@ fn listen_refreshes_once_on_4001_and_reconnects() {
     thread.join().unwrap();
 }
 
+/// One `POST /v1/auth/refresh` step that rotates `presented` to `n`.
+fn rotate(info: &ws_support::RequestInfo, presented: &str, n: u32) -> ServerAction {
+    assert!(!info.is_ws_upgrade);
+    assert_eq!(info.path_and_query, "/v1/auth/refresh");
+    assert_eq!(info.body, json!({ "refresh_token": presented }));
+    ServerAction::Http {
+        status: 200,
+        body: json!({
+            "access_token": format!("access-{n}"),
+            "refresh_token": format!("refresh-{n}"),
+            "access_expires_at": "2099-12-08T00:00:00Z"
+        })
+        .to_string(),
+    }
+}
+
+/// One WebSocket step that reads `sync.hello`, then closes with `code`, or drops
+/// the connection without a close frame when `code` is `None`.
+fn ws_close(info: &ws_support::RequestInfo, bearer: &str, code: Option<u16>) -> ServerAction {
+    assert!(info.is_ws_upgrade);
+    assert_eq!(
+        info.authorization.as_deref(),
+        Some(format!("Bearer {bearer}").as_str())
+    );
+    ServerAction::Ws(Box::new(move |mut conn| {
+        let _ = conn.recv();
+        if let Some(code) = code {
+            conn.send_close(code);
+            let _ = conn.recv();
+        }
+    }))
+}
+
+/// ADR-042 (`CE-043`, `PRO-020`): the first `4001` only refreshes; the third later
+/// rejection made with a refreshed token stops `listen` with `connection failed` and
+/// exit status 4. A transient drop in between neither counts nor resets, and an
+/// upgrade `401` counts like a `4001`. The latest rotated session and the cursor
+/// stay saved, and nothing else is requested.
+#[test]
+fn listen_stops_after_three_post_refresh_rejections_and_keeps_session() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    // A ninth step only counts an unexpected request; the server thread is not joined.
+    let (url, _server) = start_server(9, move |idx, info| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        match idx {
+            // First rejection: refresh only, no count.
+            0 => ws_close(&info, "test-access", Some(4001)),
+            1 => rotate(&info, "test-refresh", 1),
+            // Count 1.
+            2 => ws_close(&info, "access-1", Some(4001)),
+            3 => rotate(&info, "refresh-1", 2),
+            // A transient drop reuses the same token without a refresh or a count.
+            4 => ws_close(&info, "access-2", None),
+            // Count 2: the upgrade itself is rejected.
+            5 => {
+                assert!(info.is_ws_upgrade);
+                assert_eq!(info.authorization.as_deref(), Some("Bearer access-2"));
+                ServerAction::Http {
+                    status: 401,
+                    body: json!({"code": "unauthorized", "message": "expired"}).to_string(),
+                }
+            }
+            6 => rotate(&info, "refresh-2", 3),
+            // Count 3: stop.
+            7 => ws_close(&info, "access-3", Some(4001)),
+            _ => panic!("unexpected request {idx}: {}", info.path_and_query),
+        }
+    });
+
+    let cli = Cli::new("listen-4001-bound");
+    cli.configure(&url, Some(15));
+    let output = cli.run(&["listen"], None);
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "connection failed\n"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("can't connect: "), "{stderr}");
+    assert!(stderr.contains("session is kept"), "{stderr}");
+    assert!(!stderr.contains("revoked"), "{stderr}");
+    assert_no_secrets(&output.stdout, &output.stderr);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        8,
+        "no request after the stop"
+    );
+    let state = cli.state();
+    assert_eq!(state["session"]["access_token"], "access-3");
+    assert_eq!(state["session"]["refresh_token"], "refresh-3");
+    assert_eq!(state["event_cursor"], 15);
+}
+
+/// ADR-042: `sync.caught_up` resets the count, so a rejection after it is a first
+/// rejection again. Without the reset the stop would come at step 6. A second
+/// rejection followed by recovery stays valid (the old one-refresh rule stopped it).
+#[test]
+fn listen_caught_up_resets_the_post_refresh_rejection_count() {
+    let caught_up_then = |info: &ws_support::RequestInfo, bearer: &str, close: bool| {
+        assert!(info.is_ws_upgrade);
+        assert_eq!(
+            info.authorization.as_deref(),
+            Some(format!("Bearer {bearer}").as_str())
+        );
+        ServerAction::Ws(Box::new(move |mut conn| {
+            let _ = conn.recv();
+            conn.send_json(&json!({
+                "version": 1, "type": "sync.caught_up", "payload": { "head": 0 }
+            }));
+            if close {
+                conn.send_close(4001);
+            }
+            let _ = conn.recv();
+        }))
+    };
+    let (url, server) = start_server(11, move |idx, info| match idx {
+        0 => ws_close(&info, "test-access", Some(4001)),
+        1 => rotate(&info, "test-refresh", 1),
+        2 => ws_close(&info, "access-1", Some(4001)),
+        3 => rotate(&info, "refresh-1", 2),
+        // Caught up, then rejected: the count resets and this one only refreshes.
+        4 => caught_up_then(&info, "access-2", true),
+        5 => rotate(&info, "refresh-2", 3),
+        6 => ws_close(&info, "access-3", Some(4001)),
+        7 => rotate(&info, "refresh-3", 4),
+        8 => ws_close(&info, "access-4", Some(4001)),
+        9 => rotate(&info, "refresh-4", 5),
+        10 => caught_up_then(&info, "access-5", false),
+        _ => panic!("unexpected request {idx}: {}", info.path_and_query),
+    });
+
+    let cli = Cli::new("listen-4001-reset");
+    cli.configure(&url, None);
+    let mut child = cli.spawn(&["listen"], None);
+    let lines = stdout_lines(&mut child);
+    for _ in 0..2 {
+        assert_eq!(
+            lines.recv_timeout(Duration::from_secs(20)).unwrap(),
+            "caught up at 0"
+        );
+    }
+    send_sigint(&child);
+    let output = child.wait_with_output_timeout(Duration::from_secs(10));
+    assert!(output.status.success());
+    assert_eq!(cli.state()["session"]["refresh_token"], "refresh-5");
+    server.join().unwrap();
+}
+
 #[test]
 fn listen_fetches_and_prints_message_body_and_handles_unavailable() {
     let (done_tx, done_rx) = mpsc::channel();

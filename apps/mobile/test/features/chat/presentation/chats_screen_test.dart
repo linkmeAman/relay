@@ -319,6 +319,77 @@ void main() {
     expect(repository.reconnectCalls, 1);
   });
 
+  // ADR-042, UID-023: after three rejected connections the banner says it
+  // can't connect and is a Retry button; it never signs out or opens a modal.
+  testWidgets('the connection-failed banner retries on tap', (tester) async {
+    final repository = FakeChatRepository()
+      ..phase = ConnectionPhase.connectionFailed;
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(
+      relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
+    );
+    await tester.pump();
+    const label = "Can't connect – Retry";
+    expect(find.text(label), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text(label), findsOneWidget);
+    expect(find.byIcon(Icons.sync_problem_rounded), findsOneWidget);
+    expect(find.byType(Dialog), findsNothing);
+
+    final banner = find.ancestor(
+      of: find.text(label),
+      matching: find.byType(InkWell),
+    );
+    expect(tester.getSize(banner).height, greaterThanOrEqualTo(48));
+    expect(
+      tester.getSemantics(banner),
+      matchesSemantics(
+        label: label,
+        isButton: true,
+        isLiveRegion: true,
+        isFocusable: true,
+        hasTapAction: true,
+        hasFocusAction: true,
+        onTapHint: 'Retry',
+      ),
+    );
+
+    await tester.tap(find.text(label));
+    await tester.pump();
+    expect(repository.reconnectCalls, 1);
+    semantics.dispose();
+  });
+
+  testWidgets('the connection-failed banner survives 200% text', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()
+      ..phase = ConnectionPhase.connectionFailed;
+    await tester.pumpWidget(
+      relayTestApp(
+        const ChatsScreen(),
+        overrides: overrides(repository),
+        textScaler: doubleTextScaler,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    const label = "Can't connect – Retry";
+    expect(find.text(label), findsOneWidget);
+    final banner = find.ancestor(
+      of: find.text(label),
+      matching: find.byType(InkWell),
+    );
+    expect(tester.getSize(banner).height, greaterThanOrEqualTo(48));
+    await tester.tap(find.text(label));
+    await tester.pump();
+    expect(repository.reconnectCalls, 1);
+  });
+
   // Ported unchanged.
   testWidgets('chat transport errors offer a retry', (tester) async {
     await pumpChats(tester, _FailingChatRepository(), onSignOut: () {});

@@ -106,7 +106,8 @@ class StorageRecoveryController extends Notifier<StorageOpenOutcome?> {
 /// The connection phases the banner shows; `updateRequired` drives the router
 /// instead and never reaches the banner (`design/14` §0). `serverUpdateNeeded`
 /// is a resync only a server update can finish (ADR-029). `replaced` waits for
-/// the user to reconnect, and is never a sign-out (ADR-040).
+/// the user to reconnect, and is never a sign-out (ADR-040). `connectionFailed`
+/// waits for the user to retry, with no sign-out or modal (ADR-042, UID-023).
 enum ChatConnection {
   live,
   connecting,
@@ -114,6 +115,7 @@ enum ChatConnection {
   offline,
   serverUpdateNeeded,
   replaced,
+  connectionFailed,
 }
 
 /// Connection state for the banner (UID-018): the phase, and how long it has
@@ -174,6 +176,7 @@ class ConnectionStatusController extends Notifier<ConnectionStatus> {
       ConnectionPhase.offline => ChatConnection.offline,
       ConnectionPhase.serverUpdateNeeded => ChatConnection.serverUpdateNeeded,
       ConnectionPhase.replaced => ChatConnection.replaced,
+      ConnectionPhase.connectionFailed => ChatConnection.connectionFailed,
       // The router blocks on the update screen; the banner ignores it.
       ConnectionPhase.updateRequired => null,
     };
@@ -193,9 +196,10 @@ class ConnectionStatusController extends Notifier<ConnectionStatus> {
     });
   }
 
-  /// The banner's reconnect action after `replaced`: the engine restarts with
-  /// the same session, and the next phase arrives through [watchConnection]
-  /// (ADR-040). A failure keeps the banner up, so the user can tap again.
+  /// The banner's reconnect action after `replaced`, and its retry after
+  /// `connectionFailed`: the engine restarts with the same session, and the next
+  /// phase arrives through [watchConnection] (ADR-040, ADR-042). A failure
+  /// keeps the banner up, so the user can tap again.
   Future<void> reconnect() async {
     try {
       await ref.read(chatRepositoryProvider).reconnect();

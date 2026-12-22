@@ -238,7 +238,8 @@ impl EngineRuntime {
 
     /// Lazily open the signed-in user's encrypted store after chat configuration.
     /// This starts the sync driver if none runs, but never restarts one that a
-    /// newer connection of this device replaced (`4012`, ADR-040).
+    /// newer connection of this device replaced (`4012`, ADR-040) or that stopped
+    /// after repeated post-refresh authentication failures (ADR-042).
     pub async fn chat(
         &self,
     ) -> Result<Arc<ChatService<NetworkChatApi, NetworkAccountApi>>, CoreError> {
@@ -251,8 +252,9 @@ impl EngineRuntime {
     }
 
     /// The user's explicit reconnect: restart sync after a newer connection of
-    /// this device replaced this one (`4012`, ADR-040). The stored session, cursor
-    /// and pending sends are reused. A running driver is left as it is.
+    /// this device replaced this one (`4012`, ADR-040), or retry after the
+    /// connection failed (ADR-042) with a fresh failure count. The stored session,
+    /// cursor and pending sends are reused. A running driver is left as it is.
     pub async fn chat_reconnect(&self) -> Result<(), CoreError> {
         let account = self.account()?;
         let api = self.chat_api()?;
@@ -298,7 +300,8 @@ impl EngineRuntime {
         self.chat_supervisor.subscribe_state()
     }
 
-    /// A real lifecycle resume may restart a replaced driver (`PRO-030`, ADR-040).
+    /// A real lifecycle resume may restart a replaced or connection-failed driver
+    /// (`PRO-030`, ADR-040, ADR-042).
     pub(crate) async fn resume_chat(&self) -> Result<(), CoreError> {
         let account = self.account()?;
         let mut chat = self.chat.lock().await;

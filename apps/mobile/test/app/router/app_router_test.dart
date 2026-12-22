@@ -589,6 +589,29 @@ void main() {
       expect(app.chat.reconnectCalls, 1);
       expect(app.location, AppRoutes.chats);
     });
+
+    // ADR-042, UID-023: after three rejected connections with refreshed
+    // credentials the app stays signed in on chats, shows no modal, and only
+    // the banner offers a retry.
+    testWidgets('a failed connection neither signs out nor shows a modal', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      expect(app.location, AppRoutes.chats);
+
+      app.chat.setPhase(ConnectionPhase.connectionFailed);
+      await tester.pumpAndSettle(const Duration(seconds: 3));
+      expect(app.location, AppRoutes.chats);
+      expect(find.byType(ChatsScreen), findsOneWidget);
+      expect(find.byType(UpdateRequiredScreen), findsNothing);
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.text("Can't connect – Retry"));
+      await tester.pumpAndSettle();
+      expect(app.chat.reconnectCalls, 1);
+      expect(app.location, AppRoutes.chats);
+    });
   });
 
   group('back behaviour (design/12 §4)', () {
