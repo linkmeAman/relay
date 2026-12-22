@@ -9,7 +9,7 @@
 //! PRO-032, PRO-033: a socket is bound to its refresh-token family, so it accepts an
 //! in-band `auth.refresh` from the rotated session and still closes on revocation.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{collections::VecDeque, net::SocketAddr, sync::Arc};
 
 use futures_util::{SinkExt, StreamExt};
 use pasetors::{
@@ -44,7 +44,10 @@ use relay_server::{
     },
     transport::{
         http::{self, state::AppState},
-        ws::{ConnectionRegistry, UpgradeHook, UpgradeStage, WsState, kicker::RegistryKicker},
+        ws::{
+            ConnectionRegistry, ReplaceHook, ReplaceStage, UpgradeHook, UpgradeStage, WsState,
+            kicker::RegistryKicker,
+        },
     },
 };
 use serde_json::{Value, json};
@@ -363,6 +366,15 @@ async fn harness_with_hook<K: SessionKicker + Clone + 'static>(
     kicker: impl FnOnce(ConnectionRegistry) -> K,
     hook: Option<UpgradeHook>,
 ) -> Harness<K> {
+    harness_with_hooks(kicker, hook, None).await
+}
+
+/// As [`harness`], with optional upgrade and replacement close-commit hooks.
+async fn harness_with_hooks<K: SessionKicker + Clone + 'static>(
+    kicker: impl FnOnce(ConnectionRegistry) -> K,
+    hook: Option<UpgradeHook>,
+    replace_hook: Option<ReplaceHook>,
+) -> Harness<K> {
     let container = Postgres::default()
         .with_tag("17-alpine")
         .start()
@@ -420,6 +432,9 @@ async fn harness_with_hook<K: SessionKicker + Clone + 'static>(
     );
     if let Some(hook) = hook {
         ws_state = ws_state.with_upgrade_hook(hook);
+    }
+    if let Some(replace_hook) = replace_hook {
+        ws_state = ws_state.with_replace_hook(replace_hook);
     }
     let router = http::router_with_chat(AppState::new(Arc::clone(&auth)), conversations, ws_state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -843,6 +858,266 @@ async fn revoked_late_upgrade_does_not_displace_live_successor() {
         hello(&mut live).await;
         live.close(None).await.unwrap();
     }
+
+    h.shutdown.cancel();
+}
+
+/// Holds each displaced connection that reaches an armed [`ReplaceStage`] in FIFO order.
+#[derive(Clone, Default)]
+struct ReplaceBarrier {
+    armed: Arc<std::sync::Mutex<VecDeque<ArmedReplace>>>,
+}
+
+struct ArmedReplace {
+    stage: ReplaceStage,
+    reached: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl ReplaceBarrier {
+    fn hook(&self) -> ReplaceHook {
+        let armed = Arc::clone(&self.armed);
+        Arc::new(move |stage| {
+            let held = {
+                let mut queue = armed.lock().unwrap();
+                let idx = queue.iter().position(|item| item.stage == stage);
+                idx.and_then(|i| queue.remove(i))
+            };
+            Box::pin(async move {
+                if let Some(held) = held {
+                    let _ = held.reached.send(());
+                    let _ = held.release.await;
+                }
+            })
+        })
+    }
+
+    fn arm(
+        &self,
+        stage: ReplaceStage,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        self.armed.lock().unwrap().push_back(ArmedReplace {
+            stage,
+            reached,
+            release,
+        });
+        (reached_rx, release_tx)
+    }
+}
+
+async fn assert_revoked_in_db(h: &Harness<RegistryKicker>, creds: &Credentials) {
+    assert_eq!(upgrade_status(&h.ws_url, &creds.access_token).await, 401);
+    let (status, _) = http_request(h.addr, "GET", "/v1/me", Some(&creds.access_token), None).await;
+    assert_eq!(status, 401);
+    let body = json!({ "refresh_token": creds.refresh_token }).to_string();
+    let (status, _) = http_request(h.addr, "POST", "/v1/auth/refresh", None, Some(&body)).await;
+    assert_eq!(status, 401);
+}
+
+/// ADR-040: displacing a same-device connection without revocation closes the old
+/// socket with 4012 and keeps the successor live.
+#[tokio::test]
+async fn same_device_replacement_emits_4012_and_keeps_successor_live() {
+    let h = harness(RegistryKicker::new).await;
+    let first = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+    let second = issue_session(&h.pool, &h.issuer, h.alice, first.device_id).await;
+
+    let mut sock_a = connect(&h.ws_url, &first.access_token).await;
+    hello(&mut sock_a).await;
+
+    let mut sock_b = connect(&h.ws_url, &second.access_token).await;
+    hello(&mut sock_b).await;
+
+    assert_eq!(close_code(&mut sock_a).await, Some(4012));
+    // Credentials of the replaced session remain valid (not revoked).
+    let (status, _) = http_request(h.addr, "GET", "/v1/me", Some(&first.access_token), None).await;
+    assert_eq!(status, 200);
+    hello(&mut sock_b).await;
+
+    sock_b.close(None).await.unwrap();
+    h.shutdown.cancel();
+}
+
+/// ADR-040 / M3 barrier-controlled cases 1, 2, 3, 5, 6 against real PostgreSQL.
+#[tokio::test]
+async fn m3_replacement_and_revocation_races() {
+    let barrier = ReplaceBarrier::default();
+    let h = harness_with_hooks(RegistryKicker::new, None, Some(barrier.hook())).await;
+
+    // Case 1: replace then revoke before commit -> 4002; DB revokes old session; successor stays live.
+    {
+        let s1 = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let s2 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+        let mut sock_a = connect(&h.ws_url, &s1.access_token).await;
+        hello(&mut sock_a).await;
+
+        let (reached, release) = barrier.arm(ReplaceStage::BeforeCommit);
+        let mut sock_b = connect(&h.ws_url, &s2.access_token).await;
+        reached.await.unwrap();
+
+        let (status, _) = http_request(
+            h.addr,
+            "POST",
+            "/v1/auth/logout",
+            Some(&s1.access_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, 204);
+        release.send(()).unwrap();
+
+        assert_eq!(close_code(&mut sock_a).await, Some(4002));
+        assert_revoked_in_db(&h, &s1).await;
+        hello(&mut sock_b).await;
+        sock_b.close(None).await.unwrap();
+    }
+
+    // Case 2: revoke then replace -> 4002 for displaced; unrevoked successor stays live.
+    {
+        let s1 = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let s2 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+        let mut sock_a = connect(&h.ws_url, &s1.access_token).await;
+        hello(&mut sock_a).await;
+
+        let (status, _) = http_request(
+            h.addr,
+            "POST",
+            "/v1/auth/logout",
+            Some(&s1.access_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, 204);
+
+        let mut sock_b = connect(&h.ws_url, &s2.access_token).await;
+        assert_eq!(close_code(&mut sock_a).await, Some(4002));
+        hello(&mut sock_b).await;
+        sock_b.close(None).await.unwrap();
+    }
+
+    // Case 3: both signalled (replace paused before commit, device revoked) -> both A and B close 4002.
+    {
+        let s1 = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let s2 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+        let mut sock_a = connect(&h.ws_url, &s1.access_token).await;
+        hello(&mut sock_a).await;
+
+        let (reached, release) = barrier.arm(ReplaceStage::BeforeCommit);
+        let mut sock_b = connect(&h.ws_url, &s2.access_token).await;
+        hello(&mut sock_b).await;
+        reached.await.unwrap();
+
+        let path = format!("/v1/devices/{}", s1.device_id);
+        let (status, _) =
+            http_request(h.addr, "DELETE", &path, Some(&h.caller.access_token), None).await;
+        assert_eq!(status, 204);
+        release.send(()).unwrap();
+
+        assert_eq!(close_code(&mut sock_a).await, Some(4002));
+        assert_eq!(close_code(&mut sock_b).await, Some(4002));
+        assert_revoked_in_db(&h, &s1).await;
+        assert_revoked_in_db(&h, &s2).await;
+    }
+
+    // Case 5: revoke after commit, before frame is sent -> 4012 sent; DB enforcement holds.
+    {
+        let s1 = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let s2 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+        let mut sock_a = connect(&h.ws_url, &s1.access_token).await;
+        hello(&mut sock_a).await;
+
+        let (reached, release) = barrier.arm(ReplaceStage::BeforeSend);
+        let mut sock_b = connect(&h.ws_url, &s2.access_token).await;
+        reached.await.unwrap();
+
+        let (status, _) = http_request(
+            h.addr,
+            "POST",
+            "/v1/auth/logout",
+            Some(&s1.access_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, 204);
+        release.send(()).unwrap();
+
+        assert_eq!(close_code(&mut sock_a).await, Some(4012));
+        assert_revoked_in_db(&h, &s1).await;
+        hello(&mut sock_b).await;
+        sock_b.close(None).await.unwrap();
+    }
+
+    // Case 6: revoke after frame is sent -> 4012 already sent; DB enforcement holds.
+    {
+        let s1 = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let s2 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+        let mut sock_a = connect(&h.ws_url, &s1.access_token).await;
+        hello(&mut sock_a).await;
+
+        let mut sock_b = connect(&h.ws_url, &s2.access_token).await;
+        assert_eq!(close_code(&mut sock_a).await, Some(4012));
+
+        let (status, _) = http_request(
+            h.addr,
+            "POST",
+            "/v1/auth/logout",
+            Some(&s1.access_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, 204);
+
+        assert_revoked_in_db(&h, &s1).await;
+        hello(&mut sock_b).await;
+        sock_b.close(None).await.unwrap();
+    }
+
+    h.shutdown.cancel();
+}
+
+/// ADR-040 / M3 case 4: chained replacement (A -> B -> C) holds all displaced
+/// connections in `closing` so a device revocation closes A, B, and C with 4002.
+#[tokio::test]
+async fn m3_chained_replacement_revocation_closes_every_displaced_socket() {
+    let barrier = ReplaceBarrier::default();
+    let h = harness_with_hooks(RegistryKicker::new, None, Some(barrier.hook())).await;
+
+    let s1 = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+    let s2 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+    let s3 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+
+    let mut sock_a = connect(&h.ws_url, &s1.access_token).await;
+    hello(&mut sock_a).await;
+
+    let (reached_a, release_a) = barrier.arm(ReplaceStage::BeforeCommit);
+    let mut sock_b = connect(&h.ws_url, &s2.access_token).await;
+    hello(&mut sock_b).await;
+    reached_a.await.unwrap();
+
+    let (reached_b, release_b) = barrier.arm(ReplaceStage::BeforeCommit);
+    let mut sock_c = connect(&h.ws_url, &s3.access_token).await;
+    hello(&mut sock_c).await;
+    reached_b.await.unwrap();
+
+    let path = format!("/v1/devices/{}", s1.device_id);
+    let (status, _) =
+        http_request(h.addr, "DELETE", &path, Some(&h.caller.access_token), None).await;
+    assert_eq!(status, 204);
+
+    release_a.send(()).unwrap();
+    release_b.send(()).unwrap();
+
+    assert_eq!(close_code(&mut sock_a).await, Some(4002));
+    assert_eq!(close_code(&mut sock_b).await, Some(4002));
+    assert_eq!(close_code(&mut sock_c).await, Some(4002));
+    assert_revoked_in_db(&h, &s1).await;
+    assert_revoked_in_db(&h, &s2).await;
+    assert_revoked_in_db(&h, &s3).await;
 
     h.shutdown.cancel();
 }

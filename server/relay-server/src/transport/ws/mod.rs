@@ -9,8 +9,8 @@ mod registry;
 mod upgrade;
 
 pub use connection::{
-    FrameSink, FrameSource, HEARTBEAT_INTERVAL, IDLE_TIMEOUT, InboundHandler, WsFrame, spawn,
-    spawn_with,
+    FrameSink, FrameSource, HEARTBEAT_INTERVAL, IDLE_TIMEOUT, InboundHandler, ReplaceHook,
+    ReplaceStage, WsFrame, spawn, spawn_with,
 };
 pub use handler::{EventSyncer, MessageSender, WsHandler};
 pub use rate_limit::SendLimiter;
@@ -381,9 +381,11 @@ mod tests {
         let mut f = Fixture::new();
         let (_, _old_in, mut old_out) = f.connect(identity(1), false);
         let (_, _new_in, mut new_out) = f.connect(identity(1), false);
-        assert_eq!(old_out.recv().await, Some(WsFrame::Close(Some(4002))));
+        // ADR-040: a displaced connection without a prior revocation closes with 4012.
+        assert_eq!(old_out.recv().await, Some(WsFrame::Close(Some(4012))));
         f.tasks.join_next().await.unwrap().unwrap().unwrap();
         assert_eq!(f.registry.len(), 1);
+        assert_eq!(f.registry.closing_len(), 0);
         f.registry
             .send_to_user(identity(1).user_id, WsFrame::Text("new".into()));
         assert_eq!(new_out.recv().await, Some(WsFrame::Text("new".into())));
@@ -445,6 +447,402 @@ mod tests {
             assert_eq!(output.recv().await, Some(WsFrame::Close(Some(4001))));
             f.tasks.join_next().await.unwrap().unwrap().unwrap();
             assert!(f.registry.is_empty());
+        }
+    }
+
+    struct ReplaceBarrier {
+        armed: std::sync::Mutex<Option<ArmedReplace>>,
+    }
+
+    struct ArmedReplace {
+        stage: ReplaceStage,
+        reached: tokio::sync::oneshot::Sender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    }
+
+    impl ReplaceBarrier {
+        fn new() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                armed: std::sync::Mutex::new(None),
+            })
+        }
+
+        fn hook(self: &std::sync::Arc<Self>) -> ReplaceHook {
+            let this = std::sync::Arc::clone(self);
+            std::sync::Arc::new(move |stage| {
+                let held = {
+                    let mut armed = this.armed.lock().unwrap();
+                    if armed.as_ref().is_some_and(|a| a.stage == stage) {
+                        armed.take()
+                    } else {
+                        None
+                    }
+                };
+                Box::pin(async move {
+                    if let Some(held) = held {
+                        let _ = held.reached.send(());
+                        let _ = held.release.await;
+                    }
+                })
+            })
+        }
+
+        fn arm(
+            &self,
+            stage: ReplaceStage,
+        ) -> (
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ) {
+            let (reached, reached_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release) = tokio::sync::oneshot::channel();
+            *self.armed.lock().unwrap() = Some(ArmedReplace {
+                stage,
+                reached,
+                release,
+            });
+            (reached_rx, release_tx)
+        }
+    }
+
+    fn device_session(device: u128, session: u128, family: u128) -> ConnectionIdentity {
+        use crate::modules::auth::SessionFamily;
+        use relay_domain::{DeviceId, SessionId, UserId};
+        use sqlx::types::Uuid;
+        ConnectionIdentity {
+            user_id: UserId(Uuid::from_u128(1)),
+            device_id: DeviceId(Uuid::from_u128(device)),
+            session_id: SessionId(Uuid::from_u128(session)),
+            family: Some(SessionFamily(Uuid::from_u128(family))),
+        }
+    }
+
+    impl Fixture {
+        fn connect_with_replace_hook(
+            &mut self,
+            id: ConnectionIdentity,
+            hook: ReplaceHook,
+        ) -> (
+            ConnectionHandle,
+            mpsc::Sender<io::Result<WsFrame>>,
+            mpsc::Receiver<WsFrame>,
+        ) {
+            let (in_tx, in_rx) = mpsc::channel(8);
+            let (out_tx, out_rx) = mpsc::channel(16);
+            let handle = connection::spawn_with_replace_hook(
+                &mut self.tasks,
+                self.registry.clone(),
+                id,
+                Source(in_rx),
+                Sink {
+                    frames: out_tx,
+                    blocked: false,
+                },
+                |_| Echo,
+                self.drain.clone(),
+                hook,
+            );
+            (handle, in_tx, out_rx)
+        }
+    }
+
+    /// M3 cases 1, 2, 3, 5, 6 (transport/registry level):
+    /// 1. replace then revoke before commit -> 4002
+    /// 2. revoke then replace -> 4002 (successor stays live)
+    /// 3. both signalled before poll -> 4002
+    /// 5. revoke after commit, before frame is sent -> 4012
+    /// 6. revoke after frame is sent -> 4012 already sent
+    #[tokio::test(start_paused = true)]
+    async fn ws_m3_replace_vs_revoke_race_semantics() {
+        // Case 1: replace then revoke before close-commit -> 4002; successor stays live.
+        {
+            let mut f = Fixture::new();
+            let barrier = ReplaceBarrier::new();
+            let (reached, release) = barrier.arm(ReplaceStage::BeforeCommit);
+            let (_, _in_a, mut out_a) =
+                f.connect_with_replace_hook(device_session(2, 10, 100), barrier.hook());
+            let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 101), false);
+            reached.await.unwrap();
+            assert_eq!(f.registry.closing_len(), 1);
+            f.registry
+                .revoke_session(device_session(2, 10, 100).session_id);
+            release.send(()).unwrap();
+            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4002))));
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(f.registry.closing_len(), 0);
+            assert_eq!(f.registry.len(), 1);
+            f.registry.send_to_user(
+                device_session(2, 11, 101).user_id,
+                WsFrame::Text("ok".into()),
+            );
+            assert_eq!(out_b.recv().await, Some(WsFrame::Text("ok".into())));
+            f.finish().await;
+        }
+
+        // Case 2: revoke then replace -> 4002 for displaced A; new session B stays live.
+        {
+            let mut f = Fixture::new();
+            let (_, _in_a, mut out_a) = f.connect(device_session(2, 10, 100), false);
+            f.registry
+                .revoke_session(device_session(2, 10, 100).session_id);
+            let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 101), false);
+            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4002))));
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(f.registry.closing_len(), 0);
+            assert_eq!(f.registry.len(), 1);
+            f.registry.send_to_user(
+                device_session(2, 11, 101).user_id,
+                WsFrame::Text("ok".into()),
+            );
+            assert_eq!(out_b.recv().await, Some(WsFrame::Text("ok".into())));
+            f.finish().await;
+        }
+
+        // Case 3: both replace and revoke signalled before task polls select -> 4002.
+        {
+            let mut f = Fixture::new();
+            let (_, _in_a, mut out_a) = f.connect(device_session(2, 10, 100), false);
+            let (_, _in_b, _out_b) = f.connect(device_session(2, 11, 101), false);
+            f.registry
+                .revoke_session(device_session(2, 10, 100).session_id);
+            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4002))));
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(f.registry.closing_len(), 0);
+            f.finish().await;
+        }
+
+        // Case 5: revoke after commit, before frame is sent -> 4012.
+        {
+            let mut f = Fixture::new();
+            let barrier = ReplaceBarrier::new();
+            let (reached, release) = barrier.arm(ReplaceStage::BeforeSend);
+            let (_, _in_a, mut out_a) =
+                f.connect_with_replace_hook(device_session(2, 10, 100), barrier.hook());
+            let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 101), false);
+            reached.await.unwrap();
+            // Commit already removed A from closing.
+            assert_eq!(f.registry.closing_len(), 0);
+            f.registry
+                .revoke_session(device_session(2, 10, 100).session_id);
+            release.send(()).unwrap();
+            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4012))));
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            f.registry.send_to_user(
+                device_session(2, 11, 101).user_id,
+                WsFrame::Text("ok".into()),
+            );
+            assert_eq!(out_b.recv().await, Some(WsFrame::Text("ok".into())));
+            f.finish().await;
+        }
+
+        // Case 6: revoke after frame is sent -> 4012 already sent, successor stays live.
+        {
+            let mut f = Fixture::new();
+            let (_, _in_a, mut out_a) = f.connect(device_session(2, 10, 100), false);
+            let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 101), false);
+            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4012))));
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            f.registry
+                .revoke_session(device_session(2, 10, 100).session_id);
+            f.registry.send_to_user(
+                device_session(2, 11, 101).user_id,
+                WsFrame::Text("ok".into()),
+            );
+            assert_eq!(out_b.recv().await, Some(WsFrame::Text("ok".into())));
+            f.finish().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_every_revocation_scope_hits_displaced_connection_before_commit() {
+        use crate::modules::auth::SessionFamily;
+        use relay_domain::{DeviceId, SessionId, UserId};
+        use sqlx::types::Uuid;
+
+        type ScopeCase = (
+            &'static str,
+            fn(&ConnectionRegistry, ConnectionIdentity),
+            bool,
+        );
+        let scopes: [ScopeCase; 5] = [
+            ("session", |r, id| r.revoke_session(id.session_id), true),
+            ("family", |r, id| r.revoke_family(id.family.unwrap()), true),
+            ("device", |r, id| r.revoke_device(id.device_id), true),
+            ("user", |r, id| r.revoke_user(id.user_id), true),
+            (
+                "unrelated",
+                |r, _| {
+                    r.revoke_session(SessionId(Uuid::from_u128(999)));
+                    r.revoke_family(SessionFamily(Uuid::from_u128(999)));
+                    r.revoke_device(DeviceId(Uuid::from_u128(999)));
+                    r.revoke_user(UserId(Uuid::from_u128(999)));
+                },
+                false,
+            ),
+        ];
+
+        for (name, revoke, expect_revoked) in scopes {
+            let mut f = Fixture::new();
+            let barrier = ReplaceBarrier::new();
+            let (reached, release) = barrier.arm(ReplaceStage::BeforeCommit);
+            let old = device_session(2, 10, 100);
+            let (_, _in_a, mut out_a) = f.connect_with_replace_hook(old, barrier.hook());
+            let (_, _in_b, _out_b) = f.connect(device_session(2, 11, 101), false);
+            reached.await.unwrap();
+            assert_eq!(f.registry.closing_len(), 1, "{name}");
+            revoke(&f.registry, old);
+            release.send(()).unwrap();
+            let expected = if expect_revoked { 4002 } else { 4012 };
+            assert_eq!(
+                out_a.recv().await,
+                Some(WsFrame::Close(Some(expected))),
+                "{name}"
+            );
+            f.finish().await;
+            assert_eq!(f.registry.closing_len(), 0);
+        }
+    }
+
+    /// M3 case 4: chained replacement A -> B -> C with and without revocation.
+    #[tokio::test(start_paused = true)]
+    async fn ws_chained_replacement_covers_closing_entries_and_4012() {
+        // Without revocation: A and B close with 4012; C stays live.
+        {
+            let mut f = Fixture::new();
+            let (_, _in_a, mut out_a) = f.connect(device_session(2, 10, 100), false);
+            let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 100), false);
+            let (_, _in_c, mut out_c) = f.connect(device_session(2, 12, 100), false);
+            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4012))));
+            assert_eq!(out_b.recv().await, Some(WsFrame::Close(Some(4012))));
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            assert_eq!(f.registry.len(), 1);
+            assert_eq!(f.registry.closing_len(), 0);
+            f.registry.send_to_user(
+                device_session(2, 12, 100).user_id,
+                WsFrame::Text("c".into()),
+            );
+            assert_eq!(out_c.recv().await, Some(WsFrame::Text("c".into())));
+            f.finish().await;
+        }
+
+        // With revocation while both A and B are paused in closing before commit:
+        // A, B, and live C all close with 4002.
+        {
+            let mut f = Fixture::new();
+            let barrier_a = ReplaceBarrier::new();
+            let barrier_b = ReplaceBarrier::new();
+            let (reached_a, release_a) = barrier_a.arm(ReplaceStage::BeforeCommit);
+            let (reached_b, release_b) = barrier_b.arm(ReplaceStage::BeforeCommit);
+            let (_, _in_a, mut out_a) =
+                f.connect_with_replace_hook(device_session(2, 10, 100), barrier_a.hook());
+            let (_, _in_b, mut out_b) =
+                f.connect_with_replace_hook(device_session(2, 11, 100), barrier_b.hook());
+            reached_a.await.unwrap();
+            let (_, _in_c, mut out_c) = f.connect(device_session(2, 12, 100), false);
+            reached_b.await.unwrap();
+            assert_eq!(f.registry.closing_len(), 2);
+            f.registry
+                .revoke_device(device_session(2, 12, 100).device_id);
+            release_a.send(()).unwrap();
+            release_b.send(()).unwrap();
+            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4002))));
+            assert_eq!(out_b.recv().await, Some(WsFrame::Close(Some(4002))));
+            assert_eq!(out_c.recv().await, Some(WsFrame::Close(Some(4002))));
+            while let Some(res) = f.tasks.join_next().await {
+                res.unwrap().unwrap();
+            }
+            assert!(f.registry.is_empty());
+            assert_eq!(f.registry.closing_len(), 0);
+        }
+    }
+
+    /// Proves `closing` needs no independent cap: every entry is owned by a live
+    /// connection task (`Registration`) and is reclaimed immediately on abort or exit.
+    #[tokio::test(start_paused = true)]
+    async fn ws_closing_entries_are_owned_by_live_tasks_and_cleared_on_abort() {
+        // Case A: abort displaced tasks before they are even polled (before commit).
+        {
+            let mut f = Fixture::new();
+            for session in 1..=5_u128 {
+                let (_, _in, _out) = f.connect(device_session(2, session, 100), false);
+            }
+            assert_eq!(f.registry.len(), 1);
+            assert_eq!(f.registry.closing_len(), 4);
+            assert!(f.registry.closing_len() <= f.tasks.len());
+
+            f.tasks.abort_all();
+            while let Some(res) = f.tasks.join_next().await {
+                assert!(res.unwrap_err().is_cancelled());
+            }
+            assert!(f.registry.is_empty());
+            assert_eq!(f.registry.closing_len(), 0);
+        }
+
+        // Case B: abort displaced tasks while paused inside BeforeCommit in closing.
+        {
+            let mut f = Fixture::new();
+            let barrier_a = ReplaceBarrier::new();
+            let barrier_b = ReplaceBarrier::new();
+            let (reached_a, _release_a) = barrier_a.arm(ReplaceStage::BeforeCommit);
+            let (reached_b, _release_b) = barrier_b.arm(ReplaceStage::BeforeCommit);
+            let (_, _in_a, _out_a) =
+                f.connect_with_replace_hook(device_session(2, 10, 100), barrier_a.hook());
+            let (_, _in_b, _out_b) =
+                f.connect_with_replace_hook(device_session(2, 11, 100), barrier_b.hook());
+            reached_a.await.unwrap();
+            let (_, _in_c, _out_c) = f.connect(device_session(2, 12, 100), false);
+            reached_b.await.unwrap();
+            assert_eq!(f.registry.closing_len(), 2);
+            assert!(f.registry.closing_len() < f.tasks.len());
+
+            f.tasks.abort_all();
+            while let Some(res) = f.tasks.join_next().await {
+                assert!(res.unwrap_err().is_cancelled());
+            }
+            assert!(f.registry.is_empty());
+            assert_eq!(f.registry.closing_len(), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ws_drain_during_replacement_completes_cleanly() {
+        // Subcase A: A is held post-commit (BeforeSend) while B is live; drain closes B
+        // with 4010 and awaits A's 4012 close completion.
+        {
+            let mut f = Fixture::new();
+            let barrier = ReplaceBarrier::new();
+            let (reached, release) = barrier.arm(ReplaceStage::BeforeSend);
+            let (_, _in_a, mut out_a) =
+                f.connect_with_replace_hook(device_session(2, 10, 100), barrier.hook());
+            let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 100), false);
+            reached.await.unwrap();
+            f.drain.cancel();
+            assert_eq!(out_b.recv().await, Some(WsFrame::Close(Some(4010))));
+            release.send(()).unwrap();
+            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4012))));
+            while let Some(res) = f.tasks.join_next().await {
+                res.unwrap().unwrap();
+            }
+            assert!(f.registry.is_empty());
+            assert_eq!(f.registry.closing_len(), 0);
+        }
+
+        // Subcase B: drain and replacement are both pending before poll -> biased drain
+        // wins (4010) and Registration::drop clears closing.
+        {
+            let mut f = Fixture::new();
+            let (_, _in_a, mut out_a) = f.connect(device_session(2, 10, 100), false);
+            let (_, _in_b, mut out_b) = f.connect(device_session(2, 11, 100), false);
+            assert_eq!(f.registry.closing_len(), 1);
+            f.drain.cancel();
+            while let Some(res) = f.tasks.join_next().await {
+                res.unwrap().unwrap();
+            }
+            assert_eq!(out_a.recv().await, Some(WsFrame::Close(Some(4010))));
+            assert_eq!(out_b.recv().await, Some(WsFrame::Close(Some(4010))));
+            assert!(f.registry.is_empty());
+            assert_eq!(f.registry.closing_len(), 0);
         }
     }
 }

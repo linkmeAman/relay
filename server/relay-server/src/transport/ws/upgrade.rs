@@ -31,7 +31,9 @@ use crate::{
 
 use super::{
     ConnectionIdentity, ConnectionRegistry, EventSyncer, FrameSink, FrameSource, MessageSender,
-    SendLimiter, WsFrame, WsHandler, connection::spawn_reserved, registry::PendingConnection,
+    SendLimiter, WsFrame, WsHandler,
+    connection::{ReplaceHook, spawn_reserved},
+    registry::PendingConnection,
 };
 
 const INBOUND_CHANNEL_CAPACITY: usize = 16;
@@ -63,6 +65,7 @@ pub struct WsState<M, S, W> {
     drain: CancellationToken,
     tasks: Arc<Mutex<JoinSet<io::Result<()>>>>,
     hook: Option<UpgradeHook>,
+    replace_hook: Option<ReplaceHook>,
 }
 
 impl<M, S, W> Clone for WsState<M, S, W> {
@@ -76,6 +79,7 @@ impl<M, S, W> Clone for WsState<M, S, W> {
             drain: self.drain.clone(),
             tasks: Arc::clone(&self.tasks),
             hook: self.hook.clone(),
+            replace_hook: self.replace_hook.clone(),
         }
     }
 }
@@ -103,6 +107,7 @@ where
             drain,
             tasks: Arc::new(Mutex::new(JoinSet::new())),
             hook: None,
+            replace_hook: None,
         }
     }
 
@@ -115,6 +120,12 @@ where
     /// Installs a test seam awaited at each [`UpgradeStage`] of every upgrade.
     pub fn with_upgrade_hook(mut self, hook: UpgradeHook) -> Self {
         self.hook = Some(hook);
+        self
+    }
+
+    /// Installs a test seam awaited at each [`super::ReplaceStage`] of replacement close-commit.
+    pub fn with_replace_hook(mut self, hook: ReplaceHook) -> Self {
+        self.replace_hook = Some(hook);
         self
     }
 
@@ -192,6 +203,7 @@ where
                     )
                 },
                 self.drain.clone(),
+                self.replace_hook.clone(),
             );
         }
 

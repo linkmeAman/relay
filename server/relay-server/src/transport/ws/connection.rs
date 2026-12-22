@@ -4,7 +4,7 @@ use super::{
     registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry, PendingConnection},
 };
 use relay_protocol::{CloseCode, limits::MAX_FRAME_BYTES};
-use std::{future::Future, io, time::Duration};
+use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
@@ -16,6 +16,21 @@ use tokio_util::sync::CancellationToken;
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 /// Maximum time without an inbound frame (PRO-028).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Fixed points around replacement close-commit at which a [`ReplaceHook`] is awaited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReplaceStage {
+    /// Replacement was signalled; the close-commit lock decision has not run yet.
+    BeforeCommit,
+    /// Close-commit chose a close code under the registry lock; the close frame has not been sent yet.
+    BeforeSend,
+}
+
+/// Test seam awaited at each [`ReplaceStage`], so tests can interleave revocation
+/// deterministically with replacement close-commit. Production composition roots never set one.
+pub type ReplaceHook =
+    Arc<dyn Fn(ReplaceStage) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Transport frames whose payloads are redacted in diagnostics (SEC-001).
 #[derive(Clone, PartialEq, Eq)]
@@ -102,20 +117,21 @@ where
         sink,
         make_handler,
         drain,
+        None,
     )
 }
 
-/// Admits a connection reserved by [`ConnectionRegistry::reserve`] and spawns its actor.
-///
-/// A reservation that a revocation reached stays out of the registry and closes with
-/// 4002 before it handles any frame (SEC-011, PRO-033).
-pub(super) fn spawn_reserved<S, T, H, F>(
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_with_replace_hook<S, T, H, F>(
     tasks: &mut JoinSet<io::Result<()>>,
-    pending: PendingConnection,
+    registry: ConnectionRegistry,
+    identity: ConnectionIdentity,
     source: S,
     sink: T,
     make_handler: F,
     drain: CancellationToken,
+    replace_hook: ReplaceHook,
 ) -> ConnectionHandle
 where
     S: FrameSource,
@@ -123,6 +139,38 @@ where
     H: InboundHandler,
     F: FnOnce(ConnectionHandle) -> H,
 {
+    spawn_reserved(
+        tasks,
+        registry.reserve(identity),
+        source,
+        sink,
+        make_handler,
+        drain,
+        Some(replace_hook),
+    )
+}
+
+/// Admits a connection reserved by [`ConnectionRegistry::reserve`] and spawns its actor.
+///
+/// A reservation that a revocation reached stays out of the registry and closes with
+/// 4002 before it handles any frame (SEC-011, PRO-033).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_reserved<S, T, H, F>(
+    tasks: &mut JoinSet<io::Result<()>>,
+    pending: PendingConnection,
+    source: S,
+    sink: T,
+    make_handler: F,
+    drain: CancellationToken,
+    replace_hook: Option<ReplaceHook>,
+) -> ConnectionHandle
+where
+    S: FrameSource,
+    T: FrameSink,
+    H: InboundHandler,
+    F: FnOnce(ConnectionHandle) -> H,
+{
+    let registry = pending.registry();
     let handle = pending.handle().clone();
     let handler = make_handler(handle.clone());
     // Capture the guard before spawning so abort-before-first-poll also unregisters.
@@ -130,18 +178,31 @@ where
     let task_handle = handle.clone();
     tasks.spawn(async move {
         let _registration = registration;
-        run(source, sink, handler, outbound, task_handle, drain).await
+        run(
+            source,
+            sink,
+            handler,
+            outbound,
+            registry,
+            task_handle,
+            drain,
+            replace_hook,
+        )
+        .await
     });
     handle
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
     mut source: S,
     mut sink: T,
     mut handler: H,
     outbound: mpsc::Receiver<WsFrame>,
+    registry: ConnectionRegistry,
     handle: ConnectionHandle,
     drain: CancellationToken,
+    replace_hook: Option<ReplaceHook>,
 ) -> io::Result<()> {
     let (activity, last_activity) = watch::channel(Instant::now());
     let (expiry, deadline) = watch::channel(handler.auth_deadline());
@@ -149,6 +210,16 @@ async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
         biased;
         _ = drain.cancelled() => sink.close(CloseCode::ServerDraining).await,
         _ = handle.revoke.cancelled() => sink.close(CloseCode::SessionRevoked).await,
+        _ = handle.replace.cancelled() => {
+            if let Some(hook) = &replace_hook {
+                hook(ReplaceStage::BeforeCommit).await;
+            }
+            let code = registry.commit_replace(&handle);
+            if let Some(hook) = &replace_hook {
+                hook(ReplaceStage::BeforeSend).await;
+            }
+            sink.close(code).await
+        }
         _ = handle.overflow.cancelled() => sink.close(CloseCode::SlowConsumer).await,
         _ = auth_expired(deadline) => sink.close(CloseCode::Unauthorized).await,
         _ = idle(last_activity) => sink.send(WsFrame::Close(Some(1000))).await,
