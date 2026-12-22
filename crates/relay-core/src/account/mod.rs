@@ -41,6 +41,10 @@ pub struct AccountService<A: AccountApi> {
     session: Mutex<Option<Session>>,
     events: watch::Sender<SessionEvent>,
     identities: watch::Sender<SessionSnapshot>,
+    /// Signed-out accounts whose cached `/me` is not yet deleted. While this process lives, a wake
+    /// or an open retries, and `ChatRuntime::get` deletes it before returning that account's service.
+    /// Limit (ADR-031): memory-only, as on `main`. If the process exits first, the value stays in
+    /// that account's encrypted database, readable only with an active session of that account.
     pending_me_clear: std::sync::Mutex<HashMap<UserId, SessionGeneration>>,
     clock: Box<dyn Clock + Send + Sync>,
 }

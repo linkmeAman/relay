@@ -2717,12 +2717,15 @@ async fn offline_restore_never_connects_empty_and_recovers_to_flush_pending() {
             cancel.clone(),
         );
 
-        let retry_in_ms = loop {
-            if let SyncState::Offline { retry_in_ms } = *handle.state.borrow_and_update() {
-                break retry_in_ms;
+        let retry_in_ms = support::within("the driver to back off", async {
+            loop {
+                if let SyncState::Offline { retry_in_ms } = *handle.state.borrow_and_update() {
+                    break retry_in_ms;
+                }
+                handle.state.changed().await.unwrap();
             }
-            handle.state.changed().await.unwrap();
-        };
+        })
+        .await;
         assert!(
             accesses.try_recv().is_err(),
             "driver must never connect with an empty access token"
@@ -2730,7 +2733,9 @@ async fn offline_restore_never_connects_empty_and_recovers_to_flush_pending() {
         assert!(!sessions.has_changed().unwrap());
 
         tokio::time::advance(Duration::from_millis(retry_in_ms + 1)).await;
-        let used = accesses.recv().await.unwrap();
+        let used = support::within("the reconnect", accesses.recv())
+            .await
+            .unwrap();
         assert_eq!(used, "rotated-access");
         assert!(matches!(
             &*sessions.borrow_and_update(),
@@ -2743,10 +2748,15 @@ async fn offline_restore_never_connects_empty_and_recovers_to_flush_pending() {
         })
         .await
         .unwrap();
-        while *handle.state.borrow_and_update() != SyncState::Live {
-            handle.state.changed().await.unwrap();
-        }
-        let sent = sends.recv().await.unwrap();
+        support::within("sync state Live", async {
+            while *handle.state.borrow_and_update() != SyncState::Live {
+                handle.state.changed().await.unwrap();
+            }
+        })
+        .await;
+        let sent = support::within("the queued send", sends.recv())
+            .await
+            .unwrap();
         assert_eq!(sent.client_message_id, pending);
         assert_eq!(sent.body, "offline queued");
         cancel.cancel();
@@ -2806,10 +2816,14 @@ async fn offline_restore_recovery_rejection_signs_out_and_keeps_pending() {
             chat.outbound_signal(),
             CancellationToken::new(),
         );
-        while *handle.state.borrow_and_update() != SyncState::SignedOut {
-            handle.state.changed().await.unwrap();
-        }
-        assert!(handle.state.changed().await.is_err());
+        support::within("sync state SignedOut", async {
+            while *handle.state.borrow_and_update() != SyncState::SignedOut {
+                handle.state.changed().await.unwrap();
+            }
+        })
+        .await;
+        let ended = support::within("the driver to stop", handle.state.changed()).await;
+        assert!(ended.is_err());
         assert!(accesses.try_recv().is_err());
         assert_eq!(account.whoami().await, Err(CoreError::NotSignedIn));
         assert_eq!(
@@ -2911,7 +2925,8 @@ async fn coalesced_a_b_a_stops_old_driver_before_poll() {
         Arc::new(tokio::sync::Notify::new()),
         cancel_a.clone(),
     );
-    assert_eq!(accesses.recv().await.unwrap(), "access-for-refresh-a1");
+    let access = support::within("a connection", accesses.recv()).await;
+    assert_eq!(access.unwrap(), "access-for-refresh-a1");
     tx_a.send(Ok(ServerFrame::SyncCaughtUp {
         request_id: None,
         payload: SyncCaughtUp { head: EventSeq(0) },
@@ -2919,9 +2934,12 @@ async fn coalesced_a_b_a_stops_old_driver_before_poll() {
     .await
     .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while *handle_a.state.borrow_and_update() != SyncState::Live {
-            handle_a.state.changed().await.unwrap();
-        }
+        support::within("sync state Live", async {
+            while *handle_a.state.borrow_and_update() != SyncState::Live {
+                handle_a.state.changed().await.unwrap();
+            }
+        })
+        .await;
     })
     .await
     .unwrap();
@@ -2958,7 +2976,8 @@ async fn coalesced_a_b_a_stops_old_driver_before_poll() {
         Arc::new(tokio::sync::Notify::new()),
         cancel_a2.clone(),
     );
-    assert_eq!(accesses.recv().await.unwrap(), "access-for-refresh-a2");
+    let access = support::within("a connection", accesses.recv()).await;
+    assert_eq!(access.unwrap(), "access-for-refresh-a2");
     tx_a2
         .send(Ok(ServerFrame::SyncCaughtUp {
             request_id: None,
@@ -2967,9 +2986,12 @@ async fn coalesced_a_b_a_stops_old_driver_before_poll() {
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while *handle_a2.state.borrow_and_update() != SyncState::Live {
-            handle_a2.state.changed().await.unwrap();
-        }
+        support::within("sync state Live", async {
+            while *handle_a2.state.borrow_and_update() != SyncState::Live {
+                handle_a2.state.changed().await.unwrap();
+            }
+        })
+        .await;
     })
     .await
     .unwrap();
@@ -3006,7 +3028,8 @@ async fn token_rotation_does_not_restart_driver() {
         Arc::new(tokio::sync::Notify::new()),
         cancel.clone(),
     );
-    assert_eq!(accesses.recv().await.unwrap(), "rotated-access");
+    let access = support::within("a connection", accesses.recv()).await;
+    assert_eq!(access.unwrap(), "rotated-access");
     tx.send(Ok(ServerFrame::SyncCaughtUp {
         request_id: None,
         payload: SyncCaughtUp { head: EventSeq(0) },
@@ -3014,9 +3037,12 @@ async fn token_rotation_does_not_restart_driver() {
     .await
     .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while *handle.state.borrow_and_update() != SyncState::Live {
-            handle.state.changed().await.unwrap();
-        }
+        support::within("sync state Live", async {
+            while *handle.state.borrow_and_update() != SyncState::Live {
+                handle.state.changed().await.unwrap();
+            }
+        })
+        .await;
     })
     .await
     .unwrap();

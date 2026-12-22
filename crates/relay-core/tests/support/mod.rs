@@ -15,6 +15,13 @@ pub fn stored(refresh: &str) -> StoredSession {
     }
 }
 
+/// Bounds a wait on a gate or another task, so a regression fails instead of hanging.
+pub async fn within<F: std::future::IntoFuture>(what: &str, future: F) -> F::Output {
+    let done = tokio::time::timeout(std::time::Duration::from_secs(10), future).await;
+    assert!(done.is_ok(), "timed out waiting for {what}");
+    done.unwrap()
+}
+
 pub fn other_device() -> DeviceId {
     "00000000-0000-0000-0000-000000000004".parse().unwrap()
 }

@@ -717,7 +717,11 @@ async fn offline_restore_pre_connect_refresh_sets_bound_at_three_rejections() {
         ],
         CancellationToken::new(),
     );
-    assert_eq!(driver.final_state().await, SyncState::ConnectionFailed);
+    let ended = tokio::time::timeout(Duration::from_secs(3600), driver.final_state()).await;
+    assert_eq!(
+        ended.expect("the driver never stopped"),
+        SyncState::ConnectionFailed
+    );
     let accesses = driver.accesses();
     assert!(accesses.iter().all(|a| !a.is_empty()));
     assert_eq!(
@@ -747,6 +751,7 @@ async fn offline_restore_pre_connect_refresh_sets_bound_at_three_rejections() {
         ],
         cancel.clone(),
     );
-    retry.wait_for(SyncState::Live).await;
+    let live = tokio::time::timeout(Duration::from_secs(3600), retry.wait_for(SyncState::Live));
+    assert!(live.await.is_ok(), "the retry never reached Live");
     cancel.cancel();
 }

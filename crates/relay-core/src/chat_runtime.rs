@@ -149,6 +149,8 @@ impl<B: AccountApi> ChatRuntime<B> {
             me_clear: self.me_clear.clone(),
             #[cfg(test)]
             me_delete_hook: self.me_delete_hook.clone(),
+            #[cfg(test)]
+            lock_waiting: None,
         }
     }
 
@@ -285,6 +287,28 @@ struct MeCleanup {
     me_clear: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     me_delete_hook: Option<MeDeleteHook>,
+    /// Told when `drain` has to wait for the cleanup lock.
+    #[cfg(test)]
+    lock_waiting: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+}
+
+/// Reports on `waiting` whenever `future` is polled and has to wait.
+#[cfg(test)]
+async fn report_if_pending<F: std::future::Future>(
+    future: F,
+    waiting: Option<&tokio::sync::mpsc::UnboundedSender<()>>,
+) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| {
+        let poll = future.as_mut().poll(cx);
+        if poll.is_pending()
+            && let Some(waiting) = waiting
+        {
+            let _ = waiting.send(());
+        }
+        poll
+    })
+    .await
 }
 
 impl MeCleanup {
@@ -292,7 +316,10 @@ impl MeCleanup {
         if account.pending_me_clears().is_empty() {
             return;
         }
-        let _guard = self.me_clear.lock().await;
+        let lock = self.me_clear.lock();
+        #[cfg(test)]
+        let lock = report_if_pending(lock, self.lock_waiting.as_ref());
+        let _guard = lock.await;
         for (user_id, generation) in account.pending_me_clears() {
             if self.delete_me_for(account, user_id).await.is_ok() {
                 account.complete_me_clear(user_id, generation);
@@ -307,7 +334,11 @@ impl MeCleanup {
     ) -> Result<(), CoreError> {
         let config = self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
         let path = config.data_dir.join(format!("relay-{user_id}.db"));
-        match path.try_exists() {
+        let probe = path.clone();
+        let exists = tokio::task::spawn_blocking(move || probe.try_exists())
+            .await
+            .map_err(|_| CoreError::Internal)?;
+        match exists {
             Ok(false) => return Ok(()),
             Ok(true) => {}
             Err(_) => return Err(CoreError::Storage),
@@ -572,7 +603,7 @@ mod tests {
         ws::{ServerFrame, WsError},
     };
     use relay_protocol::{MessageSend, SyncAck, SyncCaughtUp, SyncHello};
-    use support::{Fake, stored};
+    use support::{Fake, stored, within};
     use tokio::sync::{mpsc, oneshot};
 
     #[tokio::test]
@@ -1111,7 +1142,7 @@ mod tests {
                     };
                     if let Some((arrived, release, finished)) = taken {
                         let _ = arrived.send(());
-                        let _ = release.await;
+                        let _ = within("the release of A's deletion", release).await;
                         let _ = finished.send(());
                     }
                     Ok(())
@@ -1146,7 +1177,7 @@ mod tests {
         // Start A with a live driver and cached /me.
         account.restore(session_a.clone()).await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::Active(_)
         ));
         let (tx_a, rx_a) = mpsc::channel(4);
@@ -1191,16 +1222,22 @@ mod tests {
         }))
         .await
         .unwrap();
-        while *state_rx.borrow_and_update() != SyncState::Live {
-            state_rx.changed().await.unwrap();
-        }
+        within("sync state Live", async {
+            while *state_rx.borrow_and_update() != SyncState::Live {
+                state_rx.changed().await.unwrap();
+            }
+        })
+        .await;
 
         // Sign out A, wait for SignedOut to publish and cleanup to pause inside A's deletion.
         account.logout().await.unwrap();
-        arrived_rx.await.unwrap();
-        while *state_rx.borrow_and_update() != SyncState::SignedOut {
-            state_rx.changed().await.unwrap();
-        }
+        within("A's deletion to start", arrived_rx).await.unwrap();
+        within("sync state SignedOut", async {
+            while *state_rx.borrow_and_update() != SyncState::SignedOut {
+                state_rx.changed().await.unwrap();
+            }
+        })
+        .await;
 
         // Record every state published from the moment B starts restoring.
         let mut observe_rx = state_rx.clone();
@@ -1252,19 +1289,22 @@ mod tests {
         }))
         .await
         .unwrap();
-        while *state_rx.borrow_and_update() != SyncState::Live {
-            state_rx.changed().await.unwrap();
-        }
+        within("sync state Live", async {
+            while *state_rx.borrow_and_update() != SyncState::Live {
+                state_rx.changed().await.unwrap();
+            }
+        })
+        .await;
 
         // Release A's deletion and wait for both A's cycle and B's wakeup cycle to finish.
         release_tx.send(()).unwrap();
-        finished_rx.await.unwrap();
+        within("A's deletion to finish", finished_rx).await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::SignedOut { .. }
         ));
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::Active(s) if s.identity.user_id == me_b.user_id
         ));
 
@@ -1344,7 +1384,7 @@ mod tests {
         drop(guard);
 
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::SignedOut { .. }
         ));
         assert!(account.pending_me_clears().is_empty());
@@ -1439,9 +1479,12 @@ mod tests {
             }))
             .await
             .unwrap();
-        while *state_rx.borrow_and_update() != SyncState::Live {
-            state_rx.changed().await.unwrap();
-        }
+        within("sync state Live", async {
+            while *state_rx.borrow_and_update() != SyncState::Live {
+                state_rx.changed().await.unwrap();
+            }
+        })
+        .await;
 
         let (cycle_tx, mut cycle_rx) = mpsc::unbounded_channel();
         let watcher_cancel = tokio_util::sync::CancellationToken::new();
@@ -1454,7 +1497,7 @@ mod tests {
             Some(cycle_tx),
         ));
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::Active(s) if s.identity.user_id == session_b.user_id
         ));
 
@@ -1535,7 +1578,7 @@ mod tests {
         // 1. Retry on next wake: fail on logout wake, succeed on next wake (B restore).
         account.restore(session_a.clone()).await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::Active(_)
         ));
         chat.lock()
@@ -1549,7 +1592,7 @@ mod tests {
         remaining_failures.store(1, std::sync::atomic::Ordering::SeqCst);
         account.logout().await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::SignedOut { .. }
         ));
         assert_eq!(account.pending_me_clears().len(), 1);
@@ -1563,7 +1606,7 @@ mod tests {
 
         account.restore(session_b).await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::Active(_)
         ));
         assert!(account.pending_me_clears().is_empty());
@@ -1579,7 +1622,7 @@ mod tests {
         //    the second open must clear /me before returning the service.
         account.restore(session_a.clone()).await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::Active(_)
         ));
         chat.lock()
@@ -1593,12 +1636,12 @@ mod tests {
         remaining_failures.store(3, std::sync::atomic::Ordering::SeqCst);
         account.logout().await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::SignedOut { .. }
         ));
         account.restore(session_a).await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::Active(_)
         ));
         assert_eq!(account.pending_me_clears().len(), 1);
@@ -1631,19 +1674,24 @@ mod tests {
         let session_a = stored("refresh-a");
         let (arrived_tx, arrived_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel();
-        let gate = Arc::new(std::sync::Mutex::new(Some((arrived_tx, release_rx))));
+        let (second_arrived_tx, second_arrived_rx) = oneshot::channel();
+        let (second_release_tx, second_release_rx) = oneshot::channel();
+        let gates = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+            (arrived_tx, release_rx),
+            (second_arrived_tx, second_release_rx),
+        ])));
         {
             let mut guard = chat.lock().await;
             guard
                 .configure(dir.path().to_path_buf(), vec![7; 32])
                 .unwrap();
             guard.me_delete_hook = Some(Arc::new(move |_| {
-                let gate = gate.clone();
+                let gates = gates.clone();
                 Box::pin(async move {
-                    let taken = gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    let taken = gates.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                     if let Some((arrived, release)) = taken {
                         let _ = arrived.send(());
-                        let _ = release.await;
+                        let _ = within("the release of a deletion", release).await;
                     }
                     Ok(())
                 })
@@ -1663,7 +1711,7 @@ mod tests {
 
         account.restore(session_a.clone()).await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::Active(_)
         ));
         chat.lock()
@@ -1680,7 +1728,9 @@ mod tests {
             .unwrap();
 
         account.logout().await.unwrap();
-        arrived_rx.await.unwrap();
+        within("the gen_1 deletion to start", arrived_rx)
+            .await
+            .unwrap();
 
         // While gen_1 cleanup is paused, A restores (gen_2) and signs out again.
         account.restore(session_a).await.unwrap();
@@ -1689,16 +1739,21 @@ mod tests {
 
         release_tx.send(()).unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::SignedOut { .. }
         ));
-        // gen_1 completion must not drop gen_2; the next watcher cycle drains gen_2.
+        // gen_1 completion must not drop gen_2; the next watcher cycle drains gen_2,
+        // and is held inside that deletion while the entry is inspected.
+        within("the gen_2 deletion to start", second_arrived_rx)
+            .await
+            .unwrap();
         assert_eq!(
             account.pending_me_clear_for(stored("x").user_id),
             Some(gen_2)
         );
+        second_release_tx.send(()).unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::SignedOut { .. }
         ));
         assert!(account.pending_me_clears().is_empty());
@@ -1729,12 +1784,12 @@ mod tests {
 
         account.restore(stored("refresh-a")).await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::Active(_)
         ));
         account.logout().await.unwrap();
         assert!(matches!(
-            cycle_rx.recv().await.unwrap(),
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
             SessionSnapshot::SignedOut { .. }
         ));
         assert_eq!(*state_rx.borrow(), SyncState::UpdateRequired);
@@ -1763,7 +1818,13 @@ mod tests {
 
         let (arrived_tx, arrived_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel();
-        let gate = Arc::new(std::sync::Mutex::new(Some((arrived_tx, release_rx))));
+        // A second deletion can only be the drain acting on a list it read before the
+        // lock; it is held until the new value is stored, so that it would remove it.
+        let (stored_tx, stored_rx) = oneshot::channel();
+        let gates = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+            (arrived_tx, release_rx),
+            (oneshot::channel().0, stored_rx),
+        ])));
         let chat = Arc::new(tokio::sync::Mutex::new(ChatRuntime::default()));
         {
             let mut guard = chat.lock().await;
@@ -1779,12 +1840,12 @@ mod tests {
                 .await
                 .unwrap();
             guard.me_delete_hook = Some(Arc::new(move |_| {
-                let gate = gate.clone();
+                let gates = gates.clone();
                 Box::pin(async move {
-                    let taken = gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    let taken = gates.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                     if let Some((arrived, release)) = taken {
                         let _ = arrived.send(());
-                        let _ = release.await;
+                        let _ = within("the release of a deletion", release).await;
                     }
                     Ok(())
                 })
@@ -1793,24 +1854,30 @@ mod tests {
 
         account.logout().await.unwrap();
         account.restore(session_a).await.unwrap();
-        let cleanup = chat.lock().await.me_cleanup();
+        let mut cleanup = chat.lock().await.me_cleanup();
+        let (waiting_tx, mut waiting_rx) = mpsc::unbounded_channel();
+        cleanup.lock_waiting = Some(waiting_tx);
 
         let chat_bg = chat.clone();
         let account_bg = account.clone();
         let get_task =
             tokio::spawn(async move { chat_bg.lock().await.get(account_bg, api()).await });
-        arrived_rx.await.unwrap();
+        within("get to start the deletion", arrived_rx)
+            .await
+            .unwrap();
 
         let account_drain = account.clone();
         let drain_task = tokio::spawn(async move {
             cleanup.drain(&account_drain).await;
         });
-        tokio::task::yield_now().await;
+        let waiting = within("the drain to reach the cleanup lock", waiting_rx.recv()).await;
+        assert!(waiting.is_some(), "the drain ended without waiting");
 
         release_tx.send(()).unwrap();
-        let svc = get_task.await.unwrap().unwrap();
+        let svc = within("get to finish", get_task).await.unwrap().unwrap();
         svc.store_me(&new_me).await.unwrap();
-        drain_task.await.unwrap();
+        let _ = stored_tx.send(());
+        within("the drain to finish", drain_task).await.unwrap();
 
         assert_eq!(svc.cached_me().await.unwrap(), Some(new_me));
     }

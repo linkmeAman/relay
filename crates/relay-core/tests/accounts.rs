@@ -494,7 +494,8 @@ async fn interleaved_logout_and_login_during_gated_restore_serialize_cleanly() {
             let service = service.clone();
             tokio::spawn(async move { service.restore(stored("gated-refresh")).await })
         };
-        assert_eq!(accepted.recv().await.unwrap(), "gated-refresh");
+        let started = support::within("the gated refresh", accepted.recv()).await;
+        assert_eq!(started.unwrap(), "gated-refresh");
 
         let logging_out = {
             let service = service.clone();
@@ -518,10 +519,13 @@ async fn interleaved_logout_and_login_during_gated_restore_serialize_cleanly() {
         assert!(!logging_in.is_finished());
 
         release.send(()).unwrap();
-        let restored = restoring.await.unwrap();
+        let restored = support::within("restore", restoring).await.unwrap();
         assert!(restored.is_ok());
-        logging_out.await.unwrap().unwrap();
-        let logged_in = logging_in.await.unwrap().unwrap();
+        support::within("logout", logging_out)
+            .await
+            .unwrap()
+            .unwrap();
+        let logged_in = support::within("login", logging_in).await.unwrap().unwrap();
         assert_eq!(logged_in, stored("refresh-secret"));
         assert!(service.whoami().await.is_ok());
         assert_eq!(
