@@ -149,6 +149,9 @@ async fn send_with_timeout(
                 clear_session(store, state).await?;
                 return Err(Error::Ws(WsError::SessionRevoked));
             }
+            // `4012`: another connection of this device took over. Keep the session and
+            // do not retry automatically (`CE-043`, `PRO-020`, ADR-040).
+            SendReply::Ws(WsError::Replaced) => return Err(Error::Ws(WsError::Replaced)),
             SendReply::Ws(err) => return Err(Error::Ws(err)),
         }
     }
