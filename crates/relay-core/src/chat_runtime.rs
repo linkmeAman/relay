@@ -289,12 +289,11 @@ struct MeCleanup {
 
 impl MeCleanup {
     async fn drain<B: AccountApi>(&self, account: &AccountService<B>) {
-        let pending = account.pending_me_clears();
-        if pending.is_empty() {
+        if account.pending_me_clears().is_empty() {
             return;
         }
         let _guard = self.me_clear.lock().await;
-        for (user_id, generation) in pending {
+        for (user_id, generation) in account.pending_me_clears() {
             if self.delete_me_for(account, user_id).await.is_ok() {
                 account.complete_me_clear(user_id, generation);
             }
@@ -540,6 +539,7 @@ async fn run_session_watcher<B: AccountApi>(
                             });
                         }
                     }
+                    drop(current);
                     (snapshot, chat.me_cleanup())
                 };
                 cleanup.drain(&account).await;
@@ -1741,6 +1741,78 @@ mod tests {
 
         watcher_cancel.cancel();
         let _ = watcher.await;
+    }
+
+    #[tokio::test]
+    async fn drain_does_not_delete_new_me_when_get_already_cleared_pending_sign_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let api = || NetworkChatApi(ApiClient::new("http://127.0.0.1:8080".into()).unwrap());
+
+        let session_a = stored("refresh-a");
+        let old_me = Me {
+            user_id: session_a.user_id,
+            handle: "alice-old".into(),
+            email: "old@example.test".into(),
+        };
+        let new_me = Me {
+            user_id: session_a.user_id,
+            handle: "alice-new".into(),
+            email: "new@example.test".into(),
+        };
+
+        let (arrived_tx, arrived_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let gate = Arc::new(std::sync::Mutex::new(Some((arrived_tx, release_rx))));
+        let chat = Arc::new(tokio::sync::Mutex::new(ChatRuntime::default()));
+        {
+            let mut guard = chat.lock().await;
+            guard
+                .configure(dir.path().to_path_buf(), vec![7; 32])
+                .unwrap();
+            account.restore(session_a.clone()).await.unwrap();
+            guard
+                .get(account.clone(), api())
+                .await
+                .unwrap()
+                .store_me(&old_me)
+                .await
+                .unwrap();
+            guard.me_delete_hook = Some(Arc::new(move |_| {
+                let gate = gate.clone();
+                Box::pin(async move {
+                    let taken = gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some((arrived, release)) = taken {
+                        let _ = arrived.send(());
+                        let _ = release.await;
+                    }
+                    Ok(())
+                })
+            }));
+        }
+
+        account.logout().await.unwrap();
+        account.restore(session_a).await.unwrap();
+        let cleanup = chat.lock().await.me_cleanup();
+
+        let chat_bg = chat.clone();
+        let account_bg = account.clone();
+        let get_task =
+            tokio::spawn(async move { chat_bg.lock().await.get(account_bg, api()).await });
+        arrived_rx.await.unwrap();
+
+        let account_drain = account.clone();
+        let drain_task = tokio::spawn(async move {
+            cleanup.drain(&account_drain).await;
+        });
+        tokio::task::yield_now().await;
+
+        release_tx.send(()).unwrap();
+        let svc = get_task.await.unwrap().unwrap();
+        svc.store_me(&new_me).await.unwrap();
+        drain_task.await.unwrap();
+
+        assert_eq!(svc.cached_me().await.unwrap(), Some(new_me));
     }
 
     #[derive(Clone)]
