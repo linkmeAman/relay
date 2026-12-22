@@ -527,8 +527,22 @@ async fn silent_metrics_client_cannot_block_shutdown_or_prevent_publisher_exit()
         background_token.clone(),
     );
 
-    // Connect a client that never sends any request bytes and stays open.
-    let _silent_client = TcpStream::connect(addr).await.unwrap();
+    // Connect a client that starts a request, never finishes it, and stays open.
+    let mut silent_client = TcpStream::connect(addr).await.unwrap();
+    silent_client
+        .write_all(b"GET /metrics HTTP/1.1\r\n")
+        .await
+        .unwrap();
+    // Complete one request on a second connection made afterwards; since a listener accepts in
+    // order, this proves `silent_client` has already been accepted before we cancel.
+    let (status, _, _) = send_http(
+        addr,
+        "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    // Let the accepted connection task read the partial request before cancelling.
+    tokio::task::yield_now().await;
 
     background_token.cancel();
 
@@ -543,6 +557,7 @@ async fn silent_metrics_client_cannot_block_shutdown_or_prevent_publisher_exit()
     )
     .await
     .expect("server shutdown exceeded the 5-second bound");
+    drop(silent_client);
 }
 
 #[tokio::test]

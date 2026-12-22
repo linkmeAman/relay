@@ -254,7 +254,9 @@ impl<S: OutboxStore, B: WakeBus, P: PushPublisher, M: OutboxMetrics> OutboxPubli
             match result {
                 Ok(n) if n > 0 => continue,
                 Err(err) => {
-                    tracing::warn!(target: "relay::outbox", error = %err, "outbox batch failed")
+                    tracing::warn!(target: "relay::outbox", error = %err, "outbox batch failed");
+                    next_reconcile =
+                        next_reconcile.min(tokio::time::Instant::now() + RECONCILE_RETRY_INTERVAL);
                 }
                 _ => {}
             }
@@ -294,6 +296,8 @@ mod behavior_tests {
         dead_count: u64,
         lag: Duration,
         fail_on_id: Option<i64>,
+        commit_then_fail_on_id: Option<i64>,
+        fail_claim_when_empty: bool,
         fail_purge: bool,
         fail_lag: bool,
         shared_dead: Option<Arc<AtomicU64>>,
@@ -309,6 +313,9 @@ mod behavior_tests {
             Ok(self.lag)
         }
         async fn claim_batch(&mut self, _: u32) -> Result<Vec<ClaimedRow>, OutboxError> {
+            if self.rows.is_empty() && self.fail_claim_when_empty {
+                return Err(OutboxError::InvalidClaim);
+            }
             Ok(std::mem::take(&mut self.rows))
         }
         async fn mark_published(&mut self, ids: &[i64]) -> Result<(), OutboxError> {
@@ -332,6 +339,12 @@ mod behavior_tests {
             }
             self.outcomes.push((id, "dead"));
             self.dead_count += 1;
+            if let Some(dead) = &self.shared_dead {
+                dead.fetch_add(1, Ordering::Relaxed);
+            }
+            if self.commit_then_fail_on_id == Some(id) {
+                return Err(OutboxError::InvalidClaim);
+            }
             Ok(())
         }
         async fn dead_letter_count(&mut self) -> Result<u64, OutboxError> {
@@ -636,6 +649,101 @@ mod behavior_tests {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert_eq!(shared_dead_calls.load(Ordering::Relaxed), 4);
         assert_eq!(metrics.dead_rows(), 7);
+
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn batch_error_reconciles_dead_letters_within_sixty_seconds_without_polling_storms() {
+        let user = UserId(uuid::Uuid::now_v7());
+        let shared_dead = Arc::new(AtomicU64::new(0));
+        let shared_dead_calls = Arc::new(AtomicU64::new(0));
+
+        let metrics = Arc::new(AtomicOutboxMetrics::default());
+        let publisher = OutboxPublisher::new(
+            Store {
+                rows: vec![row(1, Topic::Push, MAX_ATTEMPTS - 1, user)],
+                commit_then_fail_on_id: Some(1),
+                fail_claim_when_empty: true,
+                shared_dead: Some(Arc::clone(&shared_dead)),
+                shared_dead_calls: Some(Arc::clone(&shared_dead_calls)),
+                ..Store::default()
+            },
+            InProcessWakeBus::default(),
+            FailingPush,
+            Arc::clone(&metrics),
+        );
+
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(publisher.run(cancel.clone()));
+        tokio::task::yield_now().await;
+
+        // Startup reconcile ran once with 0 dead rows; the batch committed mark_dead=1
+        // and then failed, leaving the gauge stale at 0.
+        assert_eq!(shared_dead_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(shared_dead.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.dead_rows(), 0);
+        assert_eq!(metrics.batch_errors(), 1);
+
+        // Before 60s, failing 250ms polls must not trigger extra dead-letter counts.
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert_eq!(shared_dead_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.dead_rows(), 0);
+        assert!(metrics.batch_errors() > 1);
+
+        // At 60s, reconciliation runs and updates the gauge to the committed dead count.
+        tokio::time::sleep(Duration::from_millis(1001)).await;
+        assert_eq!(shared_dead_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(metrics.dead_rows(), 1);
+
+        // While the store keeps failing on every 250ms poll, reconciliation runs at most once per 60s.
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert_eq!(shared_dead_calls.load(Ordering::Relaxed), 2);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(shared_dead_calls.load(Ordering::Relaxed), 3);
+
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn batch_error_never_delays_earlier_scheduled_reconcile() {
+        let shared_fail_dead = Arc::new(AtomicBool::new(true));
+        let shared_dead_calls = Arc::new(AtomicU64::new(0));
+        let metrics = Arc::new(AtomicOutboxMetrics::default());
+        let publisher = OutboxPublisher::new(
+            Store {
+                fail_lag: true,
+                shared_fail_dead: Some(Arc::clone(&shared_fail_dead)),
+                shared_dead_calls: Some(Arc::clone(&shared_dead_calls)),
+                ..Store::default()
+            },
+            InProcessWakeBus::default(),
+            NoopPushPublisher,
+            Arc::clone(&metrics),
+        );
+
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(publisher.run(cancel.clone()));
+        tokio::task::yield_now().await;
+
+        // Startup reconcile failed -> next_reconcile = 60s.
+        assert_eq!(shared_dead_calls.load(Ordering::Relaxed), 1);
+
+        // Repeated batch errors at 30s..59s must not push next_reconcile past 60s.
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert_eq!(shared_dead_calls.load(Ordering::Relaxed), 1);
+
+        shared_fail_dead.store(false, Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_millis(1001)).await;
+        assert_eq!(shared_dead_calls.load(Ordering::Relaxed), 2);
 
         cancel.cancel();
         tokio::time::timeout(Duration::from_secs(1), task)
