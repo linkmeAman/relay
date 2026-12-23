@@ -31,8 +31,13 @@ relay logout
 ```
 
 Register, verify and login read one password line from stdin (LF or CRLF is removed;
-other whitespace is preserved). Do not put passwords in arguments. The terminal
-may echo interactive stdin; use a pipe from a secret source when needed.
+other whitespace is preserved). Do not put passwords in arguments. Interactive
+terminals disable echo and the suspend character (`VSUSP`, and `VDSUSP` where
+supported) while reading the password, refuse lines containing raw Ctrl-Z, print
+one newline on stderr after the read, and restore terminal settings on success,
+EOF, Ctrl-Z refusal, read error, `SIGINT`, or `SIGTERM` (flushing unread terminal
+input on signal and exiting with `128 + signal`). Failing to disable echo or
+suspend is an error; piped stdin keeps the exact one-line behavior.
 Login takes the handle, not the email. `reset-password` reads the new password
 from stdin the same way. `forgot-password` always prints the same message and
 `reset-password` uses the six-digit code from the Mailpit reset email
@@ -192,6 +197,8 @@ features, CLI commands/platform, configuration paths and refresh window.
 | Forgot/reset password wire bodies and fixed messages | `relay-cli/tests/accounts.rs::forgot_and_reset_password_use_the_shared_wire_contract` |
 | Login/register argument-count errors name that command | `relay-cli/tests/accounts.rs::login_and_register_errors_name_that_command` |
 | Config override, help, missing session and input errors without sockets | `config_override_help_and_invalid_input_need_no_network` |
+| Piped password whitespace, LF/CRLF, EOF and unchanged bodies across all four commands | `relay-cli/tests/accounts.rs::piped_password_preserves_lf_crlf_whitespace_and_eof_across_all_four_commands` |
+| Hidden terminal password read (no echo, suspend disabled during read and restored, raw Ctrl-Z refused without stopping, stderr prompt/newline, flag restoration on success, EOF, `SIGINT`, and `SIGTERM`, input flush on signal, post-read signal exit) | `relay-cli/tests/pty_password.rs`, `terminal::unix::tests` |
 | WS send accepted, stdin `-`, error frame mapping, zero-connection empty check | `relay-cli/tests/live.rs::send_prints_accepted_sequence_and_message_id`, `send_reads_one_line_from_stdin_when_text_is_dash`, `send_error_frame_forbidden_exits_nonzero_with_friendly_message`, `send_empty_or_whitespace_body_fails_with_zero_connections` |
 | WS send timeout retry reuses `client_message_id` with fresh `request_id` | `live::tests::send_timeout_retry_reuses_client_message_id_with_fresh_request_id` |
 | WS listen backlog, `caught_up`, live event, `sync.ack`, persisted cursor | `relay-cli/tests/live.rs::listen_streams_backlog_caught_up_and_live_event_with_ack_and_persisted_cursor` |

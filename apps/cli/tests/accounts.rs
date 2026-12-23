@@ -719,3 +719,94 @@ fn new_client_against_old_server_shows_ignored_new_password_and_old_client_gets_
             .unwrap_err();
     assert!(err.to_string().contains("new_password"));
 }
+
+#[test]
+fn piped_password_preserves_lf_crlf_whitespace_and_eof_across_all_four_commands() {
+    use std::net::TcpListener;
+
+    let lf_pw = "  inner  lf\tpw  ";
+    let crlf_pw = "\t outer  crlf  ";
+    let eof_pw = "  no-newline  pw ";
+
+    let (url, thread) = server(vec![
+        exchange(
+            "POST",
+            "/v1/auth/register",
+            json!({"handle":"alice","email":"alice@example.test","password":lf_pw}),
+            None,
+            202,
+            Value::Null,
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/login",
+            json!({"handle":"alice","password":crlf_pw,"device":{"platform":"android","name":"relay-cli"}}),
+            None,
+            200,
+            login("2099-12-08T00:00:00Z"),
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!({"email":"alice@example.test","code":"483920","new_password":lf_pw}),
+            None,
+            204,
+            Value::Null,
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/password-reset/confirm",
+            json!({"email":"alice@example.test","code":"720145","new_password":eof_pw}),
+            None,
+            204,
+            Value::Null,
+        ),
+    ]);
+
+    let cli = Cli::new("piped-passwords");
+    cli.ok(&["server", &url], None);
+    for (args, input) in [
+        (
+            vec!["register", "alice", "alice@example.test"],
+            format!("{lf_pw}\n"),
+        ),
+        (vec!["login", "alice"], format!("{crlf_pw}\r\n")),
+        (
+            vec!["verify", "--email", "alice@example.test", "483920"],
+            format!("{lf_pw}\nsecond line ignored\n"),
+        ),
+        (
+            vec!["reset-password", "--email", "alice@example.test", "720145"],
+            eof_pw.to_owned(),
+        ),
+    ] {
+        let out = cli.run(&args, Some(&input));
+        assert!(out.status.success());
+        assert_eq!(out.stderr, b"Password (stdin): ");
+    }
+    thread.join().unwrap();
+
+    // Empty piped stdin (EOF) fails with zero HTTP requests for all four commands.
+    let unused = TcpListener::bind("127.0.0.1:0").unwrap();
+    unused.set_nonblocking(true).unwrap();
+    let unused_url = format!("http://{}", unused.local_addr().unwrap());
+    let eof_cli = Cli::new("piped-eof");
+    eof_cli.ok(&["server", &unused_url], None);
+    for args in [
+        vec!["register", "alice", "alice@example.test"],
+        vec!["login", "alice"],
+        vec!["verify", "--email", "alice@example.test", "483920"],
+        vec!["reset-password", "--email", "alice@example.test", "720145"],
+    ] {
+        let out = eof_cli.run(&args, Some(""));
+        assert!(!out.status.success());
+        assert_eq!(
+            out.stderr,
+            b"Password (stdin): could not read a password line from stdin\n"
+        );
+    }
+    assert_eq!(
+        unused.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
