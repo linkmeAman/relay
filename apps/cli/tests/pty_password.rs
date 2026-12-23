@@ -146,7 +146,9 @@ struct PtyHarness {
     master: Option<File>,
     slave_check: Option<File>,
     initial: Termios,
-    master_done: mpsc::Receiver<Vec<u8>>,
+    master_buf: Vec<u8>,
+    master_chunks: mpsc::Receiver<Vec<u8>>,
+    master_eof: mpsc::Receiver<()>,
     master_rx: Option<JoinHandle<()>>,
 }
 
@@ -189,17 +191,19 @@ impl PtyHarness {
 
         let master = File::from(master_fd);
         let mut reader = master.try_clone().unwrap();
-        let (done_tx, master_done) = mpsc::channel();
+        let (chunk_tx, master_chunks) = mpsc::channel();
+        let (eof_tx, master_eof) = mpsc::channel();
         let master_rx = Some(thread::spawn(move || {
-            let mut out = Vec::new();
             let mut buf = [0u8; 256];
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 {
                     break;
                 }
-                out.extend_from_slice(&buf[..n]);
+                if chunk_tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
             }
-            let _ = done_tx.send(out);
+            let _ = eof_tx.send(());
         }));
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
             "../../.scratch/cli4-pty-{name}-{}",
@@ -210,7 +214,9 @@ impl PtyHarness {
             master: Some(master),
             slave_check: Some(slave_check),
             initial,
-            master_done,
+            master_buf: Vec::new(),
+            master_chunks,
+            master_eof,
             master_rx,
         }
     }
@@ -289,15 +295,72 @@ impl PtyHarness {
         self.slave_check.as_ref().unwrap()
     }
 
+    fn wait_master_echo(&mut self, expected: &[u8]) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !self
+            .master_buf
+            .windows(expected.len())
+            .any(|w| w == expected)
+        {
+            match self.master_chunks.try_recv() {
+                Ok(chunk) => self.master_buf.extend_from_slice(&chunk),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    panic!(
+                        "PTY master closed before echo {:?} arrived: {:?}",
+                        expected, self.master_buf
+                    );
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    let remaining = deadline
+                        .checked_duration_since(Instant::now())
+                        .expect("timed out waiting for PTY master echo");
+                    match self.master_chunks.recv_timeout(remaining) {
+                        Ok(chunk) => self.master_buf.extend_from_slice(&chunk),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            panic!("timed out waiting for PTY master echo");
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            panic!(
+                                "PTY master closed before echo {:?} arrived: {:?}",
+                                expected, self.master_buf
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn finish_master(mut self) -> Vec<u8> {
         self.master.take();
         self.slave_check.take();
-        let out = self
-            .master_done
-            .recv_timeout(TIMEOUT)
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            match self.master_chunks.try_recv() {
+                Ok(chunk) => self.master_buf.extend_from_slice(&chunk),
+                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Empty) => {
+                    let remaining = deadline
+                        .checked_duration_since(Instant::now())
+                        .expect("timed out waiting for PTY master EOF");
+                    match self.master_chunks.recv_timeout(remaining) {
+                        Ok(chunk) => self.master_buf.extend_from_slice(&chunk),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            panic!("timed out waiting for PTY master EOF");
+                        }
+                    }
+                }
+            }
+        }
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .expect("timed out waiting for PTY master reader");
+        self.master_eof
+            .recv_timeout(remaining)
             .expect("PTY master reader did not finish before timeout");
         self.master_rx.take().unwrap().join().unwrap();
-        out
+        std::mem::take(&mut self.master_buf)
     }
 }
 
@@ -529,7 +592,36 @@ fn pty_ctrl_z_during_read_does_not_stop_is_refused_and_restores_settings() {
 fn pty_signal_during_partial_line_flushes_unread_terminal_input() {
     let (unused, url) = unused_listener();
     for sig in [Signal::INT, Signal::TERM] {
-        let mut pty = PtyHarness::new(&format!("partial-{}", sig.as_raw()));
+        // a) Typed ahead before the program starts (echo still on): waiting for the
+        // echo back on the master proves the bytes reached the slave line discipline
+        // before the program disables echo and later flushes on signal.
+        let mut pty = PtyHarness::new(&format!("partial-typed-ahead-{}", sig.as_raw()));
+        pty.master().write_all(b"typed-ahead-partial").unwrap();
+        pty.master().flush().unwrap();
+        pty.wait_master_echo(b"typed-ahead-partial");
+
+        let (child, mut stderr) = pty.spawn(&url, &["login", "alice"]);
+        let pid = Pid::from_child(&child);
+        stderr.read_prompt();
+        pty.assert_echo_and_suspend_off_only();
+
+        kill_process(pid, sig).unwrap();
+
+        let (status, stdout, stderr_rest) = wait_exit(child, stderr);
+        assert_eq!(status.code(), Some(128 + sig.as_raw()));
+        assert!(stdout.is_empty());
+        assert_eq!(stderr_rest, b"\n");
+        pty.assert_restored();
+
+        // Arrival was proven above, so TCSAFLUSH necessarily discarded the partial line.
+        pty.master().write_all(b"after\n").unwrap();
+        pty.master().flush().unwrap();
+        assert_eq!(read_slave_line(pty.slave()), b"after\n");
+        let _ = pty.finish_master();
+
+        // b) On async PTYs, hidden input may arrive after TCSAFLUSH restores ECHO.
+        // Late bytes precede "after\n" in the slave queue and are echoed.
+        let mut pty = PtyHarness::new(&format!("partial-hidden-{}", sig.as_raw()));
         let (child, mut stderr) = pty.spawn(&url, &["login", "alice"]);
         let pid = Pid::from_child(&child);
         stderr.read_prompt();
@@ -545,13 +637,25 @@ fn pty_signal_during_partial_line_flushes_unread_terminal_input() {
         assert_eq!(stderr_rest, b"\n");
         pty.assert_restored();
 
-        // Confirm nothing remained in the terminal input queue after the signal.
         pty.master().write_all(b"after\n").unwrap();
         pty.master().flush().unwrap();
-        assert_eq!(read_slave_line(pty.slave()), b"after\n");
+        let line = read_slave_line(pty.slave());
+        assert!(
+            line.ends_with(b"after\n"),
+            "unexpected slave line: {line:?}"
+        );
+        let late = &line[..line.len() - b"after\n".len()];
+        assert!(
+            b"partial-secret".ends_with(late),
+            "unexpected prefix before after\\n: {line:?}"
+        );
 
         let echoed = pty.finish_master();
-        assert!(!String::from_utf8_lossy(&echoed).contains("partial-secret"));
+        // Only late bytes and the echoed line belong on the master; stderr is piped.
+        assert!(
+            echoed == [late, b"after\r\n"].concat() || echoed == [late, b"after\n"].concat(),
+            "unexpected PTY output: {echoed:?}"
+        );
     }
     assert_eq!(
         unused.accept().unwrap_err().kind(),

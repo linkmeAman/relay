@@ -405,8 +405,21 @@ mod unix {
             assert_eq!(read_slave_line(&slave), "typed-ahead\n");
 
             let mut guard = EchoGuard::disable(&slave).unwrap();
-            master.write_all(b"discard-me").unwrap();
+            // One write is handed over in one piece under the terminal lock, so a
+            // readable first line means the partial rest is in the input queue too.
+            master.write_all(b"discard-line\ndiscard-me").unwrap();
             master.flush().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if rustix::io::ioctl_fionread(&slave).unwrap() > 0 {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for PTY input to reach slave line discipline"
+                );
+                std::thread::yield_now();
+            }
             guard.restore(OptionalActions::Flush).unwrap();
             master.write_all(b"fresh\n").unwrap();
             master.flush().unwrap();
