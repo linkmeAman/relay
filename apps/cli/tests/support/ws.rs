@@ -39,7 +39,7 @@ pub struct WsConn {
 
 impl WsConn {
     pub fn send_text(&mut self, text: &str) {
-        send_ws_frame(&mut self.stream, 0x81, text.as_bytes());
+        write_frame(&mut self.stream, 0x81, text.as_bytes()).unwrap();
     }
 
     pub fn send_json(&mut self, value: &Value) {
@@ -52,84 +52,31 @@ impl WsConn {
     }
 
     pub fn send_close(&mut self, code: u16) {
-        send_ws_frame(&mut self.stream, 0x88, &code.to_be_bytes());
+        write_close_frame(&mut self.stream, code, "").unwrap();
     }
 
     pub fn recv(&mut self) -> Option<WsMsg> {
-        loop {
-            let mut header = [0u8; 2];
-            if self.stream.read_exact(&mut header).is_err() {
-                return None;
-            }
-            let opcode = header[0] & 0x0f;
-            let masked = (header[1] & 0x80) != 0;
-            let len_byte = header[1] & 0x7f;
-            let len: usize = match len_byte {
-                126 => {
-                    let mut buf = [0u8; 2];
-                    if self.stream.read_exact(&mut buf).is_err() {
-                        return None;
-                    }
-                    u16::from_be_bytes(buf) as usize
-                }
-                127 => {
-                    let mut buf = [0u8; 8];
-                    if self.stream.read_exact(&mut buf).is_err() {
-                        return None;
-                    }
-                    usize::try_from(u64::from_be_bytes(buf)).unwrap()
-                }
-                n => n as usize,
-            };
-            let mask = if masked {
-                let mut m = [0u8; 4];
-                if self.stream.read_exact(&mut m).is_err() {
-                    return None;
-                }
-                Some(m)
-            } else {
-                None
-            };
-            let mut payload = vec![0u8; len];
-            if self.stream.read_exact(&mut payload).is_err() {
-                return None;
-            }
-            if let Some(m) = mask {
-                for (i, b) in payload.iter_mut().enumerate() {
-                    *b ^= m[i % 4];
-                }
-            }
-            match opcode {
-                0x1 => return Some(WsMsg::Text(String::from_utf8(payload).unwrap())),
-                0x8 => {
-                    let code = if payload.len() >= 2 {
-                        Some(u16::from_be_bytes([payload[0], payload[1]]))
-                    } else {
-                        None
-                    };
-                    let _ = send_ws_frame_res(&mut self.stream, 0x88, &[]);
-                    return Some(WsMsg::Close(code));
-                }
-                0x9 => {
-                    // Respond to Ping with Pong so client heartbeat stays happy.
-                    let _ = send_ws_frame_res(&mut self.stream, 0x8a, &payload);
-                }
-                0xa => {}
-                _ => return None,
-            }
-        }
+        read_frame(&mut self.stream, true)
     }
 }
 
-fn send_ws_frame(stream: &mut TcpStream, first_byte: u8, payload: &[u8]) {
-    send_ws_frame_res(stream, first_byte, payload).unwrap();
+pub fn write_server_handshake(stream: &mut impl Write, key: &str) -> std::io::Result<()> {
+    let accept = sec_websocket_accept(key);
+    write!(
+        stream,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    )?;
+    stream.flush()
 }
 
-fn send_ws_frame_res(
-    stream: &mut TcpStream,
-    first_byte: u8,
-    payload: &[u8],
-) -> std::io::Result<()> {
+pub fn write_close_frame(stream: &mut impl Write, code: u16, reason: &str) -> std::io::Result<()> {
+    let mut payload = Vec::with_capacity(2 + reason.len());
+    payload.extend_from_slice(&code.to_be_bytes());
+    payload.extend_from_slice(reason.as_bytes());
+    write_frame(stream, 0x88, &payload)
+}
+
+pub fn write_frame(stream: &mut impl Write, first_byte: u8, payload: &[u8]) -> std::io::Result<()> {
     let mut header = vec![first_byte];
     let len = payload.len();
     if len < 126 {
@@ -144,6 +91,87 @@ fn send_ws_frame_res(
     stream.write_all(&header)?;
     stream.write_all(payload)?;
     stream.flush()
+}
+
+/// Reads the next text or close frame, handling masked client frames and
+/// answering pings with pongs. When `reply_close` is true, echoes a close
+/// frame before returning `WsMsg::Close`.
+#[allow(clippy::panic)]
+pub fn read_frame(stream: &mut (impl Read + Write), reply_close: bool) -> Option<WsMsg> {
+    loop {
+        let mut header = [0u8; 2];
+        if stream.read_exact(&mut header).is_err() {
+            return None;
+        }
+        let opcode = header[0] & 0x0f;
+        let masked = (header[1] & 0x80) != 0;
+        let len_byte = header[1] & 0x7f;
+        let len: usize = match len_byte {
+            126 => {
+                let mut buf = [0u8; 2];
+                if stream.read_exact(&mut buf).is_err() {
+                    return None;
+                }
+                u16::from_be_bytes(buf) as usize
+            }
+            127 => {
+                let mut buf = [0u8; 8];
+                if stream.read_exact(&mut buf).is_err() {
+                    return None;
+                }
+                usize::try_from(u64::from_be_bytes(buf))
+                    .expect("WebSocket frame length exceeds usize::MAX")
+            }
+            n => n as usize,
+        };
+        let mask = if masked {
+            let mut m = [0u8; 4];
+            if stream.read_exact(&mut m).is_err() {
+                return None;
+            }
+            Some(m)
+        } else {
+            None
+        };
+        let mut payload = vec![0u8; len];
+        if stream.read_exact(&mut payload).is_err() {
+            return None;
+        }
+        if let Some(m) = mask {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= m[i % 4];
+            }
+        }
+        match opcode {
+            0x1 => {
+                // SEC-001: never include frame bytes in the panic message.
+                let text = String::from_utf8(payload).unwrap_or_else(|err| {
+                    panic!(
+                        "WebSocket text frame payload is not valid UTF-8 (invalid at byte {})",
+                        err.utf8_error().valid_up_to()
+                    )
+                });
+                return Some(WsMsg::Text(text));
+            }
+            0x8 => {
+                let code = if payload.len() >= 2 {
+                    Some(u16::from_be_bytes([payload[0], payload[1]]))
+                } else {
+                    None
+                };
+                if reply_close {
+                    let _ = write_frame(stream, 0x88, &[]);
+                }
+                return Some(WsMsg::Close(code));
+            }
+            0x9 => {
+                // Respond to Ping with Pong so client heartbeat stays happy.
+                let _ = write_frame(stream, 0x8a, &payload);
+            }
+            0xa => {}
+            _ => return None,
+        }
+    }
 }
 
 pub struct ServerHandle {
@@ -297,13 +325,7 @@ where
         }
         ServerAction::Ws(ws_fn) => {
             let key = headers.get("sec-websocket-key").unwrap();
-            let accept = sec_websocket_accept(key);
-            write!(
-                stream,
-                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-            )
-            .unwrap();
-            stream.flush().unwrap();
+            write_server_handshake(&mut stream, key).unwrap();
             // Hand back unbuffered stream (no unread body bytes on WS GET upgrade).
             ws_fn(WsConn { stream });
         }

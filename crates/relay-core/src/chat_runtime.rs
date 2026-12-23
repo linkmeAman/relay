@@ -422,7 +422,8 @@ impl EngineRuntime {
         let api = self.chat_api()?;
         let mut chat = self.chat.lock().await;
         let service = chat.get(account.clone(), api).await?;
-        self.start_chat_driver(&mut chat, account, false).await?;
+        self.start_chat_driver(&mut chat, account, DriverStart::Ordinary)
+            .await?;
         Ok(service)
     }
 
@@ -435,7 +436,8 @@ impl EngineRuntime {
         let api = self.chat_api()?;
         let mut chat = self.chat.lock().await;
         chat.get(account.clone(), api).await?;
-        self.start_chat_driver(&mut chat, account, true).await
+        self.start_chat_driver(&mut chat, account, DriverStart::Explicit)
+            .await
     }
 
     /// Fetch `/me` and, when chat storage is configured, cache it (ADR-031).
@@ -467,37 +469,87 @@ impl EngineRuntime {
     }
 
     /// A real lifecycle resume may restart a replaced or connection-failed driver
-    /// (`PRO-030`, ADR-040, ADR-042).
-    pub(crate) async fn resume_chat(&self) -> Result<(), CoreError> {
+    /// (`PRO-030`, ADR-040, ADR-042). A late task exits without retiring or
+    /// starting a driver once a newer pause or resume has happened.
+    pub(crate) async fn resume_chat(&self, generation: u64) -> Result<(), CoreError> {
+        #[cfg(test)]
+        let _finished = {
+            let gate = self
+                .resume_gates
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop_front();
+            if let Some(gate) = gate {
+                let _ = gate.entered.send(generation);
+                let _ = gate.release.await;
+                Some(crate::runtime::SendOnDrop(Some(gate.finished)))
+            } else {
+                None
+            }
+        };
+        if !self.is_resume_current(generation)? {
+            return Ok(());
+        }
         let account = self.account()?;
         let mut chat = self.chat.lock().await;
         {
-            // Same lock order as in `run_session_watcher`.
+            let life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+            if life.generation != generation
+                || !matches!(
+                    life.state,
+                    crate::EngineState::Offline | crate::EngineState::Online
+                )
+            {
+                return Ok(());
+            }
+            // Same lock order as in `run_session_watcher`, under `lifecycle` so no pause races.
             let sessions = account.identity_stream();
             let session = sessions.borrow();
             if session.active().is_none() {
                 crate::chat::supervisor::publish_signed_out(&self.chat_state, &chat.paused);
             }
         }
-        self.start_chat_driver(&mut chat, account, true).await
+        self.start_chat_driver(&mut chat, account, DriverStart::Resume(generation))
+            .await
     }
 
-    /// `explicit` is a user reconnect or a lifecycle resume; only these may
-    /// restart after `4012` (ADR-040).
     async fn start_chat_driver(
         &self,
         chat: &mut ChatRuntime<NetworkAccountApi>,
         account: Arc<AccountService<NetworkAccountApi>>,
-        explicit: bool,
+        mode: DriverStart,
     ) -> Result<(), CoreError> {
         use crate::chat::{network::NetworkSyncTransport, sync_driver::SyncDriver};
-        if explicit {
-            self.chat_supervisor.retire_replaced();
+        let explicit = !matches!(mode, DriverStart::Ordinary);
+        match mode {
+            DriverStart::Ordinary => {}
+            DriverStart::Explicit => self.chat_supervisor.retire_replaced(),
+            DriverStart::Resume(generation) => {
+                let life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+                if life.generation != generation
+                    || !matches!(
+                        life.state,
+                        crate::EngineState::Offline | crate::EngineState::Online
+                    )
+                {
+                    return Ok(());
+                }
+                self.chat_supervisor.retire_replaced();
+            }
         }
         if self.chat_supervisor.is_live() {
             return Ok(());
         }
         if let Some(task) = self.chat_supervisor.take_forwarder() {
+            #[cfg(test)]
+            if let Some(tx) = self
+                .awaiting_forwarder
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                let _ = tx.send(());
+            }
             let _ = task.await;
         }
         let life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
@@ -505,6 +557,11 @@ impl EngineRuntime {
             life.state,
             crate::EngineState::Offline | crate::EngineState::Online
         ) {
+            return Ok(());
+        }
+        if let DriverStart::Resume(generation) = mode
+            && life.generation != generation
+        {
             return Ok(());
         }
         let Some((stamp, service)) = &chat.service else {
@@ -566,6 +623,13 @@ impl EngineRuntime {
     }
 }
 
+#[derive(Clone, Copy)]
+enum DriverStart {
+    Ordinary,
+    Explicit,
+    Resume(u64),
+}
+
 /// Fetches `/me` and caches it in the service `select` opens (ADR-031). A session that
 /// ended or was replaced meanwhile gets `NotSignedIn` and nothing is stored; token
 /// rotation keeps the session.
@@ -574,8 +638,18 @@ async fn fetch_me_for_session<B: AccountApi>(
     me_clear: &tokio::sync::Mutex<()>,
     select: impl Future<Output = Result<Arc<ChatService<NetworkChatApi, B>>, CoreError>>,
 ) -> Result<Me, CoreError> {
+    fetch_me_for_session_gated(account, me_clear, select, std::future::ready(())).await
+}
+
+async fn fetch_me_for_session_gated<B: AccountApi>(
+    account: &AccountService<B>,
+    me_clear: &tokio::sync::Mutex<()>,
+    select: impl Future<Output = Result<Arc<ChatService<NetworkChatApi, B>>, CoreError>>,
+    before_request: impl Future<Output = ()>,
+) -> Result<Me, CoreError> {
     let asked = account.session_stamp().await?;
-    let me = account.me().await?;
+    before_request.await;
+    let me = account.me_for(asked).await?;
     let me = Me {
         user_id: me.user_id,
         handle: me.handle,
@@ -651,6 +725,11 @@ async fn run_session_watcher<B: AccountApi>(
 #[allow(clippy::unwrap_used, dead_code)]
 #[path = "../tests/support/mod.rs"]
 mod support;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, dead_code)]
+#[path = "../tests/support/loopback.rs"]
+mod loopback;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -2942,6 +3021,492 @@ mod tests {
             assert!(api.calls() >= 2, "{request:?}");
             assert_eq!(account.session_stamp().await.unwrap(), before);
             assert!(!service.conversations().await.unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn account_me_switch_between_stamp_and_request_sends_no_request_with_new_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Fake::default();
+        let account = Arc::new(AccountService::new(api.clone()));
+        account.restore(stored("refresh-a")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let mut changes = chat.changes.subscribe();
+        let me_clear = chat.me_clear.clone();
+        let chat = Arc::new(tokio::sync::Mutex::new(chat));
+
+        let (stamped_tx, stamped_rx) = oneshot::channel();
+        let (proceed_tx, proceed_rx) = oneshot::channel();
+        let (acc, runtime) = (account.clone(), chat.clone());
+        let task = tokio::spawn(async move {
+            let select = async { runtime.lock().await.get(acc.clone(), me_api()).await };
+            fetch_me_for_session_gated(&acc, &me_clear, select, async {
+                let _ = stamped_tx.send(());
+                let _ = proceed_rx.await;
+            })
+            .await
+        });
+        within("the session stamp to be read", stamped_rx)
+            .await
+            .unwrap();
+
+        let mut user_b = stored("refresh-b");
+        user_b.user_id = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+        user_b.session_id = "00000000-0000-0000-0000-000000000098".parse().unwrap();
+        api.refresh_response(relay_protocol::http::RefreshResponse {
+            access_token: "access-b".into(),
+            refresh_token: "refresh-b-rotated".into(),
+            access_expires_at: "2099-01-01T00:00:00Z".into(),
+        });
+        account.restore(user_b.clone()).await.unwrap();
+        let calls_before = api.calls().len();
+        proceed_tx.send(()).unwrap();
+
+        let result = within("the fetch", task).await.unwrap();
+        assert_eq!(result, Err(CoreError::NotSignedIn));
+        assert!(
+            !api.calls()[calls_before..]
+                .iter()
+                .any(|call| call.starts_with("me:")),
+            "expected no /me request after switch, got {:?}",
+            &api.calls()[calls_before..]
+        );
+        assert_eq!(cached_value(&dir, stored("x").user_id), None);
+        assert_eq!(cached_value(&dir, user_b.user_id), None);
+        assert!(changes.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn account_me_relogin_same_user_between_stamp_and_request_sends_no_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Fake::default();
+        let account = Arc::new(AccountService::new(api.clone()));
+        account.restore(stored("refresh-a")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let me_clear = chat.me_clear.clone();
+        let chat = Arc::new(tokio::sync::Mutex::new(chat));
+
+        let (stamped_tx, stamped_rx) = oneshot::channel();
+        let (proceed_tx, proceed_rx) = oneshot::channel();
+        let (acc, runtime) = (account.clone(), chat.clone());
+        let task = tokio::spawn(async move {
+            let select = async { runtime.lock().await.get(acc.clone(), me_api()).await };
+            fetch_me_for_session_gated(&acc, &me_clear, select, async {
+                let _ = stamped_tx.send(());
+                let _ = proceed_rx.await;
+            })
+            .await
+        });
+        within("the session stamp to be read", stamped_rx)
+            .await
+            .unwrap();
+
+        account.clear().await;
+        api.refresh_response(relay_protocol::http::RefreshResponse {
+            access_token: "access-a2".into(),
+            refresh_token: "refresh-a2-rotated".into(),
+            access_expires_at: "2099-01-01T00:00:00Z".into(),
+        });
+        account.restore(stored("refresh-a2")).await.unwrap();
+        let calls_before = api.calls().len();
+        proceed_tx.send(()).unwrap();
+
+        let result = within("the fetch", task).await.unwrap();
+        assert_eq!(result, Err(CoreError::NotSignedIn));
+        assert!(
+            !api.calls()[calls_before..]
+                .iter()
+                .any(|call| call.starts_with("me:")),
+            "expected no /me request after same-user relogin, got {:?}",
+            &api.calls()[calls_before..]
+        );
+    }
+
+    mod resume_races {
+        use super::*;
+        use crate::{chat::sync_driver::SyncHandle, runtime::ResumeGate};
+        use loopback::{LoopbackServer, WS_CLOSE_4012, WS_LIVE};
+        use std::sync::atomic::Ordering;
+
+        fn run_on(engine: &Arc<EngineRuntime>, f: impl Future<Output = ()> + Send + 'static) {
+            let (done, rx) = std::sync::mpsc::channel();
+            engine.spawn(async move {
+                f.await;
+                let _ = done.send(());
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        }
+
+        fn wait_state(engine: &Arc<EngineRuntime>, want: SyncState) {
+            let runner = engine.clone();
+            run_on(engine, async move {
+                let mut state = runner.chat_state();
+                within("chat state", async {
+                    while *state.borrow_and_update() != want {
+                        state.changed().await.unwrap();
+                    }
+                })
+                .await;
+            });
+        }
+
+        fn wait_retired(engine: &Arc<EngineRuntime>, want: SyncState) {
+            wait_state(engine, want);
+            let runner = engine.clone();
+            run_on(engine, async move {
+                let forwarder = runner.chat_supervisor.take_forwarder().unwrap();
+                within("driver forwarder retirement", forwarder)
+                    .await
+                    .unwrap();
+            });
+        }
+
+        fn push_resume_gate(
+            engine: &EngineRuntime,
+        ) -> (
+            oneshot::Receiver<u64>,
+            oneshot::Sender<()>,
+            oneshot::Receiver<()>,
+        ) {
+            let (entered_tx, entered_rx) = oneshot::channel();
+            let (release_tx, release_rx) = oneshot::channel();
+            let (finished_tx, finished_rx) = oneshot::channel();
+            engine.resume_gates.lock().unwrap().push_back(ResumeGate {
+                entered: entered_tx,
+                release: release_rx,
+                finished: finished_tx,
+            });
+            (entered_rx, release_tx, finished_rx)
+        }
+
+        fn setup_signed_in_engine(
+            server: &LoopbackServer,
+            dir: &std::path::Path,
+        ) -> Arc<EngineRuntime> {
+            let engine = EngineRuntime::start_isolated(crate::EngineConfig {
+                server_url: server.url.clone(),
+                platform: "android".into(),
+                device_name: None,
+            })
+            .unwrap();
+            let runner = engine.clone();
+            let data = dir.to_path_buf();
+            run_on(&engine, async move {
+                runner.chat_configure(data, vec![1; 32]).await.unwrap();
+                runner
+                    .account()
+                    .unwrap()
+                    .restore(stored("refresh-1"))
+                    .await
+                    .unwrap();
+                runner.chat().await.unwrap();
+            });
+            engine
+        }
+
+        #[test]
+        fn late_resume_after_newer_pair_does_not_restart_4012_driver_and_reconnect_still_works() {
+            let server = LoopbackServer::spawn();
+            let dir = tempfile::tempdir().unwrap();
+            let engine = setup_signed_in_engine(&server, dir.path());
+            wait_state(&engine, SyncState::Live);
+
+            // Pair 1: hold the first resume task before it runs `resume_chat`.
+            let (entered_rx, release_tx, finished_rx) = push_resume_gate(&engine);
+            engine.pause().unwrap();
+            engine.resume().unwrap();
+            run_on(&engine, async move {
+                within("first resume to reach gate", entered_rx)
+                    .await
+                    .unwrap();
+            });
+
+            // Pair 2: latest resume takes effect, starts driver 2, and hits 4012.
+            server.ws_mode.store(WS_CLOSE_4012, Ordering::SeqCst);
+            engine.pause().unwrap();
+            engine.resume().unwrap();
+            wait_retired(&engine, SyncState::Replaced);
+            assert!(!engine.chat_supervisor.is_live());
+            let upgrades_before_late_resume = server.ws.load(Ordering::SeqCst);
+            assert_eq!(upgrades_before_late_resume, 2);
+
+            // Releasing the stale first task must neither retire nor start a driver.
+            release_tx.send(()).unwrap();
+            run_on(&engine, async move {
+                within("stale resume task to finish", finished_rx)
+                    .await
+                    .unwrap();
+            });
+            assert_eq!(
+                server.ws.load(Ordering::SeqCst),
+                upgrades_before_late_resume
+            );
+            assert_eq!(*engine.chat_state().borrow(), SyncState::Replaced);
+            assert!(!engine.chat_supervisor.is_live());
+
+            // Explicit user reconnect still restarts after 4012.
+            server.ws_mode.store(WS_LIVE, Ordering::SeqCst);
+            let runner = engine.clone();
+            run_on(&engine, async move {
+                runner.chat_reconnect().await.unwrap();
+            });
+            wait_state(&engine, SyncState::Live);
+            assert_eq!(server.ws.load(Ordering::SeqCst), 3);
+
+            engine.shutdown().unwrap();
+        }
+
+        #[test]
+        fn late_resume_after_second_pause_does_not_retire_or_start_driver() {
+            let server = LoopbackServer::spawn();
+            server.ws_mode.store(WS_CLOSE_4012, Ordering::SeqCst);
+            let dir = tempfile::tempdir().unwrap();
+            let engine = setup_signed_in_engine(&server, dir.path());
+            wait_retired(&engine, SyncState::Replaced);
+            assert!(!engine.chat_supervisor.is_live());
+            assert_eq!(server.ws.load(Ordering::SeqCst), 1);
+
+            let (entered_rx, release_tx, finished_rx) = push_resume_gate(&engine);
+            engine.pause().unwrap();
+            engine.resume().unwrap();
+            run_on(&engine, async move {
+                within("resume task to reach gate", entered_rx)
+                    .await
+                    .unwrap();
+            });
+
+            // A second pause happens before the resume task executes.
+            engine.pause().unwrap();
+            assert_eq!(engine.state().unwrap(), crate::EngineState::Paused);
+
+            release_tx.send(()).unwrap();
+            run_on(&engine, async move {
+                within("stale resume task to finish", finished_rx)
+                    .await
+                    .unwrap();
+            });
+            assert_eq!(engine.state().unwrap(), crate::EngineState::Paused);
+            assert_eq!(server.ws.load(Ordering::SeqCst), 1);
+            assert_eq!(*engine.chat_state().borrow(), SyncState::Replaced);
+            assert!(!engine.chat_supervisor.is_live());
+
+            // A subsequent resume becomes the latest and starts the driver.
+            server.ws_mode.store(WS_LIVE, Ordering::SeqCst);
+            engine.resume().unwrap();
+            wait_state(&engine, SyncState::Live);
+            assert_eq!(server.ws.load(Ordering::SeqCst), 2);
+
+            engine.shutdown().unwrap();
+        }
+
+        #[test]
+        fn late_resume_after_second_pause_leaves_pending_forwarder_untouched() {
+            let server = LoopbackServer::spawn();
+            let dir = tempfile::tempdir().unwrap();
+            let engine = EngineRuntime::start_isolated(crate::EngineConfig {
+                server_url: server.url.clone(),
+                platform: "android".into(),
+                device_name: None,
+            })
+            .unwrap();
+            let runner = engine.clone();
+            let data = dir.path().to_path_buf();
+            let (fwd_changes_tx, fwd_changes_rx) = tokio::sync::broadcast::channel(4);
+            let (fwd_state_tx, fwd_state_rx) = tokio::sync::watch::channel(SyncState::Connecting);
+            run_on(&engine, async move {
+                runner.chat_configure(data, vec![1; 32]).await.unwrap();
+                runner
+                    .account()
+                    .unwrap()
+                    .restore(stored("refresh-1"))
+                    .await
+                    .unwrap();
+                runner.chat_service().await.unwrap();
+                runner
+                    .chat_supervisor
+                    .start_explicit(
+                        tokio_util::sync::CancellationToken::new(),
+                        move |_| Some(SyncHandle::from_channels(fwd_changes_rx, fwd_state_rx)),
+                        |f| runner.spawn(f),
+                    )
+                    .unwrap();
+            });
+            fwd_state_tx.send_replace(SyncState::Replaced);
+            wait_state(&engine, SyncState::Replaced);
+
+            let (entered_rx, release_tx, finished_rx) = push_resume_gate(&engine);
+            engine.pause().unwrap();
+            engine.resume().unwrap();
+            run_on(&engine, async move {
+                within("resume task to reach gate", entered_rx)
+                    .await
+                    .unwrap();
+            });
+            engine.pause().unwrap();
+
+            // Releasing the stale resume task must exit without taking/awaiting the forwarder.
+            release_tx.send(()).unwrap();
+            run_on(&engine, async move {
+                within("stale resume task to finish", finished_rx)
+                    .await
+                    .unwrap();
+            });
+            let forwarder = engine.chat_supervisor.take_forwarder();
+            assert!(forwarder.is_some());
+            drop(fwd_changes_tx);
+            drop(fwd_state_tx);
+            if let Some(task) = forwarder {
+                run_on(&engine, async move {
+                    within("forwarder exit", task).await.unwrap();
+                });
+            }
+            assert_eq!(server.ws.load(Ordering::SeqCst), 0);
+
+            engine.shutdown().unwrap();
+        }
+
+        #[test]
+        fn late_resume_blocked_on_forwarder_does_not_start_after_newer_pair() {
+            let server = LoopbackServer::spawn();
+            let dir = tempfile::tempdir().unwrap();
+            let engine = EngineRuntime::start_isolated(crate::EngineConfig {
+                server_url: server.url.clone(),
+                platform: "android".into(),
+                device_name: None,
+            })
+            .unwrap();
+            let runner = engine.clone();
+            let data = dir.path().to_path_buf();
+            let (fwd_changes_tx, fwd_changes_rx) = tokio::sync::broadcast::channel(4);
+            let (fwd_state_tx, fwd_state_rx) = tokio::sync::watch::channel(SyncState::Connecting);
+            run_on(&engine, async move {
+                runner.chat_configure(data, vec![1; 32]).await.unwrap();
+                runner
+                    .account()
+                    .unwrap()
+                    .restore(stored("refresh-1"))
+                    .await
+                    .unwrap();
+                // Open the service without starting a live network driver yet.
+                runner.chat_service().await.unwrap();
+                runner
+                    .chat_supervisor
+                    .start_explicit(
+                        tokio_util::sync::CancellationToken::new(),
+                        move |_| Some(SyncHandle::from_channels(fwd_changes_rx, fwd_state_rx)),
+                        |f| runner.spawn(f),
+                    )
+                    .unwrap();
+            });
+            fwd_state_tx.send_replace(SyncState::Replaced);
+            wait_state(&engine, SyncState::Replaced);
+
+            let (awaiting_tx, awaiting_rx) = oneshot::channel();
+            *engine.awaiting_forwarder.lock().unwrap() = Some(awaiting_tx);
+            engine.pause().unwrap();
+            engine.resume().unwrap();
+            run_on(&engine, async move {
+                within("first resume to await forwarder", awaiting_rx)
+                    .await
+                    .unwrap();
+            });
+
+            // While the first resume awaits the old forwarder, a newer pause/resume runs.
+            // Hold the second resume at its gate so we can verify the first resume starts nothing.
+            let (second_entered_rx, second_release_tx, second_finished_rx) =
+                push_resume_gate(&engine);
+            engine.pause().unwrap();
+            engine.resume().unwrap();
+            run_on(&engine, async move {
+                within("second resume to reach gate", second_entered_rx)
+                    .await
+                    .unwrap();
+            });
+            // Let the old forwarder exit; once `chat` lock is acquirable, the first resume exited.
+            drop(fwd_changes_tx);
+            drop(fwd_state_tx);
+            let runner = engine.clone();
+            run_on(&engine, async move {
+                let _guard = runner.chat.lock().await;
+            });
+            assert_eq!(server.ws.load(Ordering::SeqCst), 0);
+            assert_eq!(*engine.chat_state().borrow(), SyncState::Replaced);
+
+            // Releasing the latest resume starts the driver.
+            second_release_tx.send(()).unwrap();
+            run_on(&engine, async move {
+                within("second resume to finish", second_finished_rx)
+                    .await
+                    .unwrap();
+            });
+            wait_state(&engine, SyncState::Live);
+            assert_eq!(server.ws.load(Ordering::SeqCst), 1);
+
+            engine.shutdown().unwrap();
+        }
+
+        #[test]
+        fn late_resume_while_signed_out_respects_pause_and_latest_publishes_signed_out() {
+            let server = LoopbackServer::spawn();
+            let dir = tempfile::tempdir().unwrap();
+            let engine = setup_signed_in_engine(&server, dir.path());
+            wait_state(&engine, SyncState::Live);
+
+            let runner = engine.clone();
+            run_on(&engine, async move {
+                runner.account().unwrap().logout().await.unwrap();
+            });
+            wait_retired(&engine, SyncState::SignedOut);
+
+            // Second pause before the first resume runs must keep the paused state.
+            let (entered_rx, release_tx, finished_rx) = push_resume_gate(&engine);
+            engine.pause().unwrap();
+            engine.resume().unwrap();
+            run_on(&engine, async move {
+                within("resume task to reach gate", entered_rx)
+                    .await
+                    .unwrap();
+            });
+            engine.pause().unwrap();
+            assert_eq!(
+                *engine.chat_state().borrow(),
+                SyncState::Offline { retry_in_ms: 0 }
+            );
+            release_tx.send(()).unwrap();
+            run_on(&engine, async move {
+                within("stale resume task to finish", finished_rx)
+                    .await
+                    .unwrap();
+            });
+            assert_eq!(
+                *engine.chat_state().borrow(),
+                SyncState::Offline { retry_in_ms: 0 }
+            );
+
+            // Two quick pause/resume pairs while signed out: latest publishes SignedOut.
+            let (entered_rx, release_tx, finished_rx) = push_resume_gate(&engine);
+            engine.resume().unwrap();
+            run_on(&engine, async move {
+                within("first signed-out resume at gate", entered_rx)
+                    .await
+                    .unwrap();
+            });
+            engine.pause().unwrap();
+            engine.resume().unwrap();
+            wait_state(&engine, SyncState::SignedOut);
+            release_tx.send(()).unwrap();
+            run_on(&engine, async move {
+                within("late signed-out resume to finish", finished_rx)
+                    .await
+                    .unwrap();
+            });
+            assert_eq!(*engine.chat_state().borrow(), SyncState::SignedOut);
+
+            engine.shutdown().unwrap();
         }
     }
 

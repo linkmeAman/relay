@@ -47,8 +47,28 @@ pub enum EngineState {
 
 pub(crate) struct Lifecycle {
     pub(crate) state: EngineState,
+    pub(crate) generation: u64,
     pub(crate) config: Option<EngineConfig>,
     account: Option<Arc<AccountService<NetworkAccountApi>>>,
+}
+
+#[cfg(test)]
+pub(crate) struct ResumeGate {
+    pub(crate) entered: oneshot::Sender<u64>,
+    pub(crate) release: oneshot::Receiver<()>,
+    pub(crate) finished: oneshot::Sender<()>,
+}
+
+#[cfg(test)]
+pub(crate) struct SendOnDrop(pub(crate) Option<oneshot::Sender<()>>);
+
+#[cfg(test)]
+impl Drop for SendOnDrop {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(());
+        }
+    }
 }
 
 struct Tasks {
@@ -60,6 +80,7 @@ struct Tasks {
 /// Owns the one two-worker Tokio runtime. Lifecycle locks are never held while
 /// draining tasks; dispatch uses a separate short-lived registry lock.
 pub struct EngineRuntime {
+    me: std::sync::Weak<Self>,
     runtime: Runtime,
     pub(crate) lifecycle: Mutex<Lifecycle>,
     pub(crate) chat_state: watch::Sender<crate::chat::sync_driver::SyncState>,
@@ -67,47 +88,56 @@ pub struct EngineRuntime {
     tasks: Mutex<Tasks>,
     listener: Mutex<CancellationToken>,
     pub(crate) chat: Arc<tokio::sync::Mutex<ChatRuntime<NetworkAccountApi>>>,
+    #[cfg(test)]
+    pub(crate) resume_gates: Mutex<std::collections::VecDeque<ResumeGate>>,
+    #[cfg(test)]
+    pub(crate) awaiting_forwarder: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 static ENGINE: OnceLock<Result<Arc<EngineRuntime>, CoreError>> = OnceLock::new();
 
 impl EngineRuntime {
+    fn create() -> Result<Arc<Self>, CoreError> {
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("relay-engine-worker")
+            .enable_all()
+            .build()
+            .map_err(|_| CoreError::Internal)?;
+        let chat_changes = broadcast::channel(crate::chat::sync_driver::CHAT_CHANGE_CAPACITY).0;
+        let chat_state = watch::channel(crate::chat::sync_driver::SyncState::SignedOut).0;
+        let mut chat = ChatRuntime::with_changes(chat_changes.clone());
+        let chat_supervisor = DriverSupervisor::new(chat_changes, chat_state.clone());
+        chat.paused = chat_supervisor.paused.clone();
+        Ok(Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            runtime,
+            lifecycle: Mutex::new(Lifecycle {
+                state: EngineState::Stopped,
+                generation: 0,
+                config: None,
+                account: None,
+            }),
+            tasks: Mutex::new(Tasks {
+                root: CancellationToken::new(),
+                joins: JoinSet::new(),
+                aborts: Vec::new(),
+            }),
+            listener: Mutex::new(CancellationToken::new()),
+            chat: Arc::new(tokio::sync::Mutex::new(chat)),
+            chat_supervisor,
+            chat_state,
+            #[cfg(test)]
+            resume_gates: Mutex::new(std::collections::VecDeque::new()),
+            #[cfg(test)]
+            awaiting_forwarder: Mutex::new(None),
+        }))
+    }
+
     /// Obtain the process runtime, even before account configuration is supplied.
     /// FRB uses this pool instead of constructing its default runtime.
     pub fn global() -> Result<Arc<Self>, CoreError> {
-        ENGINE
-            .get_or_init(|| {
-                let runtime = Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .thread_name("relay-engine-worker")
-                    .enable_all()
-                    .build()
-                    .map_err(|_| CoreError::Internal)?;
-                let chat_changes =
-                    broadcast::channel(crate::chat::sync_driver::CHAT_CHANGE_CAPACITY).0;
-                let chat_state = watch::channel(crate::chat::sync_driver::SyncState::SignedOut).0;
-                let mut chat = ChatRuntime::with_changes(chat_changes.clone());
-                let chat_supervisor = DriverSupervisor::new(chat_changes, chat_state.clone());
-                chat.paused = chat_supervisor.paused.clone();
-                Ok(Arc::new(Self {
-                    runtime,
-                    lifecycle: Mutex::new(Lifecycle {
-                        state: EngineState::Stopped,
-                        config: None,
-                        account: None,
-                    }),
-                    tasks: Mutex::new(Tasks {
-                        root: CancellationToken::new(),
-                        joins: JoinSet::new(),
-                        aborts: Vec::new(),
-                    }),
-                    listener: Mutex::new(CancellationToken::new()),
-                    chat: Arc::new(tokio::sync::Mutex::new(chat)),
-                    chat_supervisor,
-                    chat_state,
-                }))
-            })
-            .clone()
+        ENGINE.get_or_init(Self::create).clone()
     }
 
     /// Start, or reattach when a new Dart side finds the engine active (hot
@@ -116,6 +146,16 @@ impl EngineRuntime {
     /// configuration is rejected while active so credentials cannot silently
     /// move to a different server.
     pub fn start(config: EngineConfig) -> Result<Arc<Self>, CoreError> {
+        let engine = Self::global()?;
+        Self::start_on(engine, config)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_isolated(config: EngineConfig) -> Result<Arc<Self>, CoreError> {
+        Self::start_on(Self::create()?, config)
+    }
+
+    fn start_on(engine: Arc<Self>, config: EngineConfig) -> Result<Arc<Self>, CoreError> {
         if !matches!(config.platform.as_str(), "android" | "ios") {
             return Err(CoreError::InvalidInput);
         }
@@ -127,7 +167,6 @@ impl EngineRuntime {
         {
             return Err(CoreError::InvalidInput);
         }
-        let engine = Self::global()?;
         {
             let mut life = engine.lifecycle.lock().map_err(|_| CoreError::Internal)?;
             match life.state {
@@ -145,6 +184,7 @@ impl EngineRuntime {
             if tasks.root.is_cancelled() {
                 tasks.root = CancellationToken::new();
             }
+            life.generation = life.generation.wrapping_add(1);
             life.state = EngineState::Starting;
             life.account = Some(Arc::new(AccountService::new(NetworkAccountApi(client))));
             life.config = Some(config);
@@ -165,12 +205,19 @@ impl EngineRuntime {
             .state)
     }
 
+    pub(crate) fn is_resume_current(&self, generation: u64) -> Result<bool, CoreError> {
+        let life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
+        Ok(life.generation == generation
+            && matches!(life.state, EngineState::Offline | EngineState::Online))
+    }
+
     /// Enter `Paused` and stop the chat driver with its socket (CE-011, CE-047).
     pub fn pause(&self) -> Result<(), CoreError> {
         let mut life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
         if !matches!(life.state, EngineState::Online | EngineState::Offline) {
             return Err(CoreError::InvalidState);
         }
+        life.generation = life.generation.wrapping_add(1);
         life.state = EngineState::Paused;
         self.chat_supervisor.pause();
         Ok(())
@@ -183,13 +230,15 @@ impl EngineRuntime {
         if life.state != EngineState::Paused {
             return Err(CoreError::InvalidState);
         }
+        life.generation = life.generation.wrapping_add(1);
+        let generation = life.generation;
         life.state = EngineState::Starting;
         life.state = EngineState::Offline;
         self.chat_supervisor.resume();
         drop(life);
-        let engine = Self::global()?;
+        let engine = self.me.upgrade().ok_or(CoreError::Internal)?;
         self.spawn(async move {
-            let _ = engine.resume_chat().await;
+            let _ = engine.resume_chat(generation).await;
         });
         Ok(())
     }
@@ -297,6 +346,7 @@ impl EngineRuntime {
             if life.state == EngineState::Stopping {
                 return Err(CoreError::InvalidState);
             }
+            life.generation = life.generation.wrapping_add(1);
             life.state = EngineState::Stopping;
             life.config = None;
             life.account.take()
