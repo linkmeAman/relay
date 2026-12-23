@@ -1,15 +1,20 @@
 //! ADR-029 reset: fetch everything before atomically replacing synced state.
-use super::{ports::ChatApi, store::StoreHandle, sync_driver::ChatChange};
+use super::{
+    ports::ChatApi,
+    store::StoreHandle,
+    sync_driver::{ChatChange, still_current},
+};
 use crate::{AccountApi, AccountService, CoreError, account::session::SessionStamp};
 use relay_domain::EventSeq;
 use relay_protocol::http::{HISTORY_DEFAULT_LIMIT, HistoryQuery};
 use relay_storage::{ConfirmedMessage, ConversationRow, Snapshot};
+use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 pub(super) async fn reset<A: ChatApi, B: AccountApi>(
     api: &A,
-    account: &AccountService<B>,
+    account: &Arc<AccountService<B>>,
     session: SessionStamp,
     cancel: &CancellationToken,
     store: &StoreHandle,
@@ -89,9 +94,14 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
         return Ok(None);
     }
     let conversations: Vec<_> = snapshot.conversations.iter().map(|c| c.id).collect();
-    store
-        .run(move |s| s.reset_snapshot(&snapshot, head))
-        .await?;
+    let current = still_current(account.clone(), session, cancel.clone());
+    if store
+        .run_if(current, move |s| s.reset_snapshot(&snapshot, head))
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
     if cancel.is_cancelled() {
         return Ok(None);
     }

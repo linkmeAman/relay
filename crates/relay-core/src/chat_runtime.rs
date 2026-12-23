@@ -241,6 +241,9 @@ impl<B: AccountApi> ChatRuntime<B> {
                 let service = service.clone();
                 self.clear_pending_me_on_service(&account, &service, stamp.identity.user_id)
                     .await?;
+                if account.session_stamp().await? != stamp {
+                    return Err(CoreError::NotSignedIn);
+                }
             }
             return Ok(service.clone());
         }
@@ -275,6 +278,9 @@ impl<B: AccountApi> ChatRuntime<B> {
         {
             self.clear_pending_me_on_service(&account, &service, stamp.identity.user_id)
                 .await?;
+            if account.session_stamp().await? != stamp {
+                return Err(CoreError::NotSignedIn);
+            }
         }
         self.service = Some((stamp, service.clone()));
         Ok(service)
@@ -2150,6 +2156,276 @@ mod tests {
         assert!(cached_value(&dir, stored("x").user_id).is_some());
         chat.drain_pending_me_clear(&account).await;
         assert_eq!(cached_value(&dir, stored("x").user_id), None);
+    }
+
+    /// Delivers scripted frames and tells when the last one has been taken.
+    struct LastFrame {
+        frames: std::sync::Mutex<Option<std::collections::VecDeque<ServerFrame>>>,
+        taken: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+        go: std::sync::Mutex<Option<oneshot::Receiver<()>>>,
+    }
+    struct LastFrameReceiver {
+        frames: std::collections::VecDeque<ServerFrame>,
+        taken: Option<oneshot::Sender<()>>,
+        go: Option<oneshot::Receiver<()>>,
+    }
+    impl SyncTransport for LastFrame {
+        type Sender = ScriptSender;
+        type Receiver = LastFrameReceiver;
+        async fn connect(&self, _: String) -> Result<(ScriptSender, LastFrameReceiver), WsError> {
+            let receiver = LastFrameReceiver {
+                frames: self.frames.lock().unwrap().take().unwrap(),
+                taken: self.taken.lock().unwrap().take(),
+                go: self.go.lock().unwrap().take(),
+            };
+            Ok((ScriptSender, receiver))
+        }
+    }
+    impl SyncReceiver for LastFrameReceiver {
+        async fn recv(&mut self) -> Result<ServerFrame, WsError> {
+            if let Some(go) = self.go.take() {
+                go.await.unwrap();
+            }
+            let Some(frame) = self.frames.pop_front() else {
+                return std::future::pending().await;
+            };
+            if self.frames.is_empty()
+                && let Some(taken) = self.taken.take()
+            {
+                let _ = taken.send(());
+            }
+            Ok(frame)
+        }
+        async fn close(self) {}
+    }
+
+    /// A chat API whose conversation list is empty and tells that it was read.
+    struct EmptyList(std::sync::Mutex<Option<oneshot::Sender<()>>>);
+    impl crate::ChatApi for EmptyList {
+        async fn open_direct(
+            &self,
+            _: String,
+            _: String,
+        ) -> Result<relay_protocol::http::ConversationSummary, CoreError> {
+            Err(CoreError::Internal)
+        }
+        async fn list_conversations(
+            &self,
+            _: String,
+            _: Option<String>,
+        ) -> Result<relay_protocol::http::ConversationListResponse, CoreError> {
+            if let Some(read) = self.0.lock().unwrap().take() {
+                let _ = read.send(());
+            }
+            Ok(relay_protocol::http::ConversationListResponse {
+                conversations: Vec::new(),
+                next_cursor: None,
+            })
+        }
+        async fn history(
+            &self,
+            _: String,
+            _: relay_domain::ConversationId,
+            _: relay_protocol::http::HistoryQuery,
+        ) -> Result<relay_protocol::http::ConversationMessagesResponse, CoreError> {
+            Err(CoreError::Internal)
+        }
+    }
+
+    /// Runs a driver until its write for `frames` is queued behind a held store
+    /// thread, signs the same account in again, lets the new session write, then
+    /// releases the thread. `queued_by_api` selects which signal marks the queueing.
+    fn old_write_after_new_sign_in(frames: Vec<ServerFrame>, queued_by_api: bool, new_cursor: u64) {
+        // One blocking thread: blocking jobs run one at a time, in the order queued.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.db");
+            let account = Arc::new(AccountService::new(Fake::default()));
+            account.restore(stored("first")).await.unwrap();
+            let session = account.session_stamp().await.unwrap();
+            let store = StoreHandle::open(path.clone(), [7; 32]).await.unwrap();
+
+            let (taken_tx, taken_rx) = oneshot::channel();
+            let (go_tx, go_rx) = oneshot::channel();
+            let (read_tx, read_rx) = oneshot::channel();
+            let transport = LastFrame {
+                frames: std::sync::Mutex::new(Some(frames.into())),
+                taken: std::sync::Mutex::new(Some(taken_tx)),
+                go: std::sync::Mutex::new(Some(go_rx)),
+            };
+            let mut handle = SyncDriver::spawn_stamped(
+                transport,
+                EmptyList(std::sync::Mutex::new(Some(read_tx))),
+                account.clone(),
+                store,
+                session,
+                Arc::new(tokio::sync::Notify::new()),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .unwrap();
+            within("the driver to connect", async {
+                while *handle.state.borrow_and_update() != SyncState::CatchingUp {
+                    handle.state.changed().await.unwrap();
+                }
+            })
+            .await;
+
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let held = tokio::task::spawn_blocking(move || {
+                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+            });
+            go_tx.send(()).unwrap();
+            if queued_by_api {
+                within("the snapshot fetch", read_rx).await.unwrap();
+            } else {
+                within("the last frame", taken_rx).await.unwrap();
+            }
+
+            account.restore(stored("again")).await.unwrap();
+            let conversation = relay_storage::ConversationRow {
+                id: "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+                peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+                peer_handle: "peer".into(),
+                last_sequence: relay_domain::SequenceNumber(0),
+                last_activity: "2026-12-09T00:00:00Z".into(),
+            };
+            let mut new_session = relay_storage::Store::open(&path, &[7; 32]).unwrap();
+            new_session.upsert_conversation(&conversation).unwrap();
+            new_session
+                .apply_batch(&[], relay_domain::EventSeq(new_cursor), stored("").user_id)
+                .unwrap();
+
+            release_tx.send(()).unwrap();
+            within("the held job", held).await.unwrap();
+            // Queued after the old write, so it has run once this returns.
+            within("the old write", tokio::task::spawn_blocking(|| ()))
+                .await
+                .unwrap();
+
+            assert_eq!(
+                new_session.cursor().unwrap(),
+                relay_domain::EventSeq(new_cursor)
+            );
+            assert_eq!(new_session.conversations().unwrap(), vec![conversation]);
+            assert!(handle.changes.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn stale_batch_queued_before_a_new_sign_in_writes_nothing() {
+        let delivered = relay_protocol::Event {
+            event_seq: relay_domain::EventSeq(1),
+            event_type: relay_protocol::EventType::MessageDelivered,
+            conversation_id: "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+            message_id: None,
+            sequence_number: None,
+            actor_id: None,
+        };
+        old_write_after_new_sign_in(
+            vec![
+                ServerFrame::Event(delivered),
+                ServerFrame::SyncCaughtUp {
+                    request_id: None,
+                    payload: SyncCaughtUp {
+                        head: relay_domain::EventSeq(1),
+                    },
+                },
+            ],
+            false,
+            // Behind the old batch: storage never moves a cursor backwards by itself.
+            0,
+        );
+    }
+
+    #[test]
+    fn stale_snapshot_reset_queued_before_a_new_sign_in_writes_nothing() {
+        let mut payload = relay_protocol::SyncResetRequired::default();
+        payload.head = Some(relay_domain::EventSeq(1));
+        old_write_after_new_sign_in(
+            vec![ServerFrame::SyncResetRequired {
+                request_id: None,
+                payload,
+            }],
+            true,
+            5,
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_session_during_profile_cleanup_gets_no_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        account.restore(stored("refresh-a")).await.unwrap();
+        account.clear().await;
+        account.restore(stored("refresh-a")).await.unwrap();
+        let mut other = stored("refresh-b");
+        other.user_id = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        // Another account is restored while the pending profile cleanup runs.
+        let acc = account.clone();
+        chat.me_delete_hook = Some(Arc::new(move |_| {
+            let (acc, other) = (acc.clone(), other.clone());
+            Box::pin(async move { acc.restore(other).await.map(|_| ()) })
+        }));
+
+        let result = chat.get(account.clone(), me_api()).await;
+
+        assert!(matches!(result, Err(CoreError::NotSignedIn)));
+        assert!(chat.service.is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_stamp_starts_no_driver_and_leaves_the_next_start_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        account.restore(stored("first")).await.unwrap();
+        let stale = account.session_stamp().await.unwrap();
+        account.restore(stored("again")).await.unwrap();
+        let current = account.session_stamp().await.unwrap();
+        let store = StoreHandle::open(dir.path().join("store.db"), [7; 32])
+            .await
+            .unwrap();
+        let (changes_tx, _) = tokio::sync::broadcast::channel(CHAT_CHANGE_CAPACITY);
+        let (state_tx, mut state) =
+            tokio::sync::watch::channel(SyncState::Offline { retry_in_ms: 0 });
+        let supervisor = DriverSupervisor::new(changes_tx, state_tx);
+        let (_tx, rx) = mpsc::channel(4);
+        let transport = Arc::new(ScriptTransport {
+            connections: std::sync::Mutex::new(vec![rx]),
+            connects: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let start = |stamp| {
+            let t = SharedScriptTransport(transport.clone());
+            let (acc, st) = (account.clone(), store.clone());
+            supervisor.start(
+                tokio_util::sync::CancellationToken::new(),
+                move |token| {
+                    let outbound = Arc::new(tokio::sync::Notify::new());
+                    SyncDriver::spawn_stamped(t, FakeChatApi, acc, st, stamp, outbound, token)
+                },
+                |forwarder| tokio::spawn(forwarder),
+            )
+        };
+
+        assert!(start(stale).is_none());
+        assert!(!supervisor.is_live());
+        assert!(!state.has_changed().unwrap());
+
+        assert!(start(current).is_some());
+        assert!(supervisor.is_live());
+        within("the new session's driver to connect", async {
+            while *state.borrow_and_update() != SyncState::CatchingUp {
+                state.changed().await.unwrap();
+            }
+        })
+        .await;
     }
 
     #[derive(Clone)]

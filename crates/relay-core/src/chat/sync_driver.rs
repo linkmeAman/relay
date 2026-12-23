@@ -139,14 +139,14 @@ impl SyncDriver {
         session: SessionStamp,
         outbound: Arc<Notify>,
         cancel: CancellationToken,
-    ) -> SyncHandle {
+    ) -> Option<SyncHandle> {
         let mut identities = account.identity_stream();
         if *identities.borrow_and_update() != SessionSnapshot::Active(session) {
-            return Self::stopped_handle(transport, api, store, outbound, cancel);
+            return None;
         }
-        Self::spawn_with_stream(
+        Some(Self::spawn_with_stream(
             transport, api, account, store, session, identities, outbound, cancel,
-        )
+        ))
     }
 
     fn stopped_handle<T, A>(
@@ -218,6 +218,15 @@ impl SyncDriver {
             _tasks: tasks,
         }
     }
+}
+
+/// Whether the driver bound to `session` may still write; asked on the store thread.
+pub(super) fn still_current<B: AccountApi>(
+    account: Arc<AccountService<B>>,
+    session: SessionStamp,
+    cancel: CancellationToken,
+) -> impl FnOnce() -> bool + Send + 'static {
+    move || !cancel.is_cancelled() && account.session_snapshot() == SessionSnapshot::Active(session)
 }
 
 /// Waits for a scheduled deadline; no deadline waits forever.
@@ -347,6 +356,17 @@ struct Driver<A, B: AccountApi> {
 }
 
 impl<A: ChatApi, B: AccountApi> Driver<A, B> {
+    /// A storage write of this session; `None` once it ended, and nothing was written.
+    async fn write<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut relay_storage::Store) -> Result<T, relay_storage::StorageError>
+        + Send
+        + 'static,
+    ) -> Result<Option<T>, CoreError> {
+        let current = still_current(self.account.clone(), self.session, self.cancel.clone());
+        self.store.run_if(current, op).await
+    }
+
     async fn run<T: SyncTransport>(self, transport: T, outbound: Arc<Notify>) {
         let mut reconnect = Reconnector::default();
         let clock = tokio::time::Instant::now();
@@ -680,13 +700,17 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     return Ok(Disconnect::Stop);
                                 }
                                 let own = self.session.identity.user_id;
-                                self.store
-                                    .run(move |s| {
+                                let written = self
+                                    .write(move |s| {
                                         s.apply_batch_with_conversations(
                                             &rows, &messages, new_cursor, own,
                                         )
                                     })
-                                    .await
+                                    .await;
+                                match written {
+                                    Ok(None) => return Ok(Disconnect::Stop),
+                                    written => written.map(|_| ()),
+                                }
                             }
                             None => Err(CoreError::Internal),
                         };
@@ -765,9 +789,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             return Ok(Disconnect::Stop);
                         }
                         let own = self.session.identity.user_id;
-                        self.store
-                            .run(move |s| s.upsert_confirmed(&row, own))
-                            .await?;
+                        if self
+                            .write(move |s| s.upsert_confirmed(&row, own))
+                            .await?
+                            .is_none()
+                        {
+                            return Ok(Disconnect::Stop);
+                        }
                         conversations.remove(&client_message_id);
                         let _ = self
                             .changes
@@ -784,12 +812,15 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             ErrorCode::IdempotencyConflict => "idempotency_conflict",
                             _ => "retryable",
                         };
-                        self.store
-                            .run(move |s| match s.mark_failed(client_message_id, code) {
+                        let written = self
+                            .write(move |s| match s.mark_failed(client_message_id, code) {
                                 Err(relay_storage::StorageError::Retryable) => Ok(()),
                                 result => result,
                             })
                             .await?;
+                        if written.is_none() {
+                            return Ok(Disconnect::Stop);
+                        }
                         let conversation = conversations.remove(&client_message_id);
                         let _ = self.changes.send(ChatChange::PendingChanged(conversation));
                     }

@@ -39,6 +39,17 @@ impl StoreHandle {
         &self.1
     }
 
+    /// `run`, asking `current` on the store thread directly before `op`: a queued job can
+    /// outlive its session, and the next one shares the database file. `None`: nothing ran.
+    pub(crate) async fn run_if<T: Send + 'static>(
+        &self,
+        current: impl FnOnce() -> bool + Send + 'static,
+        op: impl FnOnce(&mut Store) -> Result<T, StorageError> + Send + 'static,
+    ) -> Result<Option<T>, CoreError> {
+        self.run(move |s| if current() { op(s).map(Some) } else { Ok(None) })
+            .await
+    }
+
     pub(crate) async fn run<T: Send + 'static>(
         &self,
         op: impl FnOnce(&mut Store) -> Result<T, StorageError> + Send + 'static,
