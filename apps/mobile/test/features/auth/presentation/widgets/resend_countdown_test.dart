@@ -96,4 +96,32 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('each address has its own countdown, which ends on time', (
+    tester,
+  ) async {
+    final key = GlobalKey<_CountdownState>();
+    await tester.pumpWidget(_Countdown(key: key));
+    final state = key.currentState!;
+    List<int> left() => [
+      state.resendSecondsFor('a@example.com'),
+      state.resendSecondsFor('b@example.com'),
+    ];
+    expect(left(), [0, 0]);
+
+    state.startResendCountdown(' A@Example.com ');
+    await tester.pump(const Duration(milliseconds: 20500));
+    state.startResendCountdown('b@example.com');
+    expect(left(), [40, 60]);
+
+    await tester.pump(const Duration(milliseconds: 39499));
+    expect(left(), [1, 21]);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(left(), [0, 21]);
+
+    await tester.pump(const Duration(milliseconds: 20499));
+    expect(left(), [0, 1]);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(left(), [0, 0]);
+  });
 }

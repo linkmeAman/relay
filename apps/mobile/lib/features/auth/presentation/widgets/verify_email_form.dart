@@ -138,7 +138,7 @@ mixin VerifyEmailForm<W extends ConsumerStatefulWidget>
     final ok = await _controller.resend(email);
     if (!mounted || !ok) return false;
     if (codeText.text == oldCode) codeText.clear();
-    startResendCountdown();
+    startResendCountdown(email);
     RelaySnackbar.show(context, message: l10n.codeResent);
     return true;
   }

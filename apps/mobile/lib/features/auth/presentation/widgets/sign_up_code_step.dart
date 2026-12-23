@@ -65,7 +65,7 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
   @override
   void initState() {
     super.initState();
-    startResendCountdown();
+    startResendCountdown(widget.email);
   }
 
   Future<void> _submit() => submitVerification(
@@ -156,7 +156,7 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
             ),
             if (wrongCode)
               ResendCodeButton(
-                secondsLeft: resendSecondsLeft,
+                secondsLeft: resendSecondsFor(widget.email),
                 label: l10n.actionSendNewCode,
                 loading: entry.resending,
                 onPressed: entry.busy ? null : _resend,
@@ -191,7 +191,7 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
             const SizedBox(height: RelaySpacing.lg),
             if (!wrongCode)
               ResendCodeButton(
-                secondsLeft: resendSecondsLeft,
+                secondsLeft: resendSecondsFor(widget.email),
                 label: l10n.actionResendCode,
                 loading: entry.resending,
                 onPressed: entry.busy ? null : _resend,

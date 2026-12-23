@@ -491,6 +491,66 @@ void main() {
     expect(find.text('Resend code in 1:00'), findsOneWidget);
   });
 
+  // Regression: only the last address was remembered, so going back to an
+  // earlier one offered a code the server's cooldown would not send.
+  testWidgets('each address keeps its own countdown until it ends', (
+    tester,
+  ) async {
+    final app = await _pump(tester, location: _withEmail);
+    final clock = tester.binding.clock;
+    final send = find.text('Send me a code');
+    Future<DateTime> request() async {
+      await tester.ensureVisible(send);
+      await tester.pumpAndSettle();
+      await tester.tap(send);
+      await tester.pump();
+      expect(find.text('Resend code in 1:00'), findsOneWidget);
+      return clock.now();
+    }
+
+    Future<void> type(String email) async {
+      await tester.enterText(authField('Email'), email);
+      await tester.pump();
+    }
+
+    Future<void> pumpTo(DateTime start, int seconds) => tester.pump(
+      start.add(Duration(seconds: seconds)).difference(clock.now()),
+    );
+
+    final alice = await request();
+    await pumpTo(alice, 20);
+    await type('bob@example.com');
+    final bob = await request();
+    expect(app.auth.resendCalls, 2);
+
+    await pumpTo(alice, 30);
+    await type(' Alice@Example.com ');
+    expect(find.text('Resend code in 0:30'), findsOneWidget);
+    expect(send, findsNothing);
+
+    await pumpTo(bob, 15);
+    await type('bob@example.com');
+    expect(find.text('Resend code in 0:45'), findsOneWidget);
+
+    await type('alice@example.com');
+    await pumpTo(alice, 59);
+    expect(find.text('Resend code in 0:01'), findsOneWidget);
+    await pumpTo(alice, 60);
+    expect(send, findsOneWidget);
+
+    await type('bob@example.com');
+    expect(send, findsNothing);
+    await pumpTo(bob, 59);
+    expect(find.text('Resend code in 0:01'), findsOneWidget);
+    await pumpTo(bob, 60);
+    expect(send, findsOneWidget);
+
+    await type('alice@example.com');
+    await request();
+    expect(app.auth.resendCalls, 3);
+    expect(app.auth.lastResendEmail, 'alice@example.com');
+  });
+
   testWidgets('a failed resend keeps the code', (tester) async {
     await _pump(
       tester,

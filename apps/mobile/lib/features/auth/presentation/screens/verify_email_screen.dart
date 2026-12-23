@@ -50,15 +50,12 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
   late final _email = TextEditingController(text: widget.email ?? '');
   bool _showEmailError = false;
 
-  /// The address the last code was requested for, which the countdown and the
-  /// "on its way" message belong to; null before the first request.
+  /// The address the last code was requested for, which the "on its way"
+  /// message belongs to; null before the first request.
   String? _codeAddress;
 
-  /// The typed email as the server compares it: trimmed, without case.
-  String get _address => _email.text.trim().toLowerCase();
-
   /// The cooldown of the typed address; another address may ask at once.
-  int get _secondsLeft => _address == _codeAddress ? resendSecondsLeft : 0;
+  int get _secondsLeft => resendSecondsFor(_email.text);
 
   @override
   void dispose() {
@@ -78,12 +75,12 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
     final email = _validEmail();
     if (email == null) return;
     if (!await resendCode(email) || !mounted) return;
-    setState(() => _codeAddress = email.toLowerCase());
+    setState(() => _codeAddress = emailKey(email));
   }
 
   void _onEmailChanged(String _) {
     // The error, the countdown and the message follow the address.
-    if (_codeAddress != null && _address != _codeAddress) {
+    if (_codeAddress != null && emailKey(_email.text) != _codeAddress) {
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
     }
     setState(() {});
