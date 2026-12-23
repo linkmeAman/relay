@@ -409,6 +409,40 @@ fn login_and_register_errors_name_that_command() {
     assert!(!stderr.contains("invalid command"));
 }
 
+/// ADR-051: only `relay verify` has a code that stays usable after `handle_taken`, so
+/// `relay register` must not send the user there.
+#[test]
+fn register_handle_taken_only_asks_for_another_handle() {
+    let (url, thread) = server(vec![exchange(
+        "POST",
+        "/v1/auth/register",
+        json!({"handle":"alice","email":"alice@example.test","password":PASSWORD}),
+        None,
+        409,
+        json!({"code":"handle_taken","message":"secret-server-detail"}),
+    )]);
+    let cli = Cli::new("register-handle-taken");
+    cli.ok(&["server", &url], None);
+    let taken = cli.run(
+        &["register", "alice", "alice@example.test"],
+        Some(&format!("{PASSWORD}\n")),
+    );
+    assert!(!taken.status.success());
+    let stderr = String::from_utf8_lossy(&taken.stderr);
+    assert!(
+        stderr.contains("handle_taken: Choose another handle."),
+        "{stderr}"
+    );
+    for wrong in ["code", "relay verify", "--handle"] {
+        assert!(
+            !stderr.replace("handle_taken", "").contains(wrong),
+            "{stderr}"
+        );
+    }
+    assert!(!stderr.contains("secret-server-detail"), "{stderr}");
+    thread.join().unwrap();
+}
+
 #[test]
 fn client_verify_contract() {
     use std::net::TcpListener;
@@ -487,6 +521,10 @@ fn client_verify_contract() {
         "{conflict_err}"
     );
     assert!(conflict_err.contains("password"), "{conflict_err}");
+    assert!(
+        !conflict_err.contains("secret-server-detail"),
+        "{conflict_err}"
+    );
     assert!(cli.state()["session"].is_null());
 
     // 3. Retry with --handle and a different password succeeds.
