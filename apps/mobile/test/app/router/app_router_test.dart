@@ -137,6 +137,7 @@ class _SignedInEngineBridge extends FakeEngineBridge {
   StoredSession? _held;
   bool _accessValid = false;
   int rotations = 0;
+  final Set<String> _spent = {};
   bool familyRevoked = false;
   bool socketOpen = false;
 
@@ -149,10 +150,15 @@ class _SignedInEngineBridge extends FakeEngineBridge {
     emit(EngineSessionEvent.rotated(session));
   }
 
-  /// Replaces the held session by the presented one and rotates it, like
-  /// `AccountService::restore`.
+  /// Rotates the supplied session, or the held one when this engine has spent
+  /// the supplied token itself, like `AccountService::restore`.
   StoredSession restore(StoredSession session) {
-    _held = session;
+    final held = _held;
+    final known =
+        held != null &&
+        held.identity == session.identity &&
+        _spent.contains(session.refreshToken);
+    if (!known) _held = session;
     _accessValid = false;
     return _refresh();
   }
@@ -166,6 +172,7 @@ class _SignedInEngineBridge extends FakeEngineBridge {
       emit(const EngineSessionEvent.signedOut());
       throw const RelayFailure(RelayErrorCode.tokenReused);
     }
+    _spent.add(held.refreshToken);
     validToken = 'rotated-${++rotations}';
     final next = _held = sampleSession(refreshToken: validToken);
     _accessValid = true;

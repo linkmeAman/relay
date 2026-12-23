@@ -696,14 +696,18 @@ fn same_identity_offline_restore_keeps_waits_for_explicit_start() {
     let upgrades = Arc::new(AtomicUsize::new(0));
     let seen = upgrades.clone();
     // 0: online restore, 1: WS closes 4012, 2: same-identity offline restore (503),
-    // 3: explicit reconnect refresh, 4: WS stays open.
+    // 3: explicit reconnect refresh, 4: WS stays open. The offline restore supplies the
+    // token request 0 used up, so from then on its replacement is presented.
     let (server_url, server) = start_server(5, move |idx, info| match idx {
         0 | 3 => {
             assert_eq!(info.path_and_query, "/v1/auth/refresh");
-            refresh_reply(idx)
+            let supplied = if idx == 0 { "refresh-1" } else { "refresh-2" };
+            assert_eq!(info.body["refresh_token"], supplied);
+            refresh_reply(idx + 1)
         }
         2 => {
             assert_eq!(info.path_and_query, "/v1/auth/refresh");
+            assert_eq!(info.body["refresh_token"], "refresh-2");
             ServerAction::Http {
                 status: 503,
                 body: r#"{"code":"internal","message":"offline"}"#.into(),
@@ -749,7 +753,11 @@ fn same_identity_offline_restore_keeps_waits_for_explicit_start() {
         runner.chat().await.unwrap();
         next_state(&mut state, SyncState::Replaced).await;
 
-        assert_eq!(account.restore(stored.clone()).await, Ok(stored));
+        let held = StoredSession {
+            refresh_token: "refresh-2".into(),
+            ..stored.clone()
+        };
+        assert_eq!(account.restore(stored).await, Ok(held));
         runner.chat().await.unwrap();
         // A start publishes `Connecting` before `chat` returns, and a driver it started
         // would take the server's refresh slot: either shows without waiting.

@@ -14,7 +14,7 @@ use relay_domain::{Clock, DeviceId, SystemClock, UserId};
 use relay_protocol::http::*;
 use session::{
     Session, SessionEvent, SessionGeneration, SessionIdentity, SessionSnapshot, SessionStamp,
-    StoredSession,
+    SpentTokens, StoredSession,
 };
 use std::{collections::HashMap, fmt, future::Future};
 use tokio::sync::{Mutex, watch};
@@ -211,17 +211,35 @@ impl<A: AccountApi> AccountService<A> {
     /// Server validates the refresh token and ownership of device-revoke targets.
     /// Transient failures retain a provisional session and return `Ok(stored)` with
     /// no `SessionEvent`, leaving rotation to the sync driver or next call.
+    ///
+    /// A caller can have read its credential before this engine rotated it, and
+    /// presenting a used token revokes the family (ADR-017). So when the held session
+    /// has the same identity and remembers spending the supplied token, the held token
+    /// is presented instead. Any other token is presented as supplied, including a used
+    /// one that is no longer remembered; the server decides.
+    ///
+    /// The credential must belong to the configured server: it names no issuer, so the
+    /// caller checks that (ADR-033).
     pub async fn restore(&self, stored: StoredSession) -> Result<StoredSession, CoreError> {
         if stored.refresh_token.is_empty() {
             return Err(CoreError::InvalidInput);
         }
         let mut session = self.session.lock().await;
+        // No await until the session is set again: cancellation must not lose it.
+        let (stored, spent) = match session.take() {
+            Some(held) if held.stored.identity() == stored.identity() => {
+                let known = held.spent.contains(&stored.refresh_token);
+                (if known { held.stored } else { stored }, held.spent)
+            }
+            _ => (stored, SpentTokens::default()),
+        };
         let next = Session {
             generation: SessionGeneration::next(),
             access_token: String::new(),
             access_expires_at: String::new(),
             refresh_at: None,
             stored,
+            spent,
         };
         let stamp = next.stamp();
         *session = Some(next);
@@ -280,7 +298,8 @@ impl<A: AccountApi> AccountService<A> {
         let mut result = self.api.revoke_device(current.access_token, device).await;
         if result == Err(CoreError::Api(HttpErrorCode::Unauthorized)) {
             // Expired access: rotate once privately. The new credentials are never
-            // published, so the platform cannot persist a signed-out session.
+            // published, so the platform cannot persist a signed-out session. The session
+            // is already gone, so the token used here is not remembered as spent.
             result = match self
                 .api
                 .refresh(RefreshRequest {
@@ -517,7 +536,10 @@ impl<A: AccountApi> AccountService<A> {
             Ok(next) => {
                 let current = session.as_mut().ok_or(CoreError::Internal)?;
                 current.access_token = next.access_token;
-                current.stored.refresh_token = next.refresh_token;
+                // Every rotation of a live session passes here; only `logout` refreshes
+                // apart from it, after the session has ended.
+                let used = std::mem::replace(&mut current.stored.refresh_token, next.refresh_token);
+                current.spent.remember(used);
                 current.access_expires_at = next.access_expires_at;
                 current.refresh_at =
                     session::refresh_deadline(&current.access_expires_at, self.clock.now().0);

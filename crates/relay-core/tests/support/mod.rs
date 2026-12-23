@@ -51,8 +51,16 @@ struct State {
     refresh: Option<CoreError>,
     refresh_response: Option<RefreshResponse>,
     refresh_gate: Option<RefreshGate>,
+    family: Option<Family>,
     me: VecDeque<CoreError>,
     me_gate: Option<RefreshGate>,
+}
+
+/// Server side of one single-use refresh family (ADR-017, SEC-006).
+struct Family {
+    valid: String,
+    issued: usize,
+    revoked: bool,
 }
 
 struct RefreshGate {
@@ -84,6 +92,29 @@ impl Fake {
     }
     pub fn refresh_response(&self, response: RefreshResponse) {
         self.0.lock().unwrap().refresh_response = Some(response);
+    }
+    /// From now on only `valid` is accepted, once: it is replaced by `R1`, `R2` and so on,
+    /// and any other token revokes the family.
+    #[allow(dead_code)]
+    pub fn single_use(&self, valid: &str) {
+        let mut state = self.0.lock().unwrap();
+        let issued = state.family.as_ref().map_or(0, |family| family.issued);
+        state.family = Some(Family {
+            valid: valid.into(),
+            issued,
+            revoked: false,
+        });
+    }
+    #[allow(dead_code)]
+    pub fn family_revoked(&self) -> bool {
+        self.0.lock().unwrap().family.as_ref().unwrap().revoked
+    }
+    /// Every refresh token presented so far, in order.
+    #[allow(dead_code)]
+    pub fn presented(&self) -> Vec<String> {
+        let calls = self.calls();
+        let tokens = calls.iter().filter_map(|c| c.strip_prefix("refresh:"));
+        tokens.map(Into::into).collect()
     }
     #[allow(dead_code)]
     pub fn gate_refresh(&self) -> (mpsc::UnboundedReceiver<String>, oneshot::Sender<()>) {
@@ -153,7 +184,8 @@ impl AccountApi for Fake {
         Ok(login_response())
     }
     async fn refresh(&self, body: RefreshRequest) -> Result<RefreshResponse, CoreError> {
-        self.record(format!("refresh:{}", body.refresh_token));
+        let token = body.refresh_token.clone();
+        self.record(format!("refresh:{token}"));
         let gate = self.0.lock().unwrap().refresh_gate.take();
         if let Some(gate) = gate {
             let _ = gate.accepted.send(body.refresh_token);
@@ -163,6 +195,19 @@ impl AccountApi for Fake {
         }
         if let Some(error) = self.0.lock().unwrap().refresh.take() {
             return Err(error);
+        }
+        if let Some(family) = &mut self.0.lock().unwrap().family {
+            if family.revoked || token != family.valid {
+                family.revoked = true;
+                return Err(CoreError::Api(HttpErrorCode::TokenReused));
+            }
+            family.issued += 1;
+            family.valid = format!("R{}", family.issued);
+            return Ok(RefreshResponse {
+                access_token: format!("access-{}", family.issued),
+                refresh_token: family.valid.clone(),
+                access_expires_at: "2099-01-01T00:00:00Z".into(),
+            });
         }
         if let Some(response) = self.0.lock().unwrap().refresh_response.clone() {
             return Ok(response);
