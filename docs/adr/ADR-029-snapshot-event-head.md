@@ -1,6 +1,6 @@
 # ADR-029: Pre-snapshot Event Head
 
-- **Status:** Accepted (by the project owner, 2026-12-09)
+- **Status:** Accepted (by the project owner, 2026-12-09); Superseded by [ADR-056](ADR-056-reset-on-unrepresentable-user-events.md) (only the clause that a further reset during a snapshot always starts a fresh attempt; the rest stays in force)
 - **Date:** 2026-12-09
 - **Deciders:** project owner
 
