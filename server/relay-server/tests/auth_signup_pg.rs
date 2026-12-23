@@ -22,7 +22,7 @@ use relay_server::{
             conversations::PgConversationRepository,
             messaging::PgMessageRepository,
             outbox::PgOutboxWriter,
-            ports::{PgAuthPorts, PgMessagingPorts},
+            ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
             sync::PgSyncRepository,
             users::PgUserRepository,
         },
@@ -36,6 +36,7 @@ use relay_server::{
         conversations::{ConversationApi, ConversationHttpService, ConversationsService},
         devices::Platform,
         messaging::{ContentType, MessageBody, MessagingService, SendCommand},
+        receipts::ReceiptsService,
         sync::SyncService,
         users::{Handle, Password, UserService},
     },
@@ -1210,11 +1211,13 @@ async fn revocation_and_deleted_handle_reuse() {
     ));
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
+    let receipts = Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone())));
     let wake_bus = Arc::new(InProcessWakeBus::default());
     let cancel = CancellationToken::new();
     let ws_state = WsState::new(
         messaging.clone(),
         sync,
+        receipts,
         Arc::clone(&wake_bus),
         registry.clone(),
         cancel.clone(),

@@ -23,7 +23,7 @@ use relay_server::{
             conversations::PgConversationRepository,
             messaging::PgMessageRepository,
             outbox::PgOutboxWriter,
-            ports::{PgAuthPorts, PgMessagingPorts},
+            ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
             sync::PgSyncRepository,
             users::PgUserRepository,
         },
@@ -38,6 +38,7 @@ use relay_server::{
         conversations::{ConversationApi, ConversationHttpService, ConversationsService},
         devices::Platform,
         messaging::MessagingService,
+        receipts::ReceiptsService,
         sync::SyncService,
         users::{Email, Handle, Password, UserService},
     },
@@ -357,9 +358,17 @@ async fn server_timestamps_assigns_utc_rfc3339_and_ignores_client_clock() {
 
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
+    let receipts = Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone())));
     let wake_bus = Arc::new(InProcessWakeBus::default());
     let cancel = CancellationToken::new();
-    let ws_state = WsState::new(messaging, sync, wake_bus, registry, cancel.clone());
+    let ws_state = WsState::new(
+        messaging,
+        sync,
+        receipts,
+        wake_bus,
+        registry,
+        cancel.clone(),
+    );
     let router = http::router_with_chat(AppState::new(auth), conversations, ws_state.clone());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

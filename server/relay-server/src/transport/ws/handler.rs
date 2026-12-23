@@ -4,9 +4,9 @@ use std::{future::Future, io, sync::Arc, time::Duration};
 
 use relay_domain::{DeviceId, EventSeq, UserId};
 use relay_protocol::{
-    CloseCode, Envelope, ErrorCode, ErrorFrame, Event, EventType as WireEventType, FrameType,
-    MessageAccepted, MessageSend, PROTOCOL_VERSION, SyncAck, SyncCaughtUp, SyncHello,
-    SyncResetRequired,
+    CloseCode, ConversationRead, Envelope, ErrorCode, ErrorFrame, Event,
+    EventType as WireEventType, FrameType, MessageAccepted, MessageSend, PROTOCOL_VERSION, SyncAck,
+    SyncCaughtUp, SyncHello, SyncResetRequired,
     limits::{MAX_FRAME_BYTES, SYNC_PAGE_SIZE},
 };
 use serde::{Deserialize, Serialize};
@@ -17,10 +17,12 @@ use tokio::sync::watch;
 use crate::{
     infrastructure::outbox::WakeBus,
     modules::{
+        devices::InactiveCause,
         messaging::{
             ContentType, MessageBody, MessagingError, MessagingPorts, MessagingService,
             SendCommand, SendOutcome,
         },
+        receipts::ReceiptsError,
         sync::{EventPage, EventType as SyncEventType, SyncError, SyncRepository, SyncService},
         uow::UnitOfWork,
     },
@@ -30,6 +32,7 @@ use super::{
     ConnectionHandle, ConnectionIdentity, WsFrame,
     connection::InboundHandler,
     rate_limit::{SendLimiter, retry_after_ms},
+    receipts::{ReceiptOperation, ReceiptWriter},
 };
 
 /// Facade over `MessagingService` so WS dispatch and tests remain decoupled from concrete ports.
@@ -79,10 +82,11 @@ where
 }
 
 /// Per-connection inbound frame dispatcher and wake-driven live event pusher.
-pub struct WsHandler<M, S, W> {
+pub struct WsHandler<M, S, R, W> {
     identity: ConnectionIdentity,
     messaging: Arc<M>,
     sync: Arc<S>,
+    receipts: Arc<R>,
     wake_bus: Arc<W>,
     send_limiter: SendLimiter,
     handle: ConnectionHandle,
@@ -104,10 +108,11 @@ enum PageOutcome {
     Stopped(Option<WsFrame>),
 }
 
-impl<M, S, W> WsHandler<M, S, W>
+impl<M, S, R, W> WsHandler<M, S, R, W>
 where
     M: MessageSender,
     S: EventSyncer,
+    R: ReceiptWriter,
     W: WakeBus + 'static,
 {
     /// Creates a new handler bound to an authenticated connection and its bounded outbound handle.
@@ -117,6 +122,7 @@ where
         identity: ConnectionIdentity,
         messaging: Arc<M>,
         sync: Arc<S>,
+        receipts: Arc<R>,
         wake_bus: Arc<W>,
         send_limiter: SendLimiter,
         handle: ConnectionHandle,
@@ -125,6 +131,7 @@ where
             identity,
             messaging,
             sync,
+            receipts,
             wake_bus,
             send_limiter,
             handle,
@@ -388,20 +395,168 @@ where
         Ok(PageOutcome::More(cursor))
     }
 
-    fn handle_sync_ack(
-        &self,
+    async fn handle_sync_ack(
+        &mut self,
         request_id: Option<Uuid>,
         payload: serde_json::Value,
     ) -> io::Result<Option<WsFrame>> {
-        if serde_json::from_value::<SyncAck>(payload).is_err() {
+        let Ok(req) = serde_json::from_value::<SyncAck>(payload) else {
+            tracing::debug!(
+                device_id = %self.identity.device_id,
+                request_id = request_id.map(|id| id.to_string()).as_deref().unwrap_or("none"),
+                operation = ReceiptOperation::Ack.as_str(),
+                "invalid sync.ack payload"
+            );
             return Ok(Some(error_frame(
                 request_id,
                 ErrorCode::InvalidFrame,
                 "invalid sync.ack payload",
             )?));
+        };
+        match self
+            .receipts
+            .ack_cursor(self.identity.user_id, self.identity.device_id, req.cursor)
+            .await
+        {
+            Ok(_) => Ok(None),
+            Err(err) => self.map_receipts_error(ReceiptOperation::Ack, request_id, err),
         }
-        // TODO(ADR-016): persist device acked_event_seq when Increment 4 receipts land.
-        Ok(None)
+    }
+
+    async fn handle_conversation_read(
+        &mut self,
+        request_id: Option<Uuid>,
+        payload: serde_json::Value,
+    ) -> io::Result<Option<WsFrame>> {
+        let Ok(req) = serde_json::from_value::<ConversationRead>(payload) else {
+            tracing::debug!(
+                device_id = %self.identity.device_id,
+                request_id = request_id.map(|id| id.to_string()).as_deref().unwrap_or("none"),
+                operation = ReceiptOperation::Read.as_str(),
+                "invalid conversation.read payload"
+            );
+            return Ok(Some(error_frame(
+                request_id,
+                ErrorCode::InvalidFrame,
+                "invalid conversation.read payload",
+            )?));
+        };
+        match self
+            .receipts
+            .mark_read(
+                self.identity.user_id,
+                self.identity.device_id,
+                req.conversation_id,
+                req.last_read_sequence,
+            )
+            .await
+        {
+            Ok(_) => Ok(None),
+            Err(err) => self.map_receipts_error(ReceiptOperation::Read, request_id, err),
+        }
+    }
+
+    fn map_receipts_error(
+        &mut self,
+        operation: ReceiptOperation,
+        request_id: Option<Uuid>,
+        err: ReceiptsError,
+    ) -> io::Result<Option<WsFrame>> {
+        let req_id = request_id.map(|id| id.to_string());
+        let req_id = req_id.as_deref().unwrap_or("none");
+        let op = operation.as_str();
+        match err {
+            ReceiptsError::InvalidCursor => {
+                tracing::debug!(
+                    device_id = %self.identity.device_id,
+                    request_id = req_id,
+                    operation = op,
+                    "receipt cursor above head"
+                );
+                Ok(Some(error_frame(
+                    request_id,
+                    ErrorCode::InvalidFrame,
+                    "invalid ack cursor",
+                )?))
+            }
+            ReceiptsError::InvalidReadSequence => {
+                tracing::debug!(
+                    device_id = %self.identity.device_id,
+                    request_id = req_id,
+                    operation = op,
+                    "read sequence above conversation head"
+                );
+                Ok(Some(error_frame(
+                    request_id,
+                    ErrorCode::InvalidFrame,
+                    "invalid read sequence",
+                )?))
+            }
+            ReceiptsError::NotFound => {
+                tracing::debug!(
+                    device_id = %self.identity.device_id,
+                    request_id = req_id,
+                    operation = op,
+                    "conversation not found for receipt caller"
+                );
+                Ok(Some(error_frame(
+                    request_id,
+                    ErrorCode::Forbidden,
+                    "not a member of conversation",
+                )?))
+            }
+            ReceiptsError::ResetRequired { head } => {
+                tracing::debug!(
+                    device_id = %self.identity.device_id,
+                    request_id = req_id,
+                    operation = op,
+                    "receipt cursor requires sync reset"
+                );
+                self.stop_stream();
+                Ok(Some(encode_envelope(
+                    FrameType::SyncResetRequired,
+                    request_id,
+                    SyncResetRequired { head: Some(head) },
+                )?))
+            }
+            ReceiptsError::Inactive(cause) => match cause {
+                InactiveCause::DeviceRevoked | InactiveCause::UserDeleted => {
+                    tracing::debug!(
+                        device_id = %self.identity.device_id,
+                        request_id = req_id,
+                        operation = op,
+                        "refusing receipt request from inactive caller"
+                    );
+                    self.closing = true;
+                    Ok(Some(WsFrame::Close(Some(
+                        CloseCode::SessionRevoked.as_u16(),
+                    ))))
+                }
+                InactiveCause::UnknownDevice => {
+                    tracing::error!(
+                        device_id = %self.identity.device_id,
+                        request_id = req_id,
+                        operation = op,
+                        "receipt caller device missing or not owned"
+                    );
+                    self.closing = true;
+                    Ok(Some(WsFrame::Close(Some(CloseCode::Unauthorized.as_u16()))))
+                }
+            },
+            ReceiptsError::Storage(_) => {
+                tracing::error!(
+                    device_id = %self.identity.device_id,
+                    request_id = req_id,
+                    operation = op,
+                    "receipt storage failed"
+                );
+                Ok(Some(error_frame(
+                    request_id,
+                    ErrorCode::Internal,
+                    "internal error",
+                )?))
+            }
+        }
     }
 
     fn send_outbound(&self, frame: WsFrame) -> bool {
@@ -409,10 +564,11 @@ where
     }
 }
 
-impl<M, S, W> InboundHandler for WsHandler<M, S, W>
+impl<M, S, R, W> InboundHandler for WsHandler<M, S, R, W>
 where
     M: MessageSender,
     S: EventSyncer,
+    R: ReceiptWriter,
     W: WakeBus + 'static,
 {
     async fn handle(&mut self, text: String) -> io::Result<Option<WsFrame>> {
@@ -480,7 +636,14 @@ where
                 self.handle_sync_hello(envelope.request_id, envelope.payload)
                     .await
             }
-            FrameType::SyncAck => self.handle_sync_ack(envelope.request_id, envelope.payload),
+            FrameType::SyncAck => {
+                self.handle_sync_ack(envelope.request_id, envelope.payload)
+                    .await
+            }
+            FrameType::ConversationRead => {
+                self.handle_conversation_read(envelope.request_id, envelope.payload)
+                    .await
+            }
             FrameType::MessageAccepted
             | FrameType::SyncCaughtUp
             | FrameType::SyncResetRequired
@@ -540,7 +703,11 @@ where
 fn is_client_request(frame_type: FrameType) -> bool {
     matches!(
         frame_type,
-        FrameType::MessageSend | FrameType::SyncHello | FrameType::SyncAck | FrameType::AuthRefresh
+        FrameType::MessageSend
+            | FrameType::SyncHello
+            | FrameType::SyncAck
+            | FrameType::ConversationRead
+            | FrameType::AuthRefresh
     )
 }
 
@@ -596,11 +763,13 @@ mod tests {
     use crate::{
         infrastructure::outbox::{InProcessWakeBus, OutboxError},
         modules::{
+            receipts::{AckOutcome, ReadOutcome},
             sync::{NewUserEvent, UnrepresentableReason, UserEvent},
             uow::StorageError,
         },
         transport::ws::{
-            ConnectionRegistry, FrameSink, FrameSource,
+            ConnectionRegistry, FrameSink, FrameSource, InMemoryReceiptMetrics, MeteredReceipts,
+            ReceiptOperation, ReceiptOutcome,
             connection::{CLOSE_TIMEOUT, IDLE_TIMEOUT, spawn_with},
             test_wait::{run_with_deadline, run_with_paused_limit},
         },
@@ -912,9 +1081,151 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeReceiptsState {
+        ack_calls: Vec<(UserId, DeviceId, EventSeq)>,
+        read_calls: Vec<(UserId, DeviceId, ConversationId, SequenceNumber)>,
+        ack_results: VecDeque<Result<AckOutcome, ReceiptsError>>,
+        read_results: VecDeque<Result<ReadOutcome, ReceiptsError>>,
+        gate: Option<(mpsc::Sender<()>, Arc<Semaphore>)>,
+    }
+
+    #[derive(Default)]
+    struct FakeReceipts {
+        state: Mutex<FakeReceiptsState>,
+    }
+
+    struct ReceiptGate {
+        entered: mpsc::Receiver<()>,
+        permits: Arc<Semaphore>,
+    }
+
+    impl ReceiptGate {
+        async fn entered(&mut self) {
+            tokio::time::timeout(Duration::from_secs(2), self.entered.recv())
+                .await
+                .expect("a receipt call must start")
+                .unwrap();
+        }
+
+        fn release_one(&self) {
+            self.permits.add_permits(1);
+        }
+
+        fn blocked_calls(&self) -> usize {
+            Arc::strong_count(&self.permits) - 2
+        }
+    }
+
+    impl FakeReceipts {
+        fn push_ack_result(&self, res: Result<AckOutcome, ReceiptsError>) {
+            self.state.lock().unwrap().ack_results.push_back(res);
+        }
+
+        fn push_read_result(&self, res: Result<ReadOutcome, ReceiptsError>) {
+            self.state.lock().unwrap().read_results.push_back(res);
+        }
+
+        fn ack_calls(&self) -> Vec<(UserId, DeviceId, EventSeq)> {
+            self.state.lock().unwrap().ack_calls.clone()
+        }
+
+        fn read_calls(&self) -> Vec<(UserId, DeviceId, ConversationId, SequenceNumber)> {
+            self.state.lock().unwrap().read_calls.clone()
+        }
+
+        fn gate_calls(&self) -> ReceiptGate {
+            let (entered_tx, entered) = mpsc::channel(256);
+            let permits = Arc::new(Semaphore::new(0));
+            self.state.lock().unwrap().gate = Some((entered_tx, Arc::clone(&permits)));
+            ReceiptGate { entered, permits }
+        }
+
+        fn open_gate(&self, gate: &ReceiptGate) {
+            self.state.lock().unwrap().gate = None;
+            gate.release_one();
+        }
+    }
+
+    impl ReceiptWriter for FakeReceipts {
+        async fn ack_cursor(
+            &self,
+            caller: UserId,
+            caller_device: DeviceId,
+            cursor: EventSeq,
+        ) -> Result<AckOutcome, ReceiptsError> {
+            let (gate, res) = {
+                let mut state = self.state.lock().unwrap();
+                state.ack_calls.push((caller, caller_device, cursor));
+                let res = state.ack_results.pop_front().unwrap_or(Ok(AckOutcome {
+                    cursor,
+                    prev_max: EventSeq(0),
+                    advanced_conversations: 0,
+                    receipts_emitted: 0,
+                }));
+                (state.gate.clone(), res)
+            };
+            if let Some((entered, permits)) = gate {
+                entered.try_send(()).unwrap();
+                permits.acquire().await.unwrap().forget();
+            }
+            res
+        }
+
+        async fn mark_read(
+            &self,
+            caller: UserId,
+            caller_device: DeviceId,
+            conversation_id: ConversationId,
+            requested: SequenceNumber,
+        ) -> Result<ReadOutcome, ReceiptsError> {
+            let (gate, res) = {
+                let mut state = self.state.lock().unwrap();
+                state
+                    .read_calls
+                    .push((caller, caller_device, conversation_id, requested));
+                let res = state.read_results.pop_front().unwrap_or(Ok(ReadOutcome {
+                    last_read_sequence: requested,
+                    advanced: true,
+                }));
+                (state.gate.clone(), res)
+            };
+            if let Some((entered, permits)) = gate {
+                entered.try_send(()).unwrap();
+                permits.acquire().await.unwrap().forget();
+            }
+            res
+        }
+    }
+
+    impl ReceiptWriter for Arc<FakeReceipts> {
+        async fn ack_cursor(
+            &self,
+            caller: UserId,
+            caller_device: DeviceId,
+            cursor: EventSeq,
+        ) -> Result<AckOutcome, ReceiptsError> {
+            (**self).ack_cursor(caller, caller_device, cursor).await
+        }
+
+        async fn mark_read(
+            &self,
+            caller: UserId,
+            caller_device: DeviceId,
+            conversation_id: ConversationId,
+            requested: SequenceNumber,
+        ) -> Result<ReadOutcome, ReceiptsError> {
+            (**self)
+                .mark_read(caller, caller_device, conversation_id, requested)
+                .await
+        }
+    }
+
     struct Harness {
         messaging: Arc<FakeMessaging>,
         sync: Arc<FakeSync>,
+        receipts: Arc<FakeReceipts>,
+        receipt_metrics: Arc<InMemoryReceiptMetrics>,
         wake_bus: Arc<InProcessWakeBus>,
         registry: ConnectionRegistry,
         tasks: JoinSet<io::Result<()>>,
@@ -939,6 +1250,12 @@ mod tests {
             };
             let messaging = Arc::new(FakeMessaging::default());
             let sync = Arc::new(FakeSync::default());
+            let receipts = Arc::new(FakeReceipts::default());
+            let receipt_metrics = Arc::new(InMemoryReceiptMetrics::default());
+            let metered_receipts = Arc::new(MeteredReceipts::new(
+                Arc::clone(&receipts),
+                Arc::clone(&receipt_metrics),
+            ));
             let wake_bus = Arc::new(InProcessWakeBus::default());
             let registry = ConnectionRegistry::default();
             let mut tasks = JoinSet::new();
@@ -948,6 +1265,7 @@ mod tests {
             let (out_tx, out_rx) = mpsc::channel(512);
             let m = Arc::clone(&messaging);
             let s = Arc::clone(&sync);
+            let r = Arc::clone(&metered_receipts);
             let w = Arc::clone(&wake_bus);
             let handle = spawn_with(
                 &mut tasks,
@@ -958,12 +1276,14 @@ mod tests {
                     frames: out_tx,
                     block_close,
                 },
-                move |handle| WsHandler::new(identity, m, s, w, SendLimiter::default(), handle),
+                move |handle| WsHandler::new(identity, m, s, r, w, SendLimiter::default(), handle),
                 drain.clone(),
             );
             Self {
                 messaging,
                 sync,
+                receipts,
+                receipt_metrics,
                 wake_bus,
                 registry,
                 tasks,
@@ -1639,6 +1959,7 @@ mod tests {
                     identity,
                     Arc::new(FakeMessaging::default()),
                     Arc::new(FakeSync::default()),
+                    Arc::new(FakeReceipts::default()),
                     Arc::new(FailingWakeBus),
                     SendLimiter::default(),
                     handle,
@@ -1785,6 +2106,7 @@ mod tests {
                     identity,
                     Arc::new(FakeMessaging::default()),
                     Arc::clone(&sync_service),
+                    Arc::new(FakeReceipts::default()),
                     Arc::clone(&wake_bus),
                     SendLimiter::default(),
                     handle,
@@ -2650,6 +2972,459 @@ mod tests {
             assert_eq!(h.recv_close().await, Some(1000));
             assert_eq!(gate.blocked_pages(), 0);
             h.shutdown().await;
+        });
+    }
+
+    #[tokio::test]
+    async fn sync_ack_and_conversation_read_success_identity_and_envelope_validation() {
+        let mut h = Harness::start();
+        let conv = ConversationId(Uuid::from_u128(0xC0));
+
+        // Success sends no reply frame and passes connection identity (ignoring any extra fields).
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.ack",
+            "request_id": Uuid::now_v7(),
+            "payload": {
+                "cursor": 7,
+                "user_id": Uuid::from_u128(999),
+                "device_id": Uuid::from_u128(888)
+            }
+        }))
+        .await;
+        h.send_json(json!({
+            "version": 1,
+            "type": "conversation.read",
+            "request_id": Uuid::now_v7(),
+            "payload": {
+                "conversation_id": conv,
+                "last_read_sequence": 4,
+                "user_id": Uuid::from_u128(999),
+                "device_id": Uuid::from_u128(888)
+            }
+        }))
+        .await;
+        // A following message.send acts as an ordering barrier: both receipts finished with no reply.
+        h.send_message().await;
+        assert_eq!(
+            h.receipts.ack_calls(),
+            vec![(h.identity.user_id, h.identity.device_id, EventSeq(7))]
+        );
+        assert_eq!(
+            h.receipts.read_calls(),
+            vec![(
+                h.identity.user_id,
+                h.identity.device_id,
+                conv,
+                SequenceNumber(4)
+            )]
+        );
+        assert_eq!(
+            h.receipt_metrics
+                .count(ReceiptOperation::Ack, ReceiptOutcome::Advanced),
+            1
+        );
+        assert_eq!(
+            h.receipt_metrics
+                .count(ReceiptOperation::Read, ReceiptOutcome::Advanced),
+            1
+        );
+
+        // Missing request_id or non-object payload on sync.ack or conversation.read -> invalid_frame
+        // without calling the receipt writer (`PRO-007`).
+        let ack_count_before = h.receipts.ack_calls().len();
+        let read_count_before = h.receipts.read_calls().len();
+        for (frame_type, payload) in [
+            ("sync.ack", json!({ "cursor": 1 })),
+            (
+                "conversation.read",
+                json!({ "conversation_id": conv, "last_read_sequence": 1 }),
+            ),
+        ] {
+            h.send_json(json!({
+                "version": 1,
+                "type": frame_type,
+                "payload": payload
+            }))
+            .await;
+            let err = h.recv_json().await;
+            assert_eq!(err["type"], "error");
+            assert!(err.get("request_id").is_none());
+            assert_eq!(err["payload"]["code"], "invalid_frame");
+            assert_eq!(err["payload"]["retryable"], false);
+        }
+        for (frame_type, bad_payload) in [
+            ("sync.ack", json!([1])),
+            ("sync.ack", json!("bad")),
+            ("sync.ack", json!({ "wrong": true })),
+            ("conversation.read", json!([1])),
+            ("conversation.read", json!(Value::Null)),
+            ("conversation.read", json!({ "conversation_id": conv })),
+        ] {
+            let req = Uuid::now_v7();
+            h.send_json(json!({
+                "version": 1,
+                "type": frame_type,
+                "request_id": req,
+                "payload": bad_payload
+            }))
+            .await;
+            let err = h.recv_json().await;
+            assert_eq!(err["type"], "error");
+            assert_eq!(err["request_id"], req.to_string());
+            assert_eq!(err["payload"]["code"], "invalid_frame");
+            assert_eq!(err["payload"]["retryable"], false);
+        }
+        assert_eq!(h.receipts.ack_calls().len(), ack_count_before);
+        assert_eq!(h.receipts.read_calls().len(), read_count_before);
+
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn receipt_errors_map_exhaustively_with_retryable_and_stop_stream_and_logs() {
+        // Non-closing errors leave the socket usable and echo `request_id`.
+        let (logs, _guard) = crate::telemetry::capture_logs();
+        let captured = || String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let mut h = Harness::start_live().await;
+        let conv = ConversationId(Uuid::from_u128(0xC1));
+
+        // 1. InvalidCursor on ack -> invalid_frame, retryable = false.
+        h.receipts
+            .push_ack_result(Err(ReceiptsError::InvalidCursor));
+        let req = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.ack",
+            "request_id": req,
+            "payload": { "cursor": 999 }
+        }))
+        .await;
+        let err = h.recv_json().await;
+        assert_eq!(err["type"], "error");
+        assert_eq!(err["request_id"], req.to_string());
+        assert_eq!(err["payload"]["code"], "invalid_frame");
+        assert_eq!(err["payload"]["retryable"], false);
+
+        // 2. InvalidReadSequence on read -> invalid_frame, retryable = false.
+        h.receipts
+            .push_read_result(Err(ReceiptsError::InvalidReadSequence));
+        let req = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "conversation.read",
+            "request_id": req,
+            "payload": { "conversation_id": conv, "last_read_sequence": 999 }
+        }))
+        .await;
+        let err = h.recv_json().await;
+        assert_eq!(err["type"], "error");
+        assert_eq!(err["request_id"], req.to_string());
+        assert_eq!(err["payload"]["code"], "invalid_frame");
+        assert_eq!(err["payload"]["retryable"], false);
+
+        // 3. NotFound on read -> forbidden, retryable = false, identical message.
+        h.receipts.push_read_result(Err(ReceiptsError::NotFound));
+        let req = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "conversation.read",
+            "request_id": req,
+            "payload": { "conversation_id": conv, "last_read_sequence": 1 }
+        }))
+        .await;
+        let err = h.recv_json().await;
+        assert_eq!(err["type"], "error");
+        assert_eq!(err["request_id"], req.to_string());
+        assert_eq!(err["payload"]["code"], "forbidden");
+        assert_eq!(err["payload"]["retryable"], false);
+        assert_eq!(err["payload"]["message"], "not a member of conversation");
+
+        // 4. Storage on ack and read -> internal, retryable = true, error! log without user/conv.
+        h.receipts
+            .push_ack_result(Err(ReceiptsError::Storage(StorageError)));
+        let req_ack_storage = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.ack",
+            "request_id": req_ack_storage,
+            "payload": { "cursor": 42 }
+        }))
+        .await;
+        let err = h.recv_json().await;
+        assert_eq!(err["type"], "error");
+        assert_eq!(err["request_id"], req_ack_storage.to_string());
+        assert_eq!(err["payload"]["code"], "internal");
+        assert_eq!(err["payload"]["retryable"], true);
+
+        h.receipts
+            .push_read_result(Err(ReceiptsError::Storage(StorageError)));
+        let req_read_storage = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "conversation.read",
+            "request_id": req_read_storage,
+            "payload": { "conversation_id": conv, "last_read_sequence": 42 }
+        }))
+        .await;
+        let err = h.recv_json().await;
+        assert_eq!(err["type"], "error");
+        assert_eq!(err["request_id"], req_read_storage.to_string());
+        assert_eq!(err["payload"]["code"], "internal");
+        assert_eq!(err["payload"]["retryable"], true);
+
+        // 5. ResetRequired on ack -> sync.reset_required { head: Some(head) }, stops stream until hello.
+        h.receipts
+            .push_ack_result(Err(ReceiptsError::ResetRequired { head: EventSeq(55) }));
+        let req_reset = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.ack",
+            "request_id": req_reset,
+            "payload": { "cursor": 1 }
+        }))
+        .await;
+        let reset = h.recv_json().await;
+        assert_eq!(reset["type"], "sync.reset_required");
+        assert_eq!(reset["request_id"], req_reset.to_string());
+        assert_eq!(reset["payload"]["head"], 55);
+
+        // Stream is stopped: a committed wake triggers no page read until a new hello.
+        let calls_before = h.sync.page_calls();
+        h.commit_events(1..=1);
+        h.wake(1).await;
+        h.send_message().await;
+        assert_eq!(h.sync.page_calls(), calls_before);
+
+        // A new hello resumes streaming.
+        h.hello(0).await;
+        h.expect_events(1..=1).await;
+        assert_eq!(h.recv_json().await["type"], "sync.caught_up");
+        h.shutdown().await;
+
+        // 6. Inactive causes close with 4002 (DeviceRevoked, UserDeleted) or 4001 (UnknownDevice).
+        for (is_ack, cause, expected_close) in [
+            (true, InactiveCause::DeviceRevoked, 4002),
+            (true, InactiveCause::UserDeleted, 4002),
+            (true, InactiveCause::UnknownDevice, 4001),
+            (false, InactiveCause::DeviceRevoked, 4002),
+            (false, InactiveCause::UserDeleted, 4002),
+            (false, InactiveCause::UnknownDevice, 4001),
+        ] {
+            let mut h = Harness::start();
+            let req = Uuid::now_v7();
+            if is_ack {
+                h.receipts
+                    .push_ack_result(Err(ReceiptsError::Inactive(cause)));
+                h.send_json(json!({
+                    "version": 1,
+                    "type": "sync.ack",
+                    "request_id": req,
+                    "payload": { "cursor": 1 }
+                }))
+                .await;
+            } else {
+                h.receipts
+                    .push_read_result(Err(ReceiptsError::Inactive(cause)));
+                h.send_json(json!({
+                    "version": 1,
+                    "type": "conversation.read",
+                    "request_id": req,
+                    "payload": { "conversation_id": conv, "last_read_sequence": 1 }
+                }))
+                .await;
+            }
+            assert_eq!(h.recv_close().await, Some(expected_close));
+            while let Some(res) = h.tasks.join_next().await {
+                res.unwrap().unwrap();
+            }
+            assert!(h.registry.is_empty());
+        }
+
+        // SEC-001: logs contain device_id, request_id, operation; never user_id or conversation_id.
+        let log_text = captured();
+        assert!(log_text.contains("receipt storage failed"));
+        assert!(log_text.contains("receipt caller device missing or not owned"));
+        assert!(log_text.contains(&Uuid::from_u128(2).to_string()));
+        assert!(log_text.contains(&req_ack_storage.to_string()));
+        assert!(log_text.contains(&req_read_storage.to_string()));
+        assert!(!log_text.contains(&Uuid::from_u128(1).to_string()));
+        assert!(!log_text.contains(&conv.0.to_string()));
+    }
+
+    #[test]
+    fn receipt_flood_hits_frame_limit_without_reaching_writer_and_leaves_other_connection_working()
+    {
+        run_with_deadline(async {
+            let mut h1 = Harness::start();
+            let mut h2 = Harness::start();
+            let conv = ConversationId(Uuid::from_u128(0xC2));
+
+            // 100 mixed ack and read frames consume the SEC-022 burst of 100.
+            for i in 0..100u64 {
+                if i % 2 == 0 {
+                    h1.send_json(json!({
+                        "version": 1,
+                        "type": "sync.ack",
+                        "request_id": Uuid::now_v7(),
+                        "payload": { "cursor": i + 1 }
+                    }))
+                    .await;
+                } else {
+                    h1.send_json(json!({
+                        "version": 1,
+                        "type": "conversation.read",
+                        "request_id": Uuid::now_v7(),
+                        "payload": { "conversation_id": conv, "last_read_sequence": i + 1 }
+                    }))
+                    .await;
+                }
+            }
+            // 101st frame gets rate_limited and never reaches FakeReceipts.
+            let refused_req = Uuid::now_v7();
+            h1.send_json(json!({
+                "version": 1,
+                "type": "sync.ack",
+                "request_id": refused_req,
+                "payload": { "cursor": 999 }
+            }))
+            .await;
+
+            let err = h1.recv_json().await;
+            assert_eq!(err["type"], "error");
+            assert_eq!(err["request_id"], refused_req.to_string());
+            assert_eq!(err["payload"]["code"], "rate_limited");
+            assert_eq!(err["payload"]["retryable"], true);
+            assert_eq!(err["payload"]["retry_after_ms"], 20);
+            h1.expect_silence().await;
+            assert_eq!(h1.receipts.ack_calls().len(), 50);
+            assert_eq!(h1.receipts.read_calls().len(), 50);
+
+            // A second connection stays completely unaffected.
+            h2.send_json(json!({
+                "version": 1,
+                "type": "conversation.read",
+                "request_id": Uuid::now_v7(),
+                "payload": { "conversation_id": conv, "last_read_sequence": 1 }
+            }))
+            .await;
+            h2.send_message().await;
+            assert_eq!(h2.receipts.read_calls().len(), 1);
+
+            h1.shutdown().await;
+            h2.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn twenty_one_reads_do_not_consume_message_send_bucket() {
+        run_with_deadline(async {
+            let mut h = Harness::start();
+            let conv = ConversationId(Uuid::from_u128(0xC3));
+            for seq in 1..=21 {
+                h.send_json(json!({
+                    "version": 1,
+                    "type": "conversation.read",
+                    "request_id": Uuid::now_v7(),
+                    "payload": { "conversation_id": conv, "last_read_sequence": seq }
+                }))
+                .await;
+            }
+            // All 20 burst tokens of the shared message.send bucket remain available (T2).
+            for _ in 0..20 {
+                h.send_message().await;
+            }
+            assert_eq!(h.receipts.read_calls().len(), 21);
+            assert_eq!(h.messaging.state.lock().unwrap().calls, 20);
+            h.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn slow_acks_and_pages_strictly_alternate_and_close_drops_blocked_receipt_without_counting() {
+        run_with_deadline(async {
+            // 27-A fairness: an async ack waiting on its transaction yields to a pending page on
+            // the very next turn instead of starving live delivery behind queued frames.
+            let mut h = Harness::start_live().await;
+            h.sync.state.lock().unwrap().page_size = 1;
+            let mut page_gate = h.sync.gate_pages();
+            let mut receipt_gate = h.receipts.gate_calls();
+
+            h.commit_events(1..=2);
+            h.wake(2).await;
+            assert_eq!(page_gate.entered().await, EventSeq(0));
+
+            let conv = ConversationId(Uuid::from_u128(0xC4));
+            let ack1 = h.queue("sync.ack", json!({ "cursor": 1 })).await;
+            let read1 = h
+                .queue(
+                    "conversation.read",
+                    json!({ "conversation_id": conv, "last_read_sequence": 1 }),
+                )
+                .await;
+            let msg = h.queue_message().await;
+            h.expect_silence().await;
+
+            // Page 1 runs first, then ack1 takes its frame turn and holds inside ReceiptWriter.
+            page_gate.release_one();
+            h.expect_events(1..=1).await;
+            receipt_gate.entered().await;
+            h.expect_silence().await;
+
+            // When ack1 finishes, page 2 runs BEFORE read1 or msg.
+            receipt_gate.release_one();
+            assert_eq!(page_gate.entered().await, EventSeq(1));
+            h.sync.open_gate(&page_gate);
+            h.expect_events(2..=2).await;
+
+            // Now read1 enters ReceiptWriter and finishes, then msg runs.
+            receipt_gate.entered().await;
+            h.receipts.open_gate(&receipt_gate);
+            h.expect_reply(msg, "message.accepted").await;
+            assert_eq!(h.receipts.ack_calls().len(), 1);
+            assert_eq!(h.receipts.read_calls().len(), 1);
+            let _ = ack1;
+            let _ = read1;
+            h.shutdown().await;
+
+            // Blocked ack or read is dropped within the close deadline and never counted.
+            for is_ack in [true, false] {
+                for (trigger, code) in [
+                    ((|h: &Harness| h.drain.cancel()) as fn(&Harness), 4010u16),
+                    (|h| h.handle.revoke.cancel(), 4002),
+                    (|h| h.handle.replace.cancel(), 4012),
+                    (|h| h.handle.overflow.cancel(), 4008),
+                    (|h| h.handle.trigger_peer_close(Some(1000)), 1000),
+                ] {
+                    let mut h = Harness::start_live_with(true).await;
+                    let mut gate = h.receipts.gate_calls();
+                    if is_ack {
+                        h.queue("sync.ack", json!({ "cursor": 1 })).await;
+                    } else {
+                        h.queue(
+                            "conversation.read",
+                            json!({ "conversation_id": conv, "last_read_sequence": 1 }),
+                        )
+                        .await;
+                    }
+                    gate.entered().await;
+                    assert_eq!(gate.blocked_calls(), 1);
+
+                    let started = tokio::time::Instant::now();
+                    trigger(&h);
+                    while let Ok(Some(_)) =
+                        tokio::time::timeout(Duration::from_millis(1), h.out_rx.recv()).await
+                    {
+                    }
+                    assert_eq!(gate.blocked_calls(), 0);
+                    while let Some(res) = h.tasks.join_next().await {
+                        res.unwrap().unwrap();
+                    }
+                    assert_eq!(started.elapsed(), CLOSE_TIMEOUT, "close code {code}");
+                    assert_eq!(h.receipt_metrics.total(), 0);
+                    assert!(h.registry.is_empty());
+                }
+            }
         });
     }
 }

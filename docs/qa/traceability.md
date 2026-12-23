@@ -39,7 +39,7 @@ This maps the [MVP increments](../plans/mvp-increments.md) to source and test lo
 
 | Plan item | ADR / rule IDs | Backend code | Client core / bridge | Mobile | Tests | Evidence |
 |---|---|---|---|---|---|---|
-| Explicit delivery and read cursors | ADR-016, REL-021, REL-031 | Not implemented | Not implemented | Not implemented | — | Not proven; Increment 4 |
+| Explicit delivery and read cursors | ADR-016, ADR-053, REL-021, REL-031 | `server/relay-server/src/modules/receipts/service.rs`, `server/relay-server/src/transport/ws/handler.rs`, `server/relay-server/src/transport/ws/receipts.rs` | Not implemented | Not implemented | `server/relay-server/tests/receipts_pg.rs`, `server/relay-server/tests/ws_receipts_pg.rs` | Server receipt service and WebSocket dispatch wired (PR 3b-1 / PR 3b-2); PG tests compile locally and run in CI; client core/mobile receipt handling waits for PR6a/PR7 |
 
 ## Increment 5 — push notifications
 
@@ -57,7 +57,7 @@ States describe source at the snapshot above (`f679c92`), including fixes after 
 | E2 | Concurrent CLI cursor save overwrites rotated session | fixed | `64d033e` — fix(cli): recover listen from resets, guard session writes and renew access in-band; `dd8cc62` also prevents concurrent same-profile sockets |
 | E3 | CLI acknowledges before message body is displayed | fixed | `64d033e` — fix(cli): recover listen from resets, guard session writes and renew access in-band |
 | E4 | CLI never renews access in-band | fixed | `64d033e` — fix(cli): recover listen from resets, guard session writes and renew access in-band; `2870187` fixes server acceptance after rotation |
-| E5 | Explicit delivered/read receipt path absent | open | Increment 4, ADR-016; local unread under ADR-032 is not a receipt |
+| E5 | Explicit delivered/read receipt path absent | partial | Server receipt writers wired in PR 3b-1 / PR 3b-2 (`ADR-016`, `ADR-053`); client core/mobile receipt handling waits for PR6a/PR7 |
 | E6 | No-op push publisher marks undelivered rows published | open | Increment 5, ADR-011; correct publication semantics before enabling push |
 | E7 | Wake and revocation are process-local | open | G4 hosting and Redis wiring, ADR-009 / ADR-017, REL-020 / REL-024 |
 | E8 | Account deletion flow absent | open | Increment 3, ADR-022 |
@@ -79,7 +79,7 @@ States describe source at the snapshot above (`f679c92`), including fixes after 
 | F10 | Initial subscriptions and pending/confirmed reads can race | fixed | `a615f66` — feat(bridge): expose client message id and storage recovery outcome; `3ab1dec` — fix(mobile): reconcile promoted messages by client id and surface storage recovery notice (builds on `f20f798`). Reconciles promoted messages by `client_message_id`; initial `chatChangesStream` subscription remains async and native end-to-end journey (`F15`) remains open |
 | F11 | Recovery drops undecodable rows and destroys originals | fixed | `a615f66` — feat(bridge): expose client message id and storage recovery outcome; `3ab1dec` — fix(mobile): reconcile promoted messages by client id and surface storage recovery notice (builds on `2d867d4` and `b27a1fd`); `d425ca5` — fix(mobile): serialize credential storage without timeouts and scope recovery notices. Exposes `OpenOutcome` across the bridge (`crates/relay-bridge/tests/open_outcome.rs`), renders a dismissible `StorageRecoveryBanner` on `ChatsScreen`, and scopes the chat repository per account |
 | F12 | Headless reset looks like endless updating | fixed | `49eeddd` — fix(mobile): show reset_required as a server-update state; `9273d6a` — test(mobile): add goldens for the server-update connection banner. Widget coverage and UID-040 Linux light/dark/200% baselines are present |
-| F13 | Delivered/read enums have no receipt data path | open | Increment 4, ADR-016; ADR-032 unread is local-only |
+| F13 | Delivered/read enums have no receipt data path | partial | Server receipt writers wired in PR 3b-1 / PR 3b-2 (`ADR-016`, `ADR-053`); client core/mobile receipt handling waits for PR6a/PR7 |
 | F14 | Park/restore/account deletion cannot converge through mobile | open | Increment 3, ADR-022; mutable tombstone application remains absent |
 | F15 | No Flutter journey crosses the native/server boundary | open | G6, UIA-041 / TST-017; unit/widget tests do not replace the required integration journey |
 | F16 | G1 spike/runtime owner approval lacks evidence | open | Owner evidence needed under DEC-018 / DEC-019 and ADR-018; `docs/spikes/build-spike.md` and `docs/spikes/push-spike.md` are procedures, not gate sign-off |
@@ -112,7 +112,7 @@ States describe source at the snapshot above (`f679c92`), including fixes after 
 
 These are scheduling/evidence gaps, not waivers of MUST rules or completed gate checks (DEC-015, REL-004, REL-005).
 
-- Receipts: explicit delivery and read cursors wait for Increment 4, ADR-016.
+- Receipts: server receipt writers (`sync.ack`, `conversation.read`) are wired in `relay-server` (`ADR-016`, `ADR-053`); client core/mobile receipt persistence and UI wiring wait for PR6a/PR7. See `docs/runbooks/receipt-writers-rollout.md` for rollout prerequisites.
 - Push: APNs/FCM delivery and registration wait for Increment 5, ADR-011. `NoopPushPublisher` reports success and causes push rows to be marked published without delivery; address this when starting Increment 5.
 - Multi-instance wake and revocation fanout: wait for G4 hosting and Redis wiring, REL-020 and REL-024; current delivery is single-instance.
 - Account deletion and park/restore application: wait for Increment 3 and ADR-022.

@@ -29,7 +29,7 @@ use relay_server::{
             conversations::PgConversationRepository,
             messaging::PgMessageRepository,
             outbox::PgOutboxWriter,
-            ports::{PgAuthPorts, PgMessagingPorts},
+            ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
             sync::PgSyncRepository,
             users::PgUserRepository,
         },
@@ -42,6 +42,7 @@ use relay_server::{
         },
         conversations::{ConversationApi, ConversationHttpService, ConversationsService},
         messaging::MessagingService,
+        receipts::ReceiptsService,
         sync::SyncService,
         users::{Handle, UserService},
     },
@@ -247,6 +248,7 @@ async fn message_send_rate_limit_is_shared_per_user_refills_and_frame_flood_is_i
     let ws_state = WsState::new(
         Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone()))),
         Arc::new(SyncService::new(uow, PgSyncRepository)),
+        Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone()))),
         Arc::new(InProcessWakeBus::default()),
         registry,
         cancel.clone(),
@@ -306,15 +308,17 @@ async fn message_send_rate_limit_is_shared_per_user_refills_and_frame_flood_is_i
     assert_rate_limited(&send_message(&mut phone, conv.id).await, 200);
 
     // 4. SEC-022: a frame flood on Bob's connection is refused with `rate_limited`,
-    // while Alice's connections keep working.
+    // while Alice's connections keep working. Uses `presence.update` rather than
+    // `sync.ack` because each `sync.ack` now runs a PostgreSQL transaction, and a
+    // slow disk could keep the flood below the 50/s frame limit (TST-044).
     for _ in 0..400 {
         send_frame(
             &mut bob_ws,
             json!({
                 "version": 1,
-                "type": "sync.ack",
+                "type": "presence.update",
                 "request_id": Uuid::now_v7(),
-                "payload": { "cursor": 0 }
+                "payload": {}
             }),
         )
         .await;

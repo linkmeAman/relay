@@ -21,7 +21,7 @@ use relay_server::{
             conversations::PgConversationRepository,
             messaging::PgMessageRepository,
             outbox::{PgOutboxStore, PgOutboxWriter},
-            ports::{PgAuthPorts, PgMessagingPorts},
+            ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
             sync::PgSyncRepository,
             users::PgUserRepository,
         },
@@ -34,6 +34,7 @@ use relay_server::{
         },
         conversations::{ConversationApi, ConversationHttpService, ConversationsService},
         messaging::MessagingService,
+        receipts::ReceiptsService,
         sync::SyncService,
         users::{Handle, UserService},
     },
@@ -218,6 +219,7 @@ async fn harness() -> Harness {
     let state = AppState::new(auth);
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
+    let receipts = Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone())));
     let shutdown = CancellationToken::new();
     let wake_bus = Arc::new(InProcessWakeBus::default());
     let publisher = OutboxPublisher::new(
@@ -230,6 +232,7 @@ async fn harness() -> Harness {
     let ws_state = WsState::new(
         messaging,
         sync,
+        receipts,
         Arc::clone(&wake_bus),
         registry,
         shutdown.clone(),

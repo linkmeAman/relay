@@ -96,7 +96,7 @@ async fn drain_marks_readiness_false_before_stopping_acceptance_and_closing_4010
                 conversations::PgConversationRepository,
                 messaging::PgMessageRepository,
                 outbox::PgOutboxWriter,
-                ports::{PgAuthPorts, PgMessagingPorts},
+                ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
                 sync::PgSyncRepository,
                 users::PgUserRepository,
             },
@@ -109,6 +109,7 @@ async fn drain_marks_readiness_false_before_stopping_acceptance_and_closing_4010
             },
             conversations::{ConversationHttpService, ConversationsService},
             messaging::MessagingService,
+            receipts::ReceiptsService,
             sync::SyncService,
             users::UserService,
         },
@@ -224,11 +225,19 @@ async fn drain_marks_readiness_false_before_stopping_acceptance_and_closing_4010
     ));
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
+    let receipts = Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone())));
     let wake_bus = Arc::new(InProcessWakeBus::default());
     let ws_drain_token = CancellationToken::new();
     let accept_token = CancellationToken::new();
     let readiness = http::ReadinessState::new(pool.clone());
-    let ws_state = WsState::new(messaging, sync, wake_bus, registry, ws_drain_token);
+    let ws_state = WsState::new(
+        messaging,
+        sync,
+        receipts,
+        wake_bus,
+        registry,
+        ws_drain_token,
+    );
     let router = http::router_with_chat(AppState::new(auth), conversations, ws_state.clone())
         .merge(http::readiness_router_with_state(readiness.clone()));
 

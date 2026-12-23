@@ -26,7 +26,7 @@ use relay_server::{
             conversations::PgConversationRepository,
             messaging::PgMessageRepository,
             outbox::PgOutboxWriter,
-            ports::{PgAuthPorts, PgMessagingPorts},
+            ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
             sync::PgSyncRepository,
             users::PgUserRepository,
         },
@@ -39,6 +39,7 @@ use relay_server::{
         },
         conversations::{ConversationHttpService, ConversationsService},
         messaging::MessagingService,
+        receipts::ReceiptsService,
         sync::SyncService,
         users::UserService,
     },
@@ -410,10 +411,12 @@ async fn harness_with_hook<K: SessionKicker + Clone + 'static>(
     ));
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
+    let receipts = Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone())));
     let shutdown = CancellationToken::new();
     let mut ws_state = WsState::new(
         messaging,
         sync,
+        receipts,
         Arc::new(InProcessWakeBus::default()),
         registry,
         shutdown.clone(),

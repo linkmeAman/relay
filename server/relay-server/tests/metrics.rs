@@ -25,7 +25,8 @@ use relay_server::{
     transport::{
         http::{self, state::AppState},
         ws::{
-            CloseOutcome, CloseReason, ConnectionRegistry, WsCloseMetrics, kicker::RegistryKicker,
+            CloseOutcome, CloseReason, ConnectionRegistry, ReceiptMetrics, ReceiptOperation,
+            ReceiptOutcome, WsCloseMetrics, kicker::RegistryKicker,
         },
     },
 };
@@ -198,6 +199,14 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         CloseOutcome::DeadlineExpired,
         Duration::from_millis(2_001),
     );
+    // Receipt request metrics by closed operation and outcome enums (ADR-028 §4, SEC-001).
+    let receipt_metrics = metrics.receipts();
+    receipt_metrics.record(ReceiptOperation::Ack, ReceiptOutcome::Advanced);
+    receipt_metrics.record(ReceiptOperation::Read, ReceiptOutcome::Unchanged);
+    receipt_metrics.record(ReceiptOperation::Read, ReceiptOutcome::Rejected);
+    receipt_metrics.record(ReceiptOperation::Ack, ReceiptOutcome::ResetRequired);
+    receipt_metrics.record(ReceiptOperation::Ack, ReceiptOutcome::Inactive);
+    receipt_metrics.record(ReceiptOperation::Read, ReceiptOutcome::Error);
 
     let (status, ct_openmetrics, vary_om, body_om) = send_http(
         addr,
@@ -241,6 +250,14 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         "relay_ws_closes_total{reason=\"session_revoked\",outcome=\"deadline_expired\"} 1",
         "# HELP relay_ws_close_duration_seconds ",
         "# TYPE relay_ws_close_duration_seconds histogram",
+        "# HELP relay_receipt_requests ",
+        "# TYPE relay_receipt_requests counter",
+        "relay_receipt_requests_total{operation=\"ack\",outcome=\"advanced\"} 1",
+        "relay_receipt_requests_total{operation=\"read\",outcome=\"unchanged\"} 1",
+        "relay_receipt_requests_total{operation=\"read\",outcome=\"rejected\"} 1",
+        "relay_receipt_requests_total{operation=\"ack\",outcome=\"reset_required\"} 1",
+        "relay_receipt_requests_total{operation=\"ack\",outcome=\"inactive\"} 1",
+        "relay_receipt_requests_total{operation=\"read\",outcome=\"error\"} 1",
         "relay_retention_runs_total{job=\"outbox_cleanup\",outcome=\"error\"} 1",
     ] {
         assert!(
@@ -301,6 +318,14 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         "relay_ws_closes_total{reason=\"session_revoked\",outcome=\"deadline_expired\"} 1",
         "# HELP relay_ws_close_duration_seconds ",
         "# TYPE relay_ws_close_duration_seconds histogram",
+        "# HELP relay_receipt_requests_total ",
+        "# TYPE relay_receipt_requests_total counter",
+        "relay_receipt_requests_total{operation=\"ack\",outcome=\"advanced\"} 1",
+        "relay_receipt_requests_total{operation=\"read\",outcome=\"unchanged\"} 1",
+        "relay_receipt_requests_total{operation=\"read\",outcome=\"rejected\"} 1",
+        "relay_receipt_requests_total{operation=\"ack\",outcome=\"reset_required\"} 1",
+        "relay_receipt_requests_total{operation=\"ack\",outcome=\"inactive\"} 1",
+        "relay_receipt_requests_total{operation=\"read\",outcome=\"error\"} 1",
         "relay_retention_runs_total{job=\"outbox_cleanup\",outcome=\"error\"} 1",
     ] {
         assert!(

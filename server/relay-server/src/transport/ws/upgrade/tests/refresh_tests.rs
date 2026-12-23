@@ -58,6 +58,7 @@ impl Fixture {
                         identity,
                         Arc::new(UnusedSender),
                         Arc::new(UnusedSyncer),
+                        Arc::new(UnusedReceipts),
                         Arc::new(InProcessWakeBus::default()),
                         SendLimiter::default(),
                         handle,
