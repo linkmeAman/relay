@@ -1,6 +1,6 @@
 use super::*;
 use proptest::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // This adapter models an atomic store, including commit-before-callback crashes.
 struct Client {
@@ -145,7 +145,16 @@ proptest! {
             }
         }
         prop_assert!(m.handle(Input::Connected) == hello(4));
-        prop_assert!(m.handle(caught(4)).len() == creation_order.len());
+        // PR5 (BE-023, ADR-053): empty catch-up at cursor 4 re-acknowledges before resending.
+        let mut before_reset_expected = vec![Action::SendAck {
+            cursor: EventSeq(4),
+        }];
+        before_reset_expected.extend(creation_order.iter().map(|n| Action::SendMessage {
+            client_message_id: id(*n),
+            conversation_id: conversation(),
+            body: "test body".into(),
+        }));
+        prop_assert!(m.handle(caught(4)) == before_reset_expected);
         prop_assert!(m.handle(Input::Frame(ServerFrame::SyncResetRequired)) == vec![Action::ResetSnapshot]);
         prop_assert!(m.handle(frame(5)).is_empty());
         prop_assert!(m.handle(caught(4)).is_empty());
@@ -153,13 +162,428 @@ proptest! {
         creation_order.push(100);
         prop_assert!(m.handle(Input::SnapshotApplied { head: EventSeq(head) }) == hello(head), "hello must use the snapshot head");
         prop_assert_eq!(m.cursor(), EventSeq(head));
-        let expected = creation_order.into_iter().map(|n| Action::SendMessage {
+        let mut expected = Vec::new();
+        // PR5 (BE-023, ADR-053): re-acknowledge after snapshot reset when head > 0 so
+        // the server marks snapshot-covered messages delivered on an empty catch-up.
+        if head > 0 {
+            expected.push(Action::SendAck {
+                cursor: EventSeq(head),
+            });
+        }
+        expected.extend(creation_order.into_iter().map(|n| Action::SendMessage {
             client_message_id: id(n),
             conversation_id: conversation(),
             body: "test body".into(),
-        }).collect::<Vec<_>>();
+        }));
         prop_assert!(m.handle(caught(head)) == expected);
         prop_assert!(m.handle(caught(head)).is_empty());
+    }
+
+    #[test]
+    fn proptest_receipt_events_reordering_duplicates_and_crash_replay_converge(
+        raw_events in prop::collection::vec((0u8..6, 1u64..4, 1u64..25, prop::option::of(0u8..3)), 1..30),
+        seeded_reads in prop::collection::vec((1u64..4, 0u64..25), 0..5),
+        operations in prop::collection::vec((0u8..12, any::<u16>(), 1u64..25), 0..160),
+    ) {
+        let own: relay_domain::UserId = id(100).to_string().parse().unwrap();
+        let peer: relay_domain::UserId = id(200).to_string().parse().unwrap();
+        let other: relay_domain::UserId = id(300).to_string().parse().unwrap();
+        let conv = |c: u64| -> ConversationId { id(c).to_string().parse().unwrap() };
+
+        let server_events: Vec<Event> = raw_events
+            .iter()
+            .enumerate()
+            .map(|(idx, (kind, c, seq, actor_sel))| {
+                let event_seq = EventSeq((idx + 1) as u64);
+                let event_type = match kind {
+                    0 => relay_protocol::EventType::MessageNew,
+                    1 | 2 => relay_protocol::EventType::MessageDelivered,
+                    3 | 4 => relay_protocol::EventType::MessageRead,
+                    _ => relay_protocol::EventType::Unknown,
+                };
+                let actor_id = actor_sel.map(|sel| match sel {
+                    0 => own,
+                    1 => peer,
+                    _ => other,
+                });
+                Event {
+                    event_seq,
+                    event_type,
+                    conversation_id: conv(*c),
+                    message_id: (event_type == relay_protocol::EventType::MessageNew).then(|| message(*seq)),
+                    sequence_number: Some(SequenceNumber(*seq)),
+                    actor_id,
+                }
+            })
+            .collect();
+        let head = server_events.len() as u64;
+
+        let mut expected_receipts: HashMap<ConversationId, ReceiptState> = HashMap::new();
+        for (c, seq) in &seeded_reads {
+            let entry = expected_receipts.entry(conv(*c)).or_default();
+            entry.synced_read_sequence = entry.synced_read_sequence.max(SequenceNumber(*seq));
+            entry.target_read_sequence = entry.target_read_sequence.max(SequenceNumber(*seq));
+        }
+        for ev in &server_events {
+            let (Some(actor), Some(seq)) = (ev.actor_id, ev.sequence_number) else {
+                continue;
+            };
+            match ev.event_type {
+                relay_protocol::EventType::MessageDelivered if actor != own => {
+                    let entry = expected_receipts.entry(ev.conversation_id).or_default();
+                    entry.peer_delivered_sequence = entry.peer_delivered_sequence.max(seq);
+                }
+                relay_protocol::EventType::MessageRead if actor == own => {
+                    let entry = expected_receipts.entry(ev.conversation_id).or_default();
+                    entry.synced_read_sequence = entry.synced_read_sequence.max(seq);
+                    entry.target_read_sequence = entry.target_read_sequence.max(seq);
+                }
+                relay_protocol::EventType::MessageRead if actor != own => {
+                    let entry = expected_receipts.entry(ev.conversation_id).or_default();
+                    entry.peer_read_sequence = entry.peer_read_sequence.max(seq);
+                }
+                _ => {}
+            }
+        }
+
+        // Durable store state across crashes.
+        let mut durable_cursor = EventSeq(0);
+        let mut durable_receipts: HashMap<ConversationId, ReceiptState> = HashMap::new();
+        for (c, seq) in &seeded_reads {
+            let entry = durable_receipts.entry(conv(*c)).or_default();
+            entry.synced_read_sequence = entry.synced_read_sequence.max(SequenceNumber(*seq));
+            entry.target_read_sequence = entry.target_read_sequence.max(SequenceNumber(*seq));
+        }
+        let mut machine = SyncMachine::for_user(durable_cursor, own);
+        for (c, state) in &durable_receipts {
+            machine.handle(Input::SyncedRead {
+                conversation_id: *c,
+                last_read_sequence: state.synced_read_sequence,
+            });
+        }
+        let mut tx: Option<(Vec<Event>, EventSeq)> = None;
+        let mut last_durable: HashMap<ConversationId, ReceiptState> = durable_receipts.clone();
+        let mut last_machine: HashMap<ConversationId, ReceiptState> = durable_receipts.clone();
+
+        let step = |machine: &mut SyncMachine,
+                    tx: &mut Option<(Vec<Event>, EventSeq)>,
+                    durable_cursor: &EventSeq,
+                    input: Input| {
+            for action in machine.handle(input) {
+                if let Action::ApplyBatch { events, new_cursor } = action {
+                    assert!(tx.is_none(), "overlapping ApplyBatch transactions");
+                    assert_eq!(events.first().unwrap().event_seq, durable_cursor.next().unwrap());
+                    assert_eq!(events.last().unwrap().event_seq, new_cursor);
+                    *tx = Some((events, new_cursor));
+                }
+            }
+        };
+
+        step(&mut machine, &mut tx, &durable_cursor, Input::Connected);
+        for (kind, idx_raw, seq_raw) in operations {
+            let idx = usize::from(idx_raw) % server_events.len();
+            let c = conv((u64::from(idx_raw) % 3) + 1);
+            match kind {
+                0 => step(&mut machine, &mut tx, &durable_cursor, Input::Disconnected),
+                1 => step(&mut machine, &mut tx, &durable_cursor, Input::Connected),
+                2..=4 => {
+                    // Arbitrary out-of-order / duplicate event delivery.
+                    let ev = server_events[idx].clone();
+                    step(
+                        &mut machine,
+                        &mut tx,
+                        &durable_cursor,
+                        Input::Frame(ServerFrame::Event {
+                            event: ev,
+                            own_client_message_id: None,
+                        }),
+                    );
+                }
+                5 => step(&mut machine, &mut tx, &durable_cursor, caught(head)),
+                6 => {
+                    if let Some((events, up_to)) = tx.take() {
+                        durable_cursor = up_to;
+                        for ev in events {
+                            if let (Some(actor), Some(seq)) = (ev.actor_id, ev.sequence_number) {
+                                let entry = durable_receipts.entry(ev.conversation_id).or_default();
+                                match ev.event_type {
+                                    relay_protocol::EventType::MessageDelivered if actor != own => {
+                                        entry.peer_delivered_sequence = entry.peer_delivered_sequence.max(seq);
+                                    }
+                                    relay_protocol::EventType::MessageRead if actor == own => {
+                                        entry.synced_read_sequence = entry.synced_read_sequence.max(seq);
+                                        entry.target_read_sequence = entry.target_read_sequence.max(seq);
+                                    }
+                                    relay_protocol::EventType::MessageRead if actor != own => {
+                                        entry.peer_read_sequence = entry.peer_read_sequence.max(seq);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        step(
+                            &mut machine,
+                            &mut tx,
+                            &durable_cursor,
+                            Input::BatchApplied { up_to },
+                        );
+                    }
+                }
+                7 => {
+                    if tx.take().is_some() {
+                        step(&mut machine, &mut tx, &durable_cursor, Input::BatchFailed);
+                    }
+                }
+                8 => {
+                    // Crash before commit: lose in-flight transaction and restart from durable cursor.
+                    tx = None;
+                    machine = SyncMachine::for_user(durable_cursor, own);
+                    last_machine.clear();
+                    for (cid, st) in &durable_receipts {
+                        machine.handle(Input::SyncedRead {
+                            conversation_id: *cid,
+                            last_read_sequence: st.synced_read_sequence,
+                        });
+                        if st.target_read_sequence > st.synced_read_sequence {
+                            machine.handle(Input::LocalRead {
+                                conversation_id: *cid,
+                                last_read_sequence: st.target_read_sequence,
+                            });
+                        }
+                        last_machine.insert(*cid, machine.receipt_state(*cid));
+                    }
+                }
+                9 => {
+                    // Crash after commit before callback/ack: advance durable store, restart without BatchApplied.
+                    if let Some((events, up_to)) = tx.take() {
+                        durable_cursor = up_to;
+                        for ev in events {
+                            if let (Some(actor), Some(seq)) = (ev.actor_id, ev.sequence_number) {
+                                let entry = durable_receipts.entry(ev.conversation_id).or_default();
+                                match ev.event_type {
+                                    relay_protocol::EventType::MessageDelivered if actor != own => {
+                                        entry.peer_delivered_sequence = entry.peer_delivered_sequence.max(seq);
+                                    }
+                                    relay_protocol::EventType::MessageRead if actor == own => {
+                                        entry.synced_read_sequence = entry.synced_read_sequence.max(seq);
+                                        entry.target_read_sequence = entry.target_read_sequence.max(seq);
+                                    }
+                                    relay_protocol::EventType::MessageRead if actor != own => {
+                                        entry.peer_read_sequence = entry.peer_read_sequence.max(seq);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    machine = SyncMachine::for_user(durable_cursor, own);
+                    last_machine.clear();
+                    for (cid, st) in &durable_receipts {
+                        machine.handle(Input::SyncedRead {
+                            conversation_id: *cid,
+                            last_read_sequence: st.synced_read_sequence,
+                        });
+                        if st.target_read_sequence > st.synced_read_sequence {
+                            machine.handle(Input::LocalRead {
+                                conversation_id: *cid,
+                                last_read_sequence: st.target_read_sequence,
+                            });
+                        }
+                        last_machine.insert(*cid, machine.receipt_state(*cid));
+                    }
+                }
+                10 => {
+                    // Local read intent (may be duplicate, lower, or higher).
+                    let seq = SequenceNumber(seq_raw);
+                    let d = durable_receipts.entry(c).or_default();
+                    d.target_read_sequence = d.target_read_sequence.max(seq);
+                    let e = expected_receipts.entry(c).or_default();
+                    e.target_read_sequence = e.target_read_sequence.max(seq);
+                    machine.handle(Input::LocalRead {
+                        conversation_id: c,
+                        last_read_sequence: seq,
+                    });
+                }
+                _ => {}
+            }
+            // Monotonicity invariants: durable cursors never move backwards across crashes,
+            // and in-memory machine cursors never move backwards within a session.
+            for c_num in 1u64..=3 {
+                let cid = conv(c_num);
+                let cur_d = durable_receipts.get(&cid).copied().unwrap_or_default();
+                let prev_d = last_durable.entry(cid).or_default();
+                prop_assert!(cur_d.peer_delivered_sequence >= prev_d.peer_delivered_sequence);
+                prop_assert!(cur_d.peer_read_sequence >= prev_d.peer_read_sequence);
+                prop_assert!(cur_d.synced_read_sequence >= prev_d.synced_read_sequence);
+                prop_assert!(cur_d.target_read_sequence >= prev_d.target_read_sequence);
+                *prev_d = cur_d;
+
+                let cur_m = machine.receipt_state(cid);
+                let prev_m = last_machine.entry(cid).or_default();
+                prop_assert!(cur_m.peer_delivered_sequence >= prev_m.peer_delivered_sequence);
+                prop_assert!(cur_m.peer_read_sequence >= prev_m.peer_read_sequence);
+                prop_assert!(cur_m.synced_read_sequence >= prev_m.synced_read_sequence);
+                prop_assert!(cur_m.target_read_sequence >= prev_m.target_read_sequence);
+                *prev_m = cur_m;
+            }
+        }
+
+        // Drain from durable cursor to server head cleanly.
+        if let Some((events, up_to)) = tx.take() {
+            durable_cursor = up_to;
+            for ev in events {
+                if let (Some(actor), Some(seq)) = (ev.actor_id, ev.sequence_number) {
+                    let entry = durable_receipts.entry(ev.conversation_id).or_default();
+                    match ev.event_type {
+                        relay_protocol::EventType::MessageDelivered if actor != own => {
+                            entry.peer_delivered_sequence = entry.peer_delivered_sequence.max(seq);
+                        }
+                        relay_protocol::EventType::MessageRead if actor == own => {
+                            entry.synced_read_sequence = entry.synced_read_sequence.max(seq);
+                            entry.target_read_sequence = entry.target_read_sequence.max(seq);
+                        }
+                        relay_protocol::EventType::MessageRead if actor != own => {
+                            entry.peer_read_sequence = entry.peer_read_sequence.max(seq);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            machine.handle(Input::BatchApplied { up_to });
+        }
+        machine.handle(Input::Disconnected);
+        machine.handle(Input::Connected);
+        for ev in server_events.iter().skip(durable_cursor.0 as usize) {
+            for action in machine.handle(Input::Frame(ServerFrame::Event {
+                event: ev.clone(),
+                own_client_message_id: None,
+            })) {
+                if let Action::ApplyBatch { events, new_cursor } = action {
+                    durable_cursor = new_cursor;
+                    for e in events {
+                        if let (Some(actor), Some(seq)) = (e.actor_id, e.sequence_number) {
+                            let entry = durable_receipts.entry(e.conversation_id).or_default();
+                            match e.event_type {
+                                relay_protocol::EventType::MessageDelivered if actor != own => {
+                                    entry.peer_delivered_sequence = entry.peer_delivered_sequence.max(seq);
+                                }
+                                relay_protocol::EventType::MessageRead if actor == own => {
+                                    entry.synced_read_sequence = entry.synced_read_sequence.max(seq);
+                                    entry.target_read_sequence = entry.target_read_sequence.max(seq);
+                                }
+                                relay_protocol::EventType::MessageRead if actor != own => {
+                                    entry.peer_read_sequence = entry.peer_read_sequence.max(seq);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    machine.handle(Input::BatchApplied { up_to: new_cursor });
+                }
+            }
+        }
+        let go_live_actions = machine.handle(caught(head));
+        for action in &go_live_actions {
+            if let Action::ApplyBatch { events, new_cursor } = action {
+                durable_cursor = *new_cursor;
+                for e in events {
+                    if let (Some(actor), Some(seq)) = (e.actor_id, e.sequence_number) {
+                        let entry = durable_receipts.entry(e.conversation_id).or_default();
+                        match e.event_type {
+                            relay_protocol::EventType::MessageDelivered if actor != own => {
+                                entry.peer_delivered_sequence = entry.peer_delivered_sequence.max(seq);
+                            }
+                            relay_protocol::EventType::MessageRead if actor == own => {
+                                entry.synced_read_sequence = entry.synced_read_sequence.max(seq);
+                                entry.target_read_sequence = entry.target_read_sequence.max(seq);
+                            }
+                            relay_protocol::EventType::MessageRead if actor != own => {
+                                entry.peer_read_sequence = entry.peer_read_sequence.max(seq);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                machine.handle(Input::BatchApplied { up_to: *new_cursor });
+            }
+        }
+
+        prop_assert_eq!(machine.cursor(), EventSeq(head));
+        prop_assert_eq!(durable_cursor, EventSeq(head));
+        for c in 1u64..=3 {
+            let cid = conv(c);
+            let want = expected_receipts.get(&cid).copied().unwrap_or_default();
+            prop_assert_eq!(durable_receipts.get(&cid).copied().unwrap_or_default(), want);
+            let ms = machine.receipt_state(cid);
+            prop_assert_eq!(ms.synced_read_sequence, want.synced_read_sequence);
+            prop_assert_eq!(ms.target_read_sequence, want.target_read_sequence);
+        }
+
+        // Full replay from EventSeq(0) in SyncMachine converges all four receipt fields.
+        let mut replay = SyncMachine::for_user(EventSeq(0), own);
+        for (c, seq) in &seeded_reads {
+            replay.handle(Input::SyncedRead {
+                conversation_id: conv(*c),
+                last_read_sequence: SequenceNumber(*seq),
+            });
+        }
+        for c in 1u64..=3 {
+            let cid = conv(c);
+            let want = expected_receipts.get(&cid).copied().unwrap_or_default();
+            if want.target_read_sequence > SequenceNumber(0) {
+                replay.handle(Input::LocalRead {
+                    conversation_id: cid,
+                    last_read_sequence: want.target_read_sequence,
+                });
+            }
+        }
+        replay.handle(Input::Connected);
+        for ev in &server_events {
+            if let Some(Action::ApplyBatch { new_cursor, .. }) = replay
+                .handle(Input::Frame(ServerFrame::Event {
+                    event: ev.clone(),
+                    own_client_message_id: None,
+                }))
+                .into_iter()
+                .find(|a| matches!(a, Action::ApplyBatch { .. }))
+            {
+                replay.handle(Input::BatchApplied { up_to: new_cursor });
+            }
+        }
+        for action in replay.handle(caught(head)) {
+            if let Action::ApplyBatch { new_cursor, .. } = action {
+                replay.handle(Input::BatchApplied { up_to: new_cursor });
+            }
+        }
+        for c in 1u64..=3 {
+            let cid = conv(c);
+            let want = expected_receipts.get(&cid).copied().unwrap_or_default();
+            prop_assert_eq!(replay.receipt_state(cid), want);
+        }
+
+        // Fresh reconnect from converged state emits SendRead iff target > synced.
+        machine.handle(Input::Disconnected);
+        machine.handle(Input::Connected);
+        let live_actions = machine.handle(caught(head));
+        let sent_reads: HashMap<ConversationId, SequenceNumber> = live_actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } => Some((*conversation_id, *last_read_sequence)),
+                _ => None,
+            })
+            .collect();
+        let expected_reads: HashMap<ConversationId, SequenceNumber> = (1u64..=3)
+            .map(conv)
+            .filter_map(|cid| {
+                let st = expected_receipts.get(&cid).copied().unwrap_or_default();
+                (st.target_read_sequence > st.synced_read_sequence)
+                    .then_some((cid, st.target_read_sequence))
+            })
+            .collect();
+        prop_assert_eq!(sent_reads, expected_reads);
     }
 
     #[test]

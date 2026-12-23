@@ -2,24 +2,47 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber};
+use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use relay_protocol::{ErrorCode, ErrorFrame, Event};
+use std::collections::BTreeMap;
 
 mod types;
-pub use types::{Action, Input, ServerFrame};
+pub use types::{Action, Input, ReceiptState, ServerFrame};
+
+#[derive(Clone, Copy)]
+struct ConversationReadEntry {
+    conversation_id: ConversationId,
+    state: ReceiptState,
+    sent_read: SequenceNumber,
+    failed_read: SequenceNumber,
+}
+
+impl ConversationReadEntry {
+    fn new(conversation_id: ConversationId) -> Self {
+        Self {
+            conversation_id,
+            state: ReceiptState::default(),
+            sent_read: SequenceNumber(0),
+            failed_read: SequenceNumber(0),
+        }
+    }
+}
 
 /// One account's sync session, initialized with its durable event cursor.
 pub struct SyncMachine {
     cursor: EventSeq,
+    own_user_id: Option<UserId>,
     connected: bool,
     hello_sent: bool,
     live: bool,
+    acked_on_socket: bool,
     resetting: bool,
     caught_up: Option<EventSeq>,
     buffered: Vec<(Event, Option<ClientMessageId>)>,
     applying: Vec<(Event, Option<ClientMessageId>)>,
     pending: Vec<PendingSend>,
     pacing: Pacing,
+    receipts: BTreeMap<[u8; 16], ConversationReadEntry>,
     // shortcut: completed IDs live until drop; use durable lookups if long sessions need bounded caches.
     completed_clients: Vec<ClientMessageId>,
     failed_clients: Vec<ClientMessageId>,
@@ -61,19 +84,42 @@ impl SyncMachine {
     pub fn new(cursor: EventSeq) -> Self {
         Self {
             cursor,
+            own_user_id: None,
             connected: false,
             hello_sent: false,
             live: false,
+            acked_on_socket: false,
             resetting: false,
             caught_up: None,
             buffered: Vec::new(),
             applying: Vec::new(),
             pending: Vec::new(),
             pacing: Pacing::default(),
+            receipts: BTreeMap::new(),
             completed_clients: Vec::new(),
             failed_clients: Vec::new(),
             confirmed_messages: Vec::new(),
         }
+    }
+    /// Create a disconnected machine bound to `own_user_id` for receipt attribution.
+    pub fn for_user(cursor: EventSeq, own_user_id: UserId) -> Self {
+        Self::new(cursor).with_user_id(own_user_id)
+    }
+    /// Bind the signed-in user id so receipt events distinguish own actions from peer actions.
+    pub fn with_user_id(mut self, own_user_id: UserId) -> Self {
+        self.own_user_id = Some(own_user_id);
+        self
+    }
+    /// Current server-confirmed and locally requested receipt cursors for `conversation_id`.
+    pub fn receipt_state(&self, conversation_id: ConversationId) -> ReceiptState {
+        self.receipts
+            .get(&conversation_id.0.into_bytes())
+            .map_or_else(ReceiptState::default, |entry| entry.state)
+    }
+    fn receipt_entry(&mut self, conversation_id: ConversationId) -> &mut ConversationReadEntry {
+        self.receipts
+            .entry(conversation_id.0.into_bytes())
+            .or_insert_with(|| ConversationReadEntry::new(conversation_id))
     }
     /// The paced send awaiting an answer and its attempt number. The caller bounds the
     /// wait and reports [`Input::PacedSendTimedOut`] if nothing resolves it in time.
@@ -144,7 +190,29 @@ impl SyncMachine {
             }
             Input::SendsResumed => {
                 self.pacing.paused = false;
-                self.pump()
+                let mut actions = self.pump_reads();
+                actions.extend(self.pump());
+                actions
+            }
+            Input::LocalRead {
+                conversation_id,
+                last_read_sequence,
+            } => {
+                let entry = self.receipt_entry(conversation_id);
+                entry.state.target_read_sequence =
+                    entry.state.target_read_sequence.max(last_read_sequence);
+                self.emit_read(conversation_id).into_iter().collect()
+            }
+            Input::SyncedRead {
+                conversation_id,
+                last_read_sequence,
+            } => {
+                let entry = self.receipt_entry(conversation_id);
+                entry.state.synced_read_sequence =
+                    entry.state.synced_read_sequence.max(last_read_sequence);
+                entry.state.target_read_sequence =
+                    entry.state.target_read_sequence.max(last_read_sequence);
+                Vec::new()
             }
             Input::PacedSendTimedOut { client_message_id }
                 if self.live && self.pacing.in_flight == Some(client_message_id) =>
@@ -166,6 +234,10 @@ impl SyncMachine {
                 self.cursor = head;
                 self.resetting = false;
                 self.hello_sent = false;
+                self.acked_on_socket = false;
+                for entry in self.receipts.values_mut() {
+                    entry.sent_read = SequenceNumber(0);
+                }
                 self.hello()
             }
             Input::Frame(frame) if self.connected && self.hello_sent && !self.resetting => {
@@ -189,8 +261,12 @@ impl SyncMachine {
         self.connected = false;
         self.hello_sent = false;
         self.live = false;
+        self.acked_on_socket = false;
         self.caught_up = None;
         self.buffered.clear();
+        for entry in self.receipts.values_mut() {
+            entry.sent_read = SequenceNumber(0);
+        }
         // A pause outlives the socket: the caller still owes the full retry_after_ms.
         self.pacing.in_flight = None;
         vec![Action::Reconnect { retry_after_ms }]
@@ -243,6 +319,11 @@ impl SyncMachine {
                 client_message_id,
                 payload,
             } => self.error(client_message_id, payload),
+            ServerFrame::ReadError {
+                conversation_id,
+                last_read_sequence,
+                payload,
+            } => self.read_error(conversation_id, last_read_sequence, payload),
             ServerFrame::SyncResetRequired => {
                 self.resetting = true;
                 self.live = false;
@@ -279,13 +360,24 @@ impl SyncMachine {
             return Vec::new();
         }
         self.cursor = up_to;
+        self.acked_on_socket = true;
         let mut actions = Vec::new();
         for (event, own_id) in std::mem::take(&mut self.applying) {
-            if event.event_type == relay_protocol::EventType::MessageNew
-                && let (Some(id), Some(message), Some(sequence)) =
-                    (own_id, event.message_id, event.sequence_number)
-            {
-                actions.extend(self.confirm(id, event.conversation_id, message, sequence));
+            match event.event_type {
+                relay_protocol::EventType::MessageNew => {
+                    if let (Some(id), Some(message), Some(sequence)) =
+                        (own_id, event.message_id, event.sequence_number)
+                    {
+                        actions.extend(self.confirm(id, event.conversation_id, message, sequence));
+                    }
+                }
+                relay_protocol::EventType::MessageDelivered => {
+                    self.apply_delivered(&event);
+                }
+                relay_protocol::EventType::MessageRead => {
+                    self.apply_read(&event);
+                }
+                _ => {}
             }
         }
         // Settle the whole batch first, so nothing it confirmed is sent again.
@@ -306,6 +398,36 @@ impl SyncMachine {
         actions
     }
 
+    fn apply_delivered(&mut self, event: &Event) {
+        let (Some(actor), Some(seq)) = (event.actor_id, event.sequence_number) else {
+            return;
+        };
+        let Some(own) = self.own_user_id else {
+            return;
+        };
+        if actor == own {
+            return;
+        }
+        let entry = self.receipt_entry(event.conversation_id);
+        entry.state.peer_delivered_sequence = entry.state.peer_delivered_sequence.max(seq);
+    }
+
+    fn apply_read(&mut self, event: &Event) {
+        let (Some(actor), Some(seq)) = (event.actor_id, event.sequence_number) else {
+            return;
+        };
+        let Some(own) = self.own_user_id else {
+            return;
+        };
+        let entry = self.receipt_entry(event.conversation_id);
+        if actor == own {
+            entry.state.synced_read_sequence = entry.state.synced_read_sequence.max(seq);
+            entry.state.target_read_sequence = entry.state.target_read_sequence.max(seq);
+        } else {
+            entry.state.peer_read_sequence = entry.state.peer_read_sequence.max(seq);
+        }
+    }
+
     fn go_live(&mut self) -> Vec<Action> {
         if self.live
             || !self.caught_up.is_some_and(|head| self.cursor >= head)
@@ -315,12 +437,54 @@ impl SyncMachine {
             return Vec::new();
         }
         self.live = true;
+        let mut actions = Vec::new();
+        if !self.acked_on_socket && self.cursor > EventSeq(0) {
+            self.acked_on_socket = true;
+            actions.push(Action::SendAck {
+                cursor: self.cursor,
+            });
+        }
         if self.pacing.paced {
             // Sends from before catch-up are resent here (CE-034), so none is in flight.
             self.pacing.in_flight = None;
-            return self.pump();
+            actions.extend(self.pump());
+        } else {
+            actions.extend(self.pending.iter().map(PendingSend::action));
         }
-        self.pending.iter().map(PendingSend::action).collect()
+        actions.extend(self.pump_reads());
+        actions
+    }
+
+    fn emit_read(&mut self, conversation_id: ConversationId) -> Option<Action> {
+        if !self.live || self.pacing.paused {
+            return None;
+        }
+        let entry = self.receipts.get_mut(&conversation_id.0.into_bytes())?;
+        if entry.state.target_read_sequence <= entry.state.synced_read_sequence
+            || entry.state.target_read_sequence <= entry.failed_read
+            || entry.state.target_read_sequence <= entry.sent_read
+        {
+            return None;
+        }
+        entry.sent_read = entry.state.target_read_sequence;
+        Some(Action::SendRead {
+            conversation_id,
+            last_read_sequence: entry.state.target_read_sequence,
+        })
+    }
+
+    fn pump_reads(&mut self) -> Vec<Action> {
+        if !self.live || self.pacing.paused {
+            return Vec::new();
+        }
+        let ids: Vec<ConversationId> = self
+            .receipts
+            .values()
+            .map(|entry| entry.conversation_id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.emit_read(id))
+            .collect()
     }
 
     /// Emits the oldest pending send while paced, unless one is in flight or paused.
@@ -373,23 +537,37 @@ impl SyncMachine {
         }]
     }
 
+    fn pause_for_rate_limit(&mut self, retry_after_ms: u64) -> Vec<Action> {
+        if !self.live {
+            // Before catch-up completes the refused frame may be sync.hello or a
+            // catch-up sync.ack, which nothing would retry on this socket (CE-031):
+            // resync on a fresh one after at least retry_after_ms (PRO-018).
+            return self.reconnect(Some(retry_after_ms));
+        }
+        // Keep the socket (PRO-018, CE-037): the rejected request and any frame the
+        // server dropped in the same streak stay pending and go again after the wait.
+        self.pacing.paced = true;
+        self.pacing.paused = true;
+        self.pacing.in_flight = None;
+        for entry in self.receipts.values_mut() {
+            entry.sent_read = SequenceNumber(0);
+        }
+        vec![Action::PauseSends { retry_after_ms }]
+    }
+
+    fn halt_auth(&mut self) {
+        self.connected = false;
+        self.live = false;
+        self.hello_sent = false;
+        self.buffered.clear();
+        self.caught_up = None;
+    }
+
     fn error(&mut self, id: Option<ClientMessageId>, error: ErrorFrame) -> Vec<Action> {
         if error.code == ErrorCode::RateLimited
             && let Some(retry_after_ms) = error.retry_after_ms
         {
-            if !self.live {
-                // Before catch-up completes the refused frame may be sync.hello or a
-                // catch-up sync.ack, which nothing would retry on this socket (CE-031):
-                // resync on a fresh one after at least retry_after_ms (PRO-018).
-                return self.reconnect(Some(retry_after_ms));
-            }
-            // Keep the socket (PRO-018, CE-037): the rejected send and any frame the
-            // server dropped in the same streak stay pending and go again after the wait,
-            // reusing their client_message_id, so duplicates are idempotent.
-            self.pacing.paced = true;
-            self.pacing.paused = true;
-            self.pacing.in_flight = None;
-            return vec![Action::PauseSends { retry_after_ms }];
+            return self.pause_for_rate_limit(retry_after_ms);
         }
         if error.code.retryable() {
             // `unavailable`, `internal`, and a `rate_limited` frame missing its required
@@ -418,11 +596,38 @@ impl SyncMachine {
             error.code,
             ErrorCode::Unauthorized | ErrorCode::UnsupportedVersion
         ) {
-            self.connected = false;
-            self.live = false;
-            self.hello_sent = false;
-            self.buffered.clear();
-            self.caught_up = None;
+            self.halt_auth();
+        }
+        Vec::new()
+    }
+
+    fn read_error(
+        &mut self,
+        conversation_id: ConversationId,
+        last_read_sequence: SequenceNumber,
+        error: ErrorFrame,
+    ) -> Vec<Action> {
+        if error.code == ErrorCode::RateLimited
+            && let Some(retry_after_ms) = error.retry_after_ms
+        {
+            return self.pause_for_rate_limit(retry_after_ms);
+        }
+        if error.code.retryable() {
+            return self.reconnect(None);
+        }
+        if matches!(
+            error.code,
+            ErrorCode::Forbidden | ErrorCode::InvalidFrame | ErrorCode::IdempotencyConflict
+        ) {
+            let entry = self.receipt_entry(conversation_id);
+            entry.failed_read = entry.failed_read.max(last_read_sequence);
+            return Vec::new();
+        }
+        if matches!(
+            error.code,
+            ErrorCode::Unauthorized | ErrorCode::UnsupportedVersion
+        ) {
+            self.halt_auth();
         }
         Vec::new()
     }

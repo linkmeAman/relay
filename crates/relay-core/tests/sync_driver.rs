@@ -66,6 +66,12 @@ impl SyncSender for FakeSender {
         self.0.send(ack.cursor).unwrap();
         Ok(())
     }
+    async fn send_conversation_read(
+        &self,
+        _: relay_protocol::ConversationRead,
+    ) -> Result<String, WsError> {
+        Ok("read-1".into())
+    }
     async fn send_auth_refresh(&self, _: relay_protocol::AuthRefresh) -> Result<(), WsError> {
         unreachable!("long-lived fixture must not refresh during this test")
     }
@@ -344,6 +350,12 @@ impl SyncSender for OutboundSender {
     }
     async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
         Ok(())
+    }
+    async fn send_conversation_read(
+        &self,
+        _: relay_protocol::ConversationRead,
+    ) -> Result<String, WsError> {
+        Ok("read-1".into())
     }
     async fn send_auth_refresh(&self, _: relay_protocol::AuthRefresh) -> Result<(), WsError> {
         unreachable!("long-lived fixture must not refresh during this test")
@@ -1124,6 +1136,12 @@ impl SyncSender for AuthSender {
     }
     async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
         Ok(())
+    }
+    async fn send_conversation_read(
+        &self,
+        _: relay_protocol::ConversationRead,
+    ) -> Result<String, WsError> {
+        Ok("read-1".into())
     }
     async fn send_auth_refresh(&self, refresh: relay_protocol::AuthRefresh) -> Result<(), WsError> {
         self.auth.send(refresh).unwrap();
@@ -3141,4 +3159,89 @@ async fn token_rotation_does_not_restart_driver() {
     assert!(!tx.is_closed(), "rotation must keep existing socket open");
     assert_eq!(*handle.state.borrow_and_update(), SyncState::Live);
     cancel.cancel();
+}
+
+#[tokio::test]
+async fn empty_catchup_reacks_nonzero_cursor_and_receipt_events_advance_cursor() {
+    use relay_domain::SequenceNumber;
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let own = support::stored("").user_id;
+    let peer = "00000000-0000-0000-0000-000000000011".parse().unwrap();
+    let conversation = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+    {
+        let mut store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        store.apply_batch(&[], EventSeq(5), own).unwrap();
+    }
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (tx, incoming) = mpsc::channel(8);
+    let (hello, mut sent) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut handle = SyncDriver::spawn(
+        FakeTransport {
+            incoming: Mutex::new(Some(incoming)),
+            hello,
+        },
+        FakeChat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    // Initial sync.hello(5).
+    assert_eq!(sent.recv().await, Some(EventSeq(5)));
+    // Empty catch-up must re-acknowledge cursor 5.
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(5) },
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), sent.recv())
+            .await
+            .unwrap(),
+        Some(EventSeq(5))
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while *handle.state.borrow_and_update() != SyncState::Live {
+            handle.state.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    // Receipt events (with and without actor_id) and unknown events advance the cursor cleanly.
+    for (seq, kind, actor) in [
+        (6, EventType::MessageDelivered, Some(peer)),
+        (7, EventType::MessageRead, Some(peer)),
+        (8, EventType::MessageRead, Some(own)),
+        (9, EventType::MessageDelivered, None),
+        (10, EventType::Unknown, Some(peer)),
+    ] {
+        tx.send(ServerFrame::Event(Event {
+            event_seq: EventSeq(seq),
+            event_type: kind,
+            conversation_id: conversation,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(seq)),
+            actor_id: actor,
+        }))
+        .await
+        .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), sent.recv())
+                .await
+                .unwrap(),
+            Some(EventSeq(seq))
+        );
+    }
+    cancel.cancel();
+    drop(handle);
+    let stored = relay_storage::Store::open(path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(10));
 }

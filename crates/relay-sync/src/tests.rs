@@ -221,10 +221,18 @@ fn acceptance_and_own_echo_confirm_exactly_once_in_either_order() {
         assert!(m.handle(send(9)).is_empty());
         m.handle(Input::Disconnected);
         m.handle(Input::Connected);
-        assert!(m.handle(caught(1)).is_empty());
+        // PR5 (BE-023, ADR-053): empty catch-up at cursor > 0 re-acknowledges once.
+        assert!(
+            m.handle(caught(1))
+                == vec![Action::SendAck {
+                    cursor: EventSeq(1)
+                }]
+        );
     }
 }
 
+#[path = "receipt_tests.rs"]
+mod receipt_tests;
 #[path = "send_tests.rs"]
 mod send_tests;
 
@@ -303,7 +311,13 @@ fn sync_snapshot_reset_completion_drops_frames_and_handles_disconnect() {
                 .is_empty()
         );
         assert_eq!(m.cursor(), EventSeq(9));
-        assert!(m.handle(caught(9)).is_empty());
+        // PR5 (BE-023, ADR-053): empty catch-up after snapshot re-acknowledges head > 0.
+        assert!(
+            m.handle(caught(9))
+                == vec![Action::SendAck {
+                    cursor: EventSeq(9)
+                }]
+        );
         assert!(matches!(
             m.handle(frame(10)).as_slice(),
             [Action::ApplyBatch {
