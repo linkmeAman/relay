@@ -750,7 +750,8 @@ fn same_identity_offline_restore_keeps_waits_for_explicit_start() {
 
         assert_eq!(account.restore(stored.clone()).await, Ok(stored));
         runner.chat().await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // A start publishes `Connecting` before `chat` returns, and a driver it started
+        // would take the server's refresh slot: either shows without waiting.
         assert_eq!(*state.borrow(), SyncState::Replaced);
         assert_eq!(counted.load(Ordering::SeqCst), 1);
 
