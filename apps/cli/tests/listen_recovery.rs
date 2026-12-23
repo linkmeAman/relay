@@ -352,6 +352,91 @@ fn listen_headless_reset_keeps_cursor_and_asks_for_server_upgrade() {
     server.join().unwrap();
 }
 
+/// `ADR-056` item 5: the third reset without event progress stops `listen` with the
+/// reset-loop error and exit status 1. The count is not saved, so each new run gets two
+/// attempts again; only then does a reset without a head ask for a server upgrade.
+#[test]
+fn listen_reset_loop_exits_one_and_every_run_gets_two_attempts() {
+    let lists = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&lists);
+    let (url, server) = start_stoppable_server(20, move |idx, info| {
+        if !info.is_ws_upgrade {
+            assert!(info.path_and_query.starts_with("/v1/conversations"));
+            seen.fetch_add(1, Ordering::SeqCst);
+            return http(200, json!({"conversations": []}));
+        }
+        // Two runs of socket, list, socket, list, socket; then one socket without a head.
+        let payload = if idx < 10 {
+            json!({"head": 50 + idx})
+        } else {
+            json!({})
+        };
+        ServerAction::Ws(Box::new(move |mut conn| {
+            let _ = recv_json(&mut conn);
+            conn.send_json(&json!({
+                "version": 1, "type": "sync.reset_required", "payload": payload
+            }));
+            assert!(drain_text(&mut conn).is_empty());
+        }))
+    });
+    let cli = Cli::new("listen-reset-loop");
+    cli.configure(&url, Some(5));
+    for (attempts, cursor) in [(2, 52), (4, 57)] {
+        let output = cli.run(&["listen"], None);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("repeatedly requested a history reset")
+        );
+        assert_eq!(lists.load(Ordering::SeqCst), attempts);
+        assert_eq!(cli.state()["event_cursor"], cursor);
+        assert_eq!(cli.state()["session"]["refresh_token"], "test-refresh");
+    }
+    let output = cli.run(&["listen"], None);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("upgrade the server"));
+    assert_eq!(lists.load(Ordering::SeqCst), 4);
+    assert_eq!(cli.state()["event_cursor"], 57);
+    server.shutdown();
+}
+
+/// `PRO-037`: an event after a gap and a repeated event are neither printed nor
+/// acknowledged, their body is not fetched, and `listen` resyncs from its cursor.
+#[test]
+fn listen_discards_gap_and_duplicate_events_and_resyncs() {
+    let (url, server) = start_server(3, |idx, info| {
+        assert!(info.is_ws_upgrade, "unexpected {}", info.path_and_query);
+        ServerAction::Ws(Box::new(move |mut conn| {
+            assert_eq!(recv_json(&mut conn)["payload"]["cursor"], 5);
+            match idx {
+                0 => conn.send_json(&event(7, "message.new", 11)),
+                1 => conn.send_json(&event(5, "message.new", 9)),
+                _ => {
+                    conn.send_json(&event(6, "message.delivered", 10));
+                    assert_eq!(recv_json(&mut conn)["payload"]["cursor"], 6);
+                    conn.send_json(&json!({
+                        "version": 1, "type": "sync.caught_up", "payload": {"head": 6}
+                    }));
+                }
+            }
+            assert!(drain_text(&mut conn).is_empty());
+        }))
+    });
+    let cli = Cli::new("listen-event-gap");
+    cli.configure(&url, Some(5));
+    let mut child = cli.spawn(&["listen"], None);
+    let lines = stdout_lines(&mut child);
+    assert_eq!(
+        lines_until(&lines, "caught up at 6"),
+        [
+            format!("event\t6\tmessage.delivered\t{CONVERSATION}\t#10"),
+            "caught up at 6".into()
+        ]
+    );
+    assert_eq!(cli.state()["event_cursor"], 6);
+    stop(child);
+    server.join().unwrap();
+}
+
 /// E2: while `listen` runs, `relay refresh` rotates the tokens. The listener's next cursor
 /// write keeps the newer pair on disk, adopts it and renews its socket with it.
 #[test]
@@ -1058,14 +1143,15 @@ fn listen_snapshot_401_has_own_bound_of_three_and_resets_on_caught_up() {
             })),
             1 => http(401, json!({"code": "unauthorized", "message": "expired"})),
             2 => refresh_reply(&info, "test-refresh", "access-1", "refresh-1"),
-            // Caught up resets snapshot HTTP count, then emits reset_required.
+            // Caught up resets snapshot HTTP count (not the ADR-056 attempts), then emits
+            // reset_required.
             3 => {
                 assert!(info.is_ws_upgrade);
                 assert_eq!(info.authorization.as_deref(), Some("Bearer access-1"));
                 ServerAction::Ws(Box::new(|mut conn| {
                     let _ = recv_json(&mut conn);
                     conn.send_json(&json!({
-                        "version": 1, "type": "sync.caught_up", "payload": {"head": 50}
+                        "version": 1, "type": "sync.caught_up", "payload": {"head": 5}
                     }));
                     conn.send_json(&json!({
                         "version": 1, "type": "sync.reset_required", "payload": {"head": 50}
@@ -1076,12 +1162,15 @@ fn listen_snapshot_401_has_own_bound_of_three_and_resets_on_caught_up() {
             // Consecutive snapshot 401 #1 (list_conversations) -> refresh.
             4 => http(401, json!({"code": "unauthorized", "message": "expired"})),
             5 => refresh_reply(&info, "refresh-1", "access-2", "refresh-2"),
+            // Two attempts failed, so only event progress allows more (ADR-056 item 5).
             // Consecutive snapshot 401 #2 (messages endpoint inside snapshot) -> refresh.
             6 => {
                 assert!(info.is_ws_upgrade);
                 assert_eq!(info.authorization.as_deref(), Some("Bearer access-2"));
                 ServerAction::Ws(Box::new(|mut conn| {
                     let _ = recv_json(&mut conn);
+                    conn.send_json(&event(6, "conversation.created", 0));
+                    assert_eq!(recv_json(&mut conn)["payload"]["cursor"], 6);
                     conn.send_json(&json!({
                         "version": 1, "type": "sync.reset_required", "payload": {"head": 50}
                     }));
@@ -1128,7 +1217,7 @@ fn listen_snapshot_401_has_own_bound_of_three_and_resets_on_caught_up() {
     let saved = cli.state();
     assert_eq!(saved["session"]["access_token"], "access-3");
     assert_eq!(saved["session"]["refresh_token"], "refresh-3");
-    assert_eq!(saved["event_cursor"], 5);
+    assert_eq!(saved["event_cursor"], 6);
     server.shutdown();
 }
 

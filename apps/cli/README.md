@@ -103,16 +103,33 @@ acknowledged before its body was shown:
 - Any other rejection (for example `404`) stops `listen` with the error code
   and without saving or acknowledging the event; the next `listen` replays it.
 
+Each event must directly follow the cursor (`PRO-037`). An event after a gap, a
+repeated one or a lower one is discarded: `listen` does not fetch its body, print,
+save or acknowledge it, but reconnects with the usual backoff and sends
+`sync.hello` from its cursor again.
+
 `sync.reset_required` follows `ADR-029`. When the server sends its event `head`,
 `listen` fetches a snapshot (every page of `chats` and the latest 50 messages of
 each chat), prints it, saves exactly that head as `event_cursor` (even if it is
 below the old cursor) and reconnects with `sync.hello` from the head, so later
 events replay through normal catch-up. If the snapshot fetch fails, nothing is
-saved and the next connection gets a fresh reset. If the server asks for a third
-reset after two snapshots with no event or `sync.caught_up` in between, `listen`
-stops. A reset without a `head` (an older server)
-leaves the saved cursor and session untouched and exits with a message that
-the server needs an upgrade.
+saved and the next connection gets a fresh reset.
+
+`listen` makes at most two snapshot attempts without event progress in between
+(`ADR-056`). An attempt counts before its first request, so failed ones count too.
+Only an event that directly follows the cursor and raises the saved
+`event_cursor` allows two more; a snapshot, a reconnect, a token refresh and
+`sync.caught_up` do not. After `relay listen <cursor>` with a cursor below the
+saved one, the first event therefore does not count as progress. On the third
+reset, `listen` fetches nothing, keeps the saved session and cursor, and exits
+with status 1 and a message that the server repeatedly requested a history reset.
+Two failed snapshots on a bad network are enough for this. Running `listen` again
+starts a fresh count.
+
+A reset without a `head` (an older server) never starts a snapshot and does not
+count as an attempt. It leaves the saved cursor and session untouched and exits
+with a message that the server needs an upgrade, or with the repeated-reset
+message when both attempts are already used.
 
 `listen` renews its access token in-band (`ADR-017`): 60 s before access expiry
 (or halfway through a lifetime shorter than 2 minutes) it rotates the tokens via
@@ -146,7 +163,8 @@ still the same one (`CE-043`).
 HTTP-read `401`s (`history` or `sync.reset_required` snapshot fetches) do not
 count as socket rejections; they have their own consecutive bound of 3, reset by
 `sync.caught_up`, keeping the saved session and cursor and ending in the same
-`connection failed` message and exit status 4.
+`connection failed` message and exit status 4. A snapshot `401` also counts as a
+snapshot attempt, so snapshots alone reach the limit of two attempts first.
 
 On close `4002`, both `send` and `listen` clear the saved session at once and
 exit with `session_revoked`; they do not check the session first (`CE-043`,
@@ -208,6 +226,8 @@ features, CLI commands/platform, configuration paths and refresh window.
 | `4002` during `send` clears the session without a `GET /v1/me` check; `send` and a second `listen` refuse while `listen` runs on one config directory, open no socket, and work again after the listener dies | `relay-cli/tests/live.rs::send_clears_session_on_4002_without_checking_me`, `relay-cli/tests/listen_recovery.rs::send_refuses_while_listen_runs_and_works_after_the_listener_dies`, `session::tests::connection_lock_is_exclusive_and_released_on_drop` |
 | `4001` after a refresh: the third counted rejection stops `listen` with `connection failed` and exit status 4, keeps the session and cursor; transient drops and transient refresh failures neither count nor reset; already-rotated tokens are tried before refreshing; `sync.caught_up` resets; rejected refresh clears matching session | `relay-cli/tests/live.rs::listen_stops_after_three_post_refresh_rejections_and_keeps_session`, `listen_retries_transient_refresh_failure_without_counting_or_resetting`, `listen_clears_session_on_rejected_refresh`, `listen_caught_up_resets_the_post_refresh_rejection_count`, `tests::connection_failed_has_its_own_message_and_exit_status` |
 | HTTP-read `401`s (`history` and `snapshot`) do not count as socket rejections, use a consecutive bound of 3 reset by `sync.caught_up`, and stop with `connection failed` and exit status 4 | `relay-cli/tests/listen_recovery.rs::listen_history_401_has_own_bound_of_three_and_resets_on_caught_up`, `listen_snapshot_401_has_own_bound_of_three_and_resets_on_caught_up` |
+| At most two snapshot attempts, failed ones included, without a saved contiguous event in between; `sync.caught_up`, snapshots, refreshes, discarded events and an event below the saved cursor do not refill; the third reset (with or without a head) stops with exit status 1, keeps session and cursor, and a new run starts fresh | `listen::budget_tests`, `session::tests::commit_cursor_reports_an_advance_over_the_cursor_on_disk`, `relay-cli/tests/listen_recovery.rs::listen_reset_loop_exits_one_and_every_run_gets_two_attempts` |
+| Gap, repeated and lower events are not fetched, printed, saved or acknowledged; `listen` resyncs from its cursor | `relay-cli/tests/listen_recovery.rs::listen_discards_gap_and_duplicate_events_and_resyncs`, `listen::budget_tests::gap_duplicate_and_lower_events_are_discarded_and_do_not_refill` |
 | `4012` stops `listen` with `replaced` and exit status 3, keeps the session and cursor, makes no second connection, and a later `listen` resumes; `send` keeps the session and does not retry | `relay-cli/tests/live.rs::listen_stops_on_4012_keeps_session_and_does_not_reconnect`, `relay-cli/tests/live.rs::send_keeps_session_on_4012_without_retrying`, `tests::replaced_has_its_own_message_and_exit_status` |
 
 The initial parser, origin-validation and file-permission tests were run red
