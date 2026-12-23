@@ -967,7 +967,6 @@ mod tests {
         // no occupancy query, no claim and no password hash. The whole call
         // sequence is compared, so nothing else can hide in it.
         let unknown: &[&str] = &["find", "verify_code_dummy"];
-        let verified: &[&str] = &["find", "begin", "lock_user", "verify_code_dummy"];
         let no_code: &[&str] = &[
             "find",
             "begin",
@@ -987,7 +986,8 @@ mod tests {
         for (address, code, expected) in [
             ("absent@example.com", "123456", unknown),
             ("gone@example.com", "123456", unknown),
-            ("owner@example.com", "123456", verified),
+            // Verified accounts are prefiltered before opening a transaction/user lock (SEC-T1a).
+            ("owner@example.com", "123456", unknown),
             ("missing@example.com", "123456", no_code),
             ("expired@example.com", "123456", no_code),
             ("used@example.com", "123456", no_code),
