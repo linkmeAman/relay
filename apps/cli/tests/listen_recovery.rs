@@ -1485,3 +1485,23 @@ fn listen_sigint_during_gated_startup_refresh_saves_rotation_and_exits_cleanly()
     assert_eq!(saved["session"]["refresh_token"], "rotated-refresh");
     server.shutdown();
 }
+
+#[test]
+fn harness_fails_on_invalid_utf8_text_frame_without_printing_content() {
+    let payload = [0xff, 0xfe, b's', b'e', b'c', b'r', b'e', b't'];
+    let mut bytes = Vec::new();
+    ws_support::write_frame(&mut bytes, 0x81, &payload).unwrap();
+    let mut cursor = std::io::Cursor::new(bytes);
+
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ws_support::read_frame(&mut cursor, true)
+    }))
+    .map(|_| ())
+    .expect_err("invalid UTF-8 text frame must fail the test");
+    let msg = panic_payload_text(err);
+    assert!(msg.contains("UTF-8"), "unexpected panic message: {msg}");
+    assert!(
+        !msg.contains("secret") && !msg.contains("255") && !msg.contains("254"),
+        "panic message leaked frame content: {msg}"
+    );
+}

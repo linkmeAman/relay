@@ -175,6 +175,11 @@ impl<A: AccountApi> AccountService<A> {
         self.authenticated(&mut session, |access| self.api.me(access))
             .await
     }
+    /// Read `/v1/me` only if `expected` is still the active session.
+    pub(crate) async fn me_for(&self, expected: SessionStamp) -> Result<MeResponse, CoreError> {
+        self.with_session_access(expected, |access| self.api.me(access))
+            .await
+    }
     /// Log in and return the refresh credential exclusively for secure storage.
     pub async fn login(
         &self,
@@ -420,7 +425,6 @@ impl<A: AccountApi> AccountService<A> {
         }
     }
 
-    #[cfg(test)]
     pub(crate) async fn with_session_access<T, F: Future<Output = Result<T, CoreError>>>(
         &self,
         expected: SessionStamp,
