@@ -1,6 +1,10 @@
 //! WebSocket transport client (`ADR-017`, `ADR-025`, `CE-040`, `CE-043`, `CE-045`, `CE-046`, `CE-048`).
 
 use std::borrow::Cow;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
@@ -243,12 +247,22 @@ impl WsClient {
 
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER_FRAMES);
         let (inbound_tx, inbound_rx) = mpsc::channel(OUTBOUND_BUFFER_FRAMES);
+        let terminal_slot = Arc::new(TerminalSlot::default());
         let cancel = CancellationToken::new();
         let mut tasks = JoinSet::new();
         let driver_cancel = cancel.clone();
+        let driver_slot = Arc::clone(&terminal_slot);
 
         tasks.spawn(async move {
-            run_connection(ws_stream, outbound_rx, inbound_tx, driver_cancel, timings).await;
+            run_connection(
+                ws_stream,
+                outbound_rx,
+                inbound_tx,
+                driver_slot,
+                driver_cancel,
+                timings,
+            )
+            .await;
         });
 
         Ok((
@@ -258,6 +272,7 @@ impl WsClient {
             },
             WsReceiver {
                 inbound_rx,
+                terminal_slot,
                 cancel,
                 tasks,
             },
@@ -333,9 +348,34 @@ impl WsSender {
     }
 }
 
+/// Write-once, read-once fallback for a terminal error that could not be queued
+/// on `inbound_tx` within `INBOUND_SEND_TIMEOUT`.
+///
+/// The connection task stores the error before dropping `inbound_tx`, so `recv`
+/// observes it after draining all queued frames without repeating it (`CE-043`).
+#[derive(Default)]
+struct TerminalSlot {
+    error: OnceLock<WsError>,
+    taken: AtomicBool,
+}
+
+impl TerminalSlot {
+    fn store(&self, err: WsError) {
+        let _ = self.error.set(err);
+    }
+
+    fn take(&self) -> Option<WsError> {
+        if self.taken.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        self.error.get().copied()
+    }
+}
+
 /// Receiver handle owning the tracked WebSocket connection task (`CE-007`).
 pub struct WsReceiver {
     inbound_rx: mpsc::Receiver<Result<ServerFrame, WsError>>,
+    terminal_slot: Arc<TerminalSlot>,
     cancel: CancellationToken,
     tasks: JoinSet<()>,
 }
@@ -345,7 +385,10 @@ impl WsReceiver {
     pub async fn recv(&mut self) -> Result<ServerFrame, WsError> {
         match self.inbound_rx.recv().await {
             Some(item) => item,
-            None => Err(WsError::ConnectionClosed),
+            None => Err(self
+                .terminal_slot
+                .take()
+                .unwrap_or(WsError::ConnectionClosed)),
         }
     }
 
@@ -362,10 +405,39 @@ impl Drop for WsReceiver {
     }
 }
 
+async fn send_terminal_error(
+    inbound_tx: &mpsc::Sender<Result<ServerFrame, WsError>>,
+    terminal_slot: &TerminalSlot,
+    cancel: &CancellationToken,
+    err: WsError,
+) {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {}
+        res = timeout(INBOUND_SEND_TIMEOUT, inbound_tx.send(Err(err))) => {
+            if res.is_err() {
+                terminal_slot.store(err);
+            }
+        }
+    }
+}
+
+fn is_typed_close(err: WsError) -> bool {
+    matches!(
+        err,
+        WsError::Unauthorized
+            | WsError::SessionRevoked
+            | WsError::UnsupportedVersion
+            | WsError::Replaced
+            | WsError::Closed(_)
+    )
+}
+
 async fn run_connection<S>(
     ws_stream: S,
     mut outbound_rx: mpsc::Receiver<OutboundCommand>,
     inbound_tx: mpsc::Sender<Result<ServerFrame, WsError>>,
+    terminal_slot: Arc<TerminalSlot>,
     cancel: CancellationToken,
     timings: WsTimings,
 ) where
@@ -376,29 +448,75 @@ async fn run_connection<S>(
     let (mut sink, mut stream) = ws_stream.split();
     let (activity, last_activity) = watch::channel(Instant::now());
 
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, sink.close()).await;
-        }
-        _ = wait_for_silence(last_activity, timings.dead_after) => {
-            let _ = tokio::time::timeout(INBOUND_SEND_TIMEOUT, inbound_tx.send(Err(WsError::Dead))).await;
-            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, sink.close()).await;
-            cancel.cancel();
-        }
-        res = read_loop(&mut stream, &inbound_tx, &activity) => {
-            if let Err(err) = res {
-                let _ = tokio::time::timeout(INBOUND_SEND_TIMEOUT, inbound_tx.send(Err(err))).await;
-            }
-            cancel.cancel();
-        }
-        res = write_loop(&mut sink, &mut outbound_rx, timings.heartbeat_interval) => {
-            if let Err(err) = res {
-                let _ = tokio::time::timeout(INBOUND_SEND_TIMEOUT, inbound_tx.send(Err(err))).await;
-            }
-            cancel.cancel();
-        }
+    // Keep the read future pinned across a write failure so an already-read frame
+    // awaiting inbound queue space is not discarded (`CE-043`).
+    let read = read_loop(&mut stream, &inbound_tx, &activity);
+    let silence = wait_for_silence(last_activity, timings.dead_after);
+    tokio::pin!(read, silence);
+
+    enum FirstPhase {
+        Cancelled,
+        Silent,
+        Done,
+        WriteFailed(WsError),
     }
+
+    let phase = {
+        let write = write_loop(&mut sink, &mut outbound_rx, timings.heartbeat_interval);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => FirstPhase::Cancelled,
+            _ = &mut silence => FirstPhase::Silent,
+            res = &mut read => {
+                if let Err(err) = res {
+                    send_terminal_error(&inbound_tx, &terminal_slot, &cancel, err).await;
+                }
+                FirstPhase::Done
+            }
+            res = write => match res {
+                Ok(()) => FirstPhase::Done,
+                Err(err) => FirstPhase::WriteFailed(err),
+            },
+        }
+    };
+
+    let write_err = match phase {
+        FirstPhase::Cancelled => {
+            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, sink.close()).await;
+            return;
+        }
+        FirstPhase::Silent => {
+            send_terminal_error(&inbound_tx, &terminal_slot, &cancel, WsError::Dead).await;
+            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, sink.close()).await;
+            cancel.cancel();
+            return;
+        }
+        FirstPhase::Done => {
+            cancel.cancel();
+            return;
+        }
+        FirstPhase::WriteFailed(err) => err,
+    };
+
+    // Close and drain outbound commands immediately so pending and later sends unblock
+    // with `ConnectionClosed` while the bounded read continues.
+    outbound_rx.close();
+    while outbound_rx.try_recv().is_ok() {}
+
+    let deadline = tokio::time::sleep(SHUTDOWN_TIMEOUT);
+    tokio::pin!(deadline);
+    let terminal = tokio::select! {
+        biased;
+        // Write side already failed; return at once and drop the socket without awaiting sink.close().
+        _ = cancel.cancelled() => return,
+        _ = &mut deadline => write_err,
+        res = &mut read => match res {
+            Err(err) if is_typed_close(err) => err,
+            Err(_) | Ok(()) => write_err,
+        }
+    };
+    send_terminal_error(&inbound_tx, &terminal_slot, &cancel, terminal).await;
+    cancel.cancel();
 }
 
 async fn read_loop<S>(
@@ -635,7 +753,12 @@ fn decode_server_frame(text: &str) -> Result<ServerFrame, WsError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::type_complexity
+)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -841,5 +964,719 @@ mod tests {
             Err(mpsc::error::TrySendError::Full(_))
         ));
         while outbound_rx.try_recv().is_ok() {}
+    }
+
+    use std::{
+        collections::VecDeque,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Poll, Waker},
+    };
+    use tokio::sync::oneshot;
+
+    enum MockStep {
+        Ready(Result<Message, tungstenite::Error>),
+    }
+
+    struct MockInbound {
+        steps: VecDeque<MockStep>,
+        waker: Option<Waker>,
+        closed: bool,
+        on_read: Option<mpsc::UnboundedSender<usize>>,
+        reads: usize,
+    }
+
+    struct MockSinkState {
+        fail_writes: bool,
+        fail_flush: bool,
+        hold_writes: bool,
+        stall_close: bool,
+        close_called: bool,
+        sent: Vec<Message>,
+        write_waker: Option<Waker>,
+        write_failed: Option<oneshot::Sender<()>>,
+        write_started: Option<oneshot::Sender<()>>,
+    }
+
+    struct MockWsStream {
+        inbound: Arc<std::sync::Mutex<MockInbound>>,
+        sink: Arc<std::sync::Mutex<MockSinkState>>,
+        on_drop: Option<oneshot::Sender<()>>,
+    }
+
+    impl Drop for MockWsStream {
+        fn drop(&mut self) {
+            if let Some(tx) = self.on_drop.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    impl Stream for MockWsStream {
+        type Item = Result<Message, tungstenite::Error>;
+
+        fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            let mut inner = self.inbound.lock().unwrap();
+            match inner.steps.pop_front() {
+                Some(MockStep::Ready(item)) => {
+                    inner.reads += 1;
+                    if let Some(tx) = &inner.on_read {
+                        let _ = tx.send(inner.reads);
+                    }
+                    Poll::Ready(Some(item))
+                }
+                None => {
+                    if inner.closed {
+                        return Poll::Ready(None);
+                    }
+                    inner.waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        }
+    }
+
+    impl Sink<Message> for MockWsStream {
+        type Error = tungstenite::Error;
+
+        fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            let mut sink = self.sink.lock().unwrap();
+            if sink.hold_writes {
+                if let Some(tx) = sink.write_started.take() {
+                    let _ = tx.send(());
+                }
+                sink.write_waker = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            if sink.fail_writes {
+                if let Some(tx) = sink.write_failed.take() {
+                    let _ = tx.send(());
+                }
+                return Poll::Ready(Err(tungstenite::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "write failed",
+                ))));
+            }
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            let mut sink = self.sink.lock().unwrap();
+            if sink.fail_writes {
+                if let Some(tx) = sink.write_failed.take() {
+                    let _ = tx.send(());
+                }
+                return Err(tungstenite::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "write failed",
+                )));
+            }
+            sink.sent.push(item);
+            Ok(())
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            let mut sink = self.sink.lock().unwrap();
+            if sink.hold_writes {
+                sink.write_waker = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            if sink.fail_writes || sink.fail_flush {
+                if let Some(tx) = sink.write_failed.take() {
+                    let _ = tx.send(());
+                }
+                return Poll::Ready(Err(tungstenite::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "write failed",
+                ))));
+            }
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            let mut sink = self.sink.lock().unwrap();
+            sink.close_called = true;
+            if sink.stall_close {
+                return Poll::Pending;
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct MockStreamHandle {
+        inbound: Arc<std::sync::Mutex<MockInbound>>,
+        sink: Arc<std::sync::Mutex<MockSinkState>>,
+    }
+
+    impl MockStreamHandle {
+        fn push(&self, item: Result<Message, tungstenite::Error>) {
+            let mut inbound = self.inbound.lock().unwrap();
+            inbound.steps.push_back(MockStep::Ready(item));
+            if let Some(waker) = inbound.waker.take() {
+                waker.wake();
+            }
+        }
+
+        fn fail_writes_now(&self) {
+            let mut sink = self.sink.lock().unwrap();
+            sink.hold_writes = false;
+            sink.fail_writes = true;
+            if let Some(waker) = sink.write_waker.take() {
+                waker.wake();
+            }
+        }
+
+        fn fail_flush_now(&self) {
+            self.sink.lock().unwrap().fail_flush = true;
+        }
+
+        fn stall_close(&self) {
+            self.sink.lock().unwrap().stall_close = true;
+        }
+
+        fn close_called(&self) -> bool {
+            self.sink.lock().unwrap().close_called
+        }
+    }
+
+    fn event_text(seq: u64) -> Message {
+        let frame = json!({
+            "version": 1,
+            "type": "event",
+            "payload": {
+                "event_seq": seq,
+                "event_type": "message.new",
+                "conversation_id": "00000000-0000-0000-0000-000000000010",
+                "message_id": "00000000-0000-0000-0000-000000000020",
+                "sequence_number": seq
+            }
+        });
+        Message::Text(frame.to_string().into())
+    }
+
+    fn close_msg(code: u16) -> Message {
+        Message::Close(Some(CloseFrame {
+            code: WsCloseCode::from(code),
+            reason: Default::default(),
+        }))
+    }
+
+    fn spawn_mock_connection(
+        steps: VecDeque<MockStep>,
+        fail_writes: bool,
+        hold_writes: bool,
+        timings: WsTimings,
+    ) -> (
+        WsSender,
+        WsReceiver,
+        MockStreamHandle,
+        oneshot::Receiver<()>,
+        oneshot::Receiver<()>,
+        oneshot::Receiver<()>,
+        mpsc::UnboundedReceiver<usize>,
+    ) {
+        let (drop_tx, drop_rx) = oneshot::channel();
+        let (fail_tx, fail_rx) = oneshot::channel();
+        let (start_tx, start_rx) = oneshot::channel();
+        let (read_tx, read_rx) = mpsc::unbounded_channel();
+        let inbound = Arc::new(std::sync::Mutex::new(MockInbound {
+            steps,
+            waker: None,
+            closed: false,
+            on_read: Some(read_tx),
+            reads: 0,
+        }));
+        let sink = Arc::new(std::sync::Mutex::new(MockSinkState {
+            fail_writes,
+            fail_flush: false,
+            hold_writes,
+            stall_close: false,
+            close_called: false,
+            sent: Vec::new(),
+            write_waker: None,
+            write_failed: Some(fail_tx),
+            write_started: Some(start_tx),
+        }));
+        let stream = MockWsStream {
+            inbound: inbound.clone(),
+            sink: sink.clone(),
+            on_drop: Some(drop_tx),
+        };
+        let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER_FRAMES);
+        let (inbound_tx, inbound_rx) = mpsc::channel(OUTBOUND_BUFFER_FRAMES);
+        let terminal_slot = Arc::new(TerminalSlot::default());
+        let cancel = CancellationToken::new();
+        let mut tasks = JoinSet::new();
+        let driver_cancel = cancel.clone();
+        let driver_slot = Arc::clone(&terminal_slot);
+        tasks.spawn(async move {
+            run_connection(
+                stream,
+                outbound_rx,
+                inbound_tx,
+                driver_slot,
+                driver_cancel,
+                timings,
+            )
+            .await;
+        });
+        (
+            WsSender {
+                outbound_tx,
+                cancel: cancel.clone(),
+            },
+            WsReceiver {
+                inbound_rx,
+                terminal_slot,
+                cancel,
+                tasks,
+            },
+            MockStreamHandle { inbound, sink },
+            drop_rx,
+            fail_rx,
+            start_rx,
+            read_rx,
+        )
+    }
+
+    /// Regression (Part B): when the inbound queue is full and the terminal error
+    /// cannot be queued within `INBOUND_SEND_TIMEOUT`, it is stored in the slot
+    /// before dropping `inbound_tx`, delivered after the queued frames, and never repeated.
+    #[tokio::test(start_paused = true)]
+    async fn full_inbound_queue_stores_terminal_error_in_slot_and_delivers_once() {
+        let mut steps = VecDeque::new();
+        for seq in 1..=OUTBOUND_BUFFER_FRAMES as u64 {
+            steps.push_back(MockStep::Ready(Ok(event_text(seq))));
+        }
+        steps.push_back(MockStep::Ready(Ok(close_msg(4012))));
+
+        let (_sender, mut receiver, _handle, dropped, _, _, _) = spawn_mock_connection(
+            steps,
+            false,
+            false,
+            WsTimings {
+                heartbeat_interval: Duration::from_secs(60),
+                dead_after: Duration::from_secs(120),
+            },
+        );
+
+        // Wait until the connection task exits (after INBOUND_SEND_TIMEOUT expires).
+        tokio::time::timeout(Duration::from_secs(5), dropped)
+            .await
+            .expect("connection task should exit after INBOUND_SEND_TIMEOUT")
+            .unwrap();
+
+        for seq in 1..=OUTBOUND_BUFFER_FRAMES as u64 {
+            match receiver.recv().await {
+                Ok(ServerFrame::Event(ev)) => assert_eq!(ev.event_seq.0, seq),
+                other => panic!("expected event {seq}, got {other:?}"),
+            }
+        }
+        assert_eq!(receiver.recv().await, Err(WsError::Replaced));
+        assert_eq!(receiver.recv().await, Err(WsError::ConnectionClosed));
+        receiver.close().await;
+    }
+
+    /// Regression (Part C): when `write_loop` fails, `read_loop` keeps running within
+    /// `SHUTDOWN_TIMEOUT`, queues unread frames in order, and delivers a typed close.
+    #[tokio::test(start_paused = true)]
+    async fn write_failure_keeps_reading_within_shutdown_timeout_and_delivers_typed_close() {
+        let (sender, mut receiver, handle, _dropped, write_failed, _, _) = spawn_mock_connection(
+            VecDeque::new(),
+            true,
+            false,
+            WsTimings {
+                heartbeat_interval: Duration::from_secs(60),
+                dead_after: Duration::from_secs(120),
+            },
+        );
+
+        sender
+            .send_sync_hello(SyncHello {
+                cursor: relay_domain::EventSeq(0),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), write_failed)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Advance half of SHUTDOWN_TIMEOUT, then deliver unread frames and close 4012.
+        tokio::time::advance(SHUTDOWN_TIMEOUT / 2).await;
+        handle.push(Ok(event_text(1)));
+        handle.push(Ok(event_text(2)));
+        handle.push(Ok(close_msg(4012)));
+
+        for seq in [1_u64, 2] {
+            match receiver.recv().await {
+                Ok(ServerFrame::Event(ev)) => assert_eq!(ev.event_seq.0, seq),
+                other => panic!("expected event {seq}, got {other:?}"),
+            }
+        }
+        assert_eq!(receiver.recv().await, Err(WsError::Replaced));
+        assert_eq!(receiver.recv().await, Err(WsError::ConnectionClosed));
+        receiver.close().await;
+    }
+
+    /// Regression (reviewer note on Part C): if `read_loop` already read a frame and
+    /// is awaiting inbound queue space when `write_loop` fails, preserving the
+    /// existing `read_loop` future delivers that in-flight frame and the close.
+    #[tokio::test(start_paused = true)]
+    async fn write_failure_with_in_flight_read_waiting_for_inbound_space_preserves_frame() {
+        let mut steps = VecDeque::new();
+        for seq in 1..=(OUTBOUND_BUFFER_FRAMES as u64 + 1) {
+            steps.push_back(MockStep::Ready(Ok(event_text(seq))));
+        }
+        steps.push_back(MockStep::Ready(Ok(close_msg(4012))));
+
+        let (sender, mut receiver, _handle, _dropped, write_failed, _, mut reads) =
+            spawn_mock_connection(
+                steps,
+                true,
+                false,
+                WsTimings {
+                    heartbeat_interval: Duration::from_secs(60),
+                    dead_after: Duration::from_secs(120),
+                },
+            );
+
+        // Wait until frame 257 is read by read_loop (so it is now blocked in inbound_tx.send).
+        while let Some(count) = reads.recv().await {
+            if count == OUTBOUND_BUFFER_FRAMES + 1 {
+                break;
+            }
+        }
+        tokio::task::yield_now().await;
+
+        // Now write fails while frame 257 is held inside the active read_loop future.
+        sender
+            .send_sync_hello(SyncHello {
+                cursor: relay_domain::EventSeq(0),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), write_failed)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::task::yield_now().await;
+
+        for seq in 1..=(OUTBOUND_BUFFER_FRAMES as u64 + 1) {
+            match receiver.recv().await {
+                Ok(ServerFrame::Event(ev)) => assert_eq!(ev.event_seq.0, seq),
+                other => panic!("expected event {seq}, got {other:?}"),
+            }
+        }
+        assert_eq!(receiver.recv().await, Err(WsError::Replaced));
+        receiver.close().await;
+    }
+
+    /// Regression (Part D1 + C1): when the outbound queue is full at write failure,
+    /// `outbound_rx.close()` unblocks any pending sender immediately while the queued
+    /// inbound frames and typed close arrive within `SHUTDOWN_TIMEOUT`.
+    #[tokio::test(start_paused = true)]
+    async fn outbound_queue_full_at_write_failure_unblocks_sender_and_delivers_frames_and_close() {
+        let (sender, mut receiver, handle, _dropped, write_failed, write_started, _) =
+            spawn_mock_connection(
+                VecDeque::new(),
+                false,
+                true,
+                WsTimings {
+                    heartbeat_interval: Duration::from_secs(60),
+                    dead_after: Duration::from_secs(120),
+                },
+            );
+
+        // Wait for write_loop to pop 1 command and stall in sink.poll_ready, then fill
+        // the 256-slot outbound channel.
+        sender
+            .send_sync_ack(SyncAck {
+                cursor: relay_domain::EventSeq(1),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), write_started)
+            .await
+            .unwrap()
+            .unwrap();
+        for seq in 2..=(OUTBOUND_BUFFER_FRAMES as u64 + 1) {
+            sender
+                .send_sync_ack(SyncAck {
+                    cursor: relay_domain::EventSeq(seq),
+                })
+                .await
+                .unwrap();
+        }
+
+        // The next send blocks because outbound_tx is full.
+        let blocked_done = Arc::new(AtomicBool::new(false));
+        let blocked_done_task = blocked_done.clone();
+        let sender_clone = sender.clone();
+        let blocked = tokio::spawn(async move {
+            let res = sender_clone
+                .send_sync_ack(SyncAck {
+                    cursor: relay_domain::EventSeq(999),
+                })
+                .await;
+            blocked_done_task.store(true, Ordering::SeqCst);
+            res
+        });
+        tokio::task::yield_now().await;
+        assert!(!blocked_done.load(Ordering::SeqCst));
+
+        // Fail the write side, then deliver an inbound frame + close 4012 within SHUTDOWN_TIMEOUT.
+        handle.fail_writes_now();
+        tokio::time::timeout(Duration::from_secs(1), write_failed)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Blocked sender must unblock immediately with ConnectionClosed without waiting SHUTDOWN_TIMEOUT.
+        let send_res = tokio::time::timeout(Duration::from_millis(50), blocked)
+            .await
+            .expect("blocked sender must unblock immediately on write failure")
+            .unwrap();
+        assert_eq!(send_res, Err(WsError::ConnectionClosed));
+
+        handle.push(Ok(event_text(1)));
+        handle.push(Ok(close_msg(4012)));
+
+        match receiver.recv().await {
+            Ok(ServerFrame::Event(ev)) => assert_eq!(ev.event_seq.0, 1),
+            other => panic!("expected event 1, got {other:?}"),
+        }
+        assert_eq!(receiver.recv().await, Err(WsError::Replaced));
+        receiver.close().await;
+    }
+
+    /// Guard (Part D): write failure without a close gives the original write error
+    /// within `SHUTDOWN_TIMEOUT`, and inbound traffic does not renew that deadline.
+    #[tokio::test(start_paused = true)]
+    async fn write_failure_without_close_gives_original_error_within_shutdown_timeout() {
+        let (sender, mut receiver, handle, _dropped, write_failed, _, _) = spawn_mock_connection(
+            VecDeque::new(),
+            true,
+            false,
+            WsTimings {
+                heartbeat_interval: Duration::from_secs(60),
+                dead_after: Duration::from_secs(120),
+            },
+        );
+
+        sender
+            .send_sync_hello(SyncHello {
+                cursor: relay_domain::EventSeq(0),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), write_failed)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Traffic arriving at 800 ms must NOT reset the 1 s SHUTDOWN_TIMEOUT.
+        tokio::time::advance(Duration::from_millis(800)).await;
+        handle.push(Ok(event_text(1)));
+        match receiver.recv().await {
+            Ok(ServerFrame::Event(ev)) => assert_eq!(ev.event_seq.0, 1),
+            other => panic!("expected event 1, got {other:?}"),
+        }
+
+        // Advancing past the remaining 200 ms finishes with the original Transport error.
+        let started = Instant::now();
+        assert_eq!(receiver.recv().await, Err(WsError::Transport));
+        assert!(started.elapsed() <= SHUTDOWN_TIMEOUT);
+        receiver.close().await;
+    }
+
+    /// Regression: cancellation during post-write-failure drain must end at once and drop
+    /// the socket without awaiting `sink.close()` even if `poll_close` never finishes.
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_during_post_write_drain_ends_at_once() {
+        let (sender, receiver, handle, mut dropped, write_failed, _, _) = spawn_mock_connection(
+            VecDeque::new(),
+            false,
+            false,
+            WsTimings {
+                heartbeat_interval: Duration::from_secs(60),
+                dead_after: Duration::from_secs(120),
+            },
+        );
+        handle.fail_flush_now();
+        handle.stall_close();
+
+        sender
+            .send_sync_hello(SyncHello {
+                cursor: relay_domain::EventSeq(0),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), write_failed)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let started = Instant::now();
+        receiver.close().await;
+        assert_eq!(
+            started.elapsed(),
+            Duration::ZERO,
+            "cancel during post-write drain must end without time passing"
+        );
+        assert!(
+            dropped.try_recv().is_ok(),
+            "socket must be dropped immediately on cancel after write failure"
+        );
+        assert!(
+            !handle.close_called(),
+            "sink.close() must not be awaited after write failure"
+        );
+    }
+
+    /// Guard: cancellation of a healthy connection keeps its bounded `sink.close()`.
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_of_healthy_connection_keeps_bounded_close() {
+        let (_sender, receiver, handle, mut dropped, _, _, _) = spawn_mock_connection(
+            VecDeque::new(),
+            false,
+            false,
+            WsTimings {
+                heartbeat_interval: Duration::from_secs(60),
+                dead_after: Duration::from_secs(120),
+            },
+        );
+        handle.stall_close();
+
+        let started = Instant::now();
+        receiver.close().await;
+        assert!(
+            handle.close_called(),
+            "healthy connection cancel must still attempt sink.close()"
+        );
+        assert_eq!(
+            started.elapsed(),
+            SHUTDOWN_TIMEOUT,
+            "healthy connection close must stay bounded by SHUTDOWN_TIMEOUT"
+        );
+        assert!(
+            dropped.try_recv().is_ok(),
+            "socket must be dropped once bounded close times out"
+        );
+    }
+
+    /// Guard (Part D): queued terminal error is delivered once, then ConnectionClosed.
+    #[tokio::test(start_paused = true)]
+    async fn terminal_error_is_delivered_once_then_connection_closed() {
+        let mut steps = VecDeque::new();
+        steps.push_back(MockStep::Ready(Ok(close_msg(4012))));
+        let (_sender, mut receiver, _handle, _dropped, _, _, _) = spawn_mock_connection(
+            steps,
+            false,
+            false,
+            WsTimings {
+                heartbeat_interval: Duration::from_secs(60),
+                dead_after: Duration::from_secs(120),
+            },
+        );
+
+        assert_eq!(receiver.recv().await, Err(WsError::Replaced));
+        assert_eq!(receiver.recv().await, Err(WsError::ConnectionClosed));
+        receiver.close().await;
+    }
+
+    /// Guard (Part D): a close without a code maps to `WsError::ConnectionClosed`.
+    #[tokio::test(start_paused = true)]
+    async fn close_without_code_gives_connection_closed() {
+        let mut steps = VecDeque::new();
+        steps.push_back(MockStep::Ready(Ok(Message::Close(None))));
+        let (_sender, mut receiver, _handle, _dropped, _, _, _) = spawn_mock_connection(
+            steps,
+            false,
+            false,
+            WsTimings {
+                heartbeat_interval: Duration::from_secs(60),
+                dead_after: Duration::from_secs(120),
+            },
+        );
+
+        assert_eq!(receiver.recv().await, Err(WsError::ConnectionClosed));
+        receiver.close().await;
+    }
+
+    async fn wait_for_read_count(reads: &mut mpsc::UnboundedReceiver<usize>, target: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match reads.recv().await {
+                    Some(count) if count >= target => return,
+                    Some(_) => {}
+                    None => panic!("read notifications ended before reaching {target}"),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for read count {target}"));
+    }
+
+    /// Regression (optional review point): cancellation ends the wait for space in
+    /// a full inbound queue after the post-write read finishes.
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_ends_full_inbound_wait_after_post_write_read() {
+        let mut steps = VecDeque::new();
+        for seq in 1..=OUTBOUND_BUFFER_FRAMES as u64 {
+            steps.push_back(MockStep::Ready(Ok(event_text(seq))));
+        }
+
+        let (sender, receiver, handle, mut dropped, write_failed, _, mut reads) =
+            spawn_mock_connection(
+                steps,
+                false,
+                false,
+                WsTimings {
+                    heartbeat_interval: Duration::from_secs(60),
+                    dead_after: Duration::from_secs(120),
+                },
+            );
+        handle.fail_flush_now();
+
+        // Fill the inbound queue completely so sending a terminal error blocks.
+        wait_for_read_count(&mut reads, OUTBOUND_BUFFER_FRAMES).await;
+        tokio::task::yield_now().await;
+
+        // Trigger write failure, entering the post-write read drain.
+        sender
+            .send_sync_hello(SyncHello {
+                cursor: relay_domain::EventSeq(0),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), write_failed)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Finish the post-write read with 4012 so run_connection blocks in
+        // send_terminal_error waiting for space in the full inbound queue.
+        handle.push(Ok(close_msg(4012)));
+        wait_for_read_count(&mut reads, OUTBOUND_BUFFER_FRAMES + 1).await;
+        tokio::task::yield_now().await;
+
+        let started = Instant::now();
+        receiver.close().await;
+        assert_eq!(
+            started.elapsed(),
+            Duration::ZERO,
+            "cancellation must end full-inbound terminal wait immediately"
+        );
+        assert!(
+            dropped.try_recv().is_ok(),
+            "socket must drop immediately when cancelled during full-inbound wait"
+        );
     }
 }
