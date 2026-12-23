@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -25,13 +27,15 @@ class _RelayAppState extends ConsumerState<RelayApp> {
     super.initState();
     _lifecycleListener = AppLifecycleListener(
       onPause: () => ref.read(engineServiceProvider)?.pause(),
-      onResume: () => ref.read(engineServiceProvider)?.resume(),
+      onResume: _onResume,
     );
-    // A sign-in in the foreground never leaves sync gated by a pause the
-    // engine still holds (D1): the engine opens no socket while paused
-    // (CE-047), and a login alone does not resume it. `resume` is a no-op
-    // unless a pause is held. This observer stays the only lifecycle caller
-    // (UIA-037).
+    // A session that opens in the foreground never leaves sync gated by a
+    // pause the engine still holds (D1): the engine opens no socket while
+    // paused (CE-047), and neither a login nor a restore resumes it. This also
+    // covers an app reopened after Back, whose new engine service attaches to
+    // the engine still paused, and an `onResume` that [_onResume] held back. A
+    // running engine ignores `resume`. This observer stays the only lifecycle
+    // caller (UIA-037).
     ref.listenManual<SessionStatus>(
       sessionControllerProvider.select((session) => session.status),
       (previous, next) {
@@ -46,6 +50,23 @@ class _RelayAppState extends ConsumerState<RelayApp> {
     Future<void>.microtask(
       () => ref.read(sessionControllerProvider.notifier).restore(),
     );
+  }
+
+  /// Resumes the engine, but not before the stored session has settled. A
+  /// restore, or the retry a failed one offers, presents the stored
+  /// single-use refresh token; an engine that kept its session over Back would
+  /// spend the same token when it resumes, and the reuse signs the user out
+  /// (ADR-017, CE-042). The signed-in listener resumes instead, once the
+  /// session is open.
+  void _onResume() {
+    final engine = ref.read(engineServiceProvider);
+    switch (ref.read(sessionControllerProvider).status) {
+      case SessionStatus.unknown || SessionStatus.restoreFailed:
+        // Coming back still writes a rotation that storage refused (CE-042).
+        unawaited(engine?.retryUnsavedCredentials());
+      case SessionStatus.signedIn || SessionStatus.signedOut:
+        engine?.resume();
+    }
   }
 
   @override

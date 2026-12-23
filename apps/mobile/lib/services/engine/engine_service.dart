@@ -113,6 +113,9 @@ class EngineService {
 
   /// The newest rotated session secure storage has not accepted yet.
   StoredSession? _unpersisted;
+
+  /// The session [retryUnsavedCredentials] has a queued or running retry for.
+  StoredSession? _retrying;
   StoredSession? _latestSession;
   bool _credentialsUnsaved = false;
   bool _credentialsNotCleared = false;
@@ -130,7 +133,10 @@ class EngineService {
   bool _retainedSession = false;
 
   bool _initialized = false;
-  bool _paused = false;
+
+  /// The app observer's last call was [pause]. Only the engine knows whether it
+  /// is paused; this is kept to pause an engine that starts afterwards.
+  bool _pauseWanted = false;
   bool _restarting = false;
   String? _startedServerUrl;
   int _sessionGeneration = 0;
@@ -229,7 +235,6 @@ class EngineService {
       _retainedSession = false;
       _latestSession = null;
       _unpersisted = null;
-      _paused = false;
       final cancellation = _sessionSub?.cancel();
       _sessionSub = null;
       _startedServerUrl = null;
@@ -260,7 +265,6 @@ class EngineService {
     }
 
     _startedServerUrl = activeUrl;
-    _paused = false;
     if (serverUrl != null) {
       await _sessionStore.writeServerUrl(activeUrl);
     }
@@ -348,6 +352,10 @@ class EngineService {
       }
       rethrow;
     }
+    // A fresh engine runs, also when the app left before or during the start
+    // (CE-047). The opposite is never done here: an engine attached while
+    // paused waits for the app observer's resume (UIA-037).
+    if (_pauseWanted) _pauseEngine();
   }
 
   Future<void> _handleSessionEvent(
@@ -470,13 +478,20 @@ class EngineService {
   }
 
   /// Writes a session that secure storage refused earlier again, in order
-  /// with the session events (CE-042).
+  /// with the session events (CE-042). Calls made while a retry of the same
+  /// session is queued or running share it.
   Future<void> retryUnsavedCredentials() {
+    final session = _unpersisted;
+    if (session == null || identical(session, _retrying)) return _eventQueue;
+    _retrying = session;
     final generation = _sessionGeneration;
     final revision = _receivedEvents;
     _eventQueue = _eventQueue
         .then((_) => _persistNewest(generation, revision))
-        .catchError((Object _) {});
+        .catchError((Object _) {})
+        .whenComplete(() {
+          if (identical(session, _retrying)) _retrying = null;
+        });
     return _eventQueue;
   }
 
@@ -575,7 +590,6 @@ class EngineService {
     final cancellation = _sessionSub?.cancel();
     _sessionSub = null;
     _startedServerUrl = null;
-    _paused = false;
     try {
       _bridge.shutdown();
     } finally {
@@ -591,24 +605,35 @@ class EngineService {
     await _attachSessionStream();
   }
 
+  /// Pauses the engine; only the app observer calls it (UIA-037). Without a
+  /// started engine, the next start applies it.
   void pause() {
-    if (_startedServerUrl == null || _paused) return;
+    _pauseWanted = true;
+    if (_startedServerUrl != null) _pauseEngine();
+  }
+
+  void _pauseEngine() {
     try {
       _bridge.pause();
-      _paused = true;
     } on RelayFailure catch (failure) {
+      // The engine is already paused.
       if (failure.code != RelayErrorCode.invalidInput) rethrow;
     }
   }
 
+  /// Resumes the engine; only the app observer calls it (UIA-037). It always
+  /// asks a started engine, which may have been paused through an earlier
+  /// service: the engine outlives the activity and its Dart side (CE-010).
   void resume() {
-    if (_startedServerUrl == null || !_paused) return;
+    _pauseWanted = false;
+    if (_startedServerUrl == null) return;
     try {
       _bridge.resume();
-      _paused = false;
     } on RelayFailure catch (failure) {
       if (failure.code != RelayErrorCode.invalidInput) rethrow;
-      _paused = false;
+      // The engine was not paused, so this is no return to the app that calls
+      // for another write of unsaved credentials.
+      return;
     }
     if (_unpersisted != null) unawaited(retryUnsavedCredentials());
   }
