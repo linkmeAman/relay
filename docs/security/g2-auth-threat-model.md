@@ -61,7 +61,7 @@ Scope: HTTP auth, identity, sessions, devices, email flows, and observability in
 
 **Status: closed in code (`ADR-051`); open on any server built before it.** Verification requires `new_password` from the mailbox holder and replaces the stored hash in the same transaction that claims the handle, so the registration password never signs in. A reset of a pending account changes only the provisional hash. Evidence: `scripts/cutover-rehearsal.py` (old server: chosen password rejected and provisional accepted; new server: the reverse, and a request without a password gets `invalid_request`) and the server tests of `verify_email`. Not covered: a stolen mailbox or code, phishing, and accounts already verified before the cutover.
 
-**Residual:** response times are not equal across account states; `scripts/auth-timing.py` measures them (`SEC-003`).
+**Open — account state is visible through response time (`SEC-003`).** `scripts/auth-timing.py` (release server on the development Mac, sequential requests, 100 per cell, two runs) found stable median gaps of about 5-7 ms against an unknown address: resend (pending), reset request and wrong-code reset (pending or verified), wrong-code verify (pending; about 2.5 ms for verified), and registration (an unused address is about 5 ms slower than a registered one). Login and deleted accounts showed no gap on the other operations. Equal Argon2 work does not cover the database writes. No delay was added to hide it; the owner decides the remedy.
 
 ### 2.4.2 Cutover boundary (`ADR-050/051`)
 
