@@ -67,7 +67,7 @@ impl<Tx: Send, R: UserRepository<Tx>> UserService<R, Tx> {
         self.repo.profile(user_id).await
     }
 
-    /// Acquires a `FOR UPDATE` lock on an active (non-deleted) user row.
+    /// Acquires a `FOR NO KEY UPDATE` lock on an active (non-deleted) user row.
     pub async fn lock_active(
         &self,
         tx: &mut Tx,

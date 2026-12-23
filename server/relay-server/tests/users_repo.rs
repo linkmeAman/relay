@@ -403,7 +403,8 @@ async fn verify_password_update_public_lookup_and_lock_active() {
         )
     );
 
-    // Verify lock_active acquires a FOR UPDATE row lock blocking concurrent lock_active until commit.
+    // Verify lock_active acquires a FOR NO KEY UPDATE row lock blocking concurrent lock_active
+    // until commit while allowing foreign-key KEY SHARE inserts without waiting.
     let mut tx1 = uow.begin().await.unwrap();
     assert!(
         service
@@ -412,6 +413,21 @@ async fn verify_password_update_public_lookup_and_lock_active() {
             .unwrap()
             .is_some()
     );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut fk_tx = uow.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO user_events (user_id, event_seq, event_type)
+             VALUES ($1, 1, 'conversation.created')",
+        )
+        .bind(active_id.0)
+        .execute(&mut *fk_tx)
+        .await
+        .unwrap();
+        uow.commit(fk_tx).await.unwrap();
+    })
+    .await
+    .expect("FK KEY SHARE insert must not wait on FOR NO KEY UPDATE");
 
     let (locked_tx, locked_rx) = oneshot::channel();
     let uow2 = uow.clone();
@@ -423,12 +439,32 @@ async fn verify_password_update_public_lookup_and_lock_active() {
         uow2.commit(tx2).await.unwrap();
     });
 
-    // Brief yield to ensure tx2 is blocked waiting on tx1's FOR UPDATE lock.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE pid <> pg_backend_pid()
+                      AND state = 'active'
+                      AND wait_event IN ('transactionid', 'tuple')
+                      AND datname = current_database()
+                )",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("second transaction must block on FOR NO KEY UPDATE row lock");
     let mut locked_rx = locked_rx;
     assert!(
         locked_rx.try_recv().is_err(),
-        "second transaction must block on FOR UPDATE row lock"
+        "second transaction must block on FOR NO KEY UPDATE row lock"
     );
 
     uow.commit(tx1).await.unwrap();

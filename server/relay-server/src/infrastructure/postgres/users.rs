@@ -216,7 +216,7 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
             FROM users
             WHERE id = $1
               AND deleted_at IS NULL
-            FOR UPDATE
+            FOR NO KEY UPDATE
             "#,
             user_id.0,
         )
