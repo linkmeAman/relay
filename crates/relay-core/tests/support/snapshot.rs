@@ -2,7 +2,9 @@ use super::*;
 use relay_core::chat::sync_driver::{ChatChange, SyncHandle};
 use relay_domain::{SequenceNumber, UserId};
 use relay_protocol::{Event, EventType, SyncCaughtUp};
-use relay_storage::{ConfirmedMessage, ConversationRow, PendingSend, PendingStatus, Store};
+use relay_storage::{
+    ConfirmedMessage, ConversationRow, PendingSend, PendingStatus, ReportedCursors, Store,
+};
 use std::{collections::VecDeque, path::PathBuf};
 
 #[derive(Default)]
@@ -130,6 +132,7 @@ fn row(c: &ConversationSummary) -> ConversationRow {
         peer_handle: c.peer.handle.clone(),
         last_sequence: c.last_sequence,
         last_activity: c.created_at.clone(),
+        reported: ReportedCursors::default(),
     }
 }
 fn confirmed(c: ConversationId, m: &MessageSummary) -> ConfirmedMessage {
@@ -506,4 +509,124 @@ async fn sync_snapshot_reset_ignores_abandoned_completion() {
         h.state(SyncState::Live).await;
         h.script_consumed().await;
     }
+}
+
+/// ADR-053 §2: a reset stores reported cursors; one from a server that omits them keeps
+/// what was confirmed.
+#[tokio::test]
+async fn sync_snapshot_reset_stores_reported_receipt_cursors_and_keeps_absent_ones() {
+    let a = conversation(10);
+    let mut reported = a.clone();
+    reported.last_read_sequence = Some(SequenceNumber(2));
+    reported.peer_delivered_sequence = Some(SequenceNumber(3));
+    reported.peer_read_sequence = Some(SequenceNumber(1));
+    let mut script = Script::default();
+    for summary in [reported, a.clone()] {
+        script.list(None, vec![summary], None);
+        script.history(a.id, None, Ok(vec![]));
+    }
+    let mut h = Harness::start(script).await;
+    for head in [5, 9] {
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+        let store = h.store();
+        let cursors = store.receipt_cursors(a.id).unwrap().unwrap();
+        assert_eq!(
+            (
+                cursors.synced_read_sequence,
+                cursors.peer_delivered_sequence,
+                cursors.peer_read_sequence,
+            ),
+            (SequenceNumber(2), SequenceNumber(3), SequenceNumber(1)),
+            "reset to {head}"
+        );
+        let own = support::stored("").user_id;
+        let overview = store.overview(own, a.id).unwrap().unwrap();
+        assert_eq!(overview.last_read_sequence, SequenceNumber(2));
+    }
+    h.script_consumed().await;
+}
+
+/// CE-033: a paged list can return a chat twice. The later page is the newer answer, so
+/// it replaces the earlier entry in place, and the history is fetched once. A cursor that
+/// only the earlier entry reported stays reported (ADR-053 §2).
+#[tokio::test]
+async fn sync_snapshot_reset_keeps_the_newer_entry_of_a_repeated_chat() {
+    type Report = (Option<u64>, Option<u64>, Option<u64>);
+    const ABSENT: Report = (None, None, None);
+    let all = |value| (Some(value), Some(value), Some(value));
+    let (a, b, c) = (conversation(10), conversation(20), conversation(30));
+    let summary = |(last_sequence, (read, delivered, peer_read)): (u64, Report)| {
+        let mut summary = a.clone();
+        summary.last_sequence = SequenceNumber(last_sequence);
+        summary.last_read_sequence = read.map(SequenceNumber);
+        summary.peer_delivered_sequence = delivered.map(SequenceNumber);
+        summary.peer_read_sequence = peer_read.map(SequenceNumber);
+        summary
+    };
+    // One reset each: first entry, second entry, then the stored local read position and
+    // the confirmed read, delivery and peer read cursors.
+    let cases = [
+        // The later page changes every value.
+        ((4, all(2)), (12, all(7)), 7, (7, 7, 7)),
+        // The older entry is behind the saved read position of 7.
+        ((4, ABSENT), (12, ABSENT), 7, (7, 7, 7)),
+        // Only the first entry reports.
+        ((12, all(9)), (12, ABSENT), 9, (9, 9, 9)),
+        // Both report: the newer value wins, also when it is lower.
+        ((12, all(11)), (12, all(8)), 9, (8, 8, 8)),
+        // Each cursor on its own.
+        (
+            (12, (Some(10), Some(11), Some(5))),
+            (12, (None, Some(6), None)),
+            10,
+            (10, 6, 5),
+        ),
+    ];
+    let mut script = Script::default();
+    for (first, second, _, _) in cases {
+        script.list(None, vec![summary(first), b.clone()], Some("page2"));
+        script.list(Some("page2"), vec![summary(second), c.clone()], None);
+        script.history(a.id, None, Ok(vec![message(2)]));
+        script.history(b.id, None, Ok(vec![]));
+        script.history(c.id, None, Ok(vec![]));
+    }
+    let mut h = Harness::start(script).await;
+    for (head, (first, second, read, confirmed_cursors)) in (5..).zip(cases) {
+        let case = format!("{first:?}, then {second:?}");
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head), "must succeed: {case}");
+        let store = h.store();
+        assert_eq!(store.cursor().unwrap(), EventSeq(head));
+        assert_eq!(store.conversations().unwrap().len(), 3);
+        let own = support::stored("").user_id;
+        let overview = store.overview(own, a.id).unwrap().unwrap();
+        assert_eq!(overview.conversation.last_sequence, SequenceNumber(12));
+        assert_eq!(overview.last_read_sequence, SequenceNumber(read), "{case}");
+        let cursors = store.receipt_cursors(a.id).unwrap().unwrap();
+        assert_eq!(
+            (
+                cursors.synced_read_sequence.0,
+                cursors.peer_delivered_sequence.0,
+                cursors.peer_read_sequence.0,
+            ),
+            confirmed_cursors,
+            "{case}"
+        );
+        assert_eq!(
+            store.page(a.id, None, 50).unwrap(),
+            vec![confirmed(a.id, &message(2))]
+        );
+        assert_eq!(store.list_in_creation_order().unwrap(), h.pending);
+        // One change per chat, in list order.
+        for expected in [
+            ChatChange::ConversationsChanged,
+            ChatChange::MessagesChanged(a.id),
+            ChatChange::MessagesChanged(b.id),
+            ChatChange::MessagesChanged(c.id),
+        ] {
+            assert_eq!(h.handle.changes.recv().await.unwrap(), expected);
+        }
+    }
+    h.script_consumed().await;
 }

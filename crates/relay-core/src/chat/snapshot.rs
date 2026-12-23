@@ -1,5 +1,6 @@
 //! ADR-029 reset: fetch everything before atomically replacing synced state.
 use super::{
+    conversation_row,
     ports::ChatApi,
     store::StoreHandle,
     sync_driver::{ChatChange, still_current},
@@ -7,7 +8,7 @@ use super::{
 use crate::{AccountApi, AccountService, CoreError, account::session::SessionStamp};
 use relay_domain::EventSeq;
 use relay_protocol::http::{HISTORY_DEFAULT_LIMIT, HistoryQuery};
-use relay_storage::{ConfirmedMessage, ConversationRow, Snapshot};
+use relay_storage::{ConfirmedMessage, Snapshot};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -38,19 +39,18 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
         else {
             return Ok(None);
         };
-        snapshot
-            .conversations
-            .extend(
-                page.conversations
-                    .into_iter()
-                    .map(|summary| ConversationRow {
-                        id: summary.id,
-                        peer_user_id: summary.peer.user_id,
-                        peer_handle: summary.peer.handle,
-                        last_sequence: summary.last_sequence,
-                        last_activity: summary.created_at,
-                    }),
-            );
+        for mut row in page.conversations.into_iter().map(conversation_row) {
+            // A chat can move between pages while they are read. The later page is the newer
+            // answer, and storage takes each chat and its history only once. A cursor that
+            // only the earlier page reported is still confirmed (ADR-053 §2).
+            match snapshot.conversations.iter_mut().find(|c| c.id == row.id) {
+                Some(earlier) => {
+                    row.reported = row.reported.or(earlier.reported);
+                    *earlier = row;
+                }
+                None => snapshot.conversations.push(row),
+            }
+        }
         match page.next_cursor {
             Some(next) => cursor = Some(next),
             None => break,

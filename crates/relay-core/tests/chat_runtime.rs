@@ -567,6 +567,7 @@ fn cold_offline_restore_opens_cached_chat_and_recovers_to_live() {
                 peer_handle: "peer".into(),
                 last_sequence: relay_domain::SequenceNumber(0),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                reported: relay_storage::ReportedCursors::default(),
             })
             .unwrap();
         let me_json = serde_json::json!({

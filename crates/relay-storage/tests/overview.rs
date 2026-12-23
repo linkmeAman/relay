@@ -4,7 +4,7 @@
 use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
 use relay_storage::{
     ConfirmedMessage, ConversationRow, PREVIEW_SCALARS, PendingSend, PendingStatus, PreviewKind,
-    PreviewState, Snapshot, Store, UNREAD_CAP, preview_text,
+    PreviewState, ReportedCursors, Snapshot, Store, UNREAD_CAP, preview_text,
 };
 
 fn id(n: u64) -> String {
@@ -28,6 +28,7 @@ fn store(dir: &tempfile::TempDir) -> Store {
             peer_handle: "bob".into(),
             last_sequence: SequenceNumber(0),
             last_activity: "2026-12-01T00:00:00Z".into(),
+            reported: ReportedCursors::default(),
         })
         .unwrap();
     store
@@ -226,6 +227,7 @@ fn row(n: u64, last_sequence: u64) -> ConversationRow {
         peer_handle: format!("peer{n}"),
         last_sequence: SequenceNumber(last_sequence),
         last_activity: "2026-12-01T00:00:00Z".into(),
+        reported: ReportedCursors::default(),
     }
 }
 

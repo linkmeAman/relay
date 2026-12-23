@@ -91,6 +91,7 @@ async fn reset_required_preserves_pending_and_stops() {
         peer_handle: "peer".into(),
         last_sequence: relay_domain::SequenceNumber(0),
         last_activity: "2026-12-09T00:00:00Z".into(),
+        reported: relay_storage::ReportedCursors::default(),
     };
     relay_storage::Store::open(&path, &[3; 32])
         .unwrap()
@@ -205,6 +206,7 @@ async fn catch_up_live_peer_and_cancel() {
             peer_handle: "peer".into(),
             last_sequence: SequenceNumber(0),
             last_activity: "2026-12-09T00:00:00Z".into(),
+            reported: relay_storage::ReportedCursors::default(),
         })
         .unwrap();
     let message = MessageSummary {
@@ -367,6 +369,7 @@ async fn outbound_waits_for_catchup_and_confirms() {
             peer_handle: "peer".into(),
             last_sequence: SequenceNumber(0),
             last_activity: "2026-12-09T00:00:00Z".into(),
+            reported: relay_storage::ReportedCursors::default(),
         })
         .unwrap();
     let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
@@ -2131,6 +2134,75 @@ fn test_message(n: u8) -> MessageSummary {
     }
 }
 
+/// ADR-053 §2: a chat fetched for an event is stored with the reported cursors, in the
+/// transaction that is acknowledged; a server that omits them confirms nothing.
+#[tokio::test]
+async fn missing_chat_fetched_for_an_event_stores_reported_receipt_cursors() {
+    for (reported, expected) in [(Some((3, 5, 4)), (3, 5, 4)), (None, (0, 0, 0))] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+        let account = Arc::new(AccountService::new(support::Fake::default()));
+        account.restore(support::stored("saved")).await.unwrap();
+        let mut summary = test_conversation(10);
+        summary.last_sequence = relay_domain::SequenceNumber(6);
+        if let Some((read, delivered, peer_read)) = reported {
+            summary.last_read_sequence = Some(relay_domain::SequenceNumber(read));
+            summary.peer_delivered_sequence = Some(relay_domain::SequenceNumber(delivered));
+            summary.peer_read_sequence = Some(relay_domain::SequenceNumber(peer_read));
+        }
+        let id = summary.id;
+        let chat = GatedChat::default();
+        chat.push_list(Ok(ConversationListResponse {
+            conversations: vec![summary],
+            next_cursor: None,
+        }));
+        let (tx, incoming) = mpsc::channel(4);
+        let (hello, mut hellos) = mpsc::unbounded_channel();
+        let _handle = SyncDriver::spawn(
+            FakeTransport {
+                incoming: Mutex::new(Some(incoming)),
+                hello,
+            },
+            chat,
+            account,
+            store,
+            identity(),
+            Arc::new(tokio::sync::Notify::new()),
+            CancellationToken::new(),
+        );
+        assert_eq!(hellos.recv().await, Some(EventSeq(0)));
+        tx.send(ServerFrame::Event(relay_protocol::Event {
+            event_seq: EventSeq(1),
+            event_type: relay_protocol::EventType::ConversationCreated,
+            conversation_id: id,
+            message_id: None,
+            sequence_number: None,
+            actor_id: None,
+        }))
+        .await
+        .unwrap();
+        tx.send(ServerFrame::SyncCaughtUp {
+            request_id: None,
+            payload: relay_protocol::SyncCaughtUp { head: EventSeq(1) },
+        })
+        .await
+        .unwrap();
+        let acked = tokio::time::timeout(Duration::from_secs(2), hellos.recv());
+        assert_eq!(acked.await.unwrap(), Some(EventSeq(1)));
+        let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        let cursors = stored.receipt_cursors(id).unwrap().unwrap();
+        assert_eq!(
+            (
+                cursors.synced_read_sequence.0,
+                cursors.peer_delivered_sequence.0,
+                cursors.peer_read_sequence.0,
+            ),
+            expected
+        );
+    }
+}
+
 #[tokio::test]
 async fn cancel_during_stalled_snapshot_reset_exits_promptly_without_further_chat_requests() {
     let dir = tempfile::tempdir().unwrap();
@@ -2657,6 +2729,7 @@ async fn offline_restore_never_connects_empty_and_recovers_to_flush_pending() {
                 peer_handle: "peer".into(),
                 last_sequence: SequenceNumber(0),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                reported: relay_storage::ReportedCursors::default(),
             })
             .unwrap();
         let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
@@ -2781,6 +2854,7 @@ async fn offline_restore_recovery_rejection_signs_out_and_keeps_pending() {
                 peer_handle: "peer".into(),
                 last_sequence: relay_domain::SequenceNumber(0),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                reported: relay_storage::ReportedCursors::default(),
             })
             .unwrap();
         let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();

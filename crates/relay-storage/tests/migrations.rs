@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used)]
 //! Historical-schema fixtures upgrade with zero pending-send loss (CE-026, TST-014, REL-029).
 
+use relay_domain::SequenceNumber;
 use relay_storage::{PendingSend, PendingStatus, SCHEMA_VERSION, Store};
 
 const KEY: [u8; 32] = [21; 32];
+const BOB: &str = "00000000-0000-0000-0000-00000000000c";
+const DAN: &str = "00000000-0000-0000-0000-00000000000d";
 
 fn raw(path: &std::path::Path) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(path).unwrap();
@@ -32,15 +35,9 @@ fn pending(id: u32, conversation: &str, body: &str, created: &str) -> PendingSen
     }
 }
 
-#[test]
-fn v1_fixture_with_pending_sends_migrates_with_zero_loss() {
-    const BOB: &str = "00000000-0000-0000-0000-00000000000c";
-    const DAN: &str = "00000000-0000-0000-0000-00000000000d";
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("store.db");
-    fixture(&path, include_str!("fixtures/v1.sql"), 1);
-    let store = Store::open(&path, &KEY).unwrap();
-    let expected = vec![
+/// The pending sends that every fixture holds.
+fn expected_pending() -> Vec<PendingSend> {
+    vec![
         pending(
             0x301,
             BOB,
@@ -67,7 +64,91 @@ fn v1_fixture_with_pending_sends_migrates_with_zero_loss() {
                 "000000000000000000001764583206000000000",
             )
         },
-    ];
+    ]
+}
+
+/// `(last_read, synced_read, peer_delivered, peer_read)` per conversation, by id.
+fn cursors(path: &std::path::Path) -> Vec<(i64, i64, i64, i64)> {
+    raw(path)
+        .prepare("SELECT last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence FROM conversations ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn v2_upgrade_preserves_pending_and_starts_receipts_unconfirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v2.sql"), 2);
+    let store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
+    assert_eq!(store.conversations().unwrap().len(), 2);
+    assert_eq!(store.page(BOB.parse().unwrap(), None, 10).unwrap().len(), 3);
+    assert_eq!(store.cursor().unwrap().0, 9);
+    drop(store);
+    let version: i64 = raw(&path)
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    // The local read position stays and is never taken as confirmed (ADR-053 §3).
+    assert_eq!(cursors(&path), vec![(2, 0, 0, 0), (0, 0, 0, 0)]);
+}
+
+#[test]
+fn v2_upgrade_reconciles_read_state_from_summaries_without_a_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v2.sql"), 2);
+    let store = Store::open(&path, &KEY).unwrap();
+    let mut bob = store
+        .conversations()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == BOB.parse().unwrap())
+        .unwrap();
+    // The server knows of no read yet: the local position stays ahead as unconfirmed.
+    bob.reported.last_read_sequence = Some(SequenceNumber(0));
+    store.upsert_conversation(&bob).unwrap();
+    assert_eq!(cursors(&path)[0], (2, 0, 0, 0));
+    // Once the server reports the same position, nothing is left to confirm.
+    bob.reported.last_read_sequence = Some(SequenceNumber(2));
+    store.upsert_conversation(&bob).unwrap();
+    assert_eq!(cursors(&path)[0], (2, 2, 0, 0));
+}
+
+#[test]
+fn snapshot_without_reported_cursors_keeps_confirmed_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v2.sql"), 2);
+    drop(Store::open(&path, &KEY).unwrap());
+    raw(&path).execute("UPDATE conversations SET synced_read_sequence = 8, peer_delivered_sequence = 9, peer_read_sequence = 7 WHERE id = ?1", [BOB]).unwrap();
+    let mut store = Store::open(&path, &KEY).unwrap();
+    let conversations = store.conversations().unwrap();
+    store
+        .reset_snapshot(
+            &relay_storage::Snapshot {
+                conversations,
+                messages: vec![],
+            },
+            relay_domain::EventSeq(0),
+        )
+        .unwrap();
+    drop(store);
+    // Kept exactly, although the conversation only goes to sequence 3.
+    assert_eq!(cursors(&path), vec![(2, 8, 9, 7), (0, 0, 0, 0)]);
+}
+
+#[test]
+fn v1_fixture_with_pending_sends_migrates_with_zero_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v1.sql"), 1);
+    let store = Store::open(&path, &KEY).unwrap();
+    let expected = expected_pending();
     assert_eq!(store.list_in_creation_order().unwrap(), expected);
     assert_eq!(store.conversations().unwrap().len(), 2);
     assert_eq!(store.page(BOB.parse().unwrap(), None, 10).unwrap().len(), 3);

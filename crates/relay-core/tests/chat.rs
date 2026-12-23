@@ -244,6 +244,7 @@ async fn history_service_with_account(
             peer_handle: summary.peer.handle,
             last_sequence: summary.last_sequence,
             last_activity: summary.created_at,
+            reported: relay_storage::ReportedCursors::default(),
         })
         .unwrap();
     for &n in sequences {
@@ -666,4 +667,79 @@ async fn history_propagates_auth_and_permanent_errors_instead_of_cache_fallback(
             assert!(account.whoami().await.is_ok());
         }
     }
+}
+
+/// Answers every summary request with the summary the test last put in.
+#[derive(Clone)]
+struct SummaryChat(Arc<std::sync::Mutex<ConversationSummary>>);
+impl ChatApi for SummaryChat {
+    async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    async fn list_conversations(
+        &self,
+        _: String,
+        _: Option<String>,
+    ) -> Result<ConversationListResponse, CoreError> {
+        Ok(ConversationListResponse {
+            conversations: vec![self.0.lock().unwrap().clone()],
+            next_cursor: None,
+        })
+    }
+    async fn history(
+        &self,
+        _: String,
+        _: ConversationId,
+        _: HistoryQuery,
+    ) -> Result<ConversationMessagesResponse, CoreError> {
+        unreachable!("summaries need no history")
+    }
+}
+
+/// ADR-053 §2: opening a chat and refreshing the list store reported cursors, and a
+/// server that omits them changes nothing that was confirmed.
+#[tokio::test]
+async fn opened_and_refreshed_chats_store_reported_receipt_cursors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let report = |read, delivered, peer_read| {
+        let mut summary = conversation();
+        summary.last_sequence = SequenceNumber(9);
+        summary.last_read_sequence = Some(SequenceNumber(read));
+        summary.peer_delivered_sequence = Some(SequenceNumber(delivered));
+        summary.peer_read_sequence = Some(SequenceNumber(peer_read));
+        summary
+    };
+    let api = SummaryChat(Arc::new(std::sync::Mutex::new(report(2, 4, 3))));
+    let service = ChatService::new(api.clone(), account, support::stored("").user_id, store);
+    let id = conversation().id;
+    let stored = || {
+        let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        let cursors = store.receipt_cursors(id).unwrap().unwrap();
+        (
+            cursors.synced_read_sequence.0,
+            cursors.peer_delivered_sequence.0,
+            cursors.peer_read_sequence.0,
+        )
+    };
+
+    service.open_direct("bob".into()).await.unwrap();
+    assert_eq!(stored(), (2, 4, 3));
+    *api.0.lock().unwrap() = report(5, 7, 6);
+    service.refresh_conversations().await.unwrap();
+    assert_eq!(stored(), (5, 7, 6));
+
+    // An old server omits the fields; an answer can also be older than applied events.
+    for older in [conversation(), report(1, 1, 1)] {
+        *api.0.lock().unwrap() = older;
+        service.open_direct("bob".into()).await.unwrap();
+        assert_eq!(stored(), (5, 7, 6));
+        service.refresh_conversations().await.unwrap();
+        assert_eq!(stored(), (5, 7, 6));
+    }
+    let overview = service.overview(id).await.unwrap().unwrap();
+    assert_eq!(overview.last_read_sequence, SequenceNumber(0));
 }

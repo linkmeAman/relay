@@ -1,5 +1,6 @@
 //! Connect the sync state machine to transport and durable storage.
 use super::{
+    conversation_row,
     ports::{ChatApi, SyncReceiver, SyncSender, SyncTransport},
     store::StoreHandle,
 };
@@ -1119,13 +1120,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 return Ok(None);
             };
             for summary in page.conversations {
-                let row = ConversationRow {
-                    id: summary.id,
-                    peer_user_id: summary.peer.user_id,
-                    peer_handle: summary.peer.handle,
-                    last_sequence: summary.last_sequence,
-                    last_activity: summary.created_at,
-                };
+                let row = conversation_row(summary);
                 if missing.contains(&row.id) && !rows.iter().any(|r| r.id == row.id) {
                     rows.push(row);
                 }
