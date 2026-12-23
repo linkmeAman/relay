@@ -3,6 +3,30 @@
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber};
 use relay_protocol::{ErrorCode, ErrorFrame, Event, MessageAccepted, SyncCaughtUp};
 
+/// Server-confirmed and locally requested receipt cursors for one conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiptState {
+    /// Highest peer delivery sequence confirmed by `message.delivered` events.
+    pub peer_delivered_sequence: SequenceNumber,
+    /// Highest peer read sequence confirmed by `message.read` events.
+    pub peer_read_sequence: SequenceNumber,
+    /// Highest own read sequence confirmed by `message.read` or seeded from storage.
+    pub synced_read_sequence: SequenceNumber,
+    /// Highest own read sequence requested locally or seen from another own device.
+    pub target_read_sequence: SequenceNumber,
+}
+
+impl Default for ReceiptState {
+    fn default() -> Self {
+        Self {
+            peer_delivered_sequence: SequenceNumber(0),
+            peer_read_sequence: SequenceNumber(0),
+            synced_read_sequence: SequenceNumber(0),
+            target_read_sequence: SequenceNumber(0),
+        }
+    }
+}
+
 /// Decoded transport inputs, with request correlation resolved by the caller.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ServerFrame {
@@ -28,6 +52,15 @@ pub enum ServerFrame {
     Error {
         /// Local send the error resolves; `None` for errors that apply to no send.
         client_message_id: Option<ClientMessageId>,
+        /// Catalog code and retry contract for the failure.
+        payload: ErrorFrame,
+    },
+    /// The server rejected a `conversation.read` request.
+    ReadError {
+        /// Conversation the rejected read targeted.
+        conversation_id: ConversationId,
+        /// Sequence number the rejected read requested.
+        last_read_sequence: SequenceNumber,
         /// Catalog code and retry contract for the failure.
         payload: ErrorFrame,
     },
@@ -86,6 +119,20 @@ pub enum Input {
         /// Event head captured before the snapshot was fetched.
         head: EventSeq,
     },
+    /// Local read cursor moved forward (or loaded from storage as pending sync).
+    LocalRead {
+        /// Conversation whose local read marker moved.
+        conversation_id: ConversationId,
+        /// Highest sequence number read on this device.
+        last_read_sequence: SequenceNumber,
+    },
+    /// Server-confirmed own read cursor seeded from storage or summary.
+    SyncedRead {
+        /// Conversation whose confirmed read cursor is reported.
+        conversation_id: ConversationId,
+        /// Highest own read sequence confirmed by the server.
+        last_read_sequence: SequenceNumber,
+    },
 }
 
 /// Ordered effect port. Message bodies intentionally have no Debug implementation.
@@ -107,6 +154,13 @@ pub enum Action {
     SendAck {
         /// Cursor now durably applied on this device.
         cursor: EventSeq,
+    },
+    /// Transmit a `conversation.read` frame to advance the server read cursor.
+    SendRead {
+        /// Conversation whose read marker advanced.
+        conversation_id: ConversationId,
+        /// Highest sequence number to confirm with the server.
+        last_read_sequence: SequenceNumber,
     },
     /// Transmit one queued send with its idempotency key.
     SendMessage {

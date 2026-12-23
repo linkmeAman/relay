@@ -183,6 +183,12 @@ impl SyncSender for ScriptSender {
     async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
         Ok(())
     }
+    async fn send_conversation_read(
+        &self,
+        _: relay_protocol::ConversationRead,
+    ) -> Result<String, WsError> {
+        Ok("read-1".into())
+    }
     async fn send_auth_refresh(&self, refresh: relay_protocol::AuthRefresh) -> Result<(), WsError> {
         self.auths.send(refresh.access_token).unwrap();
         Ok(())

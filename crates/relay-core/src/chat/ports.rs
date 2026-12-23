@@ -58,6 +58,11 @@ pub trait SyncSender: Send + Sync {
         &self,
         ack: relay_protocol::SyncAck,
     ) -> impl Future<Output = Result<(), relay_network::ws::WsError>> + Send;
+    /// Advances a conversation read cursor with `conversation.read` and returns the wire request id.
+    fn send_conversation_read(
+        &self,
+        read: relay_protocol::ConversationRead,
+    ) -> impl Future<Output = Result<String, relay_network::ws::WsError>> + Send;
     /// Reauthorizes the live socket after HTTPS token rotation.
     fn send_auth_refresh(
         &self,

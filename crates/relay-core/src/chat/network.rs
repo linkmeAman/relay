@@ -86,6 +86,12 @@ impl super::ports::SyncSender for relay_network::ws::WsSender {
     ) -> Result<(), relay_network::ws::WsError> {
         self.send_sync_ack(ack).await.map(|_| ())
     }
+    async fn send_conversation_read(
+        &self,
+        read: relay_protocol::ConversationRead,
+    ) -> Result<String, relay_network::ws::WsError> {
+        Ok(self.send_conversation_read(read).await?.to_string())
+    }
     async fn send_auth_refresh(
         &self,
         refresh: relay_protocol::AuthRefresh,

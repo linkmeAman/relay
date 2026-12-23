@@ -81,6 +81,12 @@ impl SyncSender for SnapshotSender {
         self.hello.send(ack.cursor).unwrap();
         Ok(())
     }
+    async fn send_conversation_read(
+        &self,
+        _: relay_protocol::ConversationRead,
+    ) -> Result<String, WsError> {
+        Ok("read-1".into())
+    }
     async fn send_message(&self, message: MessageSend) -> Result<String, WsError> {
         let request = message.client_message_id.to_string();
         self.sent.send(message).unwrap();
@@ -372,6 +378,9 @@ async fn sync_snapshot_reset_atomic_preserves_pending_sends() {
             ChatChange::MessagesChanged(b.id)
         );
         h.caught_up(0, head).await;
+        if head > 0 {
+            assert_eq!(h.hello().await, EventSeq(head));
+        }
         h.state(SyncState::Live).await;
         for pending in &h.pending {
             let sent = h.sends.recv().await.unwrap();

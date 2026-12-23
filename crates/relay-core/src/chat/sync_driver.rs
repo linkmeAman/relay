@@ -10,7 +10,10 @@ use crate::{
 };
 use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber};
 use relay_network::ws::{DEAD_CONNECTION_TIMEOUT, Reconnector, ServerFrame as WireFrame, WsError};
-use relay_protocol::{ErrorCode, EventType, MessageSend, SyncAck, SyncHello, http::HistoryQuery};
+use relay_protocol::{
+    ConversationRead, ErrorCode, ErrorFrame, EventType, MessageSend, SyncAck, SyncHello,
+    http::HistoryQuery,
+};
 use relay_storage::{ConfirmedMessage, ConversationRow, PendingStatus};
 use relay_sync::{Action, Input, ServerFrame, SyncMachine};
 use std::{
@@ -389,7 +392,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 _ = self.cancel.cancelled() => return,
                 result = async {
                     let cursor = self.store.run(|s| s.cursor()).await?;
-                    let mut machine = SyncMachine::new(cursor);
+                    let mut machine = SyncMachine::for_user(cursor, self.session.identity.user_id);
                     let mut conversations = HashMap::new();
                     let Some(_) = self
                         .load_pending(&mut machine, &mut conversations)
@@ -628,6 +631,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut refresh_at = refresh_at?;
         let mut cache = HashMap::new();
         let mut requests = HashMap::new();
+        let mut read_requests = ReadRequests::default();
         if wakeups.send_pause.is_some() {
             // The previous socket failed mid-wait; this one still owes the rest of it.
             machine.handle(Input::SendsPaused);
@@ -659,6 +663,22 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         if send_cancellable(&self.cancel, sender.send_ack(SyncAck { cursor }))
                             .await?
                             .is_none()
+                        {
+                            return Ok(Disconnect::Stop);
+                        }
+                    }
+                    Action::SendRead {
+                        conversation_id,
+                        last_read_sequence,
+                    } => {
+                        if !send_read_action(
+                            &self.cancel,
+                            sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await?
                         {
                             return Ok(Disconnect::Stop);
                         }
@@ -728,6 +748,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         for next in machine.handle(follow).into_iter().rev() {
                             actions.push_front(next);
                         }
+                        read_requests.prune_confirmed(machine);
                     }
                     Action::ResetSnapshot => {
                         let head = snapshot_head.take().ok_or(CoreError::Internal)?;
@@ -745,6 +766,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         else {
                             return Ok(Disconnect::Stop);
                         };
+                        read_requests.clear();
                         actions.extend(machine.handle(Input::SnapshotApplied { head }));
                     }
                     Action::SendMessage {
@@ -965,10 +987,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 WireFrame::Error {
                     request_id,
                     payload,
-                } => ServerFrame::Error {
-                    client_message_id: request_id.and_then(|id| requests.remove(&id.to_string())),
+                } => map_wire_error(
+                    request_id.map(|id| id.to_string()),
                     payload,
-                },
+                    &mut requests,
+                    &mut read_requests,
+                ),
                 _ => ServerFrame::Unknown,
             };
             actions.extend(machine.handle(Input::Frame(frame)));
@@ -1141,10 +1165,251 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
     }
 }
 
+#[derive(Default)]
+struct ReadRequests {
+    by_conv: HashMap<ConversationId, (String, SequenceNumber)>,
+    by_req: HashMap<String, ConversationId>,
+}
+
+impl ReadRequests {
+    fn insert(
+        &mut self,
+        request_id: String,
+        conversation_id: ConversationId,
+        last_read_sequence: SequenceNumber,
+    ) {
+        if let Some((old_request_id, _)) = self
+            .by_conv
+            .insert(conversation_id, (request_id.clone(), last_read_sequence))
+        {
+            self.by_req.remove(&old_request_id);
+        }
+        if let Some(prev_conv) = self.by_req.insert(request_id, conversation_id)
+            && prev_conv != conversation_id
+        {
+            self.by_conv.remove(&prev_conv);
+        }
+    }
+
+    fn take_by_request(&mut self, request_id: &str) -> Option<(ConversationId, SequenceNumber)> {
+        let conversation_id = self.by_req.remove(request_id)?;
+        let (_, last_read_sequence) = self.by_conv.remove(&conversation_id)?;
+        Some((conversation_id, last_read_sequence))
+    }
+
+    fn prune_confirmed(&mut self, machine: &SyncMachine) {
+        let confirmed: Vec<_> = self
+            .by_conv
+            .iter()
+            .filter_map(|(conversation_id, (_, seq))| {
+                (machine.receipt_state(*conversation_id).synced_read_sequence >= *seq)
+                    .then_some(*conversation_id)
+            })
+            .collect();
+        for conversation_id in confirmed {
+            if let Some((request_id, _)) = self.by_conv.remove(&conversation_id) {
+                self.by_req.remove(&request_id);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.by_conv.clear();
+        self.by_req.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        debug_assert_eq!(self.by_conv.len(), self.by_req.len());
+        self.by_conv.len()
+    }
+}
+
+async fn send_read_action<S: SyncSender>(
+    cancel: &CancellationToken,
+    sender: &S,
+    conversation_id: ConversationId,
+    last_read_sequence: SequenceNumber,
+    read_requests: &mut ReadRequests,
+) -> Result<bool, Disconnect> {
+    let Some(request) = send_cancellable(
+        cancel,
+        sender.send_conversation_read(ConversationRead {
+            conversation_id,
+            last_read_sequence,
+        }),
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    read_requests.insert(request, conversation_id, last_read_sequence);
+    Ok(true)
+}
+
+fn map_wire_error(
+    request_id: Option<String>,
+    payload: ErrorFrame,
+    requests: &mut HashMap<String, ClientMessageId>,
+    read_requests: &mut ReadRequests,
+) -> ServerFrame {
+    if let Some(client_message_id) = request_id.as_deref().and_then(|id| requests.remove(id)) {
+        ServerFrame::Error {
+            client_message_id: Some(client_message_id),
+            payload,
+        }
+    } else if let Some((conversation_id, last_read_sequence)) = request_id
+        .as_deref()
+        .and_then(|id| read_requests.take_by_request(id))
+    {
+        ServerFrame::ReadError {
+            conversation_id,
+            last_read_sequence,
+            payload,
+        }
+    } else {
+        ServerFrame::Error {
+            client_message_id: None,
+            payload,
+        }
+    }
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use super::PauseUntil;
-    use std::time::Duration;
+    use super::{PauseUntil, ReadRequests, map_wire_error, send_read_action};
+    use crate::chat::ports::SyncSender;
+    use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
+    use relay_network::ws::WsError;
+    use relay_protocol::{
+        AuthRefresh, ConversationRead, ErrorCode, ErrorFrame, Event, EventType, MessageSend,
+        SyncAck, SyncCaughtUp, SyncHello,
+    };
+    use relay_sync::{Action, Input, ServerFrame, SyncMachine};
+    use std::{collections::HashMap, sync::Mutex, time::Duration};
+    use tokio_util::sync::CancellationToken;
+
+    struct ReadRecordingSender {
+        reads: Mutex<Vec<ConversationRead>>,
+    }
+
+    impl SyncSender for ReadRecordingSender {
+        async fn send_message(&self, _: MessageSend) -> Result<String, WsError> {
+            unreachable!()
+        }
+        async fn send_hello(&self, _: SyncHello) -> Result<(), WsError> {
+            Ok(())
+        }
+        async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
+            Ok(())
+        }
+        async fn send_conversation_read(&self, read: ConversationRead) -> Result<String, WsError> {
+            let id = format!("read-{}", self.reads.lock().unwrap().len() + 1);
+            self.reads.lock().unwrap().push(read);
+            Ok(id)
+        }
+        async fn send_auth_refresh(&self, _: AuthRefresh) -> Result<(), WsError> {
+            Ok(())
+        }
+        async fn close(&self) -> Result<(), WsError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn send_read_action_transmits_and_correlates_read_errors() {
+        let own: UserId = "00000000-0000-0000-0000-000000000001".parse().unwrap();
+        let conv: ConversationId = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+        let mut machine = SyncMachine::for_user(EventSeq(0), own);
+        machine.handle(Input::Connected);
+        machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+            head: EventSeq(0),
+        })));
+        let actions = machine.handle(Input::LocalRead {
+            conversation_id: conv,
+            last_read_sequence: SequenceNumber(5),
+        });
+        assert!(
+            actions
+                == vec![Action::SendRead {
+                    conversation_id: conv,
+                    last_read_sequence: SequenceNumber(5),
+                }]
+        );
+
+        let sender = ReadRecordingSender {
+            reads: Mutex::new(Vec::new()),
+        };
+        let cancel = CancellationToken::new();
+        let mut requests = HashMap::new();
+        let mut read_requests = ReadRequests::default();
+        for action in actions {
+            if let Action::SendRead {
+                conversation_id,
+                last_read_sequence,
+            } = action
+            {
+                assert!(matches!(
+                    send_read_action(
+                        &cancel,
+                        &sender,
+                        conversation_id,
+                        last_read_sequence,
+                        &mut read_requests,
+                    )
+                    .await,
+                    Ok(true)
+                ));
+            }
+        }
+        assert_eq!(
+            sender.reads.lock().unwrap().as_slice(),
+            &[ConversationRead {
+                conversation_id: conv,
+                last_read_sequence: SequenceNumber(5),
+            }]
+        );
+
+        let frame = map_wire_error(
+            Some("read-1".into()),
+            ErrorFrame::rate_limited("slow down", 150),
+            &mut requests,
+            &mut read_requests,
+        );
+        assert!(
+            machine.handle(Input::Frame(frame))
+                == vec![Action::PauseSends {
+                    retry_after_ms: 150
+                }]
+        );
+        let resumed = machine.handle(Input::SendsResumed);
+        assert!(
+            resumed
+                == vec![Action::SendRead {
+                    conversation_id: conv,
+                    last_read_sequence: SequenceNumber(5),
+                }]
+        );
+        assert!(matches!(
+            send_read_action(
+                &cancel,
+                &sender,
+                conv,
+                SequenceNumber(5),
+                &mut read_requests
+            )
+            .await,
+            Ok(true)
+        ));
+        let forbidden = map_wire_error(
+            Some("read-2".into()),
+            ErrorFrame::new(ErrorCode::Forbidden, "not a member"),
+            &mut requests,
+            &mut read_requests,
+        );
+        assert!(machine.handle(Input::Frame(forbidden)).is_empty());
+    }
 
     #[test]
     fn unrepresentable_pause_never_ends_before_the_hint() {
@@ -1161,5 +1426,345 @@ mod tests {
             PauseUntil::At(at) => assert!(at - now >= Duration::from_millis(u64::MAX)),
             PauseUntil::Indefinite => {}
         }
+    }
+
+    #[tokio::test]
+    async fn read_requests_stay_bounded_after_1000_unanswered_reads_and_confirmations() {
+        let own: UserId = "00000000-0000-0000-0000-000000000001".parse().unwrap();
+        let conv1: ConversationId = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+        let conv2: ConversationId = "00000000-0000-0000-0000-000000000011".parse().unwrap();
+        let sender = ReadRecordingSender {
+            reads: Mutex::new(Vec::new()),
+        };
+        let cancel = CancellationToken::new();
+        let mut requests = HashMap::new();
+        let mut read_requests = ReadRequests::default();
+        let mut machine = SyncMachine::for_user(EventSeq(0), own);
+        machine.handle(Input::Connected);
+        machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+            head: EventSeq(0),
+        })));
+
+        // 1000 reads in one chat with no server answers keep at most one tracked entry.
+        for seq in 1..=1000 {
+            for action in machine.handle(Input::LocalRead {
+                conversation_id: conv1,
+                last_read_sequence: SequenceNumber(seq),
+            }) {
+                if let Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } = action
+                {
+                    assert!(matches!(
+                        send_read_action(
+                            &cancel,
+                            &sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await,
+                        Ok(true)
+                    ));
+                }
+            }
+            assert_eq!(read_requests.len(), 1);
+        }
+
+        // A second chat with unanswered reads adds at most one more entry.
+        for seq in 1..=10 {
+            for action in machine.handle(Input::LocalRead {
+                conversation_id: conv2,
+                last_read_sequence: SequenceNumber(seq),
+            }) {
+                if let Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } = action
+                {
+                    assert!(matches!(
+                        send_read_action(
+                            &cancel,
+                            &sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await,
+                        Ok(true)
+                    ));
+                }
+            }
+        }
+        assert_eq!(read_requests.len(), 2);
+
+        // Confirmation via own MessageRead event removes conv1's tracked entry.
+        assert!(matches!(
+            machine
+                .handle(Input::Frame(ServerFrame::Event {
+                    event: Event {
+                        event_seq: EventSeq(1),
+                        event_type: EventType::MessageRead,
+                        conversation_id: conv1,
+                        message_id: None,
+                        sequence_number: Some(SequenceNumber(1000)),
+                        actor_id: Some(own),
+                    },
+                    own_client_message_id: None,
+                }))
+                .as_slice(),
+            [Action::ApplyBatch { .. }]
+        ));
+        machine.handle(Input::BatchApplied { up_to: EventSeq(1) });
+        read_requests.prune_confirmed(&machine);
+        assert_eq!(read_requests.len(), 1);
+
+        // Lower server cursor does not remove conv2 (tracked at 10).
+        machine.handle(Input::SyncedRead {
+            conversation_id: conv2,
+            last_read_sequence: SequenceNumber(5),
+        });
+        read_requests.prune_confirmed(&machine);
+        assert_eq!(read_requests.len(), 1);
+
+        // Server cursor >= tracked removes conv2.
+        machine.handle(Input::SyncedRead {
+            conversation_id: conv2,
+            last_read_sequence: SequenceNumber(12),
+        });
+        read_requests.prune_confirmed(&machine);
+        assert_eq!(read_requests.len(), 0);
+
+        // Replaced old request id ("read-1") is no longer tracked; only "read-1010" was tracked for conv2.
+        let stale = map_wire_error(
+            Some("read-1".into()),
+            ErrorFrame::new(ErrorCode::Forbidden, "stale"),
+            &mut requests,
+            &mut read_requests,
+        );
+        assert!(matches!(
+            stale,
+            ServerFrame::Error {
+                client_message_id: None,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn read_requests_late_error_for_replaced_request_does_not_touch_newer_intent() {
+        let own: UserId = "00000000-0000-0000-0000-000000000001".parse().unwrap();
+        let conv: ConversationId = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+        let sender = ReadRecordingSender {
+            reads: Mutex::new(Vec::new()),
+        };
+        let cancel = CancellationToken::new();
+        let mut requests = HashMap::new();
+        let mut read_requests = ReadRequests::default();
+        let mut machine = SyncMachine::for_user(EventSeq(0), own);
+        machine.handle(Input::Connected);
+        machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+            head: EventSeq(0),
+        })));
+
+        // Send seq=5 ("read-1"), then replace with seq=10 ("read-2").
+        for seq in [5, 10] {
+            for action in machine.handle(Input::LocalRead {
+                conversation_id: conv,
+                last_read_sequence: SequenceNumber(seq),
+            }) {
+                if let Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } = action
+                {
+                    assert!(matches!(
+                        send_read_action(
+                            &cancel,
+                            &sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await,
+                        Ok(true)
+                    ));
+                }
+            }
+        }
+        assert_eq!(read_requests.len(), 1);
+
+        // Late error for "read-1" must not produce ReadError or touch seq=10 or remove "read-2".
+        let late = map_wire_error(
+            Some("read-1".into()),
+            ErrorFrame::new(ErrorCode::Forbidden, "late error"),
+            &mut requests,
+            &mut read_requests,
+        );
+        assert!(matches!(
+            late,
+            ServerFrame::Error {
+                client_message_id: None,
+                ..
+            }
+        ));
+        assert!(machine.handle(Input::Frame(late)).is_empty());
+        assert_eq!(
+            machine.receipt_state(conv).target_read_sequence,
+            SequenceNumber(10)
+        );
+        assert_eq!(read_requests.len(), 1);
+
+        // Reconnect still retries seq=10, and a fresh connection starts with empty ReadRequests.
+        machine.handle(Input::Disconnected);
+        let mut fresh_read_requests = ReadRequests::default();
+        assert_eq!(fresh_read_requests.len(), 0);
+        machine.handle(Input::Connected);
+        let actions = machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+            head: EventSeq(0),
+        })));
+        assert!(
+            actions
+                == vec![Action::SendRead {
+                    conversation_id: conv,
+                    last_read_sequence: SequenceNumber(10),
+                }]
+        );
+        assert!(matches!(
+            send_read_action(
+                &cancel,
+                &sender,
+                conv,
+                SequenceNumber(10),
+                &mut fresh_read_requests
+            )
+            .await,
+            Ok(true)
+        ));
+        assert_eq!(fresh_read_requests.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn read_requests_replaced_rate_limit_rotates_and_delivers_all_reads_within_bound() {
+        let own: UserId = "00000000-0000-0000-0000-000000000001".parse().unwrap();
+        let chat_count = 25usize;
+        let bucket = 7usize;
+        let chats: Vec<ConversationId> = (10..10 + chat_count as u64)
+            .map(|n| format!("00000000-0000-0000-0000-{n:012}").parse().unwrap())
+            .collect();
+        let sender = ReadRecordingSender {
+            reads: Mutex::new(Vec::new()),
+        };
+        let cancel = CancellationToken::new();
+        let mut requests = HashMap::new();
+        let mut read_requests = ReadRequests::default();
+        let mut machine = SyncMachine::for_user(EventSeq(0), own);
+        let mut expected = HashMap::new();
+        for (idx, &cid) in chats.iter().enumerate() {
+            let seq = SequenceNumber((idx + 1) as u64);
+            expected.insert(cid, seq);
+            machine.handle(Input::LocalRead {
+                conversation_id: cid,
+                last_read_sequence: seq,
+            });
+        }
+        machine.handle(Input::Connected);
+
+        let mut received: HashMap<ConversationId, SequenceNumber> = HashMap::new();
+        let mut actions = machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+            head: EventSeq(0),
+        })));
+        let mut pauses = 0usize;
+
+        loop {
+            let mut wave = Vec::new();
+            for action in actions {
+                if let Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } = action
+                {
+                    assert!(matches!(
+                        send_read_action(
+                            &cancel,
+                            &sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await,
+                        Ok(true)
+                    ));
+                    let req_id = format!("read-{}", sender.reads.lock().unwrap().len());
+                    wave.push((req_id, conversation_id, last_read_sequence));
+                }
+            }
+            if wave.is_empty() {
+                break;
+            }
+            let admitted = bucket.min(wave.len());
+            for &(_, cid, seq) in &wave[..admitted] {
+                let entry = received.entry(cid).or_insert(SequenceNumber(0));
+                *entry = (*entry).max(seq);
+            }
+            if received == expected || wave.len() <= bucket {
+                break;
+            }
+
+            // A1 is rejected by the server, then A2 replaces A1 in ReadRequests before the error arrives.
+            let (a1_req_id, rej_cid, rej_seq) = wave[bucket].clone();
+            let a2_seq = SequenceNumber(rej_seq.0 + 100);
+            expected.insert(rej_cid, a2_seq);
+            for action in machine.handle(Input::LocalRead {
+                conversation_id: rej_cid,
+                last_read_sequence: a2_seq,
+            }) {
+                if let Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } = action
+                {
+                    assert!(matches!(
+                        send_read_action(
+                            &cancel,
+                            &sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await,
+                        Ok(true)
+                    ));
+                }
+            }
+
+            let frame = map_wire_error(
+                Some(a1_req_id),
+                ErrorFrame::rate_limited("frame limit", 50),
+                &mut requests,
+                &mut read_requests,
+            );
+            assert!(matches!(
+                frame,
+                ServerFrame::Error {
+                    client_message_id: None,
+                    ..
+                }
+            ));
+            assert!(
+                machine.handle(Input::Frame(frame))
+                    == vec![Action::PauseSends { retry_after_ms: 50 }]
+            );
+            assert_eq!(machine.receipt_state(rej_cid).target_read_sequence, a2_seq);
+            assert!(read_requests.len() <= chat_count);
+
+            pauses += 1;
+            assert!(pauses <= chat_count, "starved after {pauses} pauses");
+            actions = machine.handle(Input::SendsResumed);
+        }
+
+        assert_eq!(received, expected);
+        assert!(pauses <= chat_count);
     }
 }
