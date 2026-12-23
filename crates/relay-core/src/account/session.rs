@@ -1,6 +1,7 @@
 use relay_domain::{DeviceId, SessionId, UserId};
 use relay_protocol::http::LoginResponse;
 use std::{
+    collections::VecDeque,
     fmt,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -98,6 +99,30 @@ pub enum SessionEvent {
     SignedOut,
 }
 
+/// Refresh tokens this engine has itself used up for the held session, so that a
+/// late restore does not present one again (ADR-017). Memory only, dropped with the
+/// session. It has no `Debug`, so neither has [`Session`] (SEC-001).
+#[derive(Default)]
+pub(super) struct SpentTokens(VecDeque<String>);
+
+impl SpentTokens {
+    /// A count, not a time guarantee: restores and rejected access tokens can
+    /// rotate faster than the schedule.
+    const LIMIT: usize = 64;
+
+    /// Remembers `token`, forgetting the oldest one beyond [`Self::LIMIT`].
+    pub(super) fn remember(&mut self, token: String) {
+        if self.0.len() == Self::LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back(token);
+    }
+
+    pub(super) fn contains(&self, token: &str) -> bool {
+        self.0.iter().any(|spent| spent == token)
+    }
+}
+
 /// In-memory credentials of the active session; never persisted as a whole.
 pub(super) struct Session {
     /// Process-wide generation of this session instance.
@@ -111,6 +136,8 @@ pub(super) struct Session {
     pub refresh_at: Option<Instant>,
     /// Durable half of the same credentials.
     pub stored: StoredSession,
+    /// Tokens `stored` has replaced, across rotations and same-identity restores.
+    pub spent: SpentTokens,
 }
 
 impl Session {
@@ -127,6 +154,7 @@ impl Session {
                 session_id: value.session_id,
                 refresh_token: value.refresh_token,
             },
+            spent: SpentTokens::default(),
         }
     }
 
@@ -190,6 +218,33 @@ fn utc_since_epoch(value: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Does not compile once one of these types implements `Debug`: the call is then
+    /// ambiguous. Their tokens would reach logs and errors through it (SEC-001).
+    #[test]
+    fn credential_holders_have_no_debug() {
+        trait NoDebug<Marker> {
+            fn check() {}
+        }
+        struct HasDebug;
+        impl<T> NoDebug<()> for T {}
+        impl<T: fmt::Debug> NoDebug<HasDebug> for T {}
+
+        <SpentTokens as NoDebug<_>>::check();
+        <Session as NoDebug<_>>::check();
+    }
+
+    #[test]
+    fn spent_tokens_keep_only_the_newest() {
+        let mut spent = SpentTokens::default();
+        for n in 0..=SpentTokens::LIMIT {
+            spent.remember(format!("R{n}"));
+        }
+        assert_eq!(spent.0.len(), SpentTokens::LIMIT);
+        assert!(!spent.contains("R0"));
+        assert!((1..=SpentTokens::LIMIT).all(|n| spent.contains(&format!("R{n}"))));
+    }
+
     #[test]
     fn expiry_parser_validates_dates_and_fractional_utc() {
         for secs in [0, 951_782_400, 1_798_761_599, 4_070_908_800] {

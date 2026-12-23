@@ -53,10 +53,12 @@ class _RelayAppState extends ConsumerState<RelayApp> {
   }
 
   /// Resumes the engine, but not before the stored session has settled. A
-  /// restore, or the retry a failed one offers, presents the stored
-  /// single-use refresh token; an engine that kept its session over Back would
-  /// spend the same token when it resumes, and the reuse signs the user out
-  /// (ADR-017, CE-042). The signed-in listener resumes instead, once the
+  /// restore, or the retry a failed one offers, presents a single-use refresh
+  /// token; an engine that kept its session over Back would spend one too when
+  /// it resumes. The engine then presents its own token instead, but only for
+  /// the same identity and while it still remembers spending the supplied one
+  /// (ADR-017, CE-042). Even so, the session would rotate twice and sync before
+  /// the app has settled it. The signed-in listener resumes instead, once the
   /// session is open.
   void _onResume() {
     final engine = ref.read(engineServiceProvider);
