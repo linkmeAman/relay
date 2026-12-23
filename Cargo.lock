@@ -2617,6 +2617,7 @@ dependencies = [
  "relay-domain",
  "relay-network",
  "relay-protocol",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror",

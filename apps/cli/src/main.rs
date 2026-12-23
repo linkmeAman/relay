@@ -4,15 +4,13 @@ mod listen;
 mod live;
 mod session;
 mod snapshot;
+mod terminal;
 /// Fake HTTP/WebSocket server shared by the unit tests of `live` and `listen`.
 #[cfg(test)]
 #[path = "../tests/support/ws.rs"]
 mod ws_support;
 
-use std::{
-    io::{self, Write},
-    process::ExitCode,
-};
+use std::{io, process::ExitCode};
 
 use args::{Command, SendBody};
 use relay_network::ws::WsError;
@@ -65,6 +63,12 @@ pub(crate) enum Error {
     SessionRequired,
     #[error("could not read a password line from stdin")]
     Password,
+    #[error("terminal password input cannot contain Ctrl-Z")]
+    PasswordCtrlZ,
+    #[error("could not restore terminal settings")]
+    TerminalRestore,
+    #[error("interrupted by signal {0}")]
+    Signal(u8),
     /// `relay verify` had a correct code but lost the handle; only there is a code left
     /// to use again (ADR-050, ADR-051).
     #[error(
@@ -102,6 +106,7 @@ fn main() -> ExitCode {
                 } => {
                     eprintln!("{}", friendly_ws_frame_error(*code, *retry_after_ms));
                 }
+                Error::Signal(_) => {}
                 _ => {
                     eprintln!("{error}");
                 }
@@ -115,6 +120,7 @@ fn exit_code(error: &Error) -> ExitCode {
     match error {
         Error::Ws(WsError::Replaced) => ExitCode::from(EXIT_REPLACED),
         Error::ConnectionFailed => ExitCode::from(EXIT_CONNECTION_FAILED),
+        Error::Signal(sig) => ExitCode::from(128u8.saturating_add(*sig)),
         _ => ExitCode::FAILURE,
     }
 }
@@ -125,15 +131,20 @@ fn run() -> Result<(), Error> {
         println!("{}", commands::HELP);
         return Ok(());
     }
-    let stdin_input = match &command {
+    // File I/O stays on this CLI thread, outside Tokio's worker threads; build the
+    // runtime first so terminal password reads can install signal handlers.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Error::Runtime)?;
+    let (stdin_input, signal_watch) = match &command {
         Command::Register(..)
         | Command::Login(..)
         | Command::ResetPassword { .. }
-        | Command::Verify { .. } => {
-            eprint!("Password (stdin): ");
-            io::stderr().flush().map_err(|_| Error::Password)?;
-            Some(read_stdin_line().map_err(|_| Error::Password)?)
-        }
+        | Command::Verify { .. } => match runtime.block_on(terminal::read_password())? {
+            (terminal::PasswordRead::Line(line), watch) => (Some(line), watch),
+            (terminal::PasswordRead::Signal(sig), _) => return Err(Error::Signal(sig)),
+        },
         Command::Send(_, SendBody::Stdin) => {
             let line = match read_stdin_line() {
                 Ok(line) => line,
@@ -146,34 +157,44 @@ fn run() -> Result<(), Error> {
             if line.len() > relay_network::ws::MAX_BODY_BYTES {
                 return Err(Error::Ws(WsError::FrameTooLarge));
             }
-            Some(line)
+            (Some(line), None)
         }
         Command::Send(_, SendBody::Text(text)) => {
             if text.len() > relay_network::ws::MAX_BODY_BYTES {
                 return Err(Error::Ws(WsError::FrameTooLarge));
             }
-            None
+            (None, None)
         }
-        _ => None,
+        _ => (None, None),
     };
-    let store = session::Store::from_env()?;
-    let mut state = store.load()?;
-    // File I/O stays on this CLI thread, outside Tokio's worker threads.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| Error::Runtime)?;
     let verifying = matches!(command, Command::Verify { .. });
-    runtime
-        .block_on(commands::execute(command, stdin_input, &store, &mut state))
-        .map_err(|error| match error {
-            Error::Network(relay_network::Error::Api(api))
-                if verifying && api.code == relay_protocol::http::HttpErrorCode::HandleTaken =>
-            {
-                Error::VerifyHandleTaken
+    let result = match signal_watch {
+        #[cfg(unix)]
+        Some(mut watch) => runtime.block_on(async {
+            tokio::select! {
+                biased;
+                sig = watch.wait() => Err(Error::Signal(sig)),
+                res = async {
+                    let store = session::Store::from_env()?;
+                    let mut state = store.load()?;
+                    commands::execute(command, stdin_input, &store, &mut state).await
+                } => res,
             }
-            other => other,
-        })
+        }),
+        _ => {
+            let store = session::Store::from_env()?;
+            let mut state = store.load()?;
+            runtime.block_on(commands::execute(command, stdin_input, &store, &mut state))
+        }
+    };
+    result.map_err(|error| match error {
+        Error::Network(relay_network::Error::Api(api))
+            if verifying && api.code == relay_protocol::http::HttpErrorCode::HandleTaken =>
+        {
+            Error::VerifyHandleTaken
+        }
+        other => other,
+    })
 }
 
 enum StdinError {

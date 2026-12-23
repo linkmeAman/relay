@@ -33,7 +33,7 @@ pub(crate) const HELP: &str = "Relay development account client
   relay help                    Show this help
 
 Login uses platform android and device name relay-cli (server accepts android|ios).
-Passwords are read as one stdin line; input from an interactive terminal may echo.
+Passwords are read as one stdin line (without echo and with Ctrl-Z suspend disabled on an interactive terminal).
 Dev-only credentials: RELAY_CONFIG_DIR/session.json, otherwise
 $XDG_CONFIG_HOME/relay/session.json or $HOME/.config/relay/session.json.
 The directory is 0700 and the file is 0600 on Unix. Session updates take a lock
