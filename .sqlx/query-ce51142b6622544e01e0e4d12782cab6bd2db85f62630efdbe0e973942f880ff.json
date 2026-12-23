@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT u.deleted_at IS NOT NULL AS \"user_deleted!\",\n                   d.id IS NOT NULL AS \"device_owned!\",\n                   d.revoked_at IS NOT NULL AS \"device_revoked!\"\n            FROM users u\n            LEFT JOIN devices d ON d.id = $1 AND d.user_id = u.id\n            WHERE u.id = $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_deleted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "device_owned!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "device_revoked!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ce51142b6622544e01e0e4d12782cab6bd2db85f62630efdbe0e973942f880ff"
+}

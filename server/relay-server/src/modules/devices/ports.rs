@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 
 use super::{
     error::DevicesError,
-    model::{DeviceName, Platform},
+    model::{DeviceName, InactiveCause, Platform},
 };
 
 /// Input for inserting a newly registered device row.
@@ -117,12 +117,12 @@ pub trait DeviceAckRepository<Tx: Send>: Send + Sync {
 
 /// Read-only authorization check of the calling device inside a use-case transaction (`BE-016`, `SEC-014`).
 pub trait DeviceAuthorizationReader<Tx: Send>: Send + Sync {
-    /// Returns whether `device_id` belongs to `user_id`, is not revoked, and its user is not deleted.
+    /// Returns why `user_id` may not act from `device_id`, or `None` when both are active.
     /// Takes no row locks: this statement's snapshot is the authorization boundary.
-    fn is_authorized(
+    fn inactive_cause(
         &self,
         tx: &mut Tx,
         user_id: UserId,
         device_id: DeviceId,
-    ) -> impl Future<Output = Result<bool, DevicesError>> + Send;
+    ) -> impl Future<Output = Result<Option<InactiveCause>, DevicesError>> + Send;
 }

@@ -3,7 +3,7 @@
 use relay_domain::EventSeq;
 use thiserror::Error;
 
-use crate::modules::uow::StorageError;
+use crate::modules::{devices::InactiveCause, uow::StorageError};
 
 /// Errors returned by delivery acknowledgement and read marker processing (`BE-023`, `BE-024`, `PRO-040`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -18,8 +18,8 @@ pub enum ReceiptsError {
     NotFound,
     #[error("sync cursor expired; reset required")]
     ResetRequired { head: EventSeq },
-    #[error("calling device is not active")]
-    DeviceInactive,
+    #[error("caller is not active")]
+    Inactive(InactiveCause),
     #[error(transparent)]
     Storage(#[from] StorageError),
 }

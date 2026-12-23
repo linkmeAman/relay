@@ -29,7 +29,7 @@ use relay_server::{
             email::{EmailError, EmailSender, OutgoingEmail},
         },
         conversations::AdvancingMember,
-        devices::Platform,
+        devices::{InactiveCause, Platform},
         messaging::{ContentType, MessageBody, MessagingService, SendCommand},
         receipts::{
             DeliveryCandidateSnapshot, DeliveryRecomputeSnapshot, DeliverySnapshotRepository,
@@ -768,7 +768,7 @@ async fn upgrade_baseline_repeated_lower_two_devices_revoked_and_several_senders
     // Revoked device is rejected.
     assert_eq!(
         rcpt_svc.ack_cursor(rcpt_user, d_revoked, EventSeq(1)).await,
-        Err(ReceiptsError::DeviceInactive)
+        Err(ReceiptsError::Inactive(InactiveCause::DeviceRevoked))
     );
 
     // Two active devices of the same user ack concurrently -> at most one receipt per chat!
@@ -2267,28 +2267,35 @@ async fn read_rejects_non_members_and_inactive_callers_without_writing() {
                 bob,
                 dev_a,
                 conv,
-                ReceiptsError::DeviceInactive,
+                ReceiptsError::Inactive(InactiveCause::UnknownDevice),
             ),
             (
                 "missing device",
                 bob,
                 unknown_dev,
                 conv,
-                ReceiptsError::DeviceInactive,
+                ReceiptsError::Inactive(InactiveCause::UnknownDevice),
             ),
             (
                 "revoked device",
                 bob,
                 dev_revoked,
                 conv,
-                ReceiptsError::DeviceInactive,
+                ReceiptsError::Inactive(InactiveCause::DeviceRevoked),
             ),
             (
                 "deleted user",
                 gone,
                 dev_gone,
                 conv_gone,
-                ReceiptsError::DeviceInactive,
+                ReceiptsError::Inactive(InactiveCause::UserDeleted),
+            ),
+            (
+                "deleted user without a device row",
+                gone,
+                unknown_dev,
+                conv_gone,
+                ReceiptsError::Inactive(InactiveCause::UserDeleted),
             ),
         ] {
             let res = svc
@@ -2322,7 +2329,10 @@ async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the
 
     let revoke = "UPDATE devices SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL";
     let delete = "UPDATE users SET deleted_at = now() WHERE id = $1";
-    for (withdraw, after_check, denied_at) in [(revoke, 1, 2), (delete, 3, 4)] {
+    for (withdraw, cause, after_check, denied_at) in [
+        (revoke, InactiveCause::DeviceRevoked, 1, 2),
+        (delete, InactiveCause::UserDeleted, 3, 4),
+    ] {
         // After the check: the withdrawal commits while the read is still open. That it can do so
         // shows that the check holds no row lock; the read is ordered first and completes.
         let dev_b = insert_device(&pool, bob).await;
@@ -2374,7 +2384,7 @@ async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the
             (within_deadline("read", read).await.unwrap(), before)
         })
         .await;
-        assert_eq!(read, Err(ReceiptsError::DeviceInactive));
+        assert_eq!(read, Err(ReceiptsError::Inactive(cause)));
         assert_eq!(durable_state(&pool).await, before);
         assert_eq!(
             read_events_for(&pool, alice).await.last().unwrap().2,
@@ -2722,6 +2732,287 @@ async fn send_and_read_no_counter_cycle() {
             ]
         );
     }
+
+    pool.close().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Refused ack callers: which cause, and before which other check (BE-016, SEC-014, SEC-015)
+// ---------------------------------------------------------------------------------------------
+
+/// Gives `user` a long, empty event log and `device` an acknowledged position inside it.
+async fn seed_long_log(pool: &PgPool, user: UserId, device: DeviceId, head: u64, acked: u64) {
+    sqlx::query("INSERT INTO user_event_counters (user_id, last_event_seq) VALUES ($1, $2)")
+        .bind(user.0)
+        .bind(i64::try_from(head).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE devices SET acked_event_seq = $2 WHERE id = $1")
+        .bind(device.0)
+        .bind(i64::try_from(acked).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn ack_refusal_names_its_cause_for_every_cursor_and_writes_nothing() {
+    let (_container, pool) = setup_db().await;
+    let bob = insert_user(&pool, "bob_cause").await;
+    let gone = insert_user(&pool, "gone_cause").await;
+    let mallory = insert_user(&pool, "mallory_cause").await;
+    let dev_b = insert_device(&pool, bob).await;
+    let dev_revoked = insert_device(&pool, bob).await;
+    let dev_gone = insert_device(&pool, gone).await;
+    let dev_gone_revoked = insert_device(&pool, gone).await;
+    let dev_m = insert_device(&pool, mallory).await;
+    let unknown_dev = DeviceId(Uuid::now_v7());
+    let unknown_user = UserId(Uuid::now_v7());
+
+    let (head, equal) = (RESET_THRESHOLD + 50, RESET_THRESHOLD + 20);
+    let (advancing, stale, above_head) = (equal + 10, 5, head + 1);
+    seed_long_log(&pool, bob, dev_b, head, equal).await;
+    seed_long_log(&pool, gone, dev_gone, head, equal).await;
+    // The revoked devices hold the same position, so `equal` is each device's own cursor.
+    sqlx::query("UPDATE devices SET revoked_at = now(), acked_event_seq = $3 WHERE id IN ($1, $2)")
+        .bind(dev_revoked.0)
+        .bind(dev_gone_revoked.0)
+        .bind(i64::try_from(equal).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(gone.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let svc = receipts_service(pool.clone());
+
+    let before = durable_state(&pool).await;
+    for (case, user, device, cause) in [
+        ("revoked", bob, dev_revoked, InactiveCause::DeviceRevoked),
+        ("deleted user", gone, dev_gone, InactiveCause::UserDeleted),
+        (
+            "deleted user, revoked device",
+            gone,
+            dev_gone_revoked,
+            InactiveCause::UserDeleted,
+        ),
+        (
+            "deleted user, no device row",
+            gone,
+            unknown_dev,
+            InactiveCause::UserDeleted,
+        ),
+        (
+            "no device row",
+            bob,
+            unknown_dev,
+            InactiveCause::UnknownDevice,
+        ),
+        ("foreign device", bob, dev_m, InactiveCause::UnknownDevice),
+        (
+            "unknown user",
+            unknown_user,
+            dev_b,
+            InactiveCause::UnknownDevice,
+        ),
+    ] {
+        for cursor in [advancing, equal, stale, above_head] {
+            assert_eq!(
+                svc.ack_cursor(user, device, EventSeq(cursor)).await,
+                Err(ReceiptsError::Inactive(cause)),
+                "{case} at {cursor}"
+            );
+        }
+    }
+    assert_eq!(durable_state(&pool).await, before);
+
+    // The same cursors from an active caller keep their own answers.
+    assert_eq!(
+        svc.ack_cursor(bob, dev_b, EventSeq(stale)).await,
+        Err(ReceiptsError::ResetRequired {
+            head: EventSeq(head)
+        })
+    );
+    assert_eq!(
+        svc.ack_cursor(bob, dev_b, EventSeq(above_head)).await,
+        Err(ReceiptsError::InvalidCursor)
+    );
+    svc.ack_cursor(bob, dev_b, EventSeq(equal)).await.unwrap();
+    assert_eq!(durable_state(&pool).await, before);
+    svc.ack_cursor(bob, dev_b, EventSeq(advancing))
+        .await
+        .unwrap();
+    assert_eq!(
+        device_acked_seq(&pool, dev_b).await,
+        i64::try_from(advancing).unwrap()
+    );
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn ack_and_device_revocation_are_ordered_by_the_device_row() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b1 = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    send_n(&pool, alice, dev_a, conv, 2).await;
+    let svc = receipts_service(pool.clone());
+    let revoke = "UPDATE devices SET revoked_at = now() WHERE id = $1";
+
+    // The revocation has the row first: the waiting ack sees it and is refused.
+    let outbox_before = max_outbox_id(&pool).await;
+    let tasks = Contenders::new();
+    let ack = contend(&tasks, async {
+        let mut revocation = pool.begin().await.unwrap();
+        sqlx::query(revoke)
+            .bind(dev_b1.0)
+            .execute(&mut *revocation)
+            .await
+            .unwrap();
+        let r = Arc::clone(&svc);
+        let ack = tasks.spawn(async move { r.ack_cursor(bob, dev_b1, EventSeq(1)).await });
+        wait_for_row_waiters(&pool, "devices", 1).await;
+        revocation.commit().await.unwrap();
+        within_deadline("ack", ack).await.unwrap()
+    })
+    .await;
+    assert_eq!(
+        ack,
+        Err(ReceiptsError::Inactive(InactiveCause::DeviceRevoked))
+    );
+    assert_eq!(device_acked_seq(&pool, dev_b1).await, 0);
+    assert_eq!(member_delivered_seq(&pool, conv, bob).await, 0);
+    assert!(delivered_events_for(&pool, alice).await.is_empty());
+    assert_eq!(max_outbox_id(&pool).await, outbox_before);
+
+    // The ack has the row first: it completes, and the waiting revocation follows it.
+    let dev_b2 = insert_device(&pool, bob).await;
+    pause_after(
+        &pool,
+        "pause_ack_before_revoke",
+        "UPDATE OF acked_event_seq",
+        "devices",
+        "true",
+        880,
+    )
+    .await;
+    let tasks = Contenders::new();
+    let ack = contend(&tasks, async {
+        let barrier = hold_advisory(&pool, 880).await;
+        let r = Arc::clone(&svc);
+        let ack = tasks.spawn(async move { r.ack_cursor(bob, dev_b2, EventSeq(1)).await });
+        wait_for_wait_event_count(&pool, "advisory", 1).await;
+        let p = pool.clone();
+        let revocation =
+            tasks.spawn(async move { sqlx::query(revoke).bind(dev_b2.0).execute(&p).await });
+        wait_for_row_waiters(&pool, "devices", 1).await;
+        barrier.commit().await.unwrap();
+        let (ack, revocation) = within_deadline("ack and revocation", async {
+            tokio::join!(ack, revocation)
+        })
+        .await;
+        assert_eq!(revocation.unwrap().unwrap().rows_affected(), 1);
+        ack.unwrap()
+    })
+    .await;
+    assert_eq!(ack.unwrap().receipts_emitted, 1);
+    assert_eq!(device_acked_seq(&pool, dev_b2).await, 1);
+    assert_eq!(member_delivered_seq(&pool, conv, bob).await, 1);
+    assert_eq!(
+        svc.ack_cursor(bob, dev_b2, EventSeq(2)).await,
+        Err(ReceiptsError::Inactive(InactiveCause::DeviceRevoked))
+    );
+    assert_eq!(deadlock_count(&pool).await, 0);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn ack_and_user_deletion_are_ordered_by_the_check_and_not_by_a_lock() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    send_n(&pool, alice, dev_a, conv, 2).await;
+    let svc = receipts_service(pool.clone());
+    let delete = "UPDATE users SET deleted_at = now() WHERE id = $1";
+
+    // The deletion commits while the ack still waits for its device row: refused.
+    let outbox_before = max_outbox_id(&pool).await;
+    let tasks = Contenders::new();
+    let ack = contend(&tasks, async {
+        let mut device_row = pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM devices WHERE id = $1 FOR UPDATE")
+            .bind(dev_b.0)
+            .fetch_one(&mut *device_row)
+            .await
+            .unwrap();
+        let r = Arc::clone(&svc);
+        let ack = tasks.spawn(async move { r.ack_cursor(bob, dev_b, EventSeq(1)).await });
+        wait_for_row_waiters(&pool, "devices", 1).await;
+        within_deadline(
+            "deletion while the ack waits",
+            sqlx::query(delete).bind(bob.0).execute(&pool),
+        )
+        .await
+        .unwrap();
+        device_row.commit().await.unwrap();
+        within_deadline("ack", ack).await.unwrap()
+    })
+    .await;
+    assert_eq!(
+        ack,
+        Err(ReceiptsError::Inactive(InactiveCause::UserDeleted))
+    );
+    assert_eq!(device_acked_seq(&pool, dev_b).await, 0);
+    assert_eq!(member_delivered_seq(&pool, conv, bob).await, 0);
+    assert!(delivered_events_for(&pool, alice).await.is_empty());
+    assert_eq!(max_outbox_id(&pool).await, outbox_before);
+
+    // The deletion commits while a checked ack is still open. That it can do so shows that the
+    // ack holds no lock on the user row; the ack is ordered first and completes.
+    sqlx::query("UPDATE users SET deleted_at = NULL WHERE id = $1")
+        .bind(bob.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pause_after(
+        &pool,
+        "pause_ack_before_delete",
+        "UPDATE OF acked_event_seq",
+        "devices",
+        "true",
+        881,
+    )
+    .await;
+    let tasks = Contenders::new();
+    let ack = contend(&tasks, async {
+        let barrier = hold_advisory(&pool, 881).await;
+        let r = Arc::clone(&svc);
+        let ack = tasks.spawn(async move { r.ack_cursor(bob, dev_b, EventSeq(1)).await });
+        wait_for_wait_event_count(&pool, "advisory", 1).await;
+        within_deadline(
+            "deletion during an open ack",
+            sqlx::query(delete).bind(bob.0).execute(&pool),
+        )
+        .await
+        .unwrap();
+        barrier.commit().await.unwrap();
+        within_deadline("ack", ack).await.unwrap()
+    })
+    .await;
+    assert_eq!(ack.unwrap().receipts_emitted, 1);
+    assert_eq!(member_delivered_seq(&pool, conv, bob).await, 1);
+    assert_eq!(
+        svc.ack_cursor(bob, dev_b, EventSeq(2)).await,
+        Err(ReceiptsError::Inactive(InactiveCause::UserDeleted))
+    );
 
     pool.close().await;
 }
