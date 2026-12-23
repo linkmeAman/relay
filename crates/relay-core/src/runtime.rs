@@ -86,6 +86,9 @@ impl EngineRuntime {
                 let chat_changes =
                     broadcast::channel(crate::chat::sync_driver::CHAT_CHANGE_CAPACITY).0;
                 let chat_state = watch::channel(crate::chat::sync_driver::SyncState::SignedOut).0;
+                let mut chat = ChatRuntime::with_changes(chat_changes.clone());
+                let chat_supervisor = DriverSupervisor::new(chat_changes, chat_state.clone());
+                chat.paused = chat_supervisor.paused.clone();
                 Ok(Arc::new(Self {
                     runtime,
                     lifecycle: Mutex::new(Lifecycle {
@@ -99,10 +102,8 @@ impl EngineRuntime {
                         aborts: Vec::new(),
                     }),
                     listener: Mutex::new(CancellationToken::new()),
-                    chat: Arc::new(tokio::sync::Mutex::new(ChatRuntime::with_changes(
-                        chat_changes.clone(),
-                    ))),
-                    chat_supervisor: DriverSupervisor::new(chat_changes, chat_state.clone()),
+                    chat: Arc::new(tokio::sync::Mutex::new(chat)),
+                    chat_supervisor,
                     chat_state,
                 }))
             })
@@ -144,6 +145,8 @@ impl EngineRuntime {
             life.state = EngineState::Starting;
             life.account = Some(Arc::new(AccountService::new(NetworkAccountApi(client))));
             life.config = Some(config);
+            // A shutdown can end a paused engine.
+            engine.chat_supervisor.resume();
             life.state = EngineState::Offline;
         }
         engine.watch_chat_sessions()?;
@@ -178,6 +181,7 @@ impl EngineRuntime {
         }
         life.state = EngineState::Starting;
         life.state = EngineState::Offline;
+        self.chat_supervisor.resume();
         drop(life);
         let engine = Self::global()?;
         self.spawn(async move {

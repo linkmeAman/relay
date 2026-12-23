@@ -5,7 +5,10 @@ use crate::chat_runtime::DriverControl;
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::{
     sync::{broadcast, watch},
@@ -33,6 +36,8 @@ struct Current {
 pub(crate) struct DriverSupervisor {
     changes: broadcast::Sender<ChatChange>,
     state: watch::Sender<SyncState>,
+    /// Set from [`Self::pause`] to [`Self::resume`]; see [`publish_signed_out`].
+    pub(crate) paused: Arc<AtomicBool>,
     current: Mutex<Option<Current>>,
 }
 
@@ -44,6 +49,7 @@ impl DriverSupervisor {
         Self {
             changes,
             state,
+            paused: Arc::default(),
             current: Mutex::new(None),
         }
     }
@@ -170,6 +176,9 @@ impl DriverSupervisor {
     /// are; other states become offline. A resume may still restart a replaced or
     /// connection-failed driver (ADR-040, ADR-042).
     pub(crate) fn pause(&self) {
+        // Set before the state: a sign-out published first is replaced below, and a later
+        // one sees the flag.
+        self.paused.store(true, Ordering::SeqCst);
         let current = self.current();
         let terminal = current.as_ref().and_then(|current| {
             current.control.cancel();
@@ -193,6 +202,28 @@ impl DriverSupervisor {
             true
         });
     }
+
+    /// End the pause; the caller publishes a sign-out that happened before or during it.
+    pub(crate) fn resume(&self) {
+        self.paused.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Publishes a sign-out, except over update-required. While paused the state stays as
+/// [`DriverSupervisor::pause`] left it, because the session watcher can handle a sign-out
+/// from before the pause late, and a login while paused would then keep `SignedOut`. The
+/// resume publishes a sign-out that still holds.
+///
+/// The caller holds the session watch guard, so no newer session can start in between.
+pub(crate) fn publish_signed_out(state: &watch::Sender<SyncState>, paused: &AtomicBool) {
+    state.send_if_modified(|state| {
+        // Read under the state lock, which orders it with `pause`.
+        if paused.load(Ordering::SeqCst) || *state == SyncState::UpdateRequired {
+            return false;
+        }
+        *state = SyncState::SignedOut;
+        true
+    });
 }
 
 /// Turns a `Replaced` or `ConnectionFailed` runtime state into `Offline` so an

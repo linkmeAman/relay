@@ -382,6 +382,7 @@ fn sign_out_then_login_connects() {
     wait_signed_out(&engine, "local sign-out");
     engine.pause().unwrap();
     engine.resume().unwrap();
+    wait_signed_out(&engine, "resume while signed out");
     login_live(&engine, &server, "login after local sign-out");
 
     // Close 4002 signs out; the next login connects.

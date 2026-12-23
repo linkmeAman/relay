@@ -75,6 +75,8 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
     /// Identity of the last started driver. A `4012` stop gates only this identity;
     /// another account or device starts normally (ADR-040).
     started_for: Option<SessionIdentity>,
+    /// Shared with the driver supervisor, which sets it.
+    pub(crate) paused: Arc<std::sync::atomic::AtomicBool>,
     changes: tokio::sync::broadcast::Sender<ChatChange>,
     #[cfg(test)]
     me_delete_hook: Option<MeDeleteHook>,
@@ -108,6 +110,7 @@ impl<B: AccountApi> ChatRuntime<B> {
             me_clear: Arc::new(tokio::sync::Mutex::new(())),
             driver: None,
             started_for: None,
+            paused: Arc::default(),
             changes,
             #[cfg(test)]
             me_delete_hook: None,
@@ -468,6 +471,14 @@ impl EngineRuntime {
     pub(crate) async fn resume_chat(&self) -> Result<(), CoreError> {
         let account = self.account()?;
         let mut chat = self.chat.lock().await;
+        {
+            // Same lock order as in `run_session_watcher`.
+            let sessions = account.identity_stream();
+            let session = sessions.borrow();
+            if session.active().is_none() {
+                crate::chat::supervisor::publish_signed_out(&self.chat_state, &chat.paused);
+            }
+        }
         self.start_chat_driver(&mut chat, account, true).await
     }
 
@@ -620,13 +631,7 @@ async fn run_session_watcher<B: AccountApi>(
                             crate::chat::supervisor::clear_replaced(&state);
                         }
                         SessionReaction::SignedOut => {
-                            state.send_if_modified(|current_state| {
-                                if *current_state == crate::chat::sync_driver::SyncState::UpdateRequired {
-                                    return false;
-                                }
-                                *current_state = crate::chat::sync_driver::SyncState::SignedOut;
-                                true
-                            });
+                            crate::chat::supervisor::publish_signed_out(&state, &chat.paused);
                         }
                     }
                     drop(current);
@@ -1855,6 +1860,93 @@ mod tests {
 
         watcher_cancel.cancel();
         let _ = watcher.await;
+    }
+
+    /// A sign-out reaches the state twice: from the ending driver and from the session
+    /// watcher. The watcher can be late, so a pause can come between the two.
+    #[tokio::test]
+    async fn late_sign_out_does_not_replace_the_paused_state() {
+        const PAUSED: SyncState = SyncState::Offline { retry_in_ms: 0 };
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        let (changes_tx, _) = tokio::sync::broadcast::channel(CHAT_CHANGE_CAPACITY);
+        let (state_tx, mut state_rx) = tokio::sync::watch::channel(SyncState::SignedOut);
+        let supervisor = DriverSupervisor::new(changes_tx.clone(), state_tx.clone());
+        let mut runtime = ChatRuntime::with_changes(changes_tx);
+        runtime.paused = supervisor.paused.clone();
+        let chat = Arc::new(tokio::sync::Mutex::new(runtime));
+        let (cycle_tx, mut cycle_rx) = mpsc::unbounded_channel();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn(run_session_watcher(
+            account.clone(),
+            account.identity_stream(),
+            chat.clone(),
+            state_tx,
+            cancel.clone(),
+            Some(cycle_tx),
+        ));
+        account.restore(stored("first")).await.unwrap();
+        within("a watcher cycle", cycle_rx.recv()).await.unwrap();
+        let store = StoreHandle::open(dir.path().join("store.db"), [7; 32])
+            .await
+            .unwrap();
+        let stamp = account.session_stamp().await.unwrap();
+        let (_frames, incoming) = mpsc::channel(4);
+        let transport = SharedScriptTransport(Arc::new(ScriptTransport {
+            connections: std::sync::Mutex::new(vec![incoming]),
+            connects: std::sync::atomic::AtomicUsize::new(0),
+        }));
+        let driver_account = account.clone();
+        supervisor
+            .start(
+                cancel.child_token(),
+                move |token| {
+                    let outbound = Arc::new(tokio::sync::Notify::new());
+                    SyncDriver::spawn_stamped(
+                        transport,
+                        FakeChatApi,
+                        driver_account,
+                        store,
+                        stamp,
+                        outbound,
+                        token,
+                    )
+                },
+                |forwarder| tokio::spawn(forwarder),
+            )
+            .unwrap();
+
+        // The watcher needs this lock, so only the ending driver publishes the sign-out.
+        let held = chat.lock().await;
+        account.logout().await.unwrap();
+        within("the driver's SignedOut", async {
+            while *state_rx.borrow_and_update() != SyncState::SignedOut {
+                state_rx.changed().await.unwrap();
+            }
+        })
+        .await;
+        supervisor.pause();
+        assert_eq!(*state_rx.borrow(), PAUSED);
+        drop(held);
+        assert!(matches!(
+            within("a watcher cycle", cycle_rx.recv()).await.unwrap(),
+            SessionSnapshot::SignedOut { .. }
+        ));
+        assert_eq!(*state_rx.borrow(), PAUSED, "after the late sign-out");
+
+        // A login while paused leaves the state to the resume.
+        account.restore(stored("second")).await.unwrap();
+        within("a watcher cycle", cycle_rx.recv()).await.unwrap();
+        assert_eq!(*state_rx.borrow(), PAUSED, "after the login");
+
+        // Once resumed, the watcher alone publishes a real sign-out again.
+        supervisor.resume();
+        account.logout().await.unwrap();
+        within("a watcher cycle", cycle_rx.recv()).await.unwrap();
+        assert_eq!(*state_rx.borrow(), SyncState::SignedOut);
+
+        cancel.cancel();
+        watcher.await.unwrap();
     }
 
     #[tokio::test]
