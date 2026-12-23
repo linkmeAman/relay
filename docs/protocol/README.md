@@ -67,11 +67,11 @@ its tests pin every number (`ws_close_codes_match_protocol_table`).
   connection with `4012` (or `4002` if a revocation reaches it before the
   close-commit lock decision, `ADR-040`) and finishes every WebSocket closure
   within 2 seconds (`ADR-052`). Under the `ADR-040` rollout gate, `4012` is
-  emitted in production only after the owner's phone and Mac clients are
-  upgraded to handle `4012` (do not assume those upgrades have happened yet).
-  Because upgraded clients understand `4012` before any server emitting `4012`
-  is deployed, this is additive on envelope version `1` (`PRO-013`): no frame,
-  field or existing close code changes meaning.
+  emitted in production only after every phone and CLI in use is upgraded to
+  handle `4012` (do not assume those upgrades have happened yet), or a verified
+  version-aware rollout is in place. See the [rollout runbook](../runbooks/connection-replacement-rollout.md).
+  With a verified rollout, this is additive on envelope version `1` (`PRO-013`):
+  no frame, field or existing close code changes meaning.
 
 ## Close code `4001`: bounded recovery (`ADR-042`, `PRO-020`, `CE-043`)
 

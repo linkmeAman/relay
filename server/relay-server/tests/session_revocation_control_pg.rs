@@ -478,6 +478,9 @@ async fn session_revocation_control_closes_live_connections_and_blocks_tokens() 
     let (status, _) =
         http_request(h.addr, "GET", "/v1/me", Some(&h.caller.access_token), None).await;
     assert_eq!(status, 200);
+    let body = json!({ "refresh_token": h.target.refresh_token }).to_string();
+    let (status, _) = http_request(h.addr, "POST", "/v1/auth/refresh", None, Some(&body)).await;
+    assert_eq!(status, 401);
 
     h.shutdown.cancel();
     let _: UserId = h.alice;
