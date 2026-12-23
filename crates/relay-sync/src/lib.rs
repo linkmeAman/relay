@@ -28,6 +28,15 @@ impl ConversationReadEntry {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SentRead {
+    key: [u8; 16],
+    seq: SequenceNumber,
+    prev_sent: SequenceNumber,
+    tx_seq: u64,
+    rewound: bool,
+}
+
 /// One account's sync session, initialized with its durable event cursor.
 pub struct SyncMachine {
     cursor: EventSeq,
@@ -43,6 +52,9 @@ pub struct SyncMachine {
     pending: Vec<PendingSend>,
     pacing: Pacing,
     receipts: BTreeMap<[u8; 16], ConversationReadEntry>,
+    read_cursor: Option<[u8; 16]>,
+    sent_reads_wave: Vec<SentRead>,
+    tx_seq: u64,
     // shortcut: completed IDs live until drop; use durable lookups if long sessions need bounded caches.
     completed_clients: Vec<ClientMessageId>,
     failed_clients: Vec<ClientMessageId>,
@@ -67,6 +79,7 @@ struct PendingSend {
     client_message_id: ClientMessageId,
     conversation_id: ConversationId,
     body: String,
+    last_tx_seq: u64,
 }
 
 impl PendingSend {
@@ -96,6 +109,9 @@ impl SyncMachine {
             pending: Vec::new(),
             pacing: Pacing::default(),
             receipts: BTreeMap::new(),
+            read_cursor: None,
+            sent_reads_wave: Vec::new(),
+            tx_seq: 0,
             completed_clients: Vec::new(),
             failed_clients: Vec::new(),
             confirmed_messages: Vec::new(),
@@ -165,16 +181,14 @@ impl SyncMachine {
                     client_message_id,
                     conversation_id,
                     body,
+                    last_tx_seq: 0,
                 };
                 self.pending.push(pending);
                 if self.pacing.paced {
                     self.pump()
                 } else if self.live {
-                    self.pending
-                        .last()
-                        .map(PendingSend::action)
-                        .into_iter()
-                        .collect()
+                    let idx = self.pending.len() - 1;
+                    vec![self.emit_send(idx)]
                 } else {
                     Vec::new()
                 }
@@ -190,8 +204,9 @@ impl SyncMachine {
             }
             Input::SendsResumed => {
                 self.pacing.paused = false;
-                let mut actions = self.pump_reads();
-                actions.extend(self.pump());
+                self.sent_reads_wave.retain(|r| !r.rewound);
+                let mut actions = self.pump();
+                actions.extend(self.pump_reads());
                 actions
             }
             Input::LocalRead {
@@ -212,6 +227,9 @@ impl SyncMachine {
                     entry.state.synced_read_sequence.max(last_read_sequence);
                 entry.state.target_read_sequence =
                     entry.state.target_read_sequence.max(last_read_sequence);
+                let key = conversation_id.0.into_bytes();
+                self.sent_reads_wave
+                    .retain(|r| !(r.key == key && r.seq <= last_read_sequence));
                 Vec::new()
             }
             Input::PacedSendTimedOut { client_message_id }
@@ -238,6 +256,8 @@ impl SyncMachine {
                 for entry in self.receipts.values_mut() {
                     entry.sent_read = SequenceNumber(0);
                 }
+                self.read_cursor = None;
+                self.sent_reads_wave.clear();
                 self.hello()
             }
             Input::Frame(frame) if self.connected && self.hello_sent && !self.resetting => {
@@ -267,6 +287,8 @@ impl SyncMachine {
         for entry in self.receipts.values_mut() {
             entry.sent_read = SequenceNumber(0);
         }
+        self.read_cursor = None;
+        self.sent_reads_wave.clear();
         // A pause outlives the socket: the caller still owes the full retry_after_ms.
         self.pacing.in_flight = None;
         vec![Action::Reconnect { retry_after_ms }]
@@ -423,6 +445,9 @@ impl SyncMachine {
         if actor == own {
             entry.state.synced_read_sequence = entry.state.synced_read_sequence.max(seq);
             entry.state.target_read_sequence = entry.state.target_read_sequence.max(seq);
+            let key = event.conversation_id.0.into_bytes();
+            self.sent_reads_wave
+                .retain(|r| !(r.key == key && r.seq <= seq));
         } else {
             entry.state.peer_read_sequence = entry.state.peer_read_sequence.max(seq);
         }
@@ -449,27 +474,58 @@ impl SyncMachine {
             self.pacing.in_flight = None;
             actions.extend(self.pump());
         } else {
-            actions.extend(self.pending.iter().map(PendingSend::action));
+            for idx in 0..self.pending.len() {
+                actions.push(self.emit_send(idx));
+            }
         }
         actions.extend(self.pump_reads());
         actions
+    }
+
+    fn emit_send(&mut self, index: usize) -> Action {
+        self.tx_seq = self.tx_seq.saturating_add(1);
+        self.pending[index].last_tx_seq = self.tx_seq;
+        self.pending[index].action()
     }
 
     fn emit_read(&mut self, conversation_id: ConversationId) -> Option<Action> {
         if !self.live || self.pacing.paused {
             return None;
         }
-        let entry = self.receipts.get_mut(&conversation_id.0.into_bytes())?;
+        let key = conversation_id.0.into_bytes();
+        let entry = self.receipts.get_mut(&key)?;
         if entry.state.target_read_sequence <= entry.state.synced_read_sequence
             || entry.state.target_read_sequence <= entry.failed_read
             || entry.state.target_read_sequence <= entry.sent_read
         {
             return None;
         }
-        entry.sent_read = entry.state.target_read_sequence;
+        let seq = entry.state.target_read_sequence;
+        let prev_sent = entry.sent_read;
+        entry.sent_read = seq;
+        self.tx_seq = self.tx_seq.saturating_add(1);
+        let tx_seq = self.tx_seq;
+        let preserved_prev =
+            if let Some(pos) = self.sent_reads_wave.iter().position(|r| r.key == key) {
+                let old = self.sent_reads_wave.remove(pos);
+                if old.rewound {
+                    prev_sent
+                } else {
+                    old.prev_sent
+                }
+            } else {
+                prev_sent
+            };
+        self.sent_reads_wave.push(SentRead {
+            key,
+            seq,
+            prev_sent: preserved_prev,
+            tx_seq,
+            rewound: false,
+        });
         Some(Action::SendRead {
             conversation_id,
-            last_read_sequence: entry.state.target_read_sequence,
+            last_read_sequence: seq,
         })
     }
 
@@ -477,11 +533,19 @@ impl SyncMachine {
         if !self.live || self.pacing.paused {
             return Vec::new();
         }
-        let ids: Vec<ConversationId> = self
-            .receipts
-            .values()
-            .map(|entry| entry.conversation_id)
-            .collect();
+        let ids: Vec<ConversationId> = match self.read_cursor {
+            Some(start) => self
+                .receipts
+                .range(start..)
+                .chain(self.receipts.range(..start))
+                .map(|(_, entry)| entry.conversation_id)
+                .collect(),
+            None => self
+                .receipts
+                .values()
+                .map(|entry| entry.conversation_id)
+                .collect(),
+        };
         ids.into_iter()
             .filter_map(|id| self.emit_read(id))
             .collect()
@@ -493,13 +557,13 @@ impl SyncMachine {
         {
             return Vec::new();
         }
-        let Some(next) = self.pending.first() else {
+        if self.pending.is_empty() {
             self.pacing.paced = false;
             return Vec::new();
-        };
-        self.pacing.in_flight = Some(next.client_message_id);
+        }
+        self.pacing.in_flight = Some(self.pending[0].client_message_id);
         self.pacing.attempts += 1;
-        vec![next.action()]
+        vec![self.emit_send(0)]
     }
 
     /// Frees the paced slot if `id` held it; callers pump once their batch is settled.
@@ -537,21 +601,90 @@ impl SyncMachine {
         }]
     }
 
-    fn pause_for_rate_limit(&mut self, retry_after_ms: u64) -> Vec<Action> {
+    fn pause_for_rate_limit(
+        &mut self,
+        id: Option<ClientMessageId>,
+        retry_after_ms: u64,
+    ) -> Vec<Action> {
         if !self.live {
             // Before catch-up completes the refused frame may be sync.hello or a
             // catch-up sync.ack, which nothing would retry on this socket (CE-031):
             // resync on a fresh one after at least retry_after_ms (PRO-018).
             return self.reconnect(Some(retry_after_ms));
         }
+        let cutoff = id.and_then(|msg_id| {
+            self.pending
+                .iter()
+                .find(|p| p.client_message_id == msg_id)
+                .map(|p| p.last_tx_seq)
+        });
+        let mut first_rewound = None;
+        for r in &mut self.sent_reads_wave {
+            if cutoff.is_none_or(|seq| r.tx_seq > seq) {
+                if first_rewound.is_none() {
+                    first_rewound = Some(r.key);
+                }
+                if let Some(entry) = self.receipts.get_mut(&r.key)
+                    && entry.sent_read <= r.seq
+                {
+                    entry.sent_read = r.prev_sent;
+                }
+                r.rewound = true;
+            }
+        }
+        if id.is_none() && self.read_cursor.is_none() {
+            self.read_cursor = first_rewound;
+        }
+        self.pause_pacing(retry_after_ms)
+    }
+
+    fn read_rate_limited(
+        &mut self,
+        conversation_id: ConversationId,
+        last_read_sequence: SequenceNumber,
+        retry_after_ms: u64,
+    ) -> Vec<Action> {
+        if !self.live {
+            return self.reconnect(Some(retry_after_ms));
+        }
+        let key = conversation_id.0.into_bytes();
+        if let Some(pos) = self
+            .sent_reads_wave
+            .iter()
+            .position(|r| r.key == key && r.seq == last_read_sequence)
+        {
+            for r in &self.sent_reads_wave[..pos] {
+                if let Some(entry) = self.receipts.get_mut(&r.key) {
+                    entry.sent_read = entry.sent_read.max(r.seq);
+                }
+            }
+            for r in &self.sent_reads_wave[pos..] {
+                if let Some(entry) = self.receipts.get_mut(&r.key)
+                    && entry.sent_read <= r.seq
+                {
+                    entry.sent_read = r.prev_sent;
+                }
+            }
+        } else {
+            for r in &self.sent_reads_wave {
+                if let Some(entry) = self.receipts.get_mut(&r.key)
+                    && entry.sent_read <= r.seq
+                {
+                    entry.sent_read = r.prev_sent;
+                }
+            }
+        }
+        self.sent_reads_wave.clear();
+        self.read_cursor = Some(key);
+        self.pause_pacing(retry_after_ms)
+    }
+
+    fn pause_pacing(&mut self, retry_after_ms: u64) -> Vec<Action> {
         // Keep the socket (PRO-018, CE-037): the rejected request and any frame the
         // server dropped in the same streak stay pending and go again after the wait.
         self.pacing.paced = true;
         self.pacing.paused = true;
         self.pacing.in_flight = None;
-        for entry in self.receipts.values_mut() {
-            entry.sent_read = SequenceNumber(0);
-        }
         vec![Action::PauseSends { retry_after_ms }]
     }
 
@@ -567,7 +700,7 @@ impl SyncMachine {
         if error.code == ErrorCode::RateLimited
             && let Some(retry_after_ms) = error.retry_after_ms
         {
-            return self.pause_for_rate_limit(retry_after_ms);
+            return self.pause_for_rate_limit(id, retry_after_ms);
         }
         if error.code.retryable() {
             // `unavailable`, `internal`, and a `rate_limited` frame missing its required
@@ -610,7 +743,7 @@ impl SyncMachine {
         if error.code == ErrorCode::RateLimited
             && let Some(retry_after_ms) = error.retry_after_ms
         {
-            return self.pause_for_rate_limit(retry_after_ms);
+            return self.read_rate_limited(conversation_id, last_read_sequence, retry_after_ms);
         }
         if error.code.retryable() {
             return self.reconnect(None);
@@ -620,7 +753,9 @@ impl SyncMachine {
             ErrorCode::Forbidden | ErrorCode::InvalidFrame | ErrorCode::IdempotencyConflict
         ) {
             let entry = self.receipt_entry(conversation_id);
-            entry.failed_read = entry.failed_read.max(last_read_sequence);
+            if last_read_sequence >= entry.sent_read {
+                entry.failed_read = entry.failed_read.max(last_read_sequence);
+            }
             return Vec::new();
         }
         if matches!(

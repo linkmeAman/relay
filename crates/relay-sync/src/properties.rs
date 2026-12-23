@@ -622,4 +622,103 @@ proptest! {
         prop_assert_eq!(client.confirmations.len(), head as usize);
         prop_assert!(client.confirmations.values().all(|count| *count == 1));
     }
+
+    #[test]
+    fn proptest_read_bursts_with_frame_bucket_deliver_every_read_without_starvation(
+        chat_count in 2usize..35,
+        bucket in 1usize..12,
+        refill in 1usize..12,
+        initial_seqs in prop::collection::vec(1u64..20, 35),
+        mid_updates in prop::collection::vec((0usize..35, 1u64..40), 0..10),
+    ) {
+        let own: relay_domain::UserId = id(100).to_string().parse().unwrap();
+        let chats: Vec<ConversationId> = (1..=chat_count as u64)
+            .map(|c| id(c).to_string().parse().unwrap())
+            .collect();
+        let mut m = SyncMachine::for_user(EventSeq(0), own);
+        let mut expected: HashMap<ConversationId, SequenceNumber> = HashMap::new();
+        for (idx, &cid) in chats.iter().enumerate() {
+            let seq = SequenceNumber(initial_seqs[idx]);
+            expected.insert(cid, seq);
+            m.handle(Input::LocalRead {
+                conversation_id: cid,
+                last_read_sequence: seq,
+            });
+        }
+        m.handle(Input::Connected);
+
+        let mut received: HashMap<ConversationId, SequenceNumber> = HashMap::new();
+        let mut actions = m.handle(caught(0));
+        let mut tokens = bucket;
+        let mut pauses = 0usize;
+        let mut updates = mid_updates.into_iter();
+        let max_pauses = chat_count + 15;
+
+        loop {
+            let wave: Vec<(ConversationId, SequenceNumber)> = actions
+                .iter()
+                .filter_map(|a| match a {
+                    Action::SendRead {
+                        conversation_id,
+                        last_read_sequence,
+                    } => Some((*conversation_id, *last_read_sequence)),
+                    _ => None,
+                })
+                .collect();
+            if wave.is_empty() {
+                break;
+            }
+            if wave.len() <= tokens {
+                for (cid, seq) in wave {
+                    let entry = received.entry(cid).or_insert(SequenceNumber(0));
+                    *entry = (*entry).max(seq);
+                }
+                if let Some((idx_raw, seq_raw)) = updates.next() {
+                    let cid = chats[idx_raw % chat_count];
+                    let seq = SequenceNumber(seq_raw);
+                    let exp = expected.get_mut(&cid).unwrap();
+                    *exp = (*exp).max(seq);
+                    actions = m.handle(Input::LocalRead {
+                        conversation_id: cid,
+                        last_read_sequence: seq,
+                    });
+                    tokens = refill.min(bucket);
+                    continue;
+                }
+                break;
+            }
+            // Admit `tokens`, reject the next with rate_limited, drop the rest.
+            for &(cid, seq) in &wave[..tokens] {
+                let entry = received.entry(cid).or_insert(SequenceNumber(0));
+                *entry = (*entry).max(seq);
+            }
+            let (rejected_cid, rejected_seq) = wave[tokens];
+            let pause = m.handle(Input::Frame(ServerFrame::ReadError {
+                conversation_id: rejected_cid,
+                last_read_sequence: rejected_seq,
+                payload: ErrorFrame::rate_limited("frame limit", 50),
+            }));
+            let is_expected_pause = pause == vec![Action::PauseSends { retry_after_ms: 50 }];
+            prop_assert!(is_expected_pause);
+            pauses += 1;
+            prop_assert!(pauses <= max_pauses, "starved after {} pauses", pauses);
+
+            if let Some((idx_raw, seq_raw)) = updates.next() {
+                let cid = chats[idx_raw % chat_count];
+                let seq = SequenceNumber(seq_raw);
+                let exp = expected.get_mut(&cid).unwrap();
+                *exp = (*exp).max(seq);
+                let during_pause = m.handle(Input::LocalRead {
+                    conversation_id: cid,
+                    last_read_sequence: seq,
+                });
+                prop_assert!(during_pause.is_empty());
+            }
+
+            tokens = refill.min(bucket);
+            actions = m.handle(Input::SendsResumed);
+        }
+
+        prop_assert_eq!(received, expected);
+    }
 }

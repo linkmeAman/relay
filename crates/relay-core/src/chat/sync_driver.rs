@@ -631,7 +631,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut refresh_at = refresh_at?;
         let mut cache = HashMap::new();
         let mut requests = HashMap::new();
-        let mut read_requests = HashMap::new();
+        let mut read_requests = ReadRequests::default();
         if wakeups.send_pause.is_some() {
             // The previous socket failed mid-wait; this one still owes the rest of it.
             machine.handle(Input::SendsPaused);
@@ -748,6 +748,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         for next in machine.handle(follow).into_iter().rev() {
                             actions.push_front(next);
                         }
+                        read_requests.prune_confirmed(machine);
                     }
                     Action::ResetSnapshot => {
                         let head = snapshot_head.take().ok_or(CoreError::Internal)?;
@@ -765,6 +766,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         else {
                             return Ok(Disconnect::Stop);
                         };
+                        read_requests.clear();
                         actions.extend(machine.handle(Input::SnapshotApplied { head }));
                     }
                     Action::SendMessage {
@@ -1163,12 +1165,72 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
     }
 }
 
+#[derive(Default)]
+struct ReadRequests {
+    by_conv: HashMap<ConversationId, (String, SequenceNumber)>,
+    by_req: HashMap<String, ConversationId>,
+}
+
+impl ReadRequests {
+    fn insert(
+        &mut self,
+        request_id: String,
+        conversation_id: ConversationId,
+        last_read_sequence: SequenceNumber,
+    ) {
+        if let Some((old_request_id, _)) = self
+            .by_conv
+            .insert(conversation_id, (request_id.clone(), last_read_sequence))
+        {
+            self.by_req.remove(&old_request_id);
+        }
+        if let Some(prev_conv) = self.by_req.insert(request_id, conversation_id)
+            && prev_conv != conversation_id
+        {
+            self.by_conv.remove(&prev_conv);
+        }
+    }
+
+    fn take_by_request(&mut self, request_id: &str) -> Option<(ConversationId, SequenceNumber)> {
+        let conversation_id = self.by_req.remove(request_id)?;
+        let (_, last_read_sequence) = self.by_conv.remove(&conversation_id)?;
+        Some((conversation_id, last_read_sequence))
+    }
+
+    fn prune_confirmed(&mut self, machine: &SyncMachine) {
+        let confirmed: Vec<_> = self
+            .by_conv
+            .iter()
+            .filter_map(|(conversation_id, (_, seq))| {
+                (machine.receipt_state(*conversation_id).synced_read_sequence >= *seq)
+                    .then_some(*conversation_id)
+            })
+            .collect();
+        for conversation_id in confirmed {
+            if let Some((request_id, _)) = self.by_conv.remove(&conversation_id) {
+                self.by_req.remove(&request_id);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.by_conv.clear();
+        self.by_req.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        debug_assert_eq!(self.by_conv.len(), self.by_req.len());
+        self.by_conv.len()
+    }
+}
+
 async fn send_read_action<S: SyncSender>(
     cancel: &CancellationToken,
     sender: &S,
     conversation_id: ConversationId,
     last_read_sequence: SequenceNumber,
-    read_requests: &mut HashMap<String, (ConversationId, SequenceNumber)>,
+    read_requests: &mut ReadRequests,
 ) -> Result<bool, Disconnect> {
     let Some(request) = send_cancellable(
         cancel,
@@ -1181,7 +1243,7 @@ async fn send_read_action<S: SyncSender>(
     else {
         return Ok(false);
     };
-    read_requests.insert(request, (conversation_id, last_read_sequence));
+    read_requests.insert(request, conversation_id, last_read_sequence);
     Ok(true)
 }
 
@@ -1189,7 +1251,7 @@ fn map_wire_error(
     request_id: Option<String>,
     payload: ErrorFrame,
     requests: &mut HashMap<String, ClientMessageId>,
-    read_requests: &mut HashMap<String, (ConversationId, SequenceNumber)>,
+    read_requests: &mut ReadRequests,
 ) -> ServerFrame {
     if let Some(client_message_id) = request_id.as_deref().and_then(|id| requests.remove(id)) {
         ServerFrame::Error {
@@ -1198,7 +1260,7 @@ fn map_wire_error(
         }
     } else if let Some((conversation_id, last_read_sequence)) = request_id
         .as_deref()
-        .and_then(|id| read_requests.remove(id))
+        .and_then(|id| read_requests.take_by_request(id))
     {
         ServerFrame::ReadError {
             conversation_id,
@@ -1216,13 +1278,13 @@ fn map_wire_error(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{PauseUntil, map_wire_error, send_read_action};
+    use super::{PauseUntil, ReadRequests, map_wire_error, send_read_action};
     use crate::chat::ports::SyncSender;
     use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
     use relay_network::ws::WsError;
     use relay_protocol::{
-        AuthRefresh, ConversationRead, ErrorCode, ErrorFrame, MessageSend, SyncAck, SyncCaughtUp,
-        SyncHello,
+        AuthRefresh, ConversationRead, ErrorCode, ErrorFrame, Event, EventType, MessageSend,
+        SyncAck, SyncCaughtUp, SyncHello,
     };
     use relay_sync::{Action, Input, ServerFrame, SyncMachine};
     use std::{collections::HashMap, sync::Mutex, time::Duration};
@@ -1281,7 +1343,7 @@ mod tests {
         };
         let cancel = CancellationToken::new();
         let mut requests = HashMap::new();
-        let mut read_requests = HashMap::new();
+        let mut read_requests = ReadRequests::default();
         for action in actions {
             if let Action::SendRead {
                 conversation_id,
@@ -1364,5 +1426,222 @@ mod tests {
             PauseUntil::At(at) => assert!(at - now >= Duration::from_millis(u64::MAX)),
             PauseUntil::Indefinite => {}
         }
+    }
+
+    #[tokio::test]
+    async fn read_requests_stay_bounded_after_1000_unanswered_reads_and_confirmations() {
+        let own: UserId = "00000000-0000-0000-0000-000000000001".parse().unwrap();
+        let conv1: ConversationId = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+        let conv2: ConversationId = "00000000-0000-0000-0000-000000000011".parse().unwrap();
+        let sender = ReadRecordingSender {
+            reads: Mutex::new(Vec::new()),
+        };
+        let cancel = CancellationToken::new();
+        let mut requests = HashMap::new();
+        let mut read_requests = ReadRequests::default();
+        let mut machine = SyncMachine::for_user(EventSeq(0), own);
+        machine.handle(Input::Connected);
+        machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+            head: EventSeq(0),
+        })));
+
+        // 1000 reads in one chat with no server answers keep at most one tracked entry.
+        for seq in 1..=1000 {
+            for action in machine.handle(Input::LocalRead {
+                conversation_id: conv1,
+                last_read_sequence: SequenceNumber(seq),
+            }) {
+                if let Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } = action
+                {
+                    assert!(matches!(
+                        send_read_action(
+                            &cancel,
+                            &sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await,
+                        Ok(true)
+                    ));
+                }
+            }
+            assert_eq!(read_requests.len(), 1);
+        }
+
+        // A second chat with unanswered reads adds at most one more entry.
+        for seq in 1..=10 {
+            for action in machine.handle(Input::LocalRead {
+                conversation_id: conv2,
+                last_read_sequence: SequenceNumber(seq),
+            }) {
+                if let Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } = action
+                {
+                    assert!(matches!(
+                        send_read_action(
+                            &cancel,
+                            &sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await,
+                        Ok(true)
+                    ));
+                }
+            }
+        }
+        assert_eq!(read_requests.len(), 2);
+
+        // Confirmation via own MessageRead event removes conv1's tracked entry.
+        assert!(matches!(
+            machine
+                .handle(Input::Frame(ServerFrame::Event {
+                    event: Event {
+                        event_seq: EventSeq(1),
+                        event_type: EventType::MessageRead,
+                        conversation_id: conv1,
+                        message_id: None,
+                        sequence_number: Some(SequenceNumber(1000)),
+                        actor_id: Some(own),
+                    },
+                    own_client_message_id: None,
+                }))
+                .as_slice(),
+            [Action::ApplyBatch { .. }]
+        ));
+        machine.handle(Input::BatchApplied { up_to: EventSeq(1) });
+        read_requests.prune_confirmed(&machine);
+        assert_eq!(read_requests.len(), 1);
+
+        // Lower server cursor does not remove conv2 (tracked at 10).
+        machine.handle(Input::SyncedRead {
+            conversation_id: conv2,
+            last_read_sequence: SequenceNumber(5),
+        });
+        read_requests.prune_confirmed(&machine);
+        assert_eq!(read_requests.len(), 1);
+
+        // Server cursor >= tracked removes conv2.
+        machine.handle(Input::SyncedRead {
+            conversation_id: conv2,
+            last_read_sequence: SequenceNumber(12),
+        });
+        read_requests.prune_confirmed(&machine);
+        assert_eq!(read_requests.len(), 0);
+
+        // Replaced old request id ("read-1") is no longer tracked; only "read-1010" was tracked for conv2.
+        let stale = map_wire_error(
+            Some("read-1".into()),
+            ErrorFrame::new(ErrorCode::Forbidden, "stale"),
+            &mut requests,
+            &mut read_requests,
+        );
+        assert!(matches!(
+            stale,
+            ServerFrame::Error {
+                client_message_id: None,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn read_requests_late_error_for_replaced_request_does_not_touch_newer_intent() {
+        let own: UserId = "00000000-0000-0000-0000-000000000001".parse().unwrap();
+        let conv: ConversationId = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+        let sender = ReadRecordingSender {
+            reads: Mutex::new(Vec::new()),
+        };
+        let cancel = CancellationToken::new();
+        let mut requests = HashMap::new();
+        let mut read_requests = ReadRequests::default();
+        let mut machine = SyncMachine::for_user(EventSeq(0), own);
+        machine.handle(Input::Connected);
+        machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+            head: EventSeq(0),
+        })));
+
+        // Send seq=5 ("read-1"), then replace with seq=10 ("read-2").
+        for seq in [5, 10] {
+            for action in machine.handle(Input::LocalRead {
+                conversation_id: conv,
+                last_read_sequence: SequenceNumber(seq),
+            }) {
+                if let Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } = action
+                {
+                    assert!(matches!(
+                        send_read_action(
+                            &cancel,
+                            &sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await,
+                        Ok(true)
+                    ));
+                }
+            }
+        }
+        assert_eq!(read_requests.len(), 1);
+
+        // Late error for "read-1" must not produce ReadError or touch seq=10 or remove "read-2".
+        let late = map_wire_error(
+            Some("read-1".into()),
+            ErrorFrame::new(ErrorCode::Forbidden, "late error"),
+            &mut requests,
+            &mut read_requests,
+        );
+        assert!(matches!(
+            late,
+            ServerFrame::Error {
+                client_message_id: None,
+                ..
+            }
+        ));
+        assert!(machine.handle(Input::Frame(late)).is_empty());
+        assert_eq!(
+            machine.receipt_state(conv).target_read_sequence,
+            SequenceNumber(10)
+        );
+        assert_eq!(read_requests.len(), 1);
+
+        // Reconnect still retries seq=10, and a fresh connection starts with empty ReadRequests.
+        machine.handle(Input::Disconnected);
+        let mut fresh_read_requests = ReadRequests::default();
+        assert_eq!(fresh_read_requests.len(), 0);
+        machine.handle(Input::Connected);
+        let actions = machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+            head: EventSeq(0),
+        })));
+        assert!(
+            actions
+                == vec![Action::SendRead {
+                    conversation_id: conv,
+                    last_read_sequence: SequenceNumber(10),
+                }]
+        );
+        assert!(matches!(
+            send_read_action(
+                &cancel,
+                &sender,
+                conv,
+                SequenceNumber(10),
+                &mut fresh_read_requests
+            )
+            .await,
+            Ok(true)
+        ));
+        assert_eq!(fresh_read_requests.len(), 1);
     }
 }
