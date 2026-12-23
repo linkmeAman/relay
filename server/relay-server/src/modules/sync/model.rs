@@ -73,6 +73,14 @@ pub struct NewUserEvent {
     pub conversation_id: Option<ConversationId>,
     pub message_id: Option<MessageId>,
     pub sequence_number: Option<SequenceNumber>,
+    pub actor_id: Option<UserId>,
+}
+
+/// Current head and pruned-floor boundary of a user's event log (`ADR-053`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorBounds {
+    pub head: EventSeq,
+    pub pruned_before_seq: EventSeq,
 }
 
 /// One bounded page of per-user events together with the user's current head and catch-up status.

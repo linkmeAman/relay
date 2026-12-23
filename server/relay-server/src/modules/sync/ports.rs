@@ -6,7 +6,7 @@ use relay_domain::{EventSeq, UserId};
 
 use super::{
     error::SyncError,
-    model::{NewUserEvent, UserEvent},
+    model::{CursorBounds, NewUserEvent, UserEvent},
 };
 
 /// Persistence port for `user_event_counters` and `user_events` (ARC-022).
@@ -41,5 +41,24 @@ pub trait SyncRepository<Tx: Send>: Send + Sync {
         &self,
         tx: &mut Tx,
         user: UserId,
+    ) -> impl Future<Output = Result<EventSeq, SyncError>> + Send;
+}
+
+/// Sync-owned counter and bounds port used by receipts (`ARC-022`, `ARC-024`, `ADR-053`).
+pub trait SyncReceiptRepository<Tx: Send>: Send + Sync {
+    /// Reads `(last_event_seq, pruned_before_seq)` without acquiring row locks.
+    fn cursor_bounds(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<CursorBounds, SyncError>> + Send;
+
+    /// Atomically locks `user_event_counters(user)` once and reserves `count` contiguous sequences,
+    /// returning the new `last_event_seq` (`end_seq`, so allocated seqs are `end_seq - count + 1 ..= end_seq`).
+    fn reserve_event_seqs(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+        count: u64,
     ) -> impl Future<Output = Result<EventSeq, SyncError>> + Send;
 }

@@ -6,6 +6,6 @@ mod ports;
 mod service;
 
 pub use error::SyncError;
-pub use model::{EventPage, EventType, NewUserEvent, UserEvent};
-pub use ports::SyncRepository;
+pub use model::{CursorBounds, EventPage, EventType, NewUserEvent, UserEvent};
+pub use ports::{SyncReceiptRepository, SyncRepository};
 pub use service::{MAX_PAGE_LIMIT, RESET_THRESHOLD, SyncService};

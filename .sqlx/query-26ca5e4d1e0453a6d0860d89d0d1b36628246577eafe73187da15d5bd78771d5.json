@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE conversation_members AS cm\n            SET last_delivered_sequence = GREATEST(cm.last_delivered_sequence, u.seq)\n            FROM UNNEST($2::uuid[], $3::bigint[]) AS u(conversation_id, seq)\n            WHERE cm.conversation_id = u.conversation_id\n              AND cm.user_id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "26ca5e4d1e0453a6d0860d89d0d1b36628246577eafe73187da15d5bd78771d5"
+}

@@ -57,6 +57,7 @@ fn message_event(conv: ConversationId, msg: MessageId, seq: u64) -> NewUserEvent
         conversation_id: Some(conv),
         message_id: Some(msg),
         sequence_number: Some(SequenceNumber(seq)),
+        actor_id: None,
     }
 }
 
@@ -105,6 +106,7 @@ async fn lazy_counter_starts_at_one_two_users_independent_and_rollback_undoes_ap
                     conversation_id: Some(conv_id),
                     message_id: None,
                     sequence_number: None,
+                    actor_id: None,
                 },
             )
             .await

@@ -282,6 +282,7 @@ where
                             conversation_id: Some(conversation.id),
                             message_id: None,
                             sequence_number: None,
+                            actor_id: None,
                         },
                     )
                     .await

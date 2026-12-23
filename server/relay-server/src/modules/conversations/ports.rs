@@ -1,6 +1,6 @@
 use super::{Conversation, ConversationSummary, CreateDirectError, DirectKey};
 use crate::modules::uow::StorageError;
-use relay_domain::{ConversationId, SequenceNumber, UserId};
+use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
 use std::future::Future;
 
 pub trait ConversationRepository<Tx: Send>: Send + Sync {
@@ -80,4 +80,32 @@ pub trait ConversationApi: Send + Sync + 'static {
     ) -> impl Future<
         Output = Result<crate::modules::messaging::HistoryPage, super::ConversationsError>,
     > + Send;
+}
+
+/// Locked member row whose `last_delivered_sequence` can advance for `sync.ack` (`ADR-053`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdvancingMember {
+    pub conversation_id: ConversationId,
+    pub last_delivered_sequence: SequenceNumber,
+}
+
+/// Conversations-owned port for locking and advancing `conversation_members.last_delivered_sequence` (`ARC-022`, `ARC-023`, `ARC-024`).
+pub trait ConversationDeliveryRepository<Tx: Send>: Send + Sync {
+    /// Locks only candidate member rows of `user_id` whose covered sequence advances,
+    /// ordered strictly by `conversation_id ASC FOR UPDATE OF cm`.
+    fn lock_advancing_members(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+        conversation_ids: &[ConversationId],
+        cursor: EventSeq,
+    ) -> impl Future<Output = Result<Vec<AdvancingMember>, StorageError>> + Send;
+
+    /// Monotonically advances `last_delivered_sequence` for already-locked `(conversation_id, user_id)` rows.
+    fn advance_delivered_sequences(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+        updates: &[(ConversationId, SequenceNumber)],
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
 }

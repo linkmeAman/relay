@@ -3,13 +3,13 @@ use crate::{
     infrastructure::postgres::{PgTx, failure::storage_error},
     modules::{
         conversations::{
-            Conversation, ConversationKind, ConversationRepository, ConversationSummary,
-            CreateDirectError, DirectKey,
+            AdvancingMember, Conversation, ConversationDeliveryRepository, ConversationKind,
+            ConversationRepository, ConversationSummary, CreateDirectError, DirectKey,
         },
         uow::StorageError,
     },
 };
-use relay_domain::{ConversationId, SequenceNumber, UserId};
+use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
 
 #[derive(Clone, Copy, Default)]
 pub struct PgConversationRepository;
@@ -187,5 +187,94 @@ impl ConversationListing<PgTx> for PgConversationRepository {
         user: UserId,
     ) -> Result<Option<ConversationSummary>, StorageError> {
         Ok(self.summaries(tx, user, 1, None, Some(id)).await?.pop())
+    }
+}
+
+impl ConversationDeliveryRepository<PgTx> for PgConversationRepository {
+    async fn lock_advancing_members(
+        &self,
+        tx: &mut PgTx,
+        user_id: UserId,
+        conversation_ids: &[ConversationId],
+        cursor: EventSeq,
+    ) -> Result<Vec<AdvancingMember>, StorageError> {
+        if conversation_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<sqlx::types::Uuid> = conversation_ids.iter().map(|c| c.0).collect();
+        let cursor = i64::try_from(cursor.0).map_err(|_| StorageError)?;
+        let rows = sqlx::query!(
+            r#"
+            WITH next_above AS MATERIALIZED (
+                SELECT ue.conversation_id, MIN(ue.sequence_number) AS min_seq
+                FROM user_events ue
+                WHERE ue.user_id = $1
+                  AND ue.event_seq > $3
+                  AND ue.event_type = 'message.new'
+                  AND ue.conversation_id IS NOT NULL
+                  AND ue.sequence_number IS NOT NULL
+                GROUP BY ue.conversation_id
+            )
+            SELECT cm.conversation_id, cm.last_delivered_sequence
+            FROM conversation_members cm
+            JOIN conversation_counters cc ON cc.conversation_id = cm.conversation_id
+            LEFT JOIN next_above na ON na.conversation_id = cm.conversation_id
+            WHERE cm.user_id = $1
+              AND cm.conversation_id = ANY($2)
+              AND COALESCE(na.min_seq - 1, cc.last_sequence) > cm.last_delivered_sequence
+            ORDER BY cm.conversation_id ASC
+            FOR UPDATE OF cm
+            "#,
+            user_id.0,
+            &ids,
+            cursor,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.lock_advancing_members"))?;
+
+        rows.into_iter()
+            .map(|row| {
+                let seq = u64::try_from(row.last_delivered_sequence)
+                    .map(SequenceNumber)
+                    .map_err(|_| StorageError)?;
+                Ok(AdvancingMember {
+                    conversation_id: ConversationId(row.conversation_id),
+                    last_delivered_sequence: seq,
+                })
+            })
+            .collect()
+    }
+
+    async fn advance_delivered_sequences(
+        &self,
+        tx: &mut PgTx,
+        user_id: UserId,
+        updates: &[(ConversationId, SequenceNumber)],
+    ) -> Result<(), StorageError> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let conv_ids: Vec<sqlx::types::Uuid> = updates.iter().map(|(c, _)| c.0).collect();
+        let seqs: Vec<i64> = updates
+            .iter()
+            .map(|(_, s)| i64::try_from(s.0).map_err(|_| StorageError))
+            .collect::<Result<_, _>>()?;
+        sqlx::query!(
+            r#"
+            UPDATE conversation_members AS cm
+            SET last_delivered_sequence = GREATEST(cm.last_delivered_sequence, u.seq)
+            FROM UNNEST($2::uuid[], $3::bigint[]) AS u(conversation_id, seq)
+            WHERE cm.conversation_id = u.conversation_id
+              AND cm.user_id = $1
+            "#,
+            user_id.0,
+            &conv_ids,
+            &seqs,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.advance_delivered_sequences"))?;
+        Ok(())
     }
 }
