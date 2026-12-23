@@ -548,47 +548,71 @@ async fn sync_snapshot_reset_stores_reported_receipt_cursors_and_keeps_absent_on
 }
 
 /// CE-033: a paged list can return a chat twice. The later page is the newer answer, so
-/// it replaces the earlier entry in place, and the history is fetched once.
+/// it replaces the earlier entry in place, and the history is fetched once. A cursor that
+/// only the earlier entry reported stays reported (ADR-053 §2).
 #[tokio::test]
 async fn sync_snapshot_reset_keeps_the_newer_entry_of_a_repeated_chat() {
+    type Report = (Option<u64>, Option<u64>, Option<u64>);
+    const ABSENT: Report = (None, None, None);
+    let all = |value| (Some(value), Some(value), Some(value));
     let (a, b, c) = (conversation(10), conversation(20), conversation(30));
-    let summary = |last_sequence, read| {
+    let summary = |(last_sequence, (read, delivered, peer_read)): (u64, Report)| {
         let mut summary = a.clone();
         summary.last_sequence = SequenceNumber(last_sequence);
-        summary.last_read_sequence = read;
-        summary.peer_delivered_sequence = read;
-        summary.peer_read_sequence = read;
+        summary.last_read_sequence = read.map(SequenceNumber);
+        summary.peer_delivered_sequence = delivered.map(SequenceNumber);
+        summary.peer_read_sequence = peer_read.map(SequenceNumber);
         summary
     };
-    let newer = summary(12, Some(SequenceNumber(7)));
+    // One reset each: first entry, second entry, then the stored local read position and
+    // the confirmed read, delivery and peer read cursors.
+    let cases = [
+        // The later page changes every value.
+        ((4, all(2)), (12, all(7)), 7, (7, 7, 7)),
+        // The older entry is behind the saved read position of 7.
+        ((4, ABSENT), (12, ABSENT), 7, (7, 7, 7)),
+        // Only the first entry reports.
+        ((12, all(9)), (12, ABSENT), 9, (9, 9, 9)),
+        // Both report: the newer value wins, also when it is lower.
+        ((12, all(11)), (12, all(8)), 9, (8, 8, 8)),
+        // Each cursor on its own.
+        (
+            (12, (Some(10), Some(11), Some(5))),
+            (12, (None, Some(6), None)),
+            10,
+            (10, 6, 5),
+        ),
+    ];
     let mut script = Script::default();
-    // First reset: the chat has messages, and the later page changes every value.
-    let older = summary(4, Some(SequenceNumber(2)));
-    script.list(None, vec![older, b.clone()], Some("page2"));
-    script.list(Some("page2"), vec![newer, c.clone()], None);
-    // Second reset: the older entry is behind the saved read position of 7.
-    script.list(None, vec![summary(4, None), b.clone()], Some("page2"));
-    script.list(Some("page2"), vec![summary(12, None), c.clone()], None);
-    for _ in 0..2 {
+    for (first, second, _, _) in cases {
+        script.list(None, vec![summary(first), b.clone()], Some("page2"));
+        script.list(Some("page2"), vec![summary(second), c.clone()], None);
         script.history(a.id, None, Ok(vec![message(2)]));
         script.history(b.id, None, Ok(vec![]));
         script.history(c.id, None, Ok(vec![]));
     }
     let mut h = Harness::start(script).await;
-    for head in [5, 9] {
+    for (head, (first, second, read, confirmed_cursors)) in (5..).zip(cases) {
+        let case = format!("{first:?}, then {second:?}");
         h.reset(0, Some(head)).await;
-        assert_eq!(h.hello().await, EventSeq(head), "the reset must succeed");
+        assert_eq!(h.hello().await, EventSeq(head), "must succeed: {case}");
         let store = h.store();
         assert_eq!(store.cursor().unwrap(), EventSeq(head));
         assert_eq!(store.conversations().unwrap().len(), 3);
         let own = support::stored("").user_id;
         let overview = store.overview(own, a.id).unwrap().unwrap();
         assert_eq!(overview.conversation.last_sequence, SequenceNumber(12));
-        assert_eq!(overview.last_read_sequence, SequenceNumber(7));
+        assert_eq!(overview.last_read_sequence, SequenceNumber(read), "{case}");
         let cursors = store.receipt_cursors(a.id).unwrap().unwrap();
-        assert_eq!(cursors.synced_read_sequence, SequenceNumber(7));
-        assert_eq!(cursors.peer_delivered_sequence, SequenceNumber(7));
-        assert_eq!(cursors.peer_read_sequence, SequenceNumber(7));
+        assert_eq!(
+            (
+                cursors.synced_read_sequence.0,
+                cursors.peer_delivered_sequence.0,
+                cursors.peer_read_sequence.0,
+            ),
+            confirmed_cursors,
+            "{case}"
+        );
         assert_eq!(
             store.page(a.id, None, 50).unwrap(),
             vec![confirmed(a.id, &message(2))]

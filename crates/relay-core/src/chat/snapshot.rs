@@ -39,11 +39,15 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
         else {
             return Ok(None);
         };
-        for row in page.conversations.into_iter().map(conversation_row) {
+        for mut row in page.conversations.into_iter().map(conversation_row) {
             // A chat can move between pages while they are read. The later page is the newer
-            // answer, and storage takes each chat and its history only once.
+            // answer, and storage takes each chat and its history only once. A cursor that
+            // only the earlier page reported is still confirmed (ADR-053 §2).
             match snapshot.conversations.iter_mut().find(|c| c.id == row.id) {
-                Some(earlier) => *earlier = row,
+                Some(earlier) => {
+                    row.reported = row.reported.or(earlier.reported);
+                    *earlier = row;
+                }
                 None => snapshot.conversations.push(row),
             }
         }

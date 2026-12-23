@@ -109,6 +109,18 @@ pub struct ReportedCursors {
     /// The peer's read cursor.
     pub peer_read_sequence: Option<SequenceNumber>,
 }
+impl ReportedCursors {
+    /// These cursors, each taken from an `earlier` report where this one omits it.
+    pub fn or(self, earlier: Self) -> Self {
+        Self {
+            last_read_sequence: self.last_read_sequence.or(earlier.last_read_sequence),
+            peer_delivered_sequence: self
+                .peer_delivered_sequence
+                .or(earlier.peer_delivered_sequence),
+            peer_read_sequence: self.peer_read_sequence.or(earlier.peer_read_sequence),
+        }
+    }
+}
 /// Server-confirmed cursors stored for one conversation; `0` means nothing is confirmed
 /// yet (ADR-053 §3). The local read cursor is [`ConversationOverview::last_read_sequence`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
