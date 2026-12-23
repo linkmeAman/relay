@@ -406,6 +406,91 @@ void main() {
     expect(app.auth.verifyCalls, 0);
   });
 
+  // Regression (codex, verify_email_screen.dart:135): the address could be
+  // changed while its code was requested, so the message and the countdown
+  // appeared for an address that got no code.
+  testWidgets('the email and the button are locked while a code is requested', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final app = await _pump(
+      tester,
+      auth: FakeAuthRepository()..resendGate = gate,
+      location: _withEmail,
+    );
+    await _fill(tester);
+    bool? emailEnabled() =>
+        tester.widget<TextField>(authField('Email')).enabled;
+    expect(emailEnabled(), isTrue);
+    expect(_onSubmit(tester), isNotNull);
+
+    await tester.ensureVisible(find.text('Send me a code'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send me a code'));
+    await tester.pump();
+
+    expect(app.auth.lastResendEmail, 'alice@example.com');
+    expect(emailEnabled(), isFalse);
+    expect(_onSubmit(tester), isNull);
+    expect(tester.widget<TextField>(authCodeInput).enabled, isFalse);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(emailEnabled(), isTrue);
+  });
+
+  testWidgets('a late answer keeps a code and password entered meanwhile', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    await _pump(
+      tester,
+      auth: FakeAuthRepository()..resendGate = gate,
+      location: _withEmail,
+    );
+    await _fill(tester);
+    await tester.ensureVisible(find.text('Send me a code'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send me a code'));
+    await tester.pump();
+
+    // A paste that was already under way can still fill the locked field.
+    _text(tester, authCodeInput).text = '111222';
+    await tester.enterText(_passwordField, 'typed meanwhile');
+    await tester.pump();
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(_text(tester, authCodeInput).text, '111222');
+    expect(_text(tester, _passwordField).text, 'typed meanwhile');
+  });
+
+  testWidgets('the countdown and message belong to the address asked for', (
+    tester,
+  ) async {
+    final app = await _pump(tester, location: _withEmail);
+    const sent = 'If that email needs a code, a new one is on its way.';
+    await authTap(tester, find.text('Send me a code'));
+    expect(find.text(sent), findsOneWidget);
+    expect(find.textContaining('Resend code in'), findsOneWidget);
+
+    // The server compares addresses without case or outer spaces.
+    await tester.enterText(authField('Email'), ' Alice@Example.com ');
+    await tester.pumpAndSettle();
+    expect(find.text(sent), findsOneWidget);
+    expect(find.textContaining('Resend code in'), findsOneWidget);
+
+    await tester.enterText(authField('Email'), 'bob@example.com');
+    await tester.pumpAndSettle();
+    expect(find.text(sent), findsNothing);
+    expect(find.textContaining('Resend code in'), findsNothing);
+
+    await authTap(tester, find.text('Send me a code'));
+    expect(app.auth.resendCalls, 2);
+    expect(app.auth.lastResendEmail, 'bob@example.com');
+    expect(find.text('Resend code in 1:00'), findsOneWidget);
+  });
+
   testWidgets('a failed resend keeps the code', (tester) async {
     await _pump(
       tester,

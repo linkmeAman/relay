@@ -129,14 +129,18 @@ mixin VerifyEmailForm<W extends ConsumerStatefulWidget>
     }
   }
 
-  /// Sends a new code to [email]. It replaces the old one, which is dropped.
-  Future<void> resendCode(String email) async {
+  /// Sends a new code to [email]; true when the server took the request. It
+  /// replaces the old code, which is dropped, but never one entered while
+  /// the request ran.
+  Future<bool> resendCode(String email) async {
     final l10n = AppLocalizations.of(context);
+    final oldCode = codeText.text;
     final ok = await _controller.resend(email);
-    if (!mounted || !ok) return;
-    codeText.clear();
+    if (!mounted || !ok) return false;
+    if (codeText.text == oldCode) codeText.clear();
     startResendCountdown();
     RelaySnackbar.show(context, message: l10n.codeResent);
+    return true;
   }
 }
 

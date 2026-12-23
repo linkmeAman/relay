@@ -50,6 +50,16 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
   late final _email = TextEditingController(text: widget.email ?? '');
   bool _showEmailError = false;
 
+  /// The address the last code was requested for, which the countdown and the
+  /// "on its way" message belong to; null before the first request.
+  String? _codeAddress;
+
+  /// The typed email as the server compares it: trimmed, without case.
+  String get _address => _email.text.trim().toLowerCase();
+
+  /// The cooldown of the typed address; another address may ask at once.
+  int get _secondsLeft => _address == _codeAddress ? resendSecondsLeft : 0;
+
   @override
   void dispose() {
     _email.dispose();
@@ -67,7 +77,16 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
   Future<void> _sendCode() async {
     final email = _validEmail();
     if (email == null) return;
-    await resendCode(email);
+    if (!await resendCode(email) || !mounted) return;
+    setState(() => _codeAddress = email.toLowerCase());
+  }
+
+  void _onEmailChanged(String _) {
+    // The error, the countdown and the message follow the address.
+    if (_codeAddress != null && _address != _codeAddress) {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    }
+    setState(() {});
   }
 
   Future<void> _submit() async {
@@ -137,18 +156,17 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
               controller: _email,
               error: emailError,
               autofocus: _email.text.isEmpty,
-              enabled: !entry.busy,
+              // Also while a code is requested: the answer is for this address.
+              enabled: !entry.busy && !entry.resending,
               keyboardType: TextInputType.emailAddress,
               autofillHints: const [AutofillHints.email],
               textInputAction: TextInputAction.next,
-              onChanged: (_) {
-                if (_showEmailError) setState(() {});
-              },
+              onChanged: _onEmailChanged,
               onSubmitted: (_) => CodeFocus.refocus(codeFocus),
             ),
             if (!wrongCode)
               ResendCodeButton(
-                secondsLeft: resendSecondsLeft,
+                secondsLeft: _secondsLeft,
                 label: l10n.actionSendMeCode,
                 loading: entry.resending,
                 onPressed: entry.busy ? null : _sendCode,
@@ -167,7 +185,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
             ),
             if (wrongCode)
               ResendCodeButton(
-                secondsLeft: resendSecondsLeft,
+                secondsLeft: _secondsLeft,
                 label: l10n.actionSendNewCode,
                 loading: entry.resending,
                 onPressed: entry.busy ? null : _sendCode,

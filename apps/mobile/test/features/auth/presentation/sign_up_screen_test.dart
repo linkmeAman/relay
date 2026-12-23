@@ -54,21 +54,6 @@ class _MailApp implements MailAppLauncher {
   }
 }
 
-/// Holds the resend call open so the resending state can be asserted
-/// (cubic P2, sign_up_code_step.dart:155).
-class _SlowResendRepository extends FakeAuthRepository {
-  final resendGate = Completer<void>();
-
-  @override
-  Future<void> resendVerification({
-    required String serverUrl,
-    required String email,
-  }) async {
-    await resendGate.future;
-    return super.resendVerification(serverUrl: serverUrl, email: email);
-  }
-}
-
 class _App {
   _App({FakeAuthRepository? auth, this.mailApp})
     : auth = auth ?? FakeAuthRepository();
@@ -740,7 +725,7 @@ void main() {
     testWidgets('code entry, Paste and Verify are disabled while resending', (
       tester,
     ) async {
-      final auth = _SlowResendRepository();
+      final auth = FakeAuthRepository()..resendGate = Completer<void>();
       final app = _App(auth: auth);
       await app.pump(tester);
       await _toCode(tester);
@@ -767,8 +752,17 @@ void main() {
       );
       expect(_enabled(tester, _submitLabel), isFalse);
 
-      auth.resendGate.complete();
+      // The late answer must not clear what was entered meanwhile.
+      await tester.enterText(_field('Choose your password'), 'typed meanwhile');
+      await tester.pump();
+      auth.resendGate!.complete();
       await tester.pumpAndSettle();
+      expect(auth.resendCalls, 1);
+      expect(_text(tester, _code).text, '123456');
+      expect(
+        _text(tester, _field('Choose your password')).text,
+        'typed meanwhile',
+      );
     });
 
     // ADR-051 replaces "fills and submits": pasting only moves on.
