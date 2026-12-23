@@ -25,7 +25,7 @@ Passwords must be at least 10 characters. Use random alphanumeric passwords, so 
 ## Codes and limits
 
 - Codes expire. A resend inside the 60-second cooldown returns the generic "a new one is on its way" message and sends nothing. At most 5 codes per hour per account (ADR-031).
-- Never try more than two codes, and never try the same code twice. Request a new code instead.
+- Never try more than two codes, and never try the same code twice. Request a new code instead. The one exception is a retry after `handle_taken`: the code was right and stays usable, so send it again with another handle.
 
 ## Expected error codes
 

@@ -101,6 +101,7 @@ Use synthetic `example.com` accounts and read codes from the local Mailpit (`htt
    read -rs SIGNUP_PW; read -rs CHOSEN_PW
    printf '%s\n' "$SIGNUP_PW" | $R register cutover_one cutover-one@example.com
    printf '%s\n' "$SIGNUP_PW" | $R register cutover_one cutover-two@example.com
+   printf '%s\n' "$SIGNUP_PW" | $R register cutover_one cutover-three@example.com     # kept for step 6
    printf '%s\n' "$CHOSEN_PW" | $R verify --email cutover-one@example.com <code one>   # Email verified.
    printf '%s\n' "$SIGNUP_PW" | $R login cutover_one                                   # invalid_credentials
    sleep 2
@@ -130,11 +131,14 @@ Use synthetic `example.com` accounts and read codes from the local Mailpit (`htt
 
    Expected: `{"code":"invalid_request","message":"invalid request"}`.
 5. Phone: connect it to the closed server and run [phone-test.md](../qa/phone-test.md) sections 3 (sign-up, choose the password; the sign-up password must then fail) and 5 (reset). A debug build uses `adb reverse tcp:8080 tcp:8080`. A release build accepts only `https://`: start a new quick tunnel, give its URL to nobody, and stop it if a step fails.
-6. Unset the variables and remove the temporary profile: `unset SIGNUP_PW CHOSEN_PW RESET_PW; rm -rf "$RELAY_CONFIG_DIR"; unset RELAY_CONFIG_DIR`.
+6. Phone, handle conflict, using the third pending account of step 4.1 (its handle now belongs to `cutover-one`): sign out, open **I already have an account → Enter email code**, enter `cutover-three@example.com`, its code (tap **Send me a code** if it expired), choose a password and tap **Verify email and set password**. Expected: "That handle is taken. Choose another; your password will be set when verification succeeds.", with the code and password kept. Enter another handle and submit again. Expected: "Email verified. Sign in with the password you just chose." Sign in with the new handle and that password.
+7. Unset the variables and remove the temporary profile: `unset SIGNUP_PW CHOSEN_PW RESET_PW; rm -rf "$RELAY_CONFIG_DIR"; unset RELAY_CONFIG_DIR`.
 
 ## 5. Record and reopen
 
-Record `<new>` as the server revision, the installed phone build, the CLI revision and checksum, and pass or fail for each step above. Reopen (start or share the tunnel) **only when both installations passed**. Delete the dump of step 1.4.
+Record `<new>` as the server revision, the installed phone build, the CLI revision and checksum, and pass or fail for each step above. Reopen for the owner's two installations (start the tunnel) **only when both passed**. Delete the dump of step 1.4.
+
+**Prerequisite for opening to anyone else:** do not open the server to the public or to external testers until the timing follow-up is fixed and re-measured with `scripts/auth-timing.py`. Failure timing differs between account states, so response times can show whether an account exists and in which state (open point in the [threat model](../security/g2-auth-threat-model.md)). The owner's own two installations may be used after the cutover without it.
 
 Accounts that were pending before the cutover keep their codes and attempts. They now choose a password at verification; an expired code needs **Send a new code** or `relay resend`. Accounts verified before the cutover keep their passwords: this change does not find or repair one that was already taken over.
 
