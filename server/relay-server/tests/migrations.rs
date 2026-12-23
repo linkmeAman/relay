@@ -803,17 +803,17 @@ async fn migrate_subcommand_applies_schema_and_rejects_unknown_subcommand() {
 
 #[tokio::test]
 async fn migration_preserves_identity_and_codes() {
-    // 1. Fresh database: 0005 creates the partial unique index and drops users_handle_key.
+    // 1. Fresh database: 0006 creates the partial unique index and drops users_handle_key.
     let (_fresh, fresh_pool) = start_postgres().await;
     postgres::MIGRATOR.run(&fresh_pool).await.unwrap();
 
-    let applied_0005: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM _sqlx_migrations WHERE version = 5 AND success = true",
+    let applied_0006: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version = 6 AND success = true",
     )
     .fetch_one(&fresh_pool)
     .await
     .unwrap();
-    assert_eq!(applied_0005, 1, "migration 0005 must be applied");
+    assert_eq!(applied_0006, 1, "migration 0006 must be applied");
 
     let handle_constraints: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_constraint
@@ -847,10 +847,10 @@ async fn migration_preserves_identity_and_codes() {
     );
     fresh_pool.close().await;
 
-    // 2. N-1 upgrade (0004 -> 0005): preserves verified, pending, deleted rows,
+    // 2. N-1 upgrade (0005 -> 0006): preserves verified, pending, deleted rows,
     // conversations/messages, and every email_codes row's attempts/expires_at/used_at.
     let (_n_minus_1, pool) = start_postgres().await;
-    migrator_through(4).run(&pool).await.unwrap();
+    migrator_through(5).run(&pool).await.unwrap();
 
     let verified_id = Uuid::now_v7();
     let pending_id = Uuid::now_v7();
@@ -962,7 +962,7 @@ async fn migration_preserves_identity_and_codes() {
             .await
             .unwrap();
 
-    // Run 0005 forward.
+    // Run 0006 forward.
     postgres::MIGRATOR.run(&pool).await.unwrap();
 
     let after_users: Vec<String> =
@@ -1028,9 +1028,9 @@ async fn migration_preserves_identity_and_codes() {
     );
     pool.close().await;
 
-    // 3. Incompatible data audit: duplicate verified nondeleted handles abort migration 0005.
+    // 3. Incompatible data audit: duplicate verified nondeleted handles abort migration 0006.
     let (_dup_pg, dup_pool) = start_postgres().await;
-    migrator_through(4).run(&dup_pool).await.unwrap();
+    migrator_through(5).run(&dup_pool).await.unwrap();
     sqlx::query("ALTER TABLE users DROP CONSTRAINT users_handle_key")
         .execute(&dup_pool)
         .await
@@ -1049,20 +1049,20 @@ async fn migration_preserves_identity_and_codes() {
     }
     assert!(
         postgres::MIGRATOR.run(&dup_pool).await.is_err(),
-        "0005 must abort when duplicate verified nondeleted handles exist"
+        "0006 must abort when duplicate verified nondeleted handles exist"
     );
     dup_pool.close().await;
 
-    // 4. Incompatible schema audit: foreign key referencing users(handle) aborts migration 0005.
+    // 4. Incompatible schema audit: foreign key referencing users(handle) aborts migration 0006.
     let (_fk_pg, fk_pool) = start_postgres().await;
-    migrator_through(4).run(&fk_pool).await.unwrap();
+    migrator_through(5).run(&fk_pool).await.unwrap();
     sqlx::query("CREATE TABLE handle_fk_ref (h text NOT NULL REFERENCES users(handle))")
         .execute(&fk_pool)
         .await
         .unwrap();
     assert!(
         postgres::MIGRATOR.run(&fk_pool).await.is_err(),
-        "0005 must abort when a foreign key references non-id column on users"
+        "0006 must abort when a foreign key references non-id column on users"
     );
     fk_pool.close().await;
 }
