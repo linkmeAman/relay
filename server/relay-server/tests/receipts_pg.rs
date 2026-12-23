@@ -45,7 +45,10 @@ use testcontainers_modules::{
     postgres::Postgres,
     testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
 };
-use tokio::sync::Barrier;
+use tokio::{
+    sync::{Barrier, watch},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 async fn setup_db() -> (ContainerAsync<Postgres>, PgPool) {
@@ -1931,6 +1934,58 @@ async fn within_deadline<T>(what: &str, work: impl Future<Output = T>) -> T {
         .unwrap()
 }
 
+/// Spawned contending work; each task keeps a receiver open until it ends.
+struct Contenders(watch::Sender<()>);
+
+impl Contenders {
+    fn new() -> Self {
+        Self(watch::Sender::new(()))
+    }
+
+    fn spawn<F>(&self, work: F) -> JoinHandle<F::Output>
+    where
+        F: Future<Output: Send> + Send + 'static,
+    {
+        let running = self.0.subscribe();
+        tokio::spawn(async move {
+            let _running = running;
+            work.await
+        })
+    }
+
+    async fn all_ended(&self) {
+        self.0.closed().await;
+    }
+}
+
+/// Runs `steps`, which take row or advisory locks and spawn the contending work on `tasks`.
+///
+/// `steps` must own every lock it takes. When it panics or overruns the deadline, dropping it
+/// rolls those locks back, and the spawned work is joined before the failure is reported.
+async fn contend<T>(tasks: &Contenders, steps: impl Future<Output = T>) -> T {
+    let mut steps = Box::pin(steps);
+    let caught = std::future::poll_fn(|cx| {
+        let polled = std::panic::AssertUnwindSafe(|| steps.as_mut().poll(cx));
+        match std::panic::catch_unwind(polled) {
+            Ok(poll) => poll.map(Ok),
+            Err(panic) => std::task::Poll::Ready(Err(panic)),
+        }
+    });
+    let outcome = tokio::time::timeout(Duration::from_secs(180), caught)
+        .await
+        .map_err(|_| "contending steps must finish");
+    if !matches!(outcome, Ok(Ok(_))) {
+        drop(steps);
+        let joined = tokio::time::timeout(Duration::from_secs(60), tasks.all_ended()).await;
+        if joined.is_err() {
+            eprintln!("spawned work still runs after the locks were released");
+        }
+    }
+    outcome
+        .unwrap()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 #[tokio::test]
 async fn read_reaches_every_member_device_and_repeats_write_nothing() {
     let (_container, pool) = setup_db().await;
@@ -1940,6 +1995,11 @@ async fn read_reaches_every_member_device_and_repeats_write_nothing() {
     let dev_b2 = insert_device(&pool, bob).await;
     let conv = create_direct_chat(&pool, alice, bob).await;
     send_n(&pool, alice, dev_a, conv, 3).await;
+    // Another chat puts Bob's log ahead of Alice's, so a wake with the other user's head shows.
+    let carol = insert_user(&pool, "carol_read").await;
+    let dev_c = insert_device(&pool, carol).await;
+    let other_chat = create_direct_chat(&pool, carol, bob).await;
+    send_n(&pool, carol, dev_c, other_chat, 2).await;
     let svc = receipts_service(pool.clone());
 
     let outbox_before = max_outbox_id(&pool).await;
@@ -1950,13 +2010,16 @@ async fn read_reaches_every_member_device_and_repeats_write_nothing() {
 
     // Alice's devices and Bob's other device follow their user's log, so both logs get the event.
     let expected = vec![(conv.0, None, 2, Some(bob.0))];
-    for user in [alice, bob] {
+    for (user, new_head) in [(alice, 4), (bob, 6)] {
         assert_eq!(read_events_for(&pool, user).await, expected);
-        assert_eq!(event_log(&pool, user).await.last().unwrap().0, 4);
+        assert_eq!(
+            event_log(&pool, user).await.last().unwrap(),
+            &(new_head, "message.read".to_owned(), 2)
+        );
         assert_eq!(
             wake_heads_since(&pool, user, outbox_before).await,
-            vec![4],
-            "exactly one wake, at the read event itself"
+            vec![new_head],
+            "exactly one wake, at the user's own read event"
         );
     }
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM outbox_events WHERE id > $1")
@@ -2080,13 +2143,23 @@ async fn read_bounds_follow_the_head_seen_under_the_member_lock() {
     assert_eq!(durable_state(&pool).await, before);
 
     // A message committed while the read waits for its member row is inside the bounds.
-    let member_row = hold_member_row(&pool, conv, bob).await;
-    let r = Arc::clone(&svc);
-    let read = tokio::spawn(async move { r.mark_read(bob, dev_b, conv, SequenceNumber(2)).await });
-    wait_for_row_waiters(&pool, "conversation_members", 1).await;
-    send_n(&pool, alice, dev_a, conv, 1).await;
-    member_row.commit().await.unwrap();
-    assert_eq!(within_deadline("read", read).await.unwrap(), advanced(2));
+    let tasks = Contenders::new();
+    let read = contend(&tasks, async {
+        let member_row = hold_member_row(&pool, conv, bob).await;
+        let r = Arc::clone(&svc);
+        let read =
+            tasks.spawn(async move { r.mark_read(bob, dev_b, conv, SequenceNumber(2)).await });
+        wait_for_row_waiters(&pool, "conversation_members", 1).await;
+        within_deadline(
+            "a send while the read waits",
+            send_n(&pool, alice, dev_a, conv, 1),
+        )
+        .await;
+        member_row.commit().await.unwrap();
+        within_deadline("read", read).await.unwrap()
+    })
+    .await;
+    assert_eq!(read, advanced(2));
 
     pool.close().await;
 }
@@ -2116,21 +2189,21 @@ async fn concurrent_reads_never_regress_and_announce_each_advance_once() {
         (5, 3, not_advanced(5), vec![5]),
         (6, 8, advanced(8), vec![5, 6, 8]),
     ] {
-        let barrier = hold_advisory(&pool, 840).await;
-        let r = Arc::clone(&svc);
-        let t1 =
-            tokio::spawn(
-                async move { r.mark_read(bob, dev_b1, conv, SequenceNumber(first)).await },
-            );
-        wait_for_wait_event_count(&pool, "advisory", 1).await;
-        let r = Arc::clone(&svc);
-        let t2 =
-            tokio::spawn(
-                async move { r.mark_read(bob, dev_b2, conv, SequenceNumber(second)).await },
-            );
-        wait_for_row_waiters(&pool, "conversation_members", 1).await;
-        barrier.commit().await.unwrap();
-        let (r1, r2) = within_deadline("both reads", async { tokio::join!(t1, t2) }).await;
+        let tasks = Contenders::new();
+        let (r1, r2) = contend(&tasks, async {
+            let barrier = hold_advisory(&pool, 840).await;
+            let r = Arc::clone(&svc);
+            let t1 = tasks
+                .spawn(async move { r.mark_read(bob, dev_b1, conv, SequenceNumber(first)).await });
+            wait_for_wait_event_count(&pool, "advisory", 1).await;
+            let r = Arc::clone(&svc);
+            let t2 = tasks
+                .spawn(async move { r.mark_read(bob, dev_b2, conv, SequenceNumber(second)).await });
+            wait_for_row_waiters(&pool, "conversation_members", 1).await;
+            barrier.commit().await.unwrap();
+            within_deadline("both reads", async { tokio::join!(t1, t2) }).await
+        })
+        .await;
         assert_eq!(r1.unwrap(), advanced(first));
         assert_eq!(r2.unwrap(), second_outcome);
         for user in [alice, bob] {
@@ -2253,24 +2326,26 @@ async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the
         // After the check: the withdrawal commits while the read is still open. That it can do so
         // shows that the check holds no row lock; the read is ordered first and completes.
         let dev_b = insert_device(&pool, bob).await;
-        let barrier = hold_advisory(&pool, 841).await;
-        let r = Arc::clone(&svc);
-        let read = tokio::spawn(async move {
-            r.mark_read(bob, dev_b, conv, SequenceNumber(after_check))
-                .await
-        });
-        wait_for_wait_event_count(&pool, "advisory", 1).await;
-        within_deadline(
-            "withdrawal during an open read",
-            sqlx::query(withdraw).bind(bob.0).execute(&pool),
-        )
-        .await
-        .unwrap();
-        barrier.commit().await.unwrap();
-        assert_eq!(
-            within_deadline("read", read).await.unwrap(),
-            advanced(after_check)
-        );
+        let tasks = Contenders::new();
+        let read = contend(&tasks, async {
+            let barrier = hold_advisory(&pool, 841).await;
+            let r = Arc::clone(&svc);
+            let read = tasks.spawn(async move {
+                r.mark_read(bob, dev_b, conv, SequenceNumber(after_check))
+                    .await
+            });
+            wait_for_wait_event_count(&pool, "advisory", 1).await;
+            within_deadline(
+                "withdrawal during an open read",
+                sqlx::query(withdraw).bind(bob.0).execute(&pool),
+            )
+            .await
+            .unwrap();
+            barrier.commit().await.unwrap();
+            within_deadline("read", read).await.unwrap()
+        })
+        .await;
+        assert_eq!(read, advanced(after_check));
 
         // Before the check: the withdrawal commits while the read still waits for its member row.
         sqlx::query("UPDATE users SET deleted_at = NULL WHERE id = $1")
@@ -2279,24 +2354,27 @@ async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the
             .await
             .unwrap();
         let dev_b = insert_device(&pool, bob).await;
-        let member_row = hold_member_row(&pool, conv, bob).await;
-        let r = Arc::clone(&svc);
-        let read = tokio::spawn(async move {
-            r.mark_read(bob, dev_b, conv, SequenceNumber(denied_at))
-                .await
-        });
-        wait_for_row_waiters(&pool, "conversation_members", 1).await;
-        sqlx::query(withdraw)
-            .bind(bob.0)
-            .execute(&pool)
+        let tasks = Contenders::new();
+        let (read, before) = contend(&tasks, async {
+            let member_row = hold_member_row(&pool, conv, bob).await;
+            let r = Arc::clone(&svc);
+            let read = tasks.spawn(async move {
+                r.mark_read(bob, dev_b, conv, SequenceNumber(denied_at))
+                    .await
+            });
+            wait_for_row_waiters(&pool, "conversation_members", 1).await;
+            within_deadline(
+                "withdrawal while the read waits",
+                sqlx::query(withdraw).bind(bob.0).execute(&pool),
+            )
             .await
             .unwrap();
-        let before = durable_state(&pool).await;
-        member_row.commit().await.unwrap();
-        assert_eq!(
-            within_deadline("read", read).await.unwrap(),
-            Err(ReceiptsError::DeviceInactive)
-        );
+            let before = durable_state(&pool).await;
+            member_row.commit().await.unwrap();
+            (within_deadline("read", read).await.unwrap(), before)
+        })
+        .await;
+        assert_eq!(read, Err(ReceiptsError::DeviceInactive));
         assert_eq!(durable_state(&pool).await, before);
         assert_eq!(
             read_events_for(&pool, alice).await.last().unwrap().2,
@@ -2437,25 +2515,29 @@ async fn ack_and_read_member_before_counter() {
     // Each side once holds the member row while the other one waits for it. Neither may own an
     // event counter yet: with counters first, holder and waiter could wait for each other.
     for (key, seq, read_first) in [(850, 1, true), (851, 2, false)] {
-        let barrier = hold_advisory(&pool, key).await;
-        let r = Arc::clone(&svc);
-        let read = async move { r.mark_read(bob, dev_b, conv, SequenceNumber(seq)).await };
-        let r = Arc::clone(&svc);
-        let ack = async move { r.ack_cursor(bob, dev_b, EventSeq(seq)).await };
-        let (read, ack) = if read_first {
-            let read = tokio::spawn(read);
-            wait_for_wait_event_count(&pool, "advisory", 1).await;
-            (read, tokio::spawn(ack))
-        } else {
-            let ack = tokio::spawn(ack);
-            wait_for_wait_event_count(&pool, "advisory", 1).await;
-            (tokio::spawn(read), ack)
-        };
-        wait_for_row_waiters(&pool, "conversation_members", 1).await;
-        assert_event_counters_unlocked(&pool, [alice, bob]).await;
-        barrier.commit().await.unwrap();
+        let tasks = Contenders::new();
+        let (read, ack) = contend(&tasks, async {
+            let barrier = hold_advisory(&pool, key).await;
+            let r = Arc::clone(&svc);
+            let read = async move { r.mark_read(bob, dev_b, conv, SequenceNumber(seq)).await };
+            let r = Arc::clone(&svc);
+            let ack = async move { r.ack_cursor(bob, dev_b, EventSeq(seq)).await };
+            let (read, ack) = if read_first {
+                let read = tasks.spawn(read);
+                wait_for_wait_event_count(&pool, "advisory", 1).await;
+                (read, tasks.spawn(ack))
+            } else {
+                let ack = tasks.spawn(ack);
+                wait_for_wait_event_count(&pool, "advisory", 1).await;
+                (tasks.spawn(read), ack)
+            };
+            wait_for_row_waiters(&pool, "conversation_members", 1).await;
+            assert_event_counters_unlocked(&pool, [alice, bob]).await;
+            barrier.commit().await.unwrap();
 
-        let (read, ack) = within_deadline("ack and read", async { tokio::join!(read, ack) }).await;
+            within_deadline("ack and read", async { tokio::join!(read, ack) }).await
+        })
+        .await;
         assert_eq!(read.unwrap(), advanced(seq));
         assert_eq!(ack.unwrap().unwrap().receipts_emitted, 1);
         let expected = i64::try_from(seq).unwrap();
@@ -2522,34 +2604,39 @@ async fn three_way_ack_read_and_password_reset_no_deadlock() {
         860,
     )
     .await;
-    let barrier = hold_advisory(&pool, 860).await;
     let outbox_before = max_outbox_id(&pool).await;
+    let tasks = Contenders::new();
+    let (read, ack, reset) = contend(&tasks, async {
+        let barrier = hold_advisory(&pool, 860).await;
 
-    // 1. The authorized read holds member(conv, bob).
-    let r = Arc::clone(&svc);
-    let read = tokio::spawn(async move { r.mark_read(bob, dev_b, conv, SequenceNumber(1)).await });
-    wait_for_wait_event_count(&pool, "advisory", 1).await;
-    // 2. The ack holds devices(bob) and waits for member(conv, bob).
-    let r = Arc::clone(&svc);
-    let ack = tokio::spawn(async move { r.ack_cursor(bob, dev_b, EventSeq(1)).await });
-    wait_for_row_waiters(&pool, "conversation_members", 1).await;
-    // 3. The reset holds users(bob) and waits for devices(bob).
-    let a = Arc::clone(&auth);
-    let reset = tokio::spawn(async move {
-        a.confirm_password_reset(
-            email,
-            &reset_code,
-            Password::parse("new valid password").unwrap(),
-        )
+        // 1. The authorized read holds member(conv, bob).
+        let r = Arc::clone(&svc);
+        let read =
+            tasks.spawn(async move { r.mark_read(bob, dev_b, conv, SequenceNumber(1)).await });
+        wait_for_wait_event_count(&pool, "advisory", 1).await;
+        // 2. The ack holds devices(bob) and waits for member(conv, bob).
+        let r = Arc::clone(&svc);
+        let ack = tasks.spawn(async move { r.ack_cursor(bob, dev_b, EventSeq(1)).await });
+        wait_for_row_waiters(&pool, "conversation_members", 1).await;
+        // 3. The reset holds users(bob) and waits for devices(bob).
+        let a = Arc::clone(&auth);
+        let reset = tasks.spawn(async move {
+            a.confirm_password_reset(
+                email,
+                &reset_code,
+                Password::parse("new valid password").unwrap(),
+            )
+            .await
+        });
+        wait_for_row_waiters(&pool, "devices", 1).await;
+
+        // The read now needs KEY SHARE on users(bob) for his event. A reset holding FOR UPDATE there
+        // would close the cycle read -> reset -> ack -> read.
+        barrier.commit().await.unwrap();
+        within_deadline("read, ack and reset", async {
+            tokio::join!(read, ack, reset)
+        })
         .await
-    });
-    wait_for_row_waiters(&pool, "devices", 1).await;
-
-    // The read now needs KEY SHARE on users(bob) for his event. A reset holding FOR UPDATE there
-    // would close the cycle read -> reset -> ack -> read.
-    barrier.commit().await.unwrap();
-    let (read, ack, reset) = within_deadline("read, ack and reset", async {
-        tokio::join!(read, ack, reset)
     })
     .await;
     assert_eq!(read.unwrap(), advanced(1));
@@ -2599,24 +2686,29 @@ async fn send_and_read_no_counter_cycle() {
         871,
     )
     .await;
-    let send_barrier = hold_advisory(&pool, 870).await;
-    let read_barrier = hold_advisory(&pool, 871).await;
+    let tasks = Contenders::new();
+    let (send, read) = contend(&tasks, async {
+        let send_barrier = hold_advisory(&pool, 870).await;
+        let read_barrier = hold_advisory(&pool, 871).await;
 
-    // 1. The send holds conversation_counters(conv) and no user counter yet.
-    let m = messaging_service(pool.clone());
-    let send = tokio::spawn(async move { m.send(alice, dev_a, send_cmd(conv)).await });
-    wait_for_wait_event_count(&pool, "advisory", 1).await;
-    // 2. The read passes the head read all the same and stops owning its first user counter.
-    let r = Arc::clone(&svc);
-    let read = tokio::spawn(async move { r.mark_read(bob, dev_b, conv, SequenceNumber(1)).await });
-    wait_for_wait_event_count(&pool, "advisory", 2).await;
-    // 3. The send runs into that counter. A read that took its counters in another order than
-    //    the send, or that still needed conversation_counters, would now close a cycle.
-    send_barrier.commit().await.unwrap();
-    wait_for_wait_event_count(&pool, "transactionid", 1).await;
-    read_barrier.commit().await.unwrap();
+        // 1. The send holds conversation_counters(conv) and no user counter yet.
+        let m = messaging_service(pool.clone());
+        let send = tasks.spawn(async move { m.send(alice, dev_a, send_cmd(conv)).await });
+        wait_for_wait_event_count(&pool, "advisory", 1).await;
+        // 2. The read passes the head read all the same and stops owning its first user counter.
+        let r = Arc::clone(&svc);
+        let read =
+            tasks.spawn(async move { r.mark_read(bob, dev_b, conv, SequenceNumber(1)).await });
+        wait_for_wait_event_count(&pool, "advisory", 2).await;
+        // 3. The send runs into that counter. A read that took its counters in another order than
+        //    the send, or that still needed conversation_counters, would now close a cycle.
+        send_barrier.commit().await.unwrap();
+        wait_for_wait_event_count(&pool, "transactionid", 1).await;
+        read_barrier.commit().await.unwrap();
 
-    let (send, read) = within_deadline("send and read", async { tokio::join!(send, read) }).await;
+        within_deadline("send and read", async { tokio::join!(send, read) }).await
+    })
+    .await;
     assert_eq!(send.unwrap().unwrap().sequence_number, SequenceNumber(2));
     assert_eq!(read.unwrap(), advanced(1));
     assert_eq!(deadlock_count(&pool).await, 0);
