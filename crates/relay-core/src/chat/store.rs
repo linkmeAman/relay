@@ -19,7 +19,12 @@ impl From<StorageError> for CoreError {
 
 /// Encrypted SQLite store, with every operation off the async worker threads.
 #[derive(Clone)]
-pub struct StoreHandle(Arc<Mutex<Store>>, OpenOutcome);
+pub struct StoreHandle {
+    store: Arc<Mutex<Store>>,
+    outcome: OpenOutcome,
+    #[cfg(test)]
+    before_write: Option<Arc<dyn Fn() -> Result<(), StorageError> + Send + Sync>>,
+}
 
 /// The store of a dropped service. Weak, so it does not keep the database open.
 pub(crate) struct RetiredStore(Weak<Mutex<Store>>);
@@ -50,7 +55,7 @@ impl RetiredStore {
 
 impl StoreHandle {
     pub(crate) fn retire(&self) -> RetiredStore {
-        RetiredStore(Arc::downgrade(&self.0))
+        RetiredStore(Arc::downgrade(&self.store))
     }
 
     /// Opens the encrypted database, running blocking SQLite work off the async pool.
@@ -62,12 +67,26 @@ impl StoreHandle {
     }
 
     pub(crate) fn from_opened(store: Store, outcome: OpenOutcome) -> Self {
-        Self(Arc::new(Mutex::new(store)), outcome)
+        Self {
+            store: Arc::new(Mutex::new(store)),
+            outcome,
+            #[cfg(test)]
+            before_write: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_write_hook(
+        mut self,
+        hook: Arc<dyn Fn() -> Result<(), StorageError> + Send + Sync>,
+    ) -> Self {
+        self.before_write = Some(hook);
+        self
     }
 
     /// Recovery result for this open, including any rows retained in encrypted originals.
     pub fn open_outcome(&self) -> &OpenOutcome {
-        &self.1
+        &self.outcome
     }
 
     /// `run`, asking `current` on the store thread directly before `op`: a queued job can
@@ -77,15 +96,27 @@ impl StoreHandle {
         current: impl FnOnce() -> bool + Send + 'static,
         op: impl FnOnce(&mut Store) -> Result<T, StorageError> + Send + 'static,
     ) -> Result<Option<T>, CoreError> {
-        self.run(move |s| if current() { op(s).map(Some) } else { Ok(None) })
-            .await
+        #[cfg(test)]
+        let hook = self.before_write.clone();
+        self.run(move |s| {
+            if current() {
+                #[cfg(test)]
+                if let Some(hook) = hook {
+                    hook()?;
+                }
+                op(s).map(Some)
+            } else {
+                Ok(None)
+            }
+        })
+        .await
     }
 
     pub(crate) async fn run<T: Send + 'static>(
         &self,
         op: impl FnOnce(&mut Store) -> Result<T, StorageError> + Send + 'static,
     ) -> Result<T, CoreError> {
-        let store = self.0.clone();
+        let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let mut store = store.lock().map_err(|_| CoreError::Internal)?;
             op(&mut store).map_err(CoreError::from)

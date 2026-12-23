@@ -278,12 +278,99 @@ async fn cancellable<T, F: std::future::Future<Output = T>>(
     }
 }
 
-/// Runs a cancellable socket send, returning `Ok(None)` if cancelled first.
+enum SendOutcome<T> {
+    Sent(T),
+    SocketEnded,
+    Cancelled,
+}
+
+/// Runs a cancellable socket send, distinguishing cancellation from a closed socket.
 async fn send_cancellable<T, F: std::future::Future<Output = Result<T, WsError>>>(
     cancel: &CancellationToken,
     send: F,
-) -> Result<Option<T>, WsError> {
-    cancellable(cancel, send).await.transpose()
+) -> Result<SendOutcome<T>, WsError> {
+    match cancellable(cancel, send).await {
+        None => Ok(SendOutcome::Cancelled),
+        Some(Ok(value)) => Ok(SendOutcome::Sent(value)),
+        Some(Err(WsError::ConnectionClosed)) => Ok(SendOutcome::SocketEnded),
+        Some(Err(err)) => Err(err),
+    }
+}
+
+fn apply_drain_delay(
+    items: impl IntoIterator<Item = Action>,
+    wakeups: &mut Wakeups<'_>,
+    delay: &mut Option<u64>,
+) {
+    for action in items {
+        match action {
+            Action::PauseSends { retry_after_ms } => {
+                // Wait out the limit on this socket instead of reconnecting;
+                // overlapping limits keep the latest deadline (PRO-018).
+                let until = PauseUntil::after(
+                    tokio::time::Instant::now(),
+                    Duration::from_millis(retry_after_ms),
+                );
+                wakeups.send_pause = Some(wakeups.send_pause.map_or(until, |at| at.max(until)));
+            }
+            Action::Reconnect {
+                retry_after_ms: Some(ms),
+            } => {
+                *delay = Some(delay.map_or(ms, |current| current.max(ms)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Drains inbound frames after a send reports `ConnectionClosed` until the
+/// terminal close reason arrives. Performs no store, account, API, or send work;
+/// preserves only `PauseSends` and `Reconnect` rate-limit delays while waiting.
+async fn drain_after_failed_send<R: SyncReceiver>(
+    cancel: &CancellationToken,
+    receiver: &mut R,
+    machine: &mut SyncMachine,
+    actions: VecDeque<Action>,
+    requests: &mut HashMap<String, ClientMessageId>,
+    read_requests: &mut ReadRequests,
+    wakeups: &mut Wakeups<'_>,
+) -> Disconnect {
+    let mut delay = None;
+    apply_drain_delay(actions, wakeups, &mut delay);
+
+    loop {
+        let Some(result) = cancellable(cancel, receiver.recv()).await else {
+            return Disconnect::Stop;
+        };
+        match result {
+            Ok(WireFrame::Error {
+                request_id,
+                payload,
+            }) if payload.code == ErrorCode::RateLimited => {
+                let retry_after_ms = payload.retry_after_ms;
+                let mapped = map_wire_error(
+                    request_id.map(|id| id.to_string()),
+                    payload,
+                    requests,
+                    read_requests,
+                );
+                let next = machine.handle(Input::Frame(mapped));
+                if next.is_empty() {
+                    apply_drain_delay([Action::Reconnect { retry_after_ms }], wakeups, &mut delay);
+                } else {
+                    apply_drain_delay(next, wakeups, &mut delay);
+                }
+            }
+            Ok(_) => continue,
+            Err(WsError::Replaced) => return Disconnect::Socket(WsError::Replaced),
+            Err(WsError::SessionRevoked) => return Disconnect::Socket(WsError::SessionRevoked),
+            Err(WsError::UnsupportedVersion) => {
+                return Disconnect::Socket(WsError::UnsupportedVersion);
+            }
+            Err(WsError::Unauthorized) => return Disconnect::Unauthorized(delay),
+            Err(_) => return Disconnect::Retry(delay),
+        }
+    }
 }
 
 enum Disconnect {
@@ -291,6 +378,9 @@ enum Disconnect {
     Revoked,
     Retry(Option<u64>),
     Socket(WsError),
+    /// `4001` delivered after a `rate_limited` reconnect request; keeps the delay
+    /// so auth recovery cannot cut the server's wait short (`PRO-018`).
+    Unauthorized(Option<u64>),
     Stop,
 }
 
@@ -302,7 +392,10 @@ impl From<CoreError> for Disconnect {
 
 impl From<WsError> for Disconnect {
     fn from(error: WsError) -> Self {
-        Self::Socket(error)
+        match error {
+            WsError::Unauthorized => Self::Unauthorized(None),
+            other => Self::Socket(other),
+        }
     }
 }
 
@@ -502,7 +595,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             .await;
                             result
                         }
-                        Err(error) => Disconnect::Socket(error),
+                        Err(error) => Disconnect::from(error),
                     }
                 }
                 Err(error) if error.is_credential_rejection() => Disconnect::Revoked,
@@ -531,7 +624,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     return;
                 }
                 _ if self.cancel.is_cancelled() => return,
-                Disconnect::Socket(WsError::Unauthorized) => {
+                Disconnect::Unauthorized(delay) => {
                     let current = self.account.access_token(self.session).await.ok();
                     // ADR-042: stop at the third rejected attempt that used a refreshed
                     // token, keeping the session, cursor and pending sends. Transport
@@ -544,7 +637,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     // A token rotated during this connection (in-band refresh) is
                     // tried on reconnect before spending another single-use refresh.
                     refresh_required = current.is_none() || current == used_access;
-                    None
+                    delay
                 }
                 Disconnect::Retry(delay) => delay,
                 Disconnect::Socket(_) => None,
@@ -611,17 +704,30 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             return Ok(Disconnect::Stop);
         };
         let current = current?;
-        if current != access
-            && send_cancellable(
+        if current != access {
+            match send_cancellable(
                 &self.cancel,
                 sender.send_auth_refresh(relay_protocol::AuthRefresh {
                     access_token: current,
                 }),
             )
             .await?
-            .is_none()
-        {
-            return Ok(Disconnect::Stop);
+            {
+                SendOutcome::Sent(()) => {}
+                SendOutcome::SocketEnded => {
+                    return Ok(drain_after_failed_send(
+                        &self.cancel,
+                        receiver,
+                        machine,
+                        VecDeque::new(),
+                        &mut HashMap::new(),
+                        &mut ReadRequests::default(),
+                        wakeups,
+                    )
+                    .await);
+                }
+                SendOutcome::Cancelled => return Ok(Disconnect::Stop),
+            }
         }
         let Some(refresh_at) =
             cancellable(&self.cancel, self.account.refresh_at(self.session)).await
@@ -652,35 +758,76 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 }
                 match action {
                     Action::SendHello { cursor } => {
-                        if send_cancellable(&self.cancel, sender.send_hello(SyncHello { cursor }))
-                            .await?
-                            .is_none()
+                        match send_cancellable(
+                            &self.cancel,
+                            sender.send_hello(SyncHello { cursor }),
+                        )
+                        .await?
                         {
-                            return Ok(Disconnect::Stop);
+                            SendOutcome::Sent(()) => {}
+                            SendOutcome::SocketEnded => {
+                                return Ok(drain_after_failed_send(
+                                    &self.cancel,
+                                    receiver,
+                                    machine,
+                                    actions,
+                                    &mut requests,
+                                    &mut read_requests,
+                                    wakeups,
+                                )
+                                .await);
+                            }
+                            SendOutcome::Cancelled => return Ok(Disconnect::Stop),
                         }
                     }
                     Action::SendAck { cursor } => {
-                        if send_cancellable(&self.cancel, sender.send_ack(SyncAck { cursor }))
+                        match send_cancellable(&self.cancel, sender.send_ack(SyncAck { cursor }))
                             .await?
-                            .is_none()
                         {
-                            return Ok(Disconnect::Stop);
+                            SendOutcome::Sent(()) => {}
+                            SendOutcome::SocketEnded => {
+                                return Ok(drain_after_failed_send(
+                                    &self.cancel,
+                                    receiver,
+                                    machine,
+                                    actions,
+                                    &mut requests,
+                                    &mut read_requests,
+                                    wakeups,
+                                )
+                                .await);
+                            }
+                            SendOutcome::Cancelled => return Ok(Disconnect::Stop),
                         }
                     }
                     Action::SendRead {
                         conversation_id,
                         last_read_sequence,
                     } => {
-                        if !send_read_action(
+                        match send_read_action(
                             &self.cancel,
                             sender,
                             conversation_id,
                             last_read_sequence,
                             &mut read_requests,
                         )
-                        .await?
+                        .await
                         {
-                            return Ok(Disconnect::Stop);
+                            Ok(true) => {}
+                            Ok(false) => return Ok(Disconnect::Stop),
+                            Err(Disconnect::Socket(WsError::ConnectionClosed)) => {
+                                return Ok(drain_after_failed_send(
+                                    &self.cancel,
+                                    receiver,
+                                    machine,
+                                    actions,
+                                    &mut requests,
+                                    &mut read_requests,
+                                    wakeups,
+                                )
+                                .await);
+                            }
+                            Err(err) => return Err(err),
                         }
                     }
                     Action::ApplyBatch { events, new_cursor } => {
@@ -774,7 +921,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         conversation_id,
                         body,
                     } => {
-                        let Some(request) = send_cancellable(
+                        match send_cancellable(
                             &self.cancel,
                             sender.send_message(MessageSend {
                                 client_message_id,
@@ -784,10 +931,24 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             }),
                         )
                         .await?
-                        else {
-                            return Ok(Disconnect::Stop);
-                        };
-                        requests.insert(request, client_message_id);
+                        {
+                            SendOutcome::Sent(request) => {
+                                requests.insert(request, client_message_id);
+                            }
+                            SendOutcome::SocketEnded => {
+                                return Ok(drain_after_failed_send(
+                                    &self.cancel,
+                                    receiver,
+                                    machine,
+                                    actions,
+                                    &mut requests,
+                                    &mut read_requests,
+                                    wakeups,
+                                )
+                                .await);
+                            }
+                            SendOutcome::Cancelled => return Ok(Disconnect::Stop),
+                        }
                     }
                     Action::MarkConfirmed {
                         client_message_id,
@@ -895,11 +1056,25 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         continue;
                     }
                     sessions.borrow_and_update();
-                    let Some(next) = self.forward_auth_refresh(sender).await? else {
-                        return Ok(Disconnect::Stop);
-                    };
-                    refresh_at = next;
-                    continue;
+                    match self.forward_auth_refresh(sender).await? {
+                        SendOutcome::Sent(next) => {
+                            refresh_at = next;
+                            continue;
+                        }
+                        SendOutcome::SocketEnded => {
+                            return Ok(drain_after_failed_send(
+                                &self.cancel,
+                                receiver,
+                                machine,
+                                actions,
+                                &mut requests,
+                                &mut read_requests,
+                                wakeups,
+                            )
+                            .await);
+                        }
+                        SendOutcome::Cancelled => return Ok(Disconnect::Stop),
+                    }
                 }
                 changed = sessions.changed() => {
                     changed.map_err(|_| CoreError::NotSignedIn)?;
@@ -907,11 +1082,25 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     if self.cancel.is_cancelled() {
                         return Ok(Disconnect::Stop);
                     }
-                    let Some(next) = self.forward_auth_refresh(sender).await? else {
-                        return Ok(Disconnect::Stop);
-                    };
-                    refresh_at = next;
-                    continue;
+                    match self.forward_auth_refresh(sender).await? {
+                        SendOutcome::Sent(next) => {
+                            refresh_at = next;
+                            continue;
+                        }
+                        SendOutcome::SocketEnded => {
+                            return Ok(drain_after_failed_send(
+                                &self.cancel,
+                                receiver,
+                                machine,
+                                actions,
+                                &mut requests,
+                                &mut read_requests,
+                                wakeups,
+                            )
+                            .await);
+                        }
+                        SendOutcome::Cancelled => return Ok(Disconnect::Stop),
+                    }
                 }
                 _ = sleep_until_resume(wakeups.send_pause) => {
                     wakeups.send_pause = None;
@@ -1006,27 +1195,28 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
     async fn forward_auth_refresh<S: SyncSender>(
         &self,
         sender: &S,
-    ) -> Result<Option<Option<tokio::time::Instant>>, Disconnect> {
+    ) -> Result<SendOutcome<Option<tokio::time::Instant>>, Disconnect> {
         let Some(access_token) =
             cancellable(&self.cancel, self.account.access_token(self.session)).await
         else {
-            return Ok(None);
+            return Ok(SendOutcome::Cancelled);
         };
         let access_token = access_token?;
-        if send_cancellable(
+        match send_cancellable(
             &self.cancel,
             sender.send_auth_refresh(relay_protocol::AuthRefresh { access_token }),
         )
         .await?
-        .is_none()
         {
-            return Ok(None);
+            SendOutcome::Sent(()) => {}
+            SendOutcome::SocketEnded => return Ok(SendOutcome::SocketEnded),
+            SendOutcome::Cancelled => return Ok(SendOutcome::Cancelled),
         }
         let Some(next) = cancellable(&self.cancel, self.account.refresh_at(self.session)).await
         else {
-            return Ok(None);
+            return Ok(SendOutcome::Cancelled);
         };
-        Ok(Some(next?))
+        Ok(SendOutcome::Sent(next?))
     }
 
     async fn load_pending(
@@ -1232,7 +1422,7 @@ async fn send_read_action<S: SyncSender>(
     last_read_sequence: SequenceNumber,
     read_requests: &mut ReadRequests,
 ) -> Result<bool, Disconnect> {
-    let Some(request) = send_cancellable(
+    match send_cancellable(
         cancel,
         sender.send_conversation_read(ConversationRead {
             conversation_id,
@@ -1240,11 +1430,14 @@ async fn send_read_action<S: SyncSender>(
         }),
     )
     .await?
-    else {
-        return Ok(false);
-    };
-    read_requests.insert(request, conversation_id, last_read_sequence);
-    Ok(true)
+    {
+        SendOutcome::Sent(request) => {
+            read_requests.insert(request, conversation_id, last_read_sequence);
+            Ok(true)
+        }
+        SendOutcome::SocketEnded => Err(WsError::ConnectionClosed.into()),
+        SendOutcome::Cancelled => Ok(false),
+    }
 }
 
 fn map_wire_error(
@@ -1276,18 +1469,43 @@ fn map_wire_error(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{PauseUntil, ReadRequests, map_wire_error, send_read_action};
-    use crate::chat::ports::SyncSender;
-    use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
-    use relay_network::ws::WsError;
-    use relay_protocol::{
-        AuthRefresh, ConversationRead, ErrorCode, ErrorFrame, Event, EventType, MessageSend,
-        SyncAck, SyncCaughtUp, SyncHello,
+    use super::{
+        Disconnect, PauseUntil, ReadRequests, SyncDriver, SyncState, Wakeups,
+        drain_after_failed_send, map_wire_error, send_read_action,
     };
+    use crate::chat::ports::{SyncReceiver, SyncSender, SyncTransport};
+    use crate::{
+        AccountApi, AccountService, ChatApi, CoreError, SessionIdentity, StoreHandle,
+        StoredSession,
+        http::{
+            ConversationListResponse, ConversationMessagesResponse, ConversationSummary,
+            DeviceListResponse, HistoryQuery, LoginRequest, LoginResponse, MeResponse,
+            PasswordResetConfirm, PasswordResetRequest, RefreshRequest, RefreshResponse,
+            RegisterRequest, UserLookupResponse, VerifyEmailRequest, VerifyEmailResendRequest,
+        },
+    };
+    use relay_domain::{
+        ClientMessageId, ConversationId, DeviceId, EventSeq, MessageId, SequenceNumber, SessionId,
+        UserId,
+    };
+    use relay_network::ws::{ServerFrame as WireFrame, WsError};
+    use relay_protocol::{
+        AuthRefresh, ConversationRead, ErrorCode, ErrorFrame, Event, EventType, MessageAccepted,
+        MessageSend, SyncAck, SyncCaughtUp, SyncHello,
+    };
+    use relay_storage::{PendingSend, PendingStatus, StorageError};
     use relay_sync::{Action, Input, ServerFrame, SyncMachine};
-    use std::{collections::HashMap, sync::Mutex, time::Duration};
+    use std::{
+        collections::{HashMap, VecDeque},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+    use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
     use tokio_util::sync::CancellationToken;
 
     struct ReadRecordingSender {
@@ -1766,5 +1984,943 @@ mod tests {
 
         assert_eq!(received, expected);
         assert!(pauses <= chat_count);
+    }
+
+    #[derive(Clone, Default)]
+    struct DummyAccountApi;
+    impl AccountApi for DummyAccountApi {
+        async fn register(&self, _: RegisterRequest) -> Result<(), CoreError> {
+            unreachable!()
+        }
+        async fn verify_email(&self, _: VerifyEmailRequest) -> Result<(), CoreError> {
+            unreachable!()
+        }
+        async fn resend_verification(&self, _: VerifyEmailResendRequest) -> Result<(), CoreError> {
+            unreachable!()
+        }
+        async fn me(&self, _: String) -> Result<MeResponse, CoreError> {
+            unreachable!()
+        }
+        async fn login(&self, _: LoginRequest) -> Result<LoginResponse, CoreError> {
+            unreachable!()
+        }
+        async fn refresh(&self, _: RefreshRequest) -> Result<RefreshResponse, CoreError> {
+            Ok(RefreshResponse {
+                access_token: "access-1".into(),
+                refresh_token: "refresh-1".into(),
+                access_expires_at: "2099-01-01T00:00:00Z".into(),
+            })
+        }
+        async fn list_devices(&self, _: String) -> Result<DeviceListResponse, CoreError> {
+            unreachable!()
+        }
+        async fn revoke_device(&self, _: String, _: DeviceId) -> Result<(), CoreError> {
+            unreachable!()
+        }
+        async fn lookup(&self, _: String, _: String) -> Result<UserLookupResponse, CoreError> {
+            unreachable!()
+        }
+        async fn forgot_password(&self, _: PasswordResetRequest) -> Result<(), CoreError> {
+            unreachable!()
+        }
+        async fn reset_password(&self, _: PasswordResetConfirm) -> Result<(), CoreError> {
+            unreachable!()
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct CountingChatApi {
+        history_calls: Arc<AtomicUsize>,
+        list_calls: Arc<AtomicUsize>,
+    }
+    impl ChatApi for CountingChatApi {
+        async fn open_direct(
+            &self,
+            _: String,
+            _: String,
+        ) -> Result<ConversationSummary, CoreError> {
+            unreachable!()
+        }
+        async fn list_conversations(
+            &self,
+            _: String,
+            _: Option<String>,
+        ) -> Result<ConversationListResponse, CoreError> {
+            self.list_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ConversationListResponse {
+                conversations: Vec::new(),
+                next_cursor: None,
+            })
+        }
+        async fn history(
+            &self,
+            _: String,
+            _: ConversationId,
+            _: HistoryQuery,
+        ) -> Result<ConversationMessagesResponse, CoreError> {
+            self.history_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ConversationMessagesResponse {
+                messages: Vec::new(),
+                next_before: None,
+            })
+        }
+    }
+
+    struct QueueReceiver {
+        rx: mpsc::Receiver<Result<WireFrame, WsError>>,
+        recv_calls: usize,
+        on_recv: Option<mpsc::UnboundedSender<usize>>,
+    }
+    impl SyncReceiver for QueueReceiver {
+        async fn recv(&mut self) -> Result<WireFrame, WsError> {
+            self.recv_calls += 1;
+            if let Some(tx) = &self.on_recv {
+                let _ = tx.send(self.recv_calls);
+            }
+            self.rx
+                .recv()
+                .await
+                .unwrap_or(Err(WsError::ConnectionClosed))
+        }
+        async fn close(self) {}
+    }
+
+    struct GatedSendTransport {
+        send_steps: tokio::sync::Mutex<VecDeque<SendStep>>,
+        rx: tokio::sync::Mutex<Option<QueueReceiver>>,
+        sent_tx: mpsc::UnboundedSender<String>,
+    }
+
+    enum SendStep {
+        Ok(String),
+        WaitThenClosed {
+            entered: mpsc::UnboundedSender<()>,
+            release: oneshot::Receiver<()>,
+        },
+    }
+
+    struct GatedSendSender {
+        send_steps: tokio::sync::Mutex<VecDeque<SendStep>>,
+        sent_tx: mpsc::UnboundedSender<String>,
+    }
+
+    impl SyncTransport for GatedSendTransport {
+        type Sender = GatedSendSender;
+        type Receiver = QueueReceiver;
+
+        async fn connect(&self, _: String) -> Result<(Self::Sender, Self::Receiver), WsError> {
+            let steps = std::mem::take(&mut *self.send_steps.lock().await);
+            let rx = self.rx.lock().await.take().ok_or(WsError::Transport)?;
+            Ok((
+                GatedSendSender {
+                    send_steps: tokio::sync::Mutex::new(steps),
+                    sent_tx: self.sent_tx.clone(),
+                },
+                rx,
+            ))
+        }
+    }
+
+    impl SyncSender for GatedSendSender {
+        async fn send_message(&self, _: MessageSend) -> Result<String, WsError> {
+            match self.send_steps.lock().await.pop_front() {
+                Some(SendStep::Ok(id)) => {
+                    let _ = self.sent_tx.send(id.clone());
+                    Ok(id)
+                }
+                Some(SendStep::WaitThenClosed { entered, release }) => {
+                    let _ = entered.send(());
+                    let _ = release.await;
+                    Err(WsError::ConnectionClosed)
+                }
+                None => Err(WsError::ConnectionClosed),
+            }
+        }
+        async fn send_hello(&self, _: SyncHello) -> Result<(), WsError> {
+            Ok(())
+        }
+        async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
+            Ok(())
+        }
+        async fn send_conversation_read(&self, _: ConversationRead) -> Result<String, WsError> {
+            unreachable!()
+        }
+        async fn send_auth_refresh(&self, _: AuthRefresh) -> Result<(), WsError> {
+            Ok(())
+        }
+        async fn close(&self) -> Result<(), WsError> {
+            Ok(())
+        }
+    }
+
+    fn test_ids() -> (UserId, DeviceId, SessionId, ConversationId) {
+        (
+            "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+            "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+            "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+        )
+    }
+
+    async fn setup_store_and_account(
+        path: &std::path::Path,
+        pending_ids: &[(ClientMessageId, &str)],
+    ) -> (StoreHandle, Arc<AccountService<DummyAccountApi>>) {
+        let (own, device_id, session_id, conv) = test_ids();
+        {
+            let store = relay_storage::Store::open(path, &[3; 32]).unwrap();
+            store
+                .upsert_conversation(&relay_storage::ConversationRow {
+                    id: conv,
+                    peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+                    peer_handle: "peer".into(),
+                    last_sequence: SequenceNumber(0),
+                    last_activity: "2026-12-09T00:00:00Z".into(),
+                    reported: relay_storage::ReportedCursors::default(),
+                })
+                .unwrap();
+            for &(id, body) in pending_ids {
+                store
+                    .enqueue(&PendingSend {
+                        client_message_id: id,
+                        conversation_id: conv,
+                        body: body.as_bytes().to_vec(),
+                        created_at: "2026-12-23T00:00:00Z".into(),
+                        attempts: 0,
+                        last_error: None,
+                        status: PendingStatus::Pending,
+                    })
+                    .unwrap();
+            }
+        }
+        let store = StoreHandle::open(path.to_path_buf(), [3; 32])
+            .await
+            .unwrap();
+        let account = Arc::new(AccountService::new(DummyAccountApi));
+        account
+            .restore(StoredSession {
+                user_id: own,
+                device_id,
+                session_id,
+                refresh_token: "refresh-0".into(),
+            })
+            .await
+            .unwrap();
+        (store, account)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_after_failed_send_applies_only_delay_actions_and_keeps_latest_deadline() {
+        let (own, _, _, conv) = test_ids();
+        let m1 = ClientMessageId("019b0000-0000-7000-8000-000000000001".parse().unwrap());
+        let m2 = ClientMessageId("019b0000-0000-7000-8000-000000000002".parse().unwrap());
+        let msg_id: MessageId = "019b0000-0000-7000-8000-000000000099".parse().unwrap();
+
+        let mut machine = SyncMachine::for_user(EventSeq(0), own);
+        machine.handle(Input::Connected);
+        machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+            head: EventSeq(0),
+        })));
+        let outbound = Notify::new();
+        let mut wakeups = Wakeups {
+            outbound: &outbound,
+            send_pause: None,
+            paced: false,
+            caught_up: false,
+        };
+        let mut requests = HashMap::from([("req-1".into(), m1)]);
+        let mut read_requests = ReadRequests::default();
+        let cancel = CancellationToken::new();
+
+        let (tx, rx) = mpsc::channel(8);
+        tx.send(Ok(WireFrame::MessageAccepted {
+            request_id: Some("019b0000-0000-7000-8000-000000000011".parse().unwrap()),
+            payload: MessageAccepted {
+                message_id: msg_id,
+                conversation_id: conv,
+                sequence_number: SequenceNumber(1),
+                created_at: "2026-12-23T00:00:00Z".into(),
+            },
+        }))
+        .await
+        .unwrap();
+        tx.send(Ok(WireFrame::Error {
+            request_id: None,
+            payload: ErrorFrame::new(ErrorCode::Forbidden, "forbidden"),
+        }))
+        .await
+        .unwrap();
+        tx.send(Ok(WireFrame::Error {
+            request_id: None,
+            payload: ErrorFrame::rate_limited("slow-5s", 5_000),
+        }))
+        .await
+        .unwrap();
+        tx.send(Ok(WireFrame::Error {
+            request_id: None,
+            payload: ErrorFrame::rate_limited("slow-2s", 2_000),
+        }))
+        .await
+        .unwrap();
+        tx.send(Err(WsError::Closed(4010))).await.unwrap();
+
+        let mut receiver = QueueReceiver {
+            rx,
+            recv_calls: 0,
+            on_recv: None,
+        };
+        let actions = VecDeque::from([
+            Action::ApplyBatch {
+                events: vec![Event {
+                    event_seq: EventSeq(1),
+                    event_type: EventType::MessageDelivered,
+                    conversation_id: conv,
+                    message_id: None,
+                    sequence_number: Some(SequenceNumber(1)),
+                    actor_id: Some(own),
+                }],
+                new_cursor: EventSeq(1),
+            },
+            Action::ResetSnapshot,
+            Action::MarkConfirmed {
+                client_message_id: m1,
+                message_id: msg_id,
+                sequence_number: SequenceNumber(1),
+            },
+            Action::MarkFailed {
+                client_message_id: m2,
+                code: ErrorCode::Forbidden,
+            },
+            Action::SendMessage {
+                client_message_id: m2,
+                conversation_id: conv,
+                body: "ignored".into(),
+            },
+            Action::PauseSends {
+                retry_after_ms: 1_000,
+            },
+            Action::Reconnect {
+                retry_after_ms: Some(2_000),
+            },
+        ]);
+
+        let disconnect = drain_after_failed_send(
+            &cancel,
+            &mut receiver,
+            &mut machine,
+            actions,
+            &mut requests,
+            &mut read_requests,
+            &mut wakeups,
+        )
+        .await;
+        assert!(matches!(disconnect, Disconnect::Retry(Some(2_000))));
+        let expected_pause =
+            PauseUntil::after(tokio::time::Instant::now(), Duration::from_millis(5_000));
+        assert_eq!(wakeups.send_pause, Some(expected_pause));
+    }
+
+    /// Wall-clock deadline for tests where a held store mutex can stall Tokio's paused clock.
+    const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(15);
+
+    #[derive(Default)]
+    struct WatchdogCleanupState {
+        released: bool,
+        release_stores: Vec<std::sync::mpsc::Sender<()>>,
+        cancels: Vec<CancellationToken>,
+    }
+
+    #[derive(Clone, Default)]
+    struct WatchdogCleanup {
+        state: Arc<Mutex<WatchdogCleanupState>>,
+    }
+
+    impl WatchdogCleanup {
+        fn track_store_release(&self, tx: std::sync::mpsc::Sender<()>) {
+            let pending = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.released {
+                    Some(tx)
+                } else {
+                    state.release_stores.push(tx);
+                    None
+                }
+            };
+            if let Some(tx) = pending {
+                let _ = tx.send(());
+            }
+        }
+
+        fn track_cancel(&self, cancel: CancellationToken) {
+            let pending = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.released {
+                    Some(cancel)
+                } else {
+                    state.cancels.push(cancel);
+                    None
+                }
+            };
+            if let Some(cancel) = pending {
+                cancel.cancel();
+            }
+        }
+
+        fn release_all(&self) {
+            let (release_stores, cancels) = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.released = true;
+                (
+                    std::mem::take(&mut state.release_stores),
+                    std::mem::take(&mut state.cancels),
+                )
+            };
+            for tx in release_stores {
+                let _ = tx.send(());
+            }
+            for cancel in cancels {
+                cancel.cancel();
+            }
+        }
+    }
+
+    fn run_with_wall_clock_watchdog<F, Fut>(name: &'static str, body: F)
+    where
+        F: FnOnce(WatchdogCleanup) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let cleanup = WatchdogCleanup::default();
+        let cleanup_worker = cleanup.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                rt.block_on(body(cleanup_worker.clone()));
+            }));
+            cleanup_worker.release_all();
+            rt.shutdown_background();
+            let _ = done_tx.send(result);
+        });
+        let outcome: Result<(), String> = match done_rx.recv_timeout(WATCHDOG_TIMEOUT) {
+            Ok(Ok(())) => {
+                drop(worker);
+                Ok(())
+            }
+            Ok(Err(payload)) => {
+                drop(worker);
+                std::panic::resume_unwind(payload);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                cleanup.release_all();
+                let _ = done_rx.recv_timeout(Duration::from_secs(2));
+                drop(worker);
+                Err(format!(
+                    "{name} exceeded {WATCHDOG_TIMEOUT:?} wall-clock watchdog"
+                ))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                cleanup.release_all();
+                drop(worker);
+                Err(format!("{name} worker exited without reporting result"))
+            }
+        };
+        outcome.unwrap();
+    }
+
+    /// Regression (codex finding 1): a store whose `mark_failed` would return an error
+    /// plus a queued `forbidden` then `4012` must still reach `Replaced` with zero store
+    /// writes attempted.
+    #[test]
+    fn failed_send_with_failing_mark_failed_and_4012_reaches_replaced_without_store_write() {
+        run_with_wall_clock_watchdog(
+            "failed_send_with_failing_mark_failed_and_4012_reaches_replaced_without_store_write",
+            |cleanup| async move {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("store.db");
+                let (own, device_id, session_id, _) = test_ids();
+                let m1 = ClientMessageId("019b0000-0000-7000-8000-000000000001".parse().unwrap());
+                let m2 = ClientMessageId("019b0000-0000-7000-8000-000000000002".parse().unwrap());
+                let (store, account) =
+                    setup_store_and_account(&path, &[(m1, "m1-forbidden"), (m2, "m2-fails-send")])
+                        .await;
+
+                let write_attempts = Arc::new(AtomicUsize::new(0));
+                let write_attempts_hook = write_attempts.clone();
+                let store = store.with_write_hook(Arc::new(move || {
+                    write_attempts_hook.fetch_add(1, Ordering::SeqCst);
+                    Err(StorageError::Database)
+                }));
+
+                let req1 = "019b0000-0000-7000-8000-000000000011".to_string();
+                let (tx, rx) = mpsc::channel(8);
+                tx.send(Ok(WireFrame::SyncCaughtUp {
+                    request_id: None,
+                    payload: SyncCaughtUp { head: EventSeq(0) },
+                }))
+                .await
+                .unwrap();
+
+                let (m2_entered_tx, mut m2_entered_rx) = mpsc::unbounded_channel();
+                let (m2_release_tx, m2_release_rx) = oneshot::channel();
+                let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
+                let cancel = CancellationToken::new();
+                cleanup.track_cancel(cancel.clone());
+
+                let mut handle = SyncDriver::spawn(
+                    GatedSendTransport {
+                        send_steps: tokio::sync::Mutex::new(
+                            [
+                                SendStep::Ok(req1.clone()),
+                                SendStep::WaitThenClosed {
+                                    entered: m2_entered_tx,
+                                    release: m2_release_rx,
+                                },
+                            ]
+                            .into(),
+                        ),
+                        rx: tokio::sync::Mutex::new(Some(QueueReceiver {
+                            rx,
+                            recv_calls: 0,
+                            on_recv: None,
+                        })),
+                        sent_tx,
+                    },
+                    CountingChatApi::default(),
+                    account,
+                    store.clone(),
+                    SessionIdentity {
+                        user_id: own,
+                        device_id,
+                        session_id,
+                    },
+                    Arc::new(Notify::new()),
+                    cancel,
+                );
+
+                let sent = tokio::time::timeout(Duration::from_secs(5), sent_rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(sent, req1);
+                tokio::time::timeout(Duration::from_secs(5), m2_entered_rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                tx.send(Ok(WireFrame::Error {
+                    request_id: Some(req1.parse().unwrap()),
+                    payload: ErrorFrame::new(ErrorCode::Forbidden, "forbidden"),
+                }))
+                .await
+                .unwrap();
+                tx.send(Err(WsError::Replaced)).await.unwrap();
+                m2_release_tx.send(()).unwrap();
+
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while *handle.state.borrow_and_update() != SyncState::Replaced {
+                        handle.state.changed().await.unwrap();
+                    }
+                })
+                .await
+                .unwrap();
+
+                assert_eq!(write_attempts.load(Ordering::SeqCst), 0);
+                let rows = store.run(|s| s.list_in_creation_order()).await.unwrap();
+                assert_eq!(rows.len(), 2);
+                assert!(rows.iter().all(|r| r.status == PendingStatus::Pending));
+            },
+        );
+    }
+
+    /// Regression (codex finding 2): while the store mutex is held by another operation,
+    /// a failed send followed by a queued `forbidden` and either `4012` or cancellation
+    /// finishes immediately without waiting for the store.
+    #[test]
+    fn failed_send_with_store_held_handles_4012_and_cancel_without_waiting() {
+        run_with_wall_clock_watchdog(
+            "failed_send_with_store_held_handles_4012_and_cancel_without_waiting",
+            |cleanup| async move {
+                let guard = Duration::from_secs(5);
+                for use_cancel in [false, true] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let path = dir.path().join("store.db");
+                    let (own, device_id, session_id, _) = test_ids();
+                    let m1 =
+                        ClientMessageId("019b0000-0000-7000-8000-000000000001".parse().unwrap());
+                    let m2 =
+                        ClientMessageId("019b0000-0000-7000-8000-000000000002".parse().unwrap());
+                    let (store, account) = setup_store_and_account(
+                        &path,
+                        &[(m1, "m1-forbidden"), (m2, "m2-fails-send")],
+                    )
+                    .await;
+
+                    let req1 = "019b0000-0000-7000-8000-000000000011".to_string();
+                    let (tx, rx) = mpsc::channel(8);
+                    tx.send(Ok(WireFrame::SyncCaughtUp {
+                        request_id: None,
+                        payload: SyncCaughtUp { head: EventSeq(0) },
+                    }))
+                    .await
+                    .unwrap();
+
+                    let (recv_tx, mut recv_rx) = mpsc::unbounded_channel();
+                    let (m2_entered_tx, mut m2_entered_rx) = mpsc::unbounded_channel();
+                    let (m2_release_tx, m2_release_rx) = oneshot::channel();
+                    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
+                    let cancel = CancellationToken::new();
+                    cleanup.track_cancel(cancel.clone());
+
+                    let mut handle = SyncDriver::spawn(
+                        GatedSendTransport {
+                            send_steps: tokio::sync::Mutex::new(
+                                [
+                                    SendStep::Ok(req1.clone()),
+                                    SendStep::WaitThenClosed {
+                                        entered: m2_entered_tx,
+                                        release: m2_release_rx,
+                                    },
+                                ]
+                                .into(),
+                            ),
+                            rx: tokio::sync::Mutex::new(Some(QueueReceiver {
+                                rx,
+                                recv_calls: 0,
+                                on_recv: Some(recv_tx),
+                            })),
+                            sent_tx,
+                        },
+                        CountingChatApi::default(),
+                        account,
+                        store.clone(),
+                        SessionIdentity {
+                            user_id: own,
+                            device_id,
+                            session_id,
+                        },
+                        Arc::new(Notify::new()),
+                        cancel.clone(),
+                    );
+
+                    assert_eq!(
+                        tokio::time::timeout(guard, sent_rx.recv())
+                            .await
+                            .unwrap()
+                            .unwrap(),
+                        req1
+                    );
+                    tokio::time::timeout(guard, m2_entered_rx.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+
+                    // Hold the store mutex on a blocking worker until released.
+                    let (locked_tx, locked_rx) = oneshot::channel();
+                    let (release_store_tx, release_store_rx) = std::sync::mpsc::channel();
+                    cleanup.track_store_release(release_store_tx.clone());
+                    let store_bg = store.clone();
+                    let holder = tokio::spawn(async move {
+                        store_bg
+                            .run(move |_| {
+                                let _ = locked_tx.send(());
+                                let _ = release_store_rx.recv();
+                                Ok(())
+                            })
+                            .await
+                    });
+                    tokio::time::timeout(guard, locked_rx)
+                        .await
+                        .unwrap()
+                        .unwrap();
+
+                    tx.send(Ok(WireFrame::Error {
+                        request_id: Some(req1.parse().unwrap()),
+                        payload: ErrorFrame::new(ErrorCode::Forbidden, "forbidden"),
+                    }))
+                    .await
+                    .unwrap();
+                    if !use_cancel {
+                        tx.send(Err(WsError::Replaced)).await.unwrap();
+                    }
+
+                    let started = tokio::time::Instant::now();
+                    m2_release_tx.send(()).unwrap();
+                    if use_cancel {
+                        // Wait until drain_after_failed_send has consumed Error(Forbidden) and
+                        // parked on recv() call #3 before cancelling.
+                        let reached = tokio::time::timeout(guard, async {
+                            while let Some(count) = recv_rx.recv().await {
+                                if count >= 3 {
+                                    return true;
+                                }
+                            }
+                            false
+                        })
+                        .await
+                        .unwrap();
+                        assert!(reached, "receiver ended unexpectedly before recv #3");
+                        cancel.cancel();
+                        tokio::time::timeout(guard, handle._tasks.join_next())
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .unwrap();
+                    } else {
+                        tokio::time::timeout(guard, async {
+                            while *handle.state.borrow_and_update() != SyncState::Replaced {
+                                handle.state.changed().await.unwrap();
+                            }
+                        })
+                        .await
+                        .unwrap();
+                    }
+                    assert_eq!(started.elapsed(), Duration::ZERO);
+
+                    release_store_tx.send(()).unwrap();
+                    tokio::time::timeout(guard, holder)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                }
+            },
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_send_read_handles_4012_4002_and_replays_on_plain_close() {
+        struct ReadScriptSender {
+            attempt: usize,
+            results: tokio::sync::Mutex<VecDeque<Result<String, WsError>>>,
+            sent: mpsc::UnboundedSender<(usize, ConversationRead)>,
+        }
+        impl SyncSender for ReadScriptSender {
+            async fn send_message(&self, _: MessageSend) -> Result<String, WsError> {
+                unreachable!()
+            }
+            async fn send_hello(&self, _: SyncHello) -> Result<(), WsError> {
+                Ok(())
+            }
+            async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
+                Ok(())
+            }
+            async fn send_conversation_read(
+                &self,
+                read: ConversationRead,
+            ) -> Result<String, WsError> {
+                let res = self
+                    .results
+                    .lock()
+                    .await
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(format!("read-{}", self.attempt)));
+                if res.is_ok() {
+                    let _ = self.sent.send((self.attempt, read));
+                }
+                res
+            }
+            async fn send_auth_refresh(&self, _: AuthRefresh) -> Result<(), WsError> {
+                Ok(())
+            }
+            async fn close(&self) -> Result<(), WsError> {
+                Ok(())
+            }
+        }
+
+        enum Expected {
+            Replaced,
+            SessionRevoked,
+            RetryAndResend,
+        }
+        struct Case {
+            terminal: WsError,
+            expected: Expected,
+        }
+        let cases = [
+            Case {
+                terminal: WsError::Replaced,
+                expected: Expected::Replaced,
+            },
+            Case {
+                terminal: WsError::SessionRevoked,
+                expected: Expected::SessionRevoked,
+            },
+            Case {
+                terminal: WsError::Closed(4010),
+                expected: Expected::RetryAndResend,
+            },
+        ];
+
+        let guard = Duration::from_secs(5);
+        for case in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.db");
+            let (own, _, _, conv) = test_ids();
+            let (store, account) = setup_store_and_account(&path, &[]).await;
+            let session = account.session_stamp().await.unwrap();
+            let cancel = CancellationToken::new();
+            let (changes, _) = broadcast::channel(super::CHAT_CHANGE_CAPACITY);
+            let (state_tx, mut state_rx) = watch::channel(SyncState::CatchingUp);
+            let driver = super::Driver {
+                api: CountingChatApi::default(),
+                account,
+                store,
+                session,
+                changes,
+                state: state_tx,
+                cancel: cancel.clone(),
+            };
+
+            let mut machine = SyncMachine::for_user(EventSeq(0), own);
+            assert!(
+                machine
+                    .handle(Input::LocalRead {
+                        conversation_id: conv,
+                        last_read_sequence: SequenceNumber(5),
+                    })
+                    .is_empty()
+            );
+
+            let outbound = Notify::new();
+            let mut wakeups = Wakeups {
+                outbound: &outbound,
+                send_pause: None,
+                paced: false,
+                caught_up: false,
+            };
+            let mut conversations = HashMap::new();
+
+            let (tx1, rx1) = mpsc::channel(8);
+            tx1.send(Ok(WireFrame::SyncCaughtUp {
+                request_id: None,
+                payload: SyncCaughtUp { head: EventSeq(0) },
+            }))
+            .await
+            .unwrap();
+            let (recv_tx, mut recv_rx) = mpsc::unbounded_channel();
+            let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
+            let sender1 = ReadScriptSender {
+                attempt: 0,
+                results: tokio::sync::Mutex::new([Err(WsError::ConnectionClosed)].into()),
+                sent: sent_tx.clone(),
+            };
+            let mut receiver1 = QueueReceiver {
+                rx: rx1,
+                recv_calls: 0,
+                on_recv: Some(recv_tx),
+            };
+
+            let disconnect = {
+                let conn1 = driver.connected(
+                    &mut machine,
+                    &mut conversations,
+                    &sender1,
+                    &mut receiver1,
+                    &mut wakeups,
+                    "access-0",
+                );
+                let control = async {
+                    let reached = tokio::time::timeout(guard, async {
+                        while let Some(count) = recv_rx.recv().await {
+                            if count >= 2 {
+                                return true;
+                            }
+                        }
+                        false
+                    })
+                    .await
+                    .unwrap();
+                    assert!(
+                        reached,
+                        "receiver ended before entering drain_after_failed_send"
+                    );
+                    assert_ne!(*state_rx.borrow_and_update(), SyncState::Live);
+                    tx1.send(Err(case.terminal)).await.unwrap();
+                };
+                let (disconnect, ()) = tokio::join!(conn1, control);
+                disconnect
+            };
+
+            match case.expected {
+                Expected::Replaced => {
+                    assert!(matches!(disconnect, Disconnect::Socket(WsError::Replaced)));
+                }
+                Expected::SessionRevoked => {
+                    assert!(matches!(
+                        disconnect,
+                        Disconnect::Socket(WsError::SessionRevoked)
+                    ));
+                }
+                Expected::RetryAndResend => {
+                    assert!(matches!(disconnect, Disconnect::Retry(None)));
+                    assert!(sent_rx.try_recv().is_err());
+
+                    machine.handle(Input::Disconnected);
+                    let (tx2, rx2) = mpsc::channel(8);
+                    let sender2 = ReadScriptSender {
+                        attempt: 1,
+                        results: tokio::sync::Mutex::new(VecDeque::new()),
+                        sent: sent_tx,
+                    };
+                    let mut receiver2 = QueueReceiver {
+                        rx: rx2,
+                        recv_calls: 0,
+                        on_recv: None,
+                    };
+                    let conn2 = driver.connected(
+                        &mut machine,
+                        &mut conversations,
+                        &sender2,
+                        &mut receiver2,
+                        &mut wakeups,
+                        "access-0",
+                    );
+                    let control2 = async {
+                        assert!(sent_rx.try_recv().is_err());
+                        tx2.send(Ok(WireFrame::SyncCaughtUp {
+                            request_id: None,
+                            payload: SyncCaughtUp { head: EventSeq(0) },
+                        }))
+                        .await
+                        .unwrap();
+                        let (attempt, read) = tokio::time::timeout(guard, sent_rx.recv())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        assert_eq!(attempt, 1);
+                        assert_eq!(
+                            read,
+                            ConversationRead {
+                                conversation_id: conv,
+                                last_read_sequence: SequenceNumber(5),
+                            }
+                        );
+                        tokio::time::timeout(guard, async {
+                            while *state_rx.borrow_and_update() != SyncState::Live {
+                                state_rx.changed().await.unwrap();
+                            }
+                        })
+                        .await
+                        .unwrap();
+                        cancel.cancel();
+                    };
+                    let (disconnect2, ()) = tokio::join!(conn2, control2);
+                    assert!(matches!(disconnect2, Disconnect::Stop));
+                }
+            }
+        }
     }
 }
