@@ -256,11 +256,25 @@
 
 ### BE-031 — Own and cancel every spawned task
 - **Level:** MUST
-- **Rule:** Every spawned server task MUST be tracked in a `JoinSet` and participate in `CancellationToken` shutdown, with task completion or failure observed and shutdown awaiting tracked tasks.
+- **Rule:** Every spawned server task MUST be tracked in a `JoinSet` and participate in `CancellationToken` shutdown, with task completion or failure observed and shutdown awaiting tracked tasks. Redis revocation tasks MUST obey ADR-054's connection, command, reconnect and recovery limits below.
 - **Why:** Connection and worker teardown cannot leave detached tasks or hidden failures.
-- **Source:** GOV; doc 04 §4 (prj-docs/04_repository_structure.md:216)
-- **Enforced by:** review:Does every spawn have an owning JoinSet and cancellation path with observed failures and an awaited shutdown?
+- **Source:** GOV; doc 04 §4 (prj-docs/04_repository_structure.md:216); ADR-054
+- **Enforced by:** review:Does every spawn have an owning JoinSet and cancellation path with observed failures and an awaited shutdown, and do Redis revocation tasks meet ADR-054 limits?
 - **Gate:** G2
+
+ADR-054 bounds (required; no Redis implementation exists yet):
+
+| Operation | Bound |
+|---|---|
+| Redis connection | 2-second timeout |
+| Subscribe, unsubscribe, publish | 2-second command timeout |
+| Reconnect | Exponential backoff starting at 1 second, capped at 30 seconds, full jitter within each cap |
+| Recovery scheduling | At least 1 second between batch starts, with event-driven notification |
+| Recovery batch | At most 100 sessions; 2 seconds total including pool acquisition |
+| Subscription reconciliation | At most 100 subscribes and 100 unsubscribes per round |
+| Retained zero-count users | When more than 5,000 wait, discard the Redis connection and start a new epoch |
+
+Fifty batches for 5,000 sessions require at least 49 seconds between first and last starts, plus subscription and query completion time. The separate pre-expiry current check is governed by `09_security_privacy.md` (SEC rules).
 
 ### BE-032 — Bound every server channel
 - **Level:** MUST NOT

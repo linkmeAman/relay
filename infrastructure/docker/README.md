@@ -14,6 +14,10 @@ All ports bind to `127.0.0.1` only:
 
 Compose project name is fixed to `relay-dev` in `compose.yml` so it does not collide with default project names or other local PostgreSQL instances (for example, test/CI dev DBs on port `55432`).
 
+ADR-055 (Accepted) requires both Compose and Redis integration tests to use
+`docker.io/library/redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe`.
+The table describes the current floating Compose image; applying the digest pin remains outstanding. No application code uses Redis yet. The selected client has no TLS feature: plaintext is restricted to loopback local development and automated test harnesses; decide and enable Redis TLS before any deployment (`SEC-023`).
+
 ## Setup
 
 1. Copy `.env.example` to `.env` at the repository root and replace placeholder values (never commit `.env`, `SEC-032`):

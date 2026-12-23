@@ -72,11 +72,13 @@
 
 ### TST-009 — Server integration tests use real PostgreSQL and Redis via testcontainers
 - **Level:** MUST
-- **Rule:** Integration tests in `server/relay-server/tests/` covering PostgreSQL transactions, outbox publication, authentication, and Redis behavior MUST run against real PostgreSQL and Redis via `testcontainers` in CI; database mocks MUST NOT be used in integration tests.
+- **Rule:** Integration tests in `server/relay-server/tests/` covering PostgreSQL transactions, outbox publication, authentication, and Redis behavior MUST run against real PostgreSQL and Redis via `testcontainers` in CI; database mocks MUST NOT be used in integration tests. Redis integration tests and local Compose MUST use ADR-055's image `docker.io/library/redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe`.
 - **Why:** Verifies SQL queries, unique constraints, locking (`FOR UPDATE SKIP LOCKED`), and Redis behavior against real engines.
-- **Source:** doc 01 §6; doc 03 §10; doc 04 §4
-- **Enforced by:** ci:cargo-test; test:server-integration; review:Do server integration tests use testcontainers with zero DB mocks?
+- **Source:** doc 01 §6; doc 03 §10; doc 04 §4; ADR-055
+- **Enforced by:** ci:cargo-test; test:server-integration; review:Do server integration tests use testcontainers with zero DB mocks and share ADR-055's Redis image digest with Compose?
 - **Gate:** G2
+
+Redis integration tests and the Compose digest pin are outstanding; existing PostgreSQL tests do not prove Redis behavior.
 
 ### TST-010 — Concurrency test for 100 parallel conversation sends
 - **Level:** MUST
@@ -154,9 +156,9 @@
 
 ### TST-019 — Refresh-token reuse detection and live revocation tests
 - **Level:** MUST
-- **Rule:** `server/relay-server/tests/` MUST verify that presenting a rotated refresh token revokes the entire session family and that revoking a device closes its live WebSocket connections and rejects subsequent requests.
+- **Rule:** `server/relay-server/tests/` MUST verify that presenting a rotated refresh token revokes the entire session family and that revoking a device closes its live WebSocket connections and rejects subsequent requests. Redis tests MUST cover cross-instance revocation, ADR-054's connection/command timeouts, jittered reconnect, recovery pacing/batch/query/subscription/epoch limits and pre-expiry fail-closed check including pool stalls, together with ADR-052's blocked-sink closure deadline.
 - **Why:** Prevents silent replay of stolen refresh tokens or lingering access on revoked devices.
-- **Source:** doc 01 §4; doc 01 §6; doc 03 §6; ADR-017
+- **Source:** doc 01 §4; doc 01 §6; doc 03 §6; ADR-017; ADR-052; ADR-054; ADR-055
 - **Enforced by:** ci:cargo-test; test:token-reuse-and-revocation
 - **Gate:** G4
 

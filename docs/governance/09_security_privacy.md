@@ -80,9 +80,9 @@
 
 ### SEC-010 — In-band access refresh
 - **Level:** MUST
-- **Rule:** Before access-token expiry the client MUST send an in-band `auth.refresh` with a new token; the server MUST allow a 30-second grace then close with 4001.
+- **Rule:** Before access-token expiry the client MUST send an in-band `auth.refresh` with a new token; the server MUST allow a 30-second grace then close with 4001. The grace MUST NOT extend work or delivery after the ADR-054 current check fails or times out.
 - **Why:** Renews connections without leaving expired credentials active indefinitely.
-- **Source:** ADR-017
+- **Source:** ADR-017; ADR-054
 - **Enforced by:** test:websocket_refresh_grace
 - **Gate:** G2
 
@@ -90,18 +90,18 @@
 - **Level:** MUST
 - **Rule:** Device or session revocation MUST set `revoked_at` and publish a control message on `user:{id}`; on notification gateways MUST immediately stop work on matching connections and initiate closure, attempting `4002` when the sink remains usable. Delivery is best effort: gateways MUST drop the socket and remove registry/closing-set ownership within ADR-052's single 2-second deadline from the earliest close trigger or closing-set entry (normal scheduling latency excluded), forcing transport drop on expiry without restarting the deadline, and reject revoked credentials on subsequent authentication or refresh.
 - **Why:** Revocation reaches active connections.
-- **Source:** ADR-017; ADR-052
+- **Source:** ADR-017; ADR-052; ADR-054; ADR-055
 - **Enforced by:** test:session_revocation_control; review:Are Redis publication on `user:{id}` and the multi-instance revocation test implemented (neither exists yet, both outstanding)?; review:Does P2 provide ADR-052 blocked-sink forced-drop and registry/closing-set cleanup tests within the single 2-second deadline (coverage outstanding)?
 - **Gate:** G2
 
-The existing `session_revocation_control` tests cover only in-process writable-sink revocation and credential rejection; Redis publication on `user:{id}` and the multi-instance revocation test do not exist yet and remain outstanding, as does ADR-052 blocked-sink deadline/ownership-cleanup coverage in P2.
+The existing `session_revocation_control` tests cover only in-process writable-sink revocation and credential rejection; Redis publication on `user:{id}` and the multi-instance revocation test do not exist yet and remain outstanding, as does ADR-052 blocked-sink deadline/ownership-cleanup coverage in P2. Redis revocation must use ADR-054's limits and ADR-055's client and pinned image; neither implementation nor evidence of those properties exists yet.
 
 ### SEC-012 — Redis outage revocation
 - **Level:** MUST
-- **Rule:** When Redis is unavailable, revocation MUST take effect at the next token refresh, at most 15 minutes later.
+- **Rule:** When Redis is unavailable, revocation MUST take effect at the next token refresh, at most 15 minutes later; the server MUST begin the PostgreSQL current check 3 seconds before token expiry with a 1-second total timeout including pool acquisition. On current-check failure or timeout it MUST stop work and delivery, leaving two seconds for ADR-052's socket deadline.
 - **Why:** Records the accepted delayed-revocation trade-off.
-- **Source:** ADR-017
-- **Enforced by:** test:revocation_during_redis_outage
+- **Source:** ADR-017; ADR-052; ADR-054
+- **Enforced by:** test:revocation_during_redis_outage; review:Does evidence cover the pre-expiry check, pool-inclusive timeout, fail-closed work and delivery stop, and ADR-052 closure (coverage outstanding)?
 - **Gate:** G2
 
 ### SEC-013 — Device session management
@@ -192,9 +192,9 @@ The existing `session_revocation_control` tests cover only in-process writable-s
 
 ### SEC-023 — Transport encryption
 - **Level:** MUST
-- **Rule:** Connections MUST use TLS in every deployed environment; only local development and automated test harnesses may use plaintext loopback connections (see 06_client_engine.md, CE rules).
+- **Rule:** Connections MUST use TLS in every deployed environment; only local development and automated test harnesses may use plaintext loopback connections (see 06_client_engine.md, CE rules). Redis TLS MUST be decided and enabled before deployment; ADR-055's selected client features enable no TLS.
 - **Why:** Protects data in transit.
-- **Source:** doc 03 §6; ADR-013
+- **Source:** doc 03 §6; ADR-013; ADR-055
 - **Enforced by:** review:Do all connections use TLS?
 - **Gate:** G2
 

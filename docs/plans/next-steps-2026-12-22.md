@@ -54,7 +54,7 @@
   - `governor` / `tower_governor` are named in `prj-docs/03_technology_stack.md:55` for in-process limiting, with Redis counters for cross-instance limits.
   - DEC-007 does not require an ADR for this dependency class.
   - The PR still needs WF-018 vetting, a WF-017 workspace declaration, a `deny.toml` wrapper entry like `redis` (line 82), and a cargo-audit run.
-  - ADR-049 proposes interim in-process counters and requires shared counters in Redis before a second server serves traffic; it remains Proposed.
+  - Accepted ADR-049 permits interim in-process counters and requires shared counters in Redis before a second server serves traffic.
 - **1a, smallest usable increment:**
   - SEC-020 per-user send bucket and SEC-022 per-connection frame bucket, replying `rate_limited` with `retry_after_ms`.
   - No client change: `relay-sync/src/lib.rs:291` already backs off and keeps pending sends.
@@ -91,11 +91,11 @@
 
 ## Phase 3: Cross-instance revocation (G2 rules SEC-011 and OPS-016; needs ADR-028)
 
-- Add the `redis` crate through the existing `deny.toml:82` wrapper.
+- Implement Accepted ADR-055: workspace `redis = "=1.8.5"`, defaults disabled, `tokio-comp` only, sole consumer `relay-server`, existing `deny.toml` wrapper and application lockfile; only a crate-scoped `xxhash-rust` / `BSL-1.0` licence exception. Pin integration tests and Compose to ADR-055's exact image digest. No code uses Redis yet; the first PR must provide size, ordered handling during pending commands, cancellation/shutdown, dependency/platform/advisory review and passing deny/audit evidence. Decide and enable TLS before deployment.
 - Redis SessionKicker publishes and subscribes on `user:{id}` (ADR-017).
 - Add a degraded gauge, plus a **real alert rule** committed under `infrastructure/monitoring/`.
-- Rate-limit counters move to Redis as proposed in ADR-049 before a second server instance serves traffic.
-- Tests: revoke across two instances; Redis down falls back to the 15-minute SEC-012 bound.
+- Rate-limit counters move to Redis under Accepted ADR-049 before a second server instance serves traffic.
+- Required tests (outstanding): revoke across two instances; exercise ADR-054 recovery/timeout/subscription/epoch bounds and the SEC-012 PostgreSQL check 3 s before expiry with a 1 s pool-inclusive timeout and fail-closed stop, leaving ADR-052's 2 s socket deadline. See the [Redis outage runbook](../runbooks/redis-outage.md).
 - WakeBus and presence are not in scope (ADR-009 trigger).
 
 ## Phase 4: Increment 4, receipts (G3 REL-021; ADR-016 and PRO-040 as specified, no new ADR)

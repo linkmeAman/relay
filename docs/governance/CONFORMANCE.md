@@ -117,7 +117,7 @@
 
 #### `04_backend.md` (15 rules)
 - **BE-030** (MUST, G2) — Move blocking CPU work off async workers (`review:Are all Argon2 and large-serialization call sites offloaded from async workers?`)
-- **BE-031** (MUST, G2) — Own and cancel every spawned task (`review:Does every spawn have an owning JoinSet and cancellation path with observed failures and an awaited shutdown?`)
+- **BE-031** (MUST, G2) — Own and cancel every spawned task (`review:Does every spawn have an owning JoinSet and cancellation path with observed failures and an awaited shutdown, and do Redis revocation tasks meet ADR-054 limits?`)
 - **BE-032** (MUST NOT, G2) — Bound every server channel (`review:Does every server channel have a finite capacity and a saturation path that preserves durable work?`)
 - **BE-033** (MUST, G2) — Disconnect overflowing outbound consumers (`review:Does exceeding a 256-frame outbound buffer close the connection with 4008 and permit cursor catch-up?`)
 - **BE-034** (MUST, G2) — Drain connections on shutdown (`review:Does shutdown reject new work, attempt 4010 when writable, enforce the shared 2-second closure deadline through socket-owner cleanup, and await both owned tasks?`)
@@ -163,7 +163,7 @@
 #### `11_operations.md` (7 rules)
 - **OPS-026** (MUST, G0) — Local infrastructure (`review:Does the evidence show that Docker Compose MUST be used for local infrastructure only?`)
 - **OPS-015** (MUST, G2) — Liveness endpoint (`review:Does the evidence show that `/healthz` MUST report liveness without checking dependencies?`)
-- **OPS-016** (MUST, G2) — Readiness endpoint (`review:Does the evidence show that `/readyz` MUST check PostgreSQL only, Redis outage MUST report degraded status with a metric and alert without making readiness fail?`)
+- **OPS-016** (MUST, G2) — Readiness endpoint (`review:Does readiness depend only on PostgreSQL, with Redis degradation metric and alert, and does revocation recovery obey ADR-054 limits?`)
 - **OPS-018** (MUST, G2) — Drain connections (`review:Does readiness become false before acceptance stops and closure starts, with best-effort 4010, the shared 2-second deadline and awaited actor/socket-owner completion?`)
 - **OPS-023** (MUST, G2) — Migration order (`review:Does the evidence show that Deployments MUST apply server migrations before deploying new code?`)
 - **OPS-024** (MUST, G2) — Startup configuration (`review:Does the evidence show that Deployment configuration MUST come from environment variables and be validated at startup?`)

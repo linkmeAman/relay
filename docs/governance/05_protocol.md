@@ -298,17 +298,17 @@ ADR-052 applies to every server closure, including idle and peer-initiated close
 
 ### PRO-032 — Refresh access tokens in-band via auth.refresh within a 30 s grace window
 - **Level:** MUST
-- **Rule:** Clients MUST send an in-band `auth.refresh` frame before their `15-minute` access token expires; `relay-server` MUST allow a `30-second` grace period after expiry and close unrefreshed connections with `4001`.
+- **Rule:** Clients MUST send an in-band `auth.refresh` frame before their `15-minute` access token expires; `relay-server` MUST allow a `30-second` grace period after expiry and close unrefreshed connections with `4001`. The grace MUST NOT extend work or delivery after ADR-054's pre-expiry current check fails or times out.
 - **Why:** Avoids tearing down and re-handshaking healthy connections every 15 minutes.
-- **Source:** ADR-017; doc 03 §6
+- **Source:** ADR-017; doc 03 §6; ADR-054
 - **Enforced by:** test:ws-auth-refresh
 - **Gate:** G2
 
 ### PRO-033 — Close revoked device or session connections with 4002
 - **Level:** MUST
-- **Rule:** On device or session revocation notification, `relay-server` MUST immediately stop work on matching live WebSocket connections and initiate closure, attempting `4002` when the sink remains usable; delivery is best effort and forced transport drop satisfies closure within ADR-052's single 2-second deadline from the earliest close trigger or closing-set entry (normal scheduling latency excluded). Revoked credentials MUST be rejected on subsequent authentication or refresh, retaining the at-most-15-minute access-token-lifetime fallback if Redis wake-up is unavailable.
+- **Rule:** On device or session revocation notification, `relay-server` MUST immediately stop work on matching live WebSocket connections and initiate closure, attempting `4002` when the sink remains usable; delivery is best effort and forced transport drop satisfies closure within ADR-052's single 2-second deadline from the earliest close trigger or closing-set entry (normal scheduling latency excluded). Revoked credentials MUST be rejected on subsequent authentication or refresh, retaining the at-most-15-minute fallback when Redis is unavailable with ADR-054's PostgreSQL current check starting 3 seconds before expiry, a 1-second total timeout including pool acquisition, and work and delivery stopped on failure or timeout.
 - **Why:** Stops compromised or removed devices from receiving new events or sending messages.
-- **Source:** ADR-017; doc 02 §3.4; ADR-052
+- **Source:** ADR-017; doc 02 §3.4; ADR-052; ADR-054
 - **Enforced by:** test:ws-session-revocation-4002
 - **Gate:** G2
 
