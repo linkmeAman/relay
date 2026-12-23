@@ -427,10 +427,8 @@ where
                 ErrorCode::UnsupportedVersion,
                 "unsupported protocol version",
             )?;
-            if self.send_outbound(err) {
-                let _ =
-                    self.send_outbound(WsFrame::Close(Some(CloseCode::ProtocolViolation.as_u16())));
-            }
+            self.handle
+                .trigger_protocol_close(err, CloseCode::ProtocolViolation);
             self.closing = true;
             return Ok(None);
         }

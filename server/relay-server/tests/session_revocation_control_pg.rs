@@ -478,6 +478,9 @@ async fn session_revocation_control_closes_live_connections_and_blocks_tokens() 
     let (status, _) =
         http_request(h.addr, "GET", "/v1/me", Some(&h.caller.access_token), None).await;
     assert_eq!(status, 200);
+    let body = json!({ "refresh_token": h.target.refresh_token }).to_string();
+    let (status, _) = http_request(h.addr, "POST", "/v1/auth/refresh", None, Some(&body)).await;
+    assert_eq!(status, 401);
 
     h.shutdown.cancel();
     let _: UserId = h.alice;
@@ -843,6 +846,130 @@ async fn revoked_late_upgrade_does_not_displace_live_successor() {
         hello(&mut live).await;
         live.close(None).await.unwrap();
     }
+
+    h.shutdown.cancel();
+}
+
+async fn assert_revoked_in_db(h: &Harness<RegistryKicker>, creds: &Credentials) {
+    assert_eq!(upgrade_status(&h.ws_url, &creds.access_token).await, 401);
+    let (status, _) = http_request(h.addr, "GET", "/v1/me", Some(&creds.access_token), None).await;
+    assert_eq!(status, 401);
+    let body = json!({ "refresh_token": creds.refresh_token }).to_string();
+    let (status, _) = http_request(h.addr, "POST", "/v1/auth/refresh", None, Some(&body)).await;
+    assert_eq!(status, 401);
+}
+
+/// ADR-040: displacing a same-device connection without revocation closes the old
+/// socket with 4012 and keeps the successor live.
+#[tokio::test]
+async fn same_device_replacement_emits_4012_and_keeps_successor_live() {
+    let h = harness(RegistryKicker::new).await;
+    let first = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+    let second = issue_session(&h.pool, &h.issuer, h.alice, first.device_id).await;
+
+    let mut sock_a = connect(&h.ws_url, &first.access_token).await;
+    hello(&mut sock_a).await;
+
+    let mut sock_b = connect(&h.ws_url, &second.access_token).await;
+    hello(&mut sock_b).await;
+
+    assert_eq!(close_code(&mut sock_a).await, Some(4012));
+    // Credentials of the replaced session remain valid (not revoked).
+    let (status, _) = http_request(h.addr, "GET", "/v1/me", Some(&first.access_token), None).await;
+    assert_eq!(status, 200);
+    hello(&mut sock_b).await;
+
+    sock_b.close(None).await.unwrap();
+    h.shutdown.cancel();
+}
+
+/// ADR-040: revocation before or after same-device replacement against real PostgreSQL.
+/// Hook-driven commit/send race barriers run in `transport::ws::upgrade::tests`.
+#[tokio::test]
+async fn m3_replacement_and_revocation_races() {
+    let h = harness(RegistryKicker::new).await;
+
+    // Revoke then replace -> 4002 for displaced; unrevoked successor stays live.
+    {
+        let s1 = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let s2 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+        let mut sock_a = connect(&h.ws_url, &s1.access_token).await;
+        hello(&mut sock_a).await;
+
+        let (status, _) = http_request(
+            h.addr,
+            "POST",
+            "/v1/auth/logout",
+            Some(&s1.access_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, 204);
+
+        let mut sock_b = connect(&h.ws_url, &s2.access_token).await;
+        assert_eq!(close_code(&mut sock_a).await, Some(4002));
+        assert_revoked_in_db(&h, &s1).await;
+        hello(&mut sock_b).await;
+        sock_b.close(None).await.unwrap();
+    }
+
+    // Revoke after 4012 is sent -> 4012 already sent; DB enforcement holds and successor stays live.
+    {
+        let s1 = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+        let s2 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+        let mut sock_a = connect(&h.ws_url, &s1.access_token).await;
+        hello(&mut sock_a).await;
+
+        let mut sock_b = connect(&h.ws_url, &s2.access_token).await;
+        assert_eq!(close_code(&mut sock_a).await, Some(4012));
+
+        let (status, _) = http_request(
+            h.addr,
+            "POST",
+            "/v1/auth/logout",
+            Some(&s1.access_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, 204);
+
+        assert_revoked_in_db(&h, &s1).await;
+        hello(&mut sock_b).await;
+        sock_b.close(None).await.unwrap();
+    }
+
+    h.shutdown.cancel();
+}
+
+/// ADR-040: chained replacement (A -> B -> C) followed by device revocation against real PostgreSQL.
+#[tokio::test]
+async fn m3_chained_replacement_revocation_closes_every_displaced_socket() {
+    let h = harness(RegistryKicker::new).await;
+
+    let s1 = issue_credentials(&h.pool, &h.issuer, h.alice).await;
+    let s2 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+    let s3 = issue_session(&h.pool, &h.issuer, h.alice, s1.device_id).await;
+
+    let mut sock_a = connect(&h.ws_url, &s1.access_token).await;
+    hello(&mut sock_a).await;
+
+    let mut sock_b = connect(&h.ws_url, &s2.access_token).await;
+    assert_eq!(close_code(&mut sock_a).await, Some(4012));
+    hello(&mut sock_b).await;
+
+    let mut sock_c = connect(&h.ws_url, &s3.access_token).await;
+    assert_eq!(close_code(&mut sock_b).await, Some(4012));
+    hello(&mut sock_c).await;
+
+    let path = format!("/v1/devices/{}", s1.device_id);
+    let (status, _) =
+        http_request(h.addr, "DELETE", &path, Some(&h.caller.access_token), None).await;
+    assert_eq!(status, 204);
+
+    assert_eq!(close_code(&mut sock_c).await, Some(4002));
+    assert_revoked_in_db(&h, &s1).await;
+    assert_revoked_in_db(&h, &s2).await;
+    assert_revoked_in_db(&h, &s3).await;
 
     h.shutdown.cancel();
 }

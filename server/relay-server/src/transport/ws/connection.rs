@@ -1,10 +1,13 @@
 use super::{
     handler::{peek_request_id, rate_limited_frame},
+    metrics::{CloseOutcome, CloseReason, InMemoryCloseMetrics, WsCloseMetrics},
     rate_limit::{FrameLimiter, FrameVerdict},
     registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry, PendingConnection},
 };
 use relay_protocol::{CloseCode, limits::MAX_FRAME_BYTES};
-use std::{future::Future, io, time::Duration};
+#[cfg(test)]
+use std::pin::Pin;
+use std::{future::Future, io, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
@@ -16,6 +19,24 @@ use tokio_util::sync::CancellationToken;
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 /// Maximum time without an inbound frame (PRO-028).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Server-side upper bound to finish every WebSocket closure (`ADR-052`).
+pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Fixed points around replacement close-commit at which a [`ReplaceHook`] is awaited.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReplaceStage {
+    /// Replacement was signalled; the close-commit lock decision has not run yet.
+    BeforeCommit,
+    /// Close-commit chose a close code under the registry lock; the close frame has not been sent yet.
+    BeforeSend,
+}
+
+/// Test seam awaited at each [`ReplaceStage`], so tests can interleave revocation
+/// deterministically with replacement close-commit. Compiled only for tests.
+#[cfg(test)]
+pub(super) type ReplaceHook =
+    Arc<dyn Fn(ReplaceStage) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Transport frames whose payloads are redacted in diagnostics (SEC-001).
 #[derive(Clone, PartialEq, Eq)]
@@ -48,6 +69,19 @@ pub trait FrameSink: Send + 'static {
     fn send(&mut self, frame: WsFrame) -> impl Future<Output = io::Result<()>> + Send;
     /// Closes are typed: only the PRO-019 private-range `CloseCode` values can be sent.
     fn close(&mut self, code: CloseCode) -> impl Future<Output = io::Result<()>> + Send;
+
+    /// Sends one final frame (such as `unsupported_version` before `4003`, `PRO-016`)
+    /// immediately before closing, sharing the connection's close deadline (`ADR-052`).
+    fn close_with_preface(
+        &mut self,
+        preface: WsFrame,
+        code: CloseCode,
+    ) -> impl Future<Output = io::Result<()>> + Send {
+        async move {
+            self.send(preface).await?;
+            self.close(code).await
+        }
+    }
 }
 
 /// Handles text frames serially and optionally queues a reply; routing belongs to the caller.
@@ -102,20 +136,21 @@ where
         sink,
         make_handler,
         drain,
+        Arc::new(InMemoryCloseMetrics::default()),
     )
 }
 
-/// Admits a connection reserved by [`ConnectionRegistry::reserve`] and spawns its actor.
-///
-/// A reservation that a revocation reached stays out of the registry and closes with
-/// 4002 before it handles any frame (SEC-011, PRO-033).
-pub(super) fn spawn_reserved<S, T, H, F>(
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_with_metrics<S, T, H, F>(
     tasks: &mut JoinSet<io::Result<()>>,
-    pending: PendingConnection,
+    registry: ConnectionRegistry,
+    identity: ConnectionIdentity,
     source: S,
     sink: T,
     make_handler: F,
     drain: CancellationToken,
+    metrics: Arc<dyn WsCloseMetrics>,
 ) -> ConnectionHandle
 where
     S: FrameSource,
@@ -123,46 +158,372 @@ where
     H: InboundHandler,
     F: FnOnce(ConnectionHandle) -> H,
 {
+    spawn_reserved(
+        tasks,
+        registry.reserve(identity),
+        source,
+        sink,
+        make_handler,
+        drain,
+        metrics,
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_with_replace_hook<S, T, H, F>(
+    tasks: &mut JoinSet<io::Result<()>>,
+    registry: ConnectionRegistry,
+    identity: ConnectionIdentity,
+    source: S,
+    sink: T,
+    make_handler: F,
+    drain: CancellationToken,
+    metrics: Arc<dyn WsCloseMetrics>,
+    replace_hook: ReplaceHook,
+) -> ConnectionHandle
+where
+    S: FrameSource,
+    T: FrameSink,
+    H: InboundHandler,
+    F: FnOnce(ConnectionHandle) -> H,
+{
+    spawn_reserved_with_hook(
+        tasks,
+        registry.reserve(identity),
+        source,
+        sink,
+        make_handler,
+        drain,
+        metrics,
+        Some(replace_hook),
+    )
+}
+
+/// Admits a connection reserved by [`ConnectionRegistry::reserve`] and spawns its actor.
+///
+/// A reservation that a revocation reached stays out of the registry and closes with
+/// 4002 before it handles any frame (SEC-011, PRO-033).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_reserved<S, T, H, F>(
+    tasks: &mut JoinSet<io::Result<()>>,
+    pending: PendingConnection,
+    source: S,
+    sink: T,
+    make_handler: F,
+    drain: CancellationToken,
+    metrics: Arc<dyn WsCloseMetrics>,
+) -> ConnectionHandle
+where
+    S: FrameSource,
+    T: FrameSink,
+    H: InboundHandler,
+    F: FnOnce(ConnectionHandle) -> H,
+{
+    spawn_reserved_inner(
+        tasks,
+        pending,
+        source,
+        sink,
+        make_handler,
+        drain,
+        metrics,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_reserved_with_hook<S, T, H, F>(
+    tasks: &mut JoinSet<io::Result<()>>,
+    pending: PendingConnection,
+    source: S,
+    sink: T,
+    make_handler: F,
+    drain: CancellationToken,
+    metrics: Arc<dyn WsCloseMetrics>,
+    replace_hook: Option<ReplaceHook>,
+) -> ConnectionHandle
+where
+    S: FrameSource,
+    T: FrameSink,
+    H: InboundHandler,
+    F: FnOnce(ConnectionHandle) -> H,
+{
+    spawn_reserved_inner(
+        tasks,
+        pending,
+        source,
+        sink,
+        make_handler,
+        drain,
+        metrics,
+        replace_hook,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_reserved_inner<S, T, H, F>(
+    tasks: &mut JoinSet<io::Result<()>>,
+    pending: PendingConnection,
+    source: S,
+    sink: T,
+    make_handler: F,
+    drain: CancellationToken,
+    metrics: Arc<dyn WsCloseMetrics>,
+    #[cfg(test)] replace_hook: Option<ReplaceHook>,
+) -> ConnectionHandle
+where
+    S: FrameSource,
+    T: FrameSink,
+    H: InboundHandler,
+    F: FnOnce(ConnectionHandle) -> H,
+{
+    let registry = pending.registry();
     let handle = pending.handle().clone();
     let handler = make_handler(handle.clone());
     // Capture the guard before spawning so abort-before-first-poll also unregisters.
     let (registration, outbound) = pending.admit();
     let task_handle = handle.clone();
     tasks.spawn(async move {
-        let _registration = registration;
-        run(source, sink, handler, outbound, task_handle, drain).await
+        run(
+            registration,
+            source,
+            sink,
+            handler,
+            outbound,
+            registry,
+            task_handle,
+            drain,
+            metrics,
+            #[cfg(test)]
+            replace_hook,
+        )
+        .await
     });
     handle
 }
 
+enum CloseAction {
+    Code(CloseReason, CloseCode),
+    Frame(CloseReason, WsFrame),
+    WithPreface(CloseReason, WsFrame, CloseCode),
+    Replace,
+}
+
+enum ReadExit {
+    Eof,
+    PeerClose(Option<u16>),
+    HandlerClose(Option<u16>),
+}
+
+fn take_protocol_close(handle: &ConnectionHandle) -> CloseAction {
+    let pending = handle
+        .protocol_close
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    match pending {
+        Some((preface, code)) => {
+            CloseAction::WithPreface(CloseReason::ProtocolViolation, preface, code)
+        }
+        None => CloseAction::Code(CloseReason::ProtocolViolation, CloseCode::ProtocolViolation),
+    }
+}
+
+fn take_peer_close(handle: &ConnectionHandle) -> Option<u16> {
+    handle
+        .peer_close
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .flatten()
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
+    registration: super::registry::Registration,
     mut source: S,
     mut sink: T,
     mut handler: H,
     outbound: mpsc::Receiver<WsFrame>,
+    registry: ConnectionRegistry,
     handle: ConnectionHandle,
     drain: CancellationToken,
+    metrics: Arc<dyn WsCloseMetrics>,
+    #[cfg(test)] replace_hook: Option<ReplaceHook>,
 ) -> io::Result<()> {
     let (activity, last_activity) = watch::channel(Instant::now());
     let (expiry, deadline) = watch::channel(handler.auth_deadline());
-    tokio::select! {
+
+    let action = tokio::select! {
         biased;
-        _ = drain.cancelled() => sink.close(CloseCode::ServerDraining).await,
-        _ = handle.revoke.cancelled() => sink.close(CloseCode::SessionRevoked).await,
-        _ = handle.overflow.cancelled() => sink.close(CloseCode::SlowConsumer).await,
-        _ = auth_expired(deadline) => sink.close(CloseCode::Unauthorized).await,
-        _ = idle(last_activity) => sink.send(WsFrame::Close(Some(1000))).await,
-        result = write_frames(&mut sink, outbound) => result,
+        _ = drain.cancelled() => {
+            handle.trigger_close_deadline();
+            Some(CloseAction::Code(CloseReason::ServerDraining, CloseCode::ServerDraining))
+        }
+        _ = handle.revoke.cancelled() => {
+            handle.trigger_close_deadline();
+            Some(CloseAction::Code(CloseReason::SessionRevoked, CloseCode::SessionRevoked))
+        }
+        _ = handle.replace.cancelled() => {
+            handle.trigger_close_deadline();
+            Some(CloseAction::Replace)
+        }
+        _ = handle.overflow.cancelled() => {
+            handle.trigger_close_deadline();
+            Some(CloseAction::Code(CloseReason::SlowConsumer, CloseCode::SlowConsumer))
+        }
+        _ = handle.protocol_close_token.cancelled() => {
+            handle.trigger_close_deadline();
+            Some(take_protocol_close(&handle))
+        }
+        _ = handle.peer_close_token.cancelled() => {
+            handle.trigger_close_deadline();
+            Some(CloseAction::Frame(
+                CloseReason::PeerClosed,
+                WsFrame::Close(take_peer_close(&handle)),
+            ))
+        }
+        _ = auth_expired(deadline) => {
+            handle.trigger_close_deadline();
+            Some(CloseAction::Code(CloseReason::Unauthorized, CloseCode::Unauthorized))
+        }
+        _ = idle(last_activity) => {
+            handle.trigger_close_deadline();
+            Some(CloseAction::Frame(CloseReason::IdleTimeout, WsFrame::Close(Some(1000))))
+        }
+        result = write_frames(&mut sink, outbound) => {
+            match result? {
+                Some(WsFrame::Close(code)) => {
+                    handle.trigger_close_deadline();
+                    Some(CloseAction::Frame(
+                        CloseReason::from_code(code),
+                        WsFrame::Close(code),
+                    ))
+                }
+                _ => None,
+            }
+        }
         result = read_frames(&mut source, &mut handler, &handle, activity, expiry) => {
             if handle.overflow.is_cancelled() {
-                return sink.close(CloseCode::SlowConsumer).await;
+                handle.trigger_close_deadline();
+                Some(CloseAction::Code(CloseReason::SlowConsumer, CloseCode::SlowConsumer))
+            } else if handle.protocol_close_token.is_cancelled() {
+                handle.trigger_close_deadline();
+                Some(take_protocol_close(&handle))
+            } else if handle.peer_close_token.is_cancelled() {
+                handle.trigger_close_deadline();
+                Some(CloseAction::Frame(
+                    CloseReason::PeerClosed,
+                    WsFrame::Close(take_peer_close(&handle)),
+                ))
+            } else {
+                match result? {
+                    ReadExit::Eof => None,
+                    ReadExit::PeerClose(code) => {
+                        handle.trigger_close_deadline();
+                        Some(CloseAction::Frame(CloseReason::PeerClosed, WsFrame::Close(code)))
+                    }
+                    ReadExit::HandlerClose(code) => {
+                        handle.trigger_close_deadline();
+                        Some(CloseAction::Frame(
+                            CloseReason::from_code(code),
+                            WsFrame::Close(code),
+                        ))
+                    }
+                }
             }
-            if let Some(close) = result? {
-                sink.send(close).await?;
-            }
-            Ok(())
         }
-    }
+    };
+
+    let Some(action) = action else {
+        drop(sink);
+        drop(registration);
+        return Ok(());
+    };
+
+    let (started_at, close_deadline) = handle.trigger_close_deadline();
+
+    let (reason, outcome, result) = match action {
+        CloseAction::Replace => {
+            let mut decided_reason = None;
+            let close_fut = async {
+                #[cfg(test)]
+                if let Some(hook) = &replace_hook {
+                    hook(ReplaceStage::BeforeCommit).await;
+                }
+                let code = registry.commit_replace(&handle);
+                let reason = CloseReason::from_code(Some(code.as_u16()));
+                decided_reason = Some(reason);
+                #[cfg(test)]
+                if let Some(hook) = &replace_hook {
+                    hook(ReplaceStage::BeforeSend).await;
+                }
+                sink.close(code).await
+            };
+            tokio::select! {
+                biased;
+                _ = sleep_until(close_deadline) => {
+                    let reason = decided_reason.unwrap_or_else(|| {
+                        if handle.revoke.is_cancelled() {
+                            CloseReason::SessionRevoked
+                        } else {
+                            CloseReason::ConnectionReplaced
+                        }
+                    });
+                    (reason, CloseOutcome::DeadlineExpired, Ok(()))
+                }
+                res = close_fut => {
+                    let reason = decided_reason.unwrap_or(CloseReason::ConnectionReplaced);
+                    match res {
+                        Ok(()) => (reason, CloseOutcome::Completed, Ok(())),
+                        Err(err) => (reason, CloseOutcome::Error, Err(err)),
+                    }
+                }
+            }
+        }
+        CloseAction::Code(reason, code) => {
+            tokio::select! {
+                biased;
+                _ = sleep_until(close_deadline) => (reason, CloseOutcome::DeadlineExpired, Ok(())),
+                res = sink.close(code) => match res {
+                    Ok(()) => (reason, CloseOutcome::Completed, Ok(())),
+                    Err(err) => (reason, CloseOutcome::Error, Err(err)),
+                }
+            }
+        }
+        CloseAction::Frame(reason, frame) => {
+            tokio::select! {
+                biased;
+                _ = sleep_until(close_deadline) => (reason, CloseOutcome::DeadlineExpired, Ok(())),
+                res = sink.send(frame) => match res {
+                    Ok(()) => (reason, CloseOutcome::Completed, Ok(())),
+                    Err(err) => (reason, CloseOutcome::Error, Err(err)),
+                }
+            }
+        }
+        CloseAction::WithPreface(reason, preface, code) => {
+            tokio::select! {
+                biased;
+                _ = sleep_until(close_deadline) => (reason, CloseOutcome::DeadlineExpired, Ok(())),
+                res = sink.close_with_preface(preface, code) => match res {
+                    Ok(()) => (reason, CloseOutcome::Completed, Ok(())),
+                    Err(err) => (reason, CloseOutcome::Error, Err(err)),
+                }
+            }
+        }
+    };
+
+    drop(sink);
+    drop(registration);
+    metrics.record_close(
+        reason,
+        outcome,
+        Instant::now().saturating_duration_since(started_at),
+    );
+    result
 }
 
 async fn read_frames<S: FrameSource, H: InboundHandler>(
@@ -171,13 +532,13 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
     handle: &ConnectionHandle,
     activity: watch::Sender<Instant>,
     expiry: watch::Sender<Option<Instant>>,
-) -> io::Result<Option<WsFrame>> {
+) -> io::Result<ReadExit> {
     let mut limiter = FrameLimiter::new(Instant::now());
     loop {
         tokio::select! {
             frame = source.next() => {
                 let Some(frame) = frame? else {
-                    return Ok(None);
+                    return Ok(ReadExit::Eof);
                 };
                 let now = Instant::now();
                 activity.send_replace(now);
@@ -203,7 +564,7 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
                         WsFrame::Text(text) => handler.handle(text).await?,
                         WsFrame::Ping(data) => Some(WsFrame::Pong(data)),
                         WsFrame::Pong(_) => None,
-                        WsFrame::Close(code) => return Ok(Some(WsFrame::Close(code))),
+                        WsFrame::Close(code) => return Ok(ReadExit::PeerClose(code)),
                     },
                 };
                 expiry.send_if_modified(|deadline| {
@@ -215,8 +576,8 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
                     true
                 });
                 if let Some(reply) = reply {
-                    if matches!(reply, WsFrame::Close(_)) {
-                        return Ok(Some(reply));
+                    if let WsFrame::Close(code) = reply {
+                        return Ok(ReadExit::HandlerClose(code));
                     }
                     handle.try_send(reply).map_err(|_| {
                         io::Error::new(io::ErrorKind::BrokenPipe, "outbound queue unavailable")
@@ -227,8 +588,8 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
                 wake?;
             }
         }
-        if handle.overflow.is_cancelled() {
-            return Ok(None);
+        if handle.overflow.is_cancelled() || handle.protocol_close_token.is_cancelled() {
+            return Ok(ReadExit::Eof);
         }
     }
 }
@@ -236,19 +597,21 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
 async fn write_frames<T: FrameSink>(
     sink: &mut T,
     mut outbound: mpsc::Receiver<WsFrame>,
-) -> io::Result<()> {
+) -> io::Result<Option<WsFrame>> {
     let mut heartbeat = interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         let frame = tokio::select! {
             _ = heartbeat.tick() => WsFrame::Ping(Vec::new()),
-            frame = outbound.recv() => match frame { Some(frame) => frame, None => return Ok(()) },
+            frame = outbound.recv() => match frame {
+                Some(frame) => frame,
+                None => return Ok(None),
+            },
         };
-        let is_close = matches!(frame, WsFrame::Close(_));
-        sink.send(frame).await?;
-        if is_close {
-            return Ok(());
+        if matches!(frame, WsFrame::Close(_)) {
+            return Ok(Some(frame));
         }
+        sink.send(frame).await?;
     }
 }
 

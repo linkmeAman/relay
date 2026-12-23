@@ -14,7 +14,7 @@ network and MUST NEVER publish the metrics port publicly.
 | Folder | Responsibility |
 |---|---|
 | `src/modules/` | Application use cases and repository ports by table owner. |
-| `src/observability/` | Prometheus `ServerMetrics`, `OutboxMetrics` adapter, and internal `/metrics` listener (`ADR-028`). |
+| `src/observability/` | Prometheus `ServerMetrics`, `OutboxMetrics` and `WsCloseMetrics` adapters, and internal `/metrics` listener (`ADR-028`). |
 | `src/infrastructure/postgres/` | PostgreSQL repositories, including the outbox writer and store. |
 | `src/infrastructure/outbox/` | Notification pointers, outbox ports, retry constants, and bounded in-process WakeBus. |
 | `src/infrastructure/email/` | SMTP email adapter. |

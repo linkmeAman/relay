@@ -10,11 +10,81 @@ use std::{
 
 use prometheus_client::{
     encoding::{EncodeLabelSet, EncodeLabelValue, LabelValueEncoder, prometheus_text, text},
-    metrics::{counter::Counter, family::Family, gauge::Gauge},
+    metrics::{counter::Counter, family::Family, gauge::Gauge, histogram::Histogram},
     registry::Registry,
 };
 
-use crate::infrastructure::outbox::publisher::OutboxMetrics;
+use crate::{
+    infrastructure::outbox::publisher::OutboxMetrics,
+    transport::ws::{CloseOutcome, CloseReason, WsCloseMetrics},
+};
+
+/// Bucket bounds in seconds for `relay_ws_close_duration_seconds`, dense around the
+/// 2-second close deadline (`ADR-052`).
+const WS_CLOSE_DURATION_BUCKETS: [f64; 8] = [0.005, 0.025, 0.1, 0.5, 1.0, 1.9, 2.1, 5.0];
+
+/// Every `reason` label value, used to pre-register the close series.
+const CLOSE_REASONS: [CloseReason; 9] = [
+    CloseReason::Unauthorized,
+    CloseReason::SessionRevoked,
+    CloseReason::ProtocolViolation,
+    CloseReason::SlowConsumer,
+    CloseReason::RateLimited,
+    CloseReason::ServerDraining,
+    CloseReason::ConnectionReplaced,
+    CloseReason::IdleTimeout,
+    CloseReason::PeerClosed,
+];
+
+/// Every `outcome` label value, used to pre-register the close series.
+const CLOSE_OUTCOMES: [CloseOutcome; 3] = [
+    CloseOutcome::Completed,
+    CloseOutcome::DeadlineExpired,
+    CloseOutcome::Error,
+];
+
+impl EncodeLabelValue for CloseReason {
+    fn encode(&self, encoder: &mut LabelValueEncoder) -> Result<(), fmt::Error> {
+        encoder.write_str(match self {
+            Self::Unauthorized => "unauthorized",
+            Self::SessionRevoked => "session_revoked",
+            Self::ProtocolViolation => "protocol_violation",
+            Self::SlowConsumer => "slow_consumer",
+            Self::RateLimited => "rate_limited",
+            Self::ServerDraining => "server_draining",
+            Self::ConnectionReplaced => "connection_replaced",
+            Self::IdleTimeout => "idle_timeout",
+            Self::PeerClosed => "peer_closed",
+        })
+    }
+}
+
+impl EncodeLabelValue for CloseOutcome {
+    fn encode(&self, encoder: &mut LabelValueEncoder) -> Result<(), fmt::Error> {
+        encoder.write_str(match self {
+            Self::Completed => "completed",
+            Self::DeadlineExpired => "deadline_expired",
+            Self::Error => "error",
+        })
+    }
+}
+
+/// Typed label set for `relay_ws_closes_total` (`ADR-028` §4, `ADR-052`).
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct WsCloseLabels {
+    pub reason: CloseReason,
+    pub outcome: CloseOutcome,
+}
+
+/// Typed label set for `relay_ws_close_duration_seconds` (`ADR-028` §4, `ADR-052`).
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct WsCloseDurationLabels {
+    pub outcome: CloseOutcome,
+}
+
+fn ws_close_duration_histogram() -> Histogram {
+    Histogram::new(WS_CLOSE_DURATION_BUCKETS)
+}
 
 /// Closed outcome label values for `relay_outbox_attempts_total` (`SEC-001`).
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -86,6 +156,8 @@ pub struct ServerMetrics {
     outbox_lag_seconds: Gauge<f64, AtomicU64>,
     outbox_purged: Counter,
     retention_runs: Family<RetentionRunLabels, Counter>,
+    ws_closes: Family<WsCloseLabels, Counter>,
+    ws_close_duration: Family<WsCloseDurationLabels, Histogram, fn() -> Histogram>,
 }
 
 impl Default for ServerMetrics {
@@ -95,7 +167,7 @@ impl Default for ServerMetrics {
 }
 
 impl ServerMetrics {
-    /// Creates an isolated `Registry` and registers all v1 outbox and retention metrics.
+    /// Creates an isolated `Registry` and registers all v1 outbox, retention and WebSocket close metrics.
     pub fn new() -> Self {
         let mut registry = Registry::default();
 
@@ -162,6 +234,31 @@ impl ServerMetrics {
             retention_runs.clone(),
         );
 
+        let ws_closes = Family::<WsCloseLabels, Counter>::default();
+        for reason in CLOSE_REASONS {
+            for outcome in CLOSE_OUTCOMES {
+                let _ = ws_closes.get_or_create(&WsCloseLabels { reason, outcome });
+            }
+        }
+        registry.register(
+            "relay_ws_closes",
+            "Total WebSocket close attempts by close reason and outcome",
+            ws_closes.clone(),
+        );
+
+        let ws_close_duration =
+            Family::<WsCloseDurationLabels, Histogram, fn() -> Histogram>::new_with_constructor(
+                ws_close_duration_histogram,
+            );
+        for outcome in CLOSE_OUTCOMES {
+            let _ = ws_close_duration.get_or_create(&WsCloseDurationLabels { outcome });
+        }
+        registry.register(
+            "relay_ws_close_duration_seconds",
+            "Seconds from the close trigger until the WebSocket close finished, by outcome",
+            ws_close_duration.clone(),
+        );
+
         Self {
             registry,
             outbox_attempts,
@@ -171,6 +268,8 @@ impl ServerMetrics {
             outbox_lag_seconds,
             outbox_purged,
             retention_runs,
+            ws_closes,
+            ws_close_duration,
         }
     }
 
@@ -189,6 +288,14 @@ impl ServerMetrics {
             lag_seconds: self.outbox_lag_seconds.clone(),
             purged: self.outbox_purged.clone(),
             retention_runs: self.retention_runs.clone(),
+        }
+    }
+
+    /// Returns a lightweight [`WsCloseMetrics`] adapter backed by this registry's handles.
+    pub fn ws_close(&self) -> PrometheusWsCloseMetrics {
+        PrometheusWsCloseMetrics {
+            closes: self.ws_closes.clone(),
+            duration: self.ws_close_duration.clone(),
         }
     }
 
@@ -275,5 +382,23 @@ impl OutboxMetrics for PrometheusOutboxMetrics {
                 outcome: RetentionOutcome::Error,
             })
             .inc();
+    }
+}
+
+/// Prometheus implementation of [`WsCloseMetrics`] wired in `bootstrap::run()` (`ADR-052`).
+#[derive(Clone, Debug)]
+pub struct PrometheusWsCloseMetrics {
+    closes: Family<WsCloseLabels, Counter>,
+    duration: Family<WsCloseDurationLabels, Histogram, fn() -> Histogram>,
+}
+
+impl WsCloseMetrics for PrometheusWsCloseMetrics {
+    fn record_close(&self, reason: CloseReason, outcome: CloseOutcome, duration: Duration) {
+        self.closes
+            .get_or_create(&WsCloseLabels { reason, outcome })
+            .inc();
+        self.duration
+            .get_or_create(&WsCloseDurationLabels { outcome })
+            .observe(duration.as_secs_f64());
     }
 }

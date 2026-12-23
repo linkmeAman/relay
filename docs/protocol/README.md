@@ -63,10 +63,15 @@ its tests pin every number (`ws_close_codes_match_protocol_table`).
   pending sends. Ordinary chat reads and sends never restart it; an explicit
   reconnect (`chat_reconnect`) or a lifecycle resume (`PRO-030`) does. The CLI
   prints `replaced`, exits with status 3 and keeps the saved session.
-- **Rollout:** clients understand `4012` before any server sends it. Until the
-  server change and the `ADR-040` rollout gate land, the server still closes a
-  replaced connection with `4002`, so this is additive on envelope version `1`
-  (`PRO-013`): no frame, field or existing close code changes meaning.
+- **Server behavior & rollout:** `relay-server` closes a replaced
+  connection with `4012` (or `4002` if a revocation reaches it before the
+  close-commit lock decision, `ADR-040`) and finishes every WebSocket closure
+  within 2 seconds (`ADR-052`). Under the `ADR-040` rollout gate, `4012` is
+  emitted in production only after every phone and CLI in use is upgraded to
+  handle `4012` (do not assume those upgrades have happened yet), or a verified
+  version-aware rollout is in place. See the [rollout runbook](../runbooks/connection-replacement-rollout.md).
+  With a verified rollout, this is additive on envelope version `1` (`PRO-013`):
+  no frame, field or existing close code changes meaning.
 
 ## Close code `4001`: bounded recovery (`ADR-042`, `PRO-020`, `CE-043`)
 

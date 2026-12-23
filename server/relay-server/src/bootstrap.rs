@@ -193,7 +193,8 @@ pub async fn run() -> anyhow::Result<()> {
         Arc::clone(&wake_bus),
         registry,
         ws_drain_token,
-    );
+    )
+    .with_close_metrics(Arc::new(metrics.ws_close()));
     let serve_result = serve_with_ordered_drain(
         listener,
         http::router_with_chat(state, conversations, ws_state.clone())
