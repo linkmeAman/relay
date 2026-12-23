@@ -8,12 +8,12 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use pasetors::{
     keys::{AsymmetricKeyPair, Generate},
     version4::V4,
@@ -53,7 +53,10 @@ use relay_server::{
     },
     transport::{
         http::{self, state::AppState},
-        ws::{ConnectionRegistry, EventSyncer, WsState, kicker::RegistryKicker},
+        ws::{
+            ConnectionRegistry, EventSyncer, SafetyPollMetrics, SafetyPollOutcome, WsState,
+            kicker::RegistryKicker,
+        },
     },
 };
 use serde_json::{Value, json};
@@ -63,7 +66,7 @@ use testcontainers_modules::{
     testcontainers::{ImageExt, runners::AsyncRunner},
 };
 use time::OffsetDateTime;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest, http::HeaderValue},
@@ -97,7 +100,10 @@ async fn issue_token(
     keys: &TokenKeyring,
     user: UserId,
 ) -> (String, DeviceId, SessionId) {
-    let device = DeviceId(Uuid::now_v7());
+    // Give each device a 14-second first poll phase.
+    let device = DeviceId(Uuid::from_u128(
+        Uuid::now_v7().as_u128() / 15_000_000_000 * 15_000_000_000 + 14_000_000_000,
+    ));
     let session = SessionId(Uuid::now_v7());
     let now = OffsetDateTime::now_utc();
     sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")
@@ -488,6 +494,59 @@ struct CountingSyncer {
     pages: AtomicUsize,
 }
 
+/// One connection's real sync service, with observable and gated reads.
+struct SafetyPollPgSync {
+    service: SyncService<PgUnitOfWork, PgSyncRepository>,
+    gate_enabled: AtomicBool,
+    gate: Semaphore,
+    started: mpsc::Sender<EventSeq>,
+    finished: mpsc::Sender<EventSeq>,
+}
+
+impl EventSyncer for SafetyPollPgSync {
+    async fn page(
+        &self,
+        user: UserId,
+        after: EventSeq,
+        limit: usize,
+    ) -> Result<EventPage, SyncError> {
+        if self.gate_enabled.load(Ordering::SeqCst) {
+            self.started.send(after).await.unwrap();
+            self.gate.acquire().await.unwrap().forget();
+        }
+        let result = self.service.page(user, after, limit).await;
+        self.finished.send(after).await.unwrap();
+        result
+    }
+}
+
+#[derive(Default)]
+struct SafetyPollPgWakeBus {
+    inner: InProcessWakeBus,
+    drop_hints: AtomicBool,
+    dropped: AtomicUsize,
+    forwarded: AtomicUsize,
+}
+
+impl WakeBus for SafetyPollPgWakeBus {
+    async fn publish(&self, user: UserId, head: EventSeq) -> Result<(), OutboxError> {
+        if self.drop_hints.load(Ordering::SeqCst) {
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        } else {
+            self.forwarded.fetch_add(1, Ordering::SeqCst);
+            self.inner.publish(user, head).await
+        }
+    }
+
+    async fn subscribe(
+        &self,
+        user: UserId,
+    ) -> Result<watch::Receiver<Option<EventSeq>>, OutboxError> {
+        self.inner.subscribe(user).await
+    }
+}
+
 impl EventSyncer for CountingSyncer {
     async fn page(
         &self,
@@ -676,5 +735,231 @@ async fn unrepresentable_event_resets_catch_up_and_live_delivery_until_the_next_
     cancel.cancel();
     ws_state.shutdown().await;
     server.await.unwrap().unwrap();
+    pool.close().await;
+}
+
+#[derive(Default)]
+struct PollMetrics(AtomicUsize);
+
+impl SafetyPollMetrics for PollMetrics {
+    fn record_poll(&self, outcome: SafetyPollOutcome) {
+        if outcome == SafetyPollOutcome::Behind {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[tokio::test]
+async fn safety_poll_pg_recovers_dropped_wakes_for_each_device() {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let db_url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let config =
+        DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
+    let pool = postgres::connect_pool(&config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+    let alice = insert_user(&pool, "poll_alice").await;
+    let bob = insert_user(&pool, "poll_bob").await;
+    let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+    let keys =
+        TokenKeyring::new("poll-test".into(), vec![("poll-test".into(), pair.secret)]).unwrap();
+    let (alice_token, _, _) = issue_token(&pool, &keys, alice).await;
+    let (bob_token, _, _) = issue_token(&pool, &keys, bob).await;
+    let (bob_second_token, _, _) = issue_token(&pool, &keys, bob).await;
+    let registry = ConnectionRegistry::default();
+    let auth = Arc::new(AuthService::new(
+        PgAuthPorts::new(
+            pool.clone(),
+            UnusedEmail,
+            RegistryKicker::new(registry.clone()),
+        ),
+        PasswordHasherPool::new(2),
+        keys,
+        "http://127.0.0.1".into(),
+    ));
+    let uow = PgUnitOfWork::new(pool.clone());
+    let conversations = Arc::new(ConversationHttpService::new(
+        ConversationsService::new(uow.clone(), PgConversationRepository, UuidV7Generator),
+        UserService::new(PgUserRepository::new(pool.clone())),
+        SyncService::new(uow.clone(), PgSyncRepository),
+        PgOutboxWriter,
+        PgMessageRepository,
+    ));
+    let (conversation, created) = conversations
+        .open_direct_by_handle(alice, Handle::parse("poll_bob").unwrap())
+        .await
+        .unwrap();
+    assert!(created);
+    let wake = Arc::new(SafetyPollPgWakeBus::default());
+    let mut publisher = OutboxPublisher::new(
+        PgOutboxStore::new(pool.clone()),
+        Arc::clone(&wake),
+        NoopPushPublisher,
+        Arc::new(AtomicOutboxMetrics::default()),
+    );
+    publisher.publish_batch().await.unwrap();
+    let cancel = CancellationToken::new();
+    let mut sockets = Vec::new();
+    let mut states = Vec::new();
+    let mut servers = Vec::new();
+    let mut syncers = Vec::new();
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    let metrics = Arc::new(PollMetrics::default());
+    for token in [&alice_token, &bob_token, &bob_second_token] {
+        let (start_tx, start_rx) = mpsc::channel(16);
+        let (end_tx, end_rx) = mpsc::channel(16);
+        let sync = Arc::new(SafetyPollPgSync {
+            service: SyncService::new(uow.clone(), PgSyncRepository),
+            gate_enabled: AtomicBool::new(true),
+            gate: Semaphore::new(1),
+            started: start_tx,
+            finished: end_tx,
+        });
+        let state = WsState::new(
+            Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone()))),
+            Arc::clone(&sync),
+            Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone()))),
+            Arc::clone(&wake),
+            registry.clone(),
+            cancel.clone(),
+        )
+        .with_safety_poll_metrics(metrics.clone());
+        let router = http::router_with_chat(
+            AppState::new(Arc::clone(&auth)),
+            Arc::clone(&conversations),
+            state.clone(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/v1/ws", listener.local_addr().unwrap());
+        servers.push(tokio::spawn(http::serve(listener, router, cancel.clone())));
+        sockets.push(connect_ws(&url, Some(token)).await);
+        states.push(state);
+        syncers.push(sync);
+        starts.push(start_rx);
+        ends.push(end_rx);
+    }
+    for i in 0..3 {
+        send_frame(&mut sockets[i], json!({"version": 1, "type": "sync.hello", "request_id": Uuid::now_v7(), "payload": {"cursor": 0}})).await;
+        assert_eq!(starts[i].recv().await, Some(EventSeq(0)));
+        assert_eq!(ends[i].recv().await, Some(EventSeq(0)));
+        assert_eq!(recv_json(&mut sockets[i]).await["type"], "event");
+        assert_eq!(recv_json(&mut sockets[i]).await["type"], "sync.caught_up");
+    }
+    wake.drop_hints.store(true, Ordering::SeqCst);
+    let request = Uuid::now_v7();
+    send_frame(&mut sockets[0], json!({"version": 1, "type": "message.send", "request_id": request, "payload": {"client_message_id": Uuid::now_v7(), "conversation_id": conversation.id, "content_type": "text/plain", "body": "first"}})).await;
+    let accepted = recv_json(&mut sockets[0]).await;
+    assert_eq!(accepted["type"], "message.accepted");
+    assert_eq!(accepted["request_id"], request.to_string());
+    let unpublished: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox_events WHERE published_at IS NULL AND NOT dead",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(unpublished >= 2);
+    assert!(publisher.publish_batch().await.unwrap() >= 2);
+    assert!(wake.dropped.load(Ordering::SeqCst) >= 2);
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox_events WHERE published_at IS NULL AND NOT dead",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 0);
+    for end in &mut ends {
+        assert!(end.try_recv().is_err());
+    }
+    for socket in &mut sockets {
+        assert!(socket.next().now_or_never().is_none());
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(15_005)).await;
+    let mut seen = [false; 3];
+    for _ in 0..10_000 {
+        for i in 0..3 {
+            if !seen[i]
+                && let Ok(after) = starts[i].try_recv()
+            {
+                assert_eq!(after, EventSeq(1));
+                seen[i] = true;
+            }
+        }
+        if seen.iter().all(|value| *value) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(seen.into_iter().all(|value| value));
+    for end in &mut ends {
+        assert!(end.try_recv().is_err());
+    }
+    for socket in &mut sockets {
+        assert!(socket.next().now_or_never().is_none());
+    }
+    tokio::time::resume();
+    for sync in &syncers {
+        sync.gate_enabled.store(false, Ordering::SeqCst);
+        sync.gate.add_permits(1);
+    }
+    for i in 0..3 {
+        assert_eq!(ends[i].recv().await, Some(EventSeq(1)));
+        let event = recv_json(&mut sockets[i]).await;
+        assert_eq!(event["type"], "event");
+        assert_eq!(event["payload"]["event_seq"], 2);
+        assert_eq!(
+            event["payload"]["message_id"],
+            accepted["payload"]["message_id"]
+        );
+    }
+    for _ in 0..10_000 {
+        if metrics.0.load(Ordering::SeqCst) == 3 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(metrics.0.load(Ordering::SeqCst), 3);
+    wake.drop_hints.store(false, Ordering::SeqCst);
+    let before = wake.forwarded.load(Ordering::SeqCst);
+    let request = Uuid::now_v7();
+    send_frame(&mut sockets[0], json!({"version": 1, "type": "message.send", "request_id": request, "payload": {"client_message_id": Uuid::now_v7(), "conversation_id": conversation.id, "content_type": "text/plain", "body": "second"}})).await;
+    let accepted = recv_json(&mut sockets[0]).await;
+    assert_eq!(accepted["type"], "message.accepted");
+    assert_eq!(accepted["request_id"], request.to_string());
+    assert!(publisher.publish_batch().await.unwrap() >= 2);
+    assert!(wake.forwarded.load(Ordering::SeqCst) >= before + 2);
+    for socket in &mut sockets {
+        let event = recv_json(socket).await;
+        assert_eq!(event["type"], "event");
+        assert_eq!(event["payload"]["event_seq"], 3);
+        assert_eq!(
+            event["payload"]["message_id"],
+            accepted["payload"]["message_id"]
+        );
+        let marker = Uuid::now_v7();
+        send_frame(
+            socket,
+            json!({"version": 1, "type": "sync.ack", "request_id": marker, "payload": {}}),
+        )
+        .await;
+        let reply = recv_json(socket).await;
+        assert_eq!(reply["type"], "error");
+        assert_eq!(reply["request_id"], marker.to_string());
+    }
+    cancel.cancel();
+    for state in states {
+        state.shutdown().await;
+    }
+    for server in servers {
+        server.await.unwrap().unwrap();
+    }
     pool.close().await;
 }

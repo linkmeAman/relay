@@ -8,6 +8,22 @@ Changing or removing an existing fixture is a compatibility event: the PR
 must carry the `compat` label and document its impact on deployed clients
 (PRO-005).
 
+## Safety polling (`ADR-057`, `BE-027`)
+
+Each connection starts a 15-second timer, phased by device ID. A poll position
+exists only after that connection queues `sync.caught_up`; it starts at that
+hello's head and advances as events are queued. A new valid hello or a reset
+clears it. Without a position, a tick reads nothing and sends nothing; a
+successful hello restores it. Poll catch-up sends events without another
+`sync.caught_up` and does not refresh the inbound idle deadline.
+
+With a position, a comparison starts within 15 seconds under prompt scheduling
+when idle, or after an in-flight read and at most one waiting frame. Missed
+ticks during a read collapse into one comparison. A storage error retains the
+last queued position for the next tick. Query, page turns and socket writes can
+take longer; this is not a 15-second delivery guarantee. Existing reset and
+invariant-error handling applies. No wire format changes.
+
 ## `sync.reset_required` pre-snapshot head (`ADR-029`, `PRO-013`–`PRO-015`, `PRO-038`)
 
 - **Capture timing:** The server captures the authenticated caller's committed

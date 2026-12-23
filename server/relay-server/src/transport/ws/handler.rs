@@ -31,6 +31,7 @@ use crate::{
 use super::{
     ConnectionHandle, ConnectionIdentity, WsFrame,
     connection::InboundHandler,
+    metrics::{NoopSafetyPollMetrics, SafetyPollMetrics, SafetyPollOutcome},
     rate_limit::{SendLimiter, retry_after_ms},
     receipts::{ReceiptOperation, ReceiptWriter},
 };
@@ -94,6 +95,10 @@ pub struct WsHandler<M, S, R, W> {
     last_sent: Option<EventSeq>,
     /// Head of a wake already taken from `wake_rx`; a page is owed while this is set.
     pending_wake: Option<EventSeq>,
+    poll_position: Option<EventSeq>,
+    poll_active: bool,
+    poll_behind: bool,
+    poll_metrics: Arc<dyn SafetyPollMetrics>,
     closing: bool,
 }
 
@@ -106,6 +111,8 @@ enum PageOutcome {
     },
     /// Streaming ended, with the reset or error frame to send unless the outbound queue is gone.
     Stopped(Option<WsFrame>),
+    PollError,
+    Reset(WsFrame),
 }
 
 impl<M, S, R, W> WsHandler<M, S, R, W>
@@ -138,8 +145,17 @@ where
             wake_rx: None,
             last_sent: None,
             pending_wake: None,
+            poll_position: None,
+            poll_active: false,
+            poll_behind: false,
+            poll_metrics: Arc::new(NoopSafetyPollMetrics),
             closing: false,
         }
+    }
+
+    pub(super) fn with_poll_metrics(mut self, metrics: Arc<dyn SafetyPollMetrics>) -> Self {
+        self.poll_metrics = metrics;
+        self
     }
 
     async fn handle_message_send(
@@ -257,6 +273,8 @@ where
         // This hello replaces the stream an owed page belonged to and pages the log itself;
         // wakes published from here on stay unseen in `wake_rx`.
         self.pending_wake = None;
+        self.poll_position = None;
+        self.poll_active = false;
 
         // Subscribe before paging so any wake published during catch-up is observed afterwards.
         if self.wake_rx.is_none() {
@@ -279,20 +297,26 @@ where
 
         let mut cursor = hello.cursor;
         loop {
-            match self.send_page(cursor, request_id).await? {
+            match self.send_page(cursor, request_id, false).await? {
                 PageOutcome::More(next) => {
                     cursor = next;
                     // Let `write_frames` drain the bounded outbound queue between pages.
                     tokio::task::yield_now().await;
                 }
                 PageOutcome::CaughtUp { head } => {
-                    return Ok(Some(encode_envelope(
+                    let frame = encode_envelope(
                         FrameType::SyncCaughtUp,
                         request_id,
                         SyncCaughtUp { head },
-                    )?));
+                    )?;
+                    if self.send_outbound(frame) {
+                        self.poll_position = Some(head);
+                    }
+                    return Ok(None);
                 }
                 PageOutcome::Stopped(frame) => return Ok(frame),
+                PageOutcome::PollError => return Ok(None),
+                PageOutcome::Reset(frame) => return Ok(Some(frame)),
             }
         }
     }
@@ -302,6 +326,8 @@ where
         self.last_sent = None;
         self.wake_rx = None;
         self.pending_wake = None;
+        self.poll_position = None;
+        self.poll_active = false;
     }
 
     /// Reads one page after `cursor` and queues its events (`BE-014`).
@@ -309,6 +335,7 @@ where
         &mut self,
         mut cursor: EventSeq,
         request_id: Option<Uuid>,
+        poll: bool,
     ) -> io::Result<PageOutcome> {
         let page = match self
             .sync
@@ -316,13 +343,14 @@ where
             .await
         {
             Ok(page) => page,
+            Err(SyncError::Storage(_)) if poll => return Ok(PageOutcome::PollError),
             Err(SyncError::ResetRequired { head }) => {
                 self.stop_stream();
-                return Ok(PageOutcome::Stopped(Some(encode_envelope(
+                return Ok(PageOutcome::Reset(encode_envelope(
                     FrameType::SyncResetRequired,
                     request_id,
                     SyncResetRequired { head: Some(head) },
-                )?)));
+                )?));
             }
             Err(
                 err @ (SyncError::Storage(_)
@@ -371,6 +399,12 @@ where
             // neither repeat nor skip an event.
             cursor = ev.event_seq;
             self.last_sent = Some(ev.event_seq);
+            if self.poll_position.is_some() {
+                self.poll_position = Some(ev.event_seq);
+            }
+            if poll {
+                self.poll_behind = true;
+            }
         }
 
         if page.caught_up {
@@ -571,6 +605,54 @@ where
     R: ReceiptWriter,
     W: WakeBus + 'static,
 {
+    fn poll_phase(&self) -> Duration {
+        Duration::from_nanos((self.identity.device_id.0.as_u128() % 15_000_000_000) as u64)
+    }
+
+    fn poll_pending(&self) -> bool {
+        self.poll_active
+    }
+
+    async fn safety_poll(&mut self, start: bool) -> io::Result<()> {
+        if start {
+            self.poll_behind = false;
+            if self.poll_position.is_none() {
+                self.poll_metrics.record_poll(SafetyPollOutcome::NoPosition);
+                return Ok(());
+            }
+            self.poll_active = true;
+        }
+        let Some(position) = self.poll_position else {
+            self.poll_active = false;
+            return Ok(());
+        };
+        let outcome = match self.send_page(position, None, true).await? {
+            PageOutcome::More(_) => {
+                tokio::task::yield_now().await;
+                return Ok(());
+            }
+            PageOutcome::CaughtUp { .. } => {
+                if self.poll_behind {
+                    SafetyPollOutcome::Behind
+                } else {
+                    SafetyPollOutcome::Current
+                }
+            }
+            PageOutcome::Reset(frame) => {
+                let _ = self.send_outbound(frame);
+                SafetyPollOutcome::Reset
+            }
+            PageOutcome::PollError => SafetyPollOutcome::Error,
+            PageOutcome::Stopped(Some(frame)) => {
+                let _ = self.send_outbound(frame);
+                SafetyPollOutcome::Error
+            }
+            PageOutcome::Stopped(None) => return Ok(()),
+        };
+        self.poll_active = false;
+        self.poll_metrics.record_poll(outcome);
+        Ok(())
+    }
     async fn handle(&mut self, text: String) -> io::Result<Option<WsFrame>> {
         if self.closing {
             return Ok(None);
@@ -680,7 +762,7 @@ where
             self.pending_wake = None;
             return Ok(());
         };
-        match self.send_page(last_sent, None).await? {
+        match self.send_page(last_sent, None, false).await? {
             // The next page stays owed. Let `write_frames` drain the bounded outbound queue first.
             PageOutcome::More(_) => {
                 tokio::task::yield_now().await;
@@ -690,10 +772,14 @@ where
             PageOutcome::Stopped(Some(frame)) => {
                 let _ = self.send_outbound(frame);
             }
+            PageOutcome::PollError => {}
+            PageOutcome::Reset(frame) => {
+                let _ = self.send_outbound(frame);
+            }
         }
         // Also after a paging error, so a failing query cannot spin: clients reconnect on the
         // retryable `internal` frame, any later wake pages from `last_sent` again, and the rest is
-        // left to the safety poll that `BE-027` still requires.
+        // left to the next safety poll.
         self.pending_wake = None;
         Ok(())
     }
@@ -757,7 +843,7 @@ pub(super) fn rate_limited_frame(request_id: Option<Uuid>, wait: Duration) -> io
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::{
@@ -1226,6 +1312,7 @@ mod tests {
         sync: Arc<FakeSync>,
         receipts: Arc<FakeReceipts>,
         receipt_metrics: Arc<InMemoryReceiptMetrics>,
+        poll_metrics: Arc<PollCounts>,
         wake_bus: Arc<InProcessWakeBus>,
         registry: ConnectionRegistry,
         tasks: JoinSet<io::Result<()>>,
@@ -1244,7 +1331,8 @@ mod tests {
         fn start_with(block_close: bool) -> Self {
             let identity = ConnectionIdentity {
                 user_id: UserId(Uuid::from_u128(1)),
-                device_id: DeviceId(Uuid::from_u128(2)),
+                // The device ID gives this harness a 7-second poll phase.
+                device_id: DeviceId(Uuid::from_u128(7_000_000_000)),
                 session_id: SessionId(Uuid::from_u128(3)),
                 family: None,
             };
@@ -1252,6 +1340,7 @@ mod tests {
             let sync = Arc::new(FakeSync::default());
             let receipts = Arc::new(FakeReceipts::default());
             let receipt_metrics = Arc::new(InMemoryReceiptMetrics::default());
+            let poll_metrics = Arc::new(PollCounts::default());
             let metered_receipts = Arc::new(MeteredReceipts::new(
                 Arc::clone(&receipts),
                 Arc::clone(&receipt_metrics),
@@ -1267,6 +1356,7 @@ mod tests {
             let s = Arc::clone(&sync);
             let r = Arc::clone(&metered_receipts);
             let w = Arc::clone(&wake_bus);
+            let poll_sink = Arc::clone(&poll_metrics);
             let handle = spawn_with(
                 &mut tasks,
                 registry.clone(),
@@ -1276,7 +1366,10 @@ mod tests {
                     frames: out_tx,
                     block_close,
                 },
-                move |handle| WsHandler::new(identity, m, s, r, w, SendLimiter::default(), handle),
+                move |handle| {
+                    WsHandler::new(identity, m, s, r, w, SendLimiter::default(), handle)
+                        .with_poll_metrics(poll_sink)
+                },
                 drain.clone(),
             );
             Self {
@@ -1284,6 +1377,7 @@ mod tests {
                 sync,
                 receipts,
                 receipt_metrics,
+                poll_metrics,
                 wake_bus,
                 registry,
                 tasks,
@@ -1734,6 +1828,21 @@ mod tests {
         assert_eq!(caught_up["type"], "sync.caught_up");
         assert_eq!(caught_up["payload"]["head"], 320);
 
+        h.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_streams_more_than_outbound_buffer_across_pages() {
+        let mut h = Harness::start_live().await;
+        h.sync.state.lock().unwrap().page_size = 100;
+        h.commit_events(1..=320);
+        tokio::time::advance(Duration::from_secs(7)).await;
+        for expected_seq in 1..=320 {
+            let ev = h.recv_json().await;
+            assert_eq!(ev["type"], "event");
+            assert_eq!(ev["payload"]["event_seq"], expected_seq);
+        }
+        assert!(h.out_rx.try_recv().is_err());
         h.shutdown().await;
     }
 
@@ -2413,6 +2522,1179 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_idle_event_does_not_extend_deadline() {
+        let mut h = Harness::start_live().await;
+        let mut gate = h.sync.gate_pages();
+        h.commit_events(1..=1);
+        let before = h.sync.page_calls();
+        tokio::time::advance(Duration::from_secs(15)).await;
+        assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+        assert_eq!(h.sync.page_calls(), before + 1);
+        assert!(h.out_rx.try_recv().is_err());
+        h.sync.open_gate(&gate);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        let WsFrame::Text(event) = h.out_rx.try_recv().unwrap() else {
+            panic!("expected poll event")
+        };
+        let event: Value = serde_json::from_str(&event).unwrap();
+        assert_eq!(event["type"], "event");
+        assert_eq!(event["payload"]["event_seq"], 1);
+        h.wake(1).await;
+        tokio::task::yield_now().await;
+        assert!(h.out_rx.try_recv().is_err());
+        tokio::time::advance(Duration::from_secs(44)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        while let Ok(frame) = h.out_rx.try_recv() {
+            assert!(matches!(frame, WsFrame::Ping(_)), "{frame:?}");
+        }
+        assert!(!h.registry.is_empty());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        let mut closed = false;
+        while let Ok(frame) = h.out_rx.try_recv() {
+            match frame {
+                WsFrame::Ping(_) => {}
+                WsFrame::Close(Some(1000)) => closed = true,
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+        assert!(closed, "silent connection must close at the idle deadline");
+        h.shutdown().await;
+    }
+
+    #[derive(Default)]
+    struct PollCounts(Mutex<Vec<SafetyPollOutcome>>);
+
+    impl SafetyPollMetrics for PollCounts {
+        fn record_poll(&self, outcome: SafetyPollOutcome) {
+            self.0.lock().unwrap().push(outcome);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_metrics_multi_page_and_stale_wake() {
+        let mut h = Harness::start_live().await;
+        h.sync.state.lock().unwrap().page_size = 1;
+        h.commit_events(1..=2);
+        let mut gate = h.sync.gate_pages();
+        tokio::time::advance(Duration::from_secs(7)).await;
+        assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+        assert!(h.poll_metrics.0.lock().unwrap().is_empty());
+        gate.release_one();
+        assert_eq!(gate.entered.recv().await, Some(EventSeq(1)));
+        assert!(h.poll_metrics.0.lock().unwrap().is_empty());
+        gate.release_one();
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            *h.poll_metrics.0.lock().unwrap(),
+            vec![SafetyPollOutcome::Behind]
+        );
+        assert_eq!(h.sync.page_calls(), 3);
+        for seq in 1..=2 {
+            let WsFrame::Text(text) = h.out_rx.try_recv().unwrap() else {
+                panic!("expected poll event")
+            };
+            let event: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(event["type"], "event");
+            assert_eq!(event["payload"]["event_seq"], seq);
+        }
+        assert!(h.out_rx.try_recv().is_err());
+        h.wake(2).await;
+        let marker = h.queue_message().await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        let WsFrame::Text(text) = h.out_rx.try_recv().unwrap() else {
+            panic!("expected marker")
+        };
+        let reply: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(reply["type"], "message.accepted");
+        assert_eq!(reply["request_id"], marker.to_string());
+        assert!(h.out_rx.try_recv().is_err());
+        assert!(gate.entered.try_recv().is_err());
+        assert_eq!(h.sync.page_calls(), 3);
+        assert_eq!(
+            *h.poll_metrics.0.lock().unwrap(),
+            vec![SafetyPollOutcome::Behind]
+        );
+        h.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_metrics_one_outcome_per_completed_poll() {
+        let identity = ConnectionIdentity {
+            user_id: UserId(Uuid::from_u128(1)),
+            device_id: DeviceId(Uuid::from_u128(2)),
+            session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
+        };
+        let sync = Arc::new(FakeSync::default());
+        sync.state.lock().unwrap().page_size = 1;
+        let metrics = Arc::new(PollCounts::default());
+        let (handle, mut frames) = ConnectionHandle::channel(0);
+        let mut handler = WsHandler::new(
+            identity,
+            Arc::new(FakeMessaging::default()),
+            Arc::clone(&sync),
+            Arc::new(FakeReceipts::default()),
+            Arc::new(InProcessWakeBus::default()),
+            SendLimiter::default(),
+            handle,
+        )
+        .with_poll_metrics(metrics.clone());
+        handler.safety_poll(true).await.unwrap();
+        assert!(
+            handler
+                .handle_sync_hello(None, json!({"cursor": 0}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(frames.try_recv(), Ok(WsFrame::Text(_))));
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(
+            *metrics.0.lock().unwrap(),
+            vec![SafetyPollOutcome::NoPosition, SafetyPollOutcome::Current]
+        );
+        sync.push_event(msg_event(identity.user_id, 1, 10, 101, 1));
+        sync.push_event(msg_event(identity.user_id, 2, 10, 102, 2));
+        let mut gate = sync.gate_pages();
+        let (page, ()) = tokio::join!(handler.safety_poll(true), async {
+            assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+            gate.release_one();
+        });
+        page.unwrap();
+        assert!(handler.poll_pending());
+        assert_eq!(metrics.0.lock().unwrap().len(), 2);
+        let (page, ()) = tokio::join!(handler.safety_poll(false), async {
+            assert_eq!(gate.entered.recv().await, Some(EventSeq(1)));
+            sync.open_gate(&gate);
+        });
+        page.unwrap();
+        assert_eq!(
+            *metrics.0.lock().unwrap(),
+            vec![
+                SafetyPollOutcome::NoPosition,
+                SafetyPollOutcome::Current,
+                SafetyPollOutcome::Behind
+            ]
+        );
+        for seq in 1..=2 {
+            let WsFrame::Text(text) = frames.try_recv().unwrap() else {
+                panic!("expected event")
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap()["payload"]["event_seq"],
+                seq
+            );
+        }
+        sync.state.lock().unwrap().next_error = Some(SyncError::Storage(StorageError));
+        handler.safety_poll(true).await.unwrap();
+        handler.poll_position = Some(EventSeq(3));
+        handler.safety_poll(true).await.unwrap();
+        assert!(matches!(frames.try_recv(), Ok(WsFrame::Text(_))));
+        assert!(frames.try_recv().is_err());
+        assert_eq!(
+            *metrics.0.lock().unwrap(),
+            vec![
+                SafetyPollOutcome::NoPosition,
+                SafetyPollOutcome::Current,
+                SafetyPollOutcome::Behind,
+                SafetyPollOutcome::Error,
+                SafetyPollOutcome::Reset
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_close_between_pages_cancels_without_outcome() {
+        let mut h = Harness::start_live().await;
+        h.sync.state.lock().unwrap().page_size = 1;
+        let mut gate = h.sync.gate_pages();
+        h.commit_events(1..=3);
+        tokio::time::advance(Duration::from_secs(7)).await;
+        assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+        assert_eq!(h.sync.page_calls(), 2);
+        assert!(h.poll_metrics.0.lock().unwrap().is_empty());
+        h.in_tx.send(Ok(WsFrame::Close(Some(1000)))).await.unwrap();
+        gate.release_one();
+        h.tasks.join_next().await.unwrap().unwrap().unwrap();
+        assert_eq!(h.sync.page_calls(), 2);
+        assert!(gate.entered.try_recv().is_err());
+        assert!(h.poll_metrics.0.lock().unwrap().is_empty());
+        let mut closed = false;
+        while let Ok(frame) = h.out_rx.try_recv() {
+            match frame {
+                WsFrame::Close(Some(1000)) => closed = true,
+                WsFrame::Text(text) => {
+                    let event: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(event["type"], "event");
+                    assert_eq!(event["payload"]["event_seq"], 1);
+                }
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+        assert!(closed);
+        assert!(h.registry.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_cadence_phase_spreads_full_device_ids() {
+        let base = 0x01900000000070008000000000000000_u128;
+        let interval = 15_000_000_000_u128;
+        let identity = ConnectionIdentity {
+            user_id: UserId(Uuid::from_u128(1)),
+            device_id: DeviceId(Uuid::from_u128(base)),
+            session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
+        };
+        let (handle, _frames) = ConnectionHandle::channel(0);
+        let mut handler = WsHandler::new(
+            identity,
+            Arc::new(FakeMessaging::default()),
+            Arc::new(FakeSync::default()),
+            Arc::new(FakeReceipts::default()),
+            Arc::new(InProcessWakeBus::default()),
+            SendLimiter::default(),
+            handle,
+        );
+        for expected in [0_u128, 5_000_000_000, 10_000_000_000, 14_999_999_999] {
+            let id = base + (expected + interval - base % interval) % interval;
+            assert_eq!(id >> 80, base >> 80);
+            handler.identity.device_id = DeviceId(Uuid::from_u128(id));
+            let phase = handler.poll_phase();
+            assert_eq!(phase, Duration::from_nanos(expected as u64));
+            handler.identity.device_id = DeviceId(Uuid::from_u128(id));
+            assert_eq!(handler.poll_phase(), phase);
+            assert!(phase < Duration::from_secs(15));
+        }
+        handler.identity.device_id = DeviceId(Uuid::from_u128(base));
+        let phase = handler.poll_phase();
+        handler.identity.device_id = DeviceId(Uuid::from_u128(base ^ (1_u128 << 80)));
+        assert_ne!(handler.poll_phase(), phase);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_hello_between_waiting_frame_interleaving() {
+        for case in ["reset", "successful_hello", "failed_hello", "ack", "read"] {
+            let mut h = Harness::start_live().await;
+            let mut gate = h.sync.gate_pages();
+            h.commit_events(1..=1);
+            h.wake(1).await;
+            assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+            assert_eq!(h.sync.page_calls(), 2);
+            tokio::time::advance(Duration::from_secs(8)).await;
+            if case == "reset" {
+                h.receipts
+                    .push_ack_result(Err(ReceiptsError::ResetRequired { head: EventSeq(1) }));
+            }
+            if case == "failed_hello" {
+                h.sync.state.lock().unwrap().fail_pages = true;
+            }
+            let first = if case == "read" {
+                h.queue(
+                    "conversation.read",
+                    json!({"conversation_id": Uuid::from_u128(10), "last_read_sequence": 1}),
+                )
+                .await
+            } else if case == "ack" || case == "reset" {
+                h.queue("sync.ack", json!({"cursor": 1})).await
+            } else {
+                h.queue("sync.hello", json!({"cursor": 1})).await
+            };
+            let second = h.queue_message().await;
+            assert!(h.out_rx.try_recv().is_err());
+            gate.release_one();
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            if case.ends_with("hello") {
+                assert_eq!(gate.entered.try_recv().unwrap(), EventSeq(1));
+                assert_eq!(h.sync.page_calls(), 3);
+                gate.release_one();
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            if case == "successful_hello" || case == "ack" || case == "read" {
+                assert_eq!(gate.entered.try_recv().unwrap(), EventSeq(1));
+                let expected_calls = if case == "successful_hello" { 4 } else { 3 };
+                assert_eq!(h.sync.page_calls(), expected_calls);
+                assert_eq!(h.messaging.state.lock().unwrap().calls, 0);
+                gate.release_one();
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                }
+            } else {
+                assert!(gate.entered.try_recv().is_err());
+                assert_eq!(h.sync.page_calls(), if case == "reset" { 2 } else { 3 });
+            }
+            let mut output = Vec::new();
+            while let Ok(frame) = h.out_rx.try_recv() {
+                if let WsFrame::Text(text) = frame {
+                    output.push(serde_json::from_str::<Value>(&text).unwrap());
+                }
+            }
+            assert_eq!(output[0]["type"], "event");
+            assert_eq!(output[0]["payload"]["event_seq"], 1);
+            if case != "ack" && case != "read" {
+                assert_eq!(output[1]["request_id"], first.to_string());
+                assert_eq!(
+                    output[1]["type"],
+                    match case {
+                        "reset" => "sync.reset_required",
+                        "successful_hello" => "sync.caught_up",
+                        _ => "error",
+                    }
+                );
+            }
+            let last = output.last().unwrap();
+            assert_eq!(last["type"], "message.accepted");
+            assert_eq!(last["request_id"], second.to_string());
+            assert_eq!(
+                output.len(),
+                if case == "ack" || case == "read" {
+                    2
+                } else {
+                    3
+                }
+            );
+            h.shutdown().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_hello_between_pages_cancels_old_poll() {
+        for fails in [true, false] {
+            let mut h = Harness::start_live().await;
+            h.sync.state.lock().unwrap().page_size = 1;
+            let mut gate = h.sync.gate_pages();
+            h.commit_events(1..=3);
+            tokio::time::advance(Duration::from_secs(7)).await;
+            assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+            assert_eq!(h.sync.page_calls(), 2);
+            assert!(h.out_rx.try_recv().is_err());
+            let hello = h.queue("sync.hello", json!({"cursor": 1})).await;
+            if fails {
+                h.sync.state.lock().unwrap().fail_pages = true;
+            }
+            gate.release_one();
+            assert_eq!(gate.entered.recv().await, Some(EventSeq(1)));
+            assert_eq!(h.sync.page_calls(), 3);
+            if fails {
+                h.sync.state.lock().unwrap().fail_pages = false;
+                h.sync.open_gate(&gate);
+            } else {
+                gate.release_one();
+                assert_eq!(gate.entered.recv().await, Some(EventSeq(2)));
+                assert_eq!(h.sync.page_calls(), 4);
+                h.sync.open_gate(&gate);
+            }
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            let mut output = Vec::new();
+            while let Ok(frame) = h.out_rx.try_recv() {
+                match frame {
+                    WsFrame::Text(text) => {
+                        output.push(serde_json::from_str::<Value>(&text).unwrap())
+                    }
+                    other => panic!("unexpected frame: {other:?}"),
+                }
+            }
+            assert_eq!(output[0]["type"], "event");
+            assert_eq!(output[0]["payload"]["event_seq"], 1);
+            if fails {
+                assert_eq!(output.len(), 2);
+                assert_eq!(output[1]["type"], "error");
+                assert_eq!(output[1]["payload"]["code"], "internal");
+                assert_eq!(output[1]["request_id"], hello.to_string());
+                assert_eq!(h.sync.page_calls(), 3);
+            } else {
+                assert_eq!(output.len(), 4);
+                assert_eq!(output[1]["type"], "event");
+                assert_eq!(output[1]["payload"]["event_seq"], 2);
+                assert_eq!(output[2]["type"], "event");
+                assert_eq!(output[2]["payload"]["event_seq"], 3);
+                assert_eq!(output[3]["type"], "sync.caught_up");
+                assert_eq!(output[3]["payload"]["head"], 3);
+                assert_eq!(output[3]["request_id"], hello.to_string());
+                assert_eq!(h.sync.page_calls(), 4);
+            }
+            h.shutdown().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_waiting_frame_real_handler_positions() {
+        let identity = ConnectionIdentity {
+            user_id: UserId(Uuid::from_u128(1)),
+            device_id: DeviceId(Uuid::from_u128(2)),
+            session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
+        };
+        let sync = Arc::new(FakeSync::default());
+        let receipts = Arc::new(FakeReceipts::default());
+        let (handle, mut frames) = ConnectionHandle::channel(0);
+        let mut handler = WsHandler::new(
+            identity,
+            Arc::new(FakeMessaging::default()),
+            Arc::clone(&sync),
+            Arc::clone(&receipts),
+            Arc::new(InProcessWakeBus::default()),
+            SendLimiter::default(),
+            handle,
+        );
+        sync.push_event(msg_event(identity.user_id, 1, 10, 101, 1));
+        handler
+            .handle_sync_hello(None, json!({"cursor": 1}))
+            .await
+            .unwrap();
+        assert!(matches!(frames.try_recv(), Ok(WsFrame::Text(_))));
+        assert_eq!(handler.poll_position, Some(EventSeq(1)));
+
+        handler
+            .handle_sync_ack(None, json!({"cursor": 1}))
+            .await
+            .unwrap();
+        assert_eq!(handler.poll_position, Some(EventSeq(1)));
+        let calls = sync.page_calls();
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls + 1);
+        assert_eq!(handler.poll_position, Some(EventSeq(1)));
+        assert!(frames.try_recv().is_err());
+
+        receipts.push_ack_result(Err(ReceiptsError::ResetRequired { head: EventSeq(1) }));
+        let reset = handler
+            .handle_sync_ack(None, json!({"cursor": 1}))
+            .await
+            .unwrap();
+        assert!(matches!(reset, Some(WsFrame::Text(_))));
+        assert_eq!(handler.poll_position, None);
+        let calls = sync.page_calls();
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls);
+        assert!(frames.try_recv().is_err());
+
+        handler
+            .handle_sync_hello(None, json!({"cursor": 1}))
+            .await
+            .unwrap();
+        assert!(matches!(frames.try_recv(), Ok(WsFrame::Text(_))));
+        assert_eq!(handler.poll_position, Some(EventSeq(1)));
+        sync.state.lock().unwrap().fail_pages = true;
+        assert!(matches!(
+            handler
+                .handle_sync_hello(None, json!({"cursor": 1}))
+                .await
+                .unwrap(),
+            Some(WsFrame::Text(_))
+        ));
+        assert_eq!(handler.poll_position, None);
+        let calls = sync.page_calls();
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls);
+        assert!(frames.try_recv().is_err());
+        sync.state.lock().unwrap().fail_pages = false;
+        handler
+            .handle_sync_hello(None, json!({"cursor": 1}))
+            .await
+            .unwrap();
+        assert!(matches!(frames.try_recv(), Ok(WsFrame::Text(_))));
+        let calls = sync.page_calls();
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls + 1);
+        assert_eq!(handler.poll_position, Some(EventSeq(1)));
+        assert!(frames.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_storage_error_outcomes_and_recovery() {
+        let identity = ConnectionIdentity {
+            user_id: UserId(Uuid::from_u128(1)),
+            device_id: DeviceId(Uuid::from_u128(2)),
+            session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
+        };
+        let sync = Arc::new(FakeSync::default());
+        let metrics = Arc::new(PollCounts::default());
+        let (handle, mut frames) = ConnectionHandle::channel(0);
+        let mut handler = WsHandler::new(
+            identity,
+            Arc::new(FakeMessaging::default()),
+            Arc::clone(&sync),
+            Arc::new(FakeReceipts::default()),
+            Arc::new(InProcessWakeBus::default()),
+            SendLimiter::default(),
+            handle,
+        )
+        .with_poll_metrics(metrics.clone());
+
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), 0);
+        assert!(frames.try_recv().is_err());
+        assert_eq!(handler.poll_position, None);
+
+        assert!(
+            handler
+                .handle_sync_hello(None, json!({"cursor": 0}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(handler.poll_position, Some(EventSeq(0)));
+        let WsFrame::Text(caught_up) = frames.try_recv().unwrap() else {
+            panic!("expected caught_up")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&caught_up).unwrap()["type"],
+            "sync.caught_up"
+        );
+        let mut gate = sync.gate_pages();
+        let (poll, ()) = tokio::join!(handler.safety_poll(true), async {
+            assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+            sync.open_gate(&gate);
+        });
+        poll.unwrap();
+        assert_eq!(sync.page_calls(), 2);
+        assert!(frames.try_recv().is_err());
+
+        sync.push_event(msg_event(identity.user_id, 1, 10, 101, 1));
+        let mut gate = sync.gate_pages();
+        let (poll, ()) = tokio::join!(handler.safety_poll(true), async {
+            assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+            sync.open_gate(&gate);
+        });
+        poll.unwrap();
+        assert_eq!(handler.poll_position, Some(EventSeq(1)));
+        let WsFrame::Text(event) = frames.try_recv().unwrap() else {
+            panic!("expected event")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&event).unwrap()["payload"]["event_seq"],
+            1
+        );
+        sync.state.lock().unwrap().fail_pages = true;
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(handler.poll_position, Some(EventSeq(1)));
+        assert!(handler.wake_rx.is_some());
+        assert!(frames.try_recv().is_err());
+        sync.state.lock().unwrap().fail_pages = false;
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), 5);
+        assert_eq!(
+            *metrics.0.lock().unwrap(),
+            vec![
+                SafetyPollOutcome::NoPosition,
+                SafetyPollOutcome::Current,
+                SafetyPollOutcome::Behind,
+                SafetyPollOutcome::Error,
+                SafetyPollOutcome::Current
+            ]
+        );
+
+        sync.state.lock().unwrap().fail_pages = true;
+        let reply = handler
+            .handle_sync_hello(None, json!({"cursor": 1}))
+            .await
+            .unwrap();
+        assert!(matches!(reply, Some(WsFrame::Text(_))));
+        assert_eq!(handler.poll_position, None);
+        let calls = sync.page_calls();
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls);
+        assert!(frames.try_recv().is_err());
+
+        sync.state.lock().unwrap().fail_pages = false;
+        assert!(
+            handler
+                .handle_sync_hello(None, json!({"cursor": 1}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(handler.poll_position, Some(EventSeq(1)));
+        assert!(matches!(frames.try_recv(), Ok(WsFrame::Text(_))));
+        handler.poll_position = Some(EventSeq(2));
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(handler.poll_position, None);
+        let WsFrame::Text(reset) = frames.try_recv().unwrap() else {
+            panic!("expected reset")
+        };
+        let reset: Value = serde_json::from_str(&reset).unwrap();
+        assert_eq!(reset["type"], "sync.reset_required");
+        assert_eq!(reset["payload"]["head"], 1);
+        let calls = sync.page_calls();
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls);
+        assert!(frames.try_recv().is_err());
+        assert_eq!(
+            &metrics.0.lock().unwrap()[5..],
+            &[
+                SafetyPollOutcome::NoPosition,
+                SafetyPollOutcome::Reset,
+                SafetyPollOutcome::NoPosition
+            ]
+        );
+
+        assert!(
+            handler
+                .handle_sync_hello(None, json!({"cursor": 1}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(frames.try_recv(), Ok(WsFrame::Text(_))));
+        sync.state.lock().unwrap().page_size = 1;
+        sync.push_event(msg_event(identity.user_id, 2, 10, 102, 2));
+        sync.push_event(msg_event(identity.user_id, 3, 10, 103, 3));
+        let calls = sync.page_calls();
+        let outcomes = metrics.0.lock().unwrap().len();
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls + 1);
+        assert!(handler.poll_pending());
+        assert_eq!(handler.poll_position, Some(EventSeq(2)));
+        let WsFrame::Text(event) = frames.try_recv().unwrap() else {
+            panic!("expected first page")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&event).unwrap()["payload"]["event_seq"],
+            2
+        );
+        assert_eq!(metrics.0.lock().unwrap().len(), outcomes);
+        sync.state.lock().unwrap().fail_pages = true;
+        handler.safety_poll(false).await.unwrap();
+        assert_eq!(sync.page_calls(), calls + 2);
+        assert_eq!(handler.poll_position, Some(EventSeq(2)));
+        assert!(!handler.poll_pending());
+        assert!(handler.wake_rx.is_some());
+        assert!(frames.try_recv().is_err());
+        assert_eq!(
+            &metrics.0.lock().unwrap()[outcomes..],
+            &[SafetyPollOutcome::Error]
+        );
+        sync.state.lock().unwrap().fail_pages = false;
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls + 3);
+        assert_eq!(handler.poll_position, Some(EventSeq(3)));
+        let WsFrame::Text(event) = frames.try_recv().unwrap() else {
+            panic!("expected recovery")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&event).unwrap()["payload"]["event_seq"],
+            3
+        );
+        assert_eq!(
+            &metrics.0.lock().unwrap()[outcomes..],
+            &[SafetyPollOutcome::Error, SafetyPollOutcome::Behind]
+        );
+        assert!(frames.try_recv().is_err());
+
+        sync.state.lock().unwrap().next_error = Some(SyncError::CounterBehindEvent);
+        let calls = sync.page_calls();
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls + 1);
+        assert_eq!(handler.poll_position, Some(EventSeq(3)));
+        let WsFrame::Text(error) = frames.try_recv().unwrap() else {
+            panic!("expected invariant error")
+        };
+        let error: Value = serde_json::from_str(&error).unwrap();
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["payload"]["code"], "internal");
+        assert_eq!(
+            metrics.0.lock().unwrap().last(),
+            Some(&SafetyPollOutcome::Error)
+        );
+
+        sync.push_event(msg_event(identity.user_id, 4, 10, 104, 4));
+        {
+            let mut state = sync.state.lock().unwrap();
+            state.head = 1003;
+            state.reset_if_after_above_or_lag = Some(1000);
+        }
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(handler.poll_position, Some(EventSeq(4)));
+        assert!(handler.poll_pending());
+        let WsFrame::Text(event) = frames.try_recv().unwrap() else {
+            panic!("expected threshold event")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&event).unwrap()["payload"]["event_seq"],
+            4
+        );
+        sync.state.lock().unwrap().head = 1005;
+        handler.safety_poll(false).await.unwrap();
+        assert_eq!(handler.poll_position, None);
+        let WsFrame::Text(reset) = frames.try_recv().unwrap() else {
+            panic!("expected threshold reset")
+        };
+        let reset: Value = serde_json::from_str(&reset).unwrap();
+        assert_eq!(reset["type"], "sync.reset_required");
+        assert_eq!(reset["payload"]["head"], 1005);
+        assert_eq!(
+            metrics.0.lock().unwrap().last(),
+            Some(&SafetyPollOutcome::Reset)
+        );
+
+        handler.identity.device_id = DeviceId(Uuid::from_u128(0x01900000000070008000000000000000));
+        let first_phase = handler.poll_phase();
+        handler.identity.device_id = DeviceId(Uuid::from_u128(0x0190000000007000800000037e11d5ff));
+        let later_phase = handler.poll_phase();
+        assert_ne!(first_phase, later_phase);
+        assert!(first_phase < Duration::from_secs(15));
+        assert!(later_phase < Duration::from_secs(15));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_storage_error_retries_on_next_tick_and_keeps_wake() {
+        for fail_first in [true, false] {
+            let mut h = Harness::start_live().await;
+            h.sync.state.lock().unwrap().page_size = 1;
+            h.commit_events(1..=2);
+            let mut gate = h.sync.gate_pages();
+            h.sync.state.lock().unwrap().fail_pages = fail_first;
+            tokio::time::advance(Duration::from_secs(7)).await;
+            assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+            assert_eq!(h.sync.page_calls(), 2);
+            assert!(h.out_rx.try_recv().is_err());
+            if !fail_first {
+                h.sync.state.lock().unwrap().fail_pages = true;
+                gate.release_one();
+                assert_eq!(gate.entered.recv().await, Some(EventSeq(1)));
+                assert_eq!(h.sync.page_calls(), 3);
+            }
+            h.sync.state.lock().unwrap().fail_pages = false;
+            gate.release_one();
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                *h.poll_metrics.0.lock().unwrap(),
+                vec![SafetyPollOutcome::Error]
+            );
+            let calls_after_error = if fail_first { 2 } else { 3 };
+            assert_eq!(h.sync.page_calls(), calls_after_error);
+            assert!(gate.entered.try_recv().is_err());
+            if !fail_first {
+                let WsFrame::Text(text) = h.out_rx.try_recv().unwrap() else {
+                    panic!("expected first event")
+                };
+                let event: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(event["type"], "event");
+                assert_eq!(event["payload"]["event_seq"], 1);
+            }
+            assert!(h.out_rx.try_recv().is_err());
+
+            tokio::time::advance(Duration::from_secs(15)).await;
+            assert_eq!(
+                gate.entered.recv().await,
+                Some(EventSeq(if fail_first { 0 } else { 1 }))
+            );
+            gate.release_one();
+            if fail_first {
+                assert_eq!(gate.entered.recv().await, Some(EventSeq(1)));
+                gate.release_one();
+            }
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            let recovered: Vec<u64> = std::iter::from_fn(|| h.out_rx.try_recv().ok())
+                .filter_map(|frame| {
+                    let text = match frame {
+                        WsFrame::Ping(_) => return None,
+                        WsFrame::Text(text) => text,
+                        other => panic!("unexpected frame: {other:?}"),
+                    };
+                    let event: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(event["type"], "event");
+                    Some(event["payload"]["event_seq"].as_u64().unwrap())
+                })
+                .collect();
+            assert_eq!(recovered, if fail_first { vec![1, 2] } else { vec![2] });
+            assert_eq!(
+                *h.poll_metrics.0.lock().unwrap(),
+                vec![SafetyPollOutcome::Error, SafetyPollOutcome::Behind]
+            );
+            assert!(gate.entered.try_recv().is_err());
+
+            h.commit_events(3..=3);
+            h.wake(3).await;
+            assert_eq!(gate.entered.recv().await, Some(EventSeq(2)));
+            gate.release_one();
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            let WsFrame::Text(text) = h.out_rx.try_recv().unwrap() else {
+                panic!("expected wake event")
+            };
+            let event: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(event["type"], "event");
+            assert_eq!(event["payload"]["event_seq"], 3);
+            assert!(h.out_rx.try_recv().is_err());
+            assert_eq!(
+                *h.poll_metrics.0.lock().unwrap(),
+                vec![SafetyPollOutcome::Error, SafetyPollOutcome::Behind]
+            );
+            h.shutdown().await;
+        }
+    }
+
+    struct GatedRealSync {
+        service: SyncService<NoUow, BadEventLog>,
+        entered: mpsc::Sender<EventSeq>,
+        gate: Arc<Semaphore>,
+    }
+
+    impl EventSyncer for GatedRealSync {
+        async fn page(
+            &self,
+            user: UserId,
+            after: EventSeq,
+            limit: usize,
+        ) -> Result<EventPage, SyncError> {
+            self.entered.send(after).await.unwrap();
+            self.gate.acquire().await.unwrap().forget();
+            self.service.page(user, after, limit).await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_compare_unrepresentable_row_uses_reread_head() {
+        for (second_head, expected_type, expected_head) in
+            [(5, "sync.reset_required", Some(5)), (0, "error", None)]
+        {
+            let identity = ConnectionIdentity {
+                user_id: UserId(Uuid::from_u128(1)),
+                device_id: DeviceId(Uuid::from_u128(2)),
+                session_id: SessionId(Uuid::from_u128(3)),
+                family: None,
+            };
+            let (entered, mut page_calls) = mpsc::channel(4);
+            let gate = Arc::new(Semaphore::new(0));
+            let sync = Arc::new(GatedRealSync {
+                service: SyncService::new(
+                    NoUow,
+                    BadEventLog {
+                        bad_seq: 1,
+                        heads: Mutex::new(VecDeque::from([0, 1, second_head])),
+                    },
+                ),
+                entered,
+                gate: Arc::clone(&gate),
+            });
+            let metrics = Arc::new(PollCounts::default());
+            let (handle, mut frames) = ConnectionHandle::channel(0);
+            let mut handler = WsHandler::new(
+                identity,
+                Arc::new(FakeMessaging::default()),
+                sync,
+                Arc::new(FakeReceipts::default()),
+                Arc::new(InProcessWakeBus::default()),
+                SendLimiter::default(),
+                handle,
+            )
+            .with_poll_metrics(metrics.clone());
+            let (hello, ()) = tokio::join!(
+                handler.handle_sync_hello(None, json!({"cursor": 0})),
+                async {
+                    assert_eq!(page_calls.recv().await, Some(EventSeq(0)));
+                    gate.add_permits(1);
+                }
+            );
+            assert!(hello.unwrap().is_none());
+            let WsFrame::Text(caught_up) = frames.try_recv().unwrap() else {
+                panic!("expected caught_up")
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&caught_up).unwrap()["payload"]["head"],
+                0
+            );
+            assert_eq!(handler.poll_position, Some(EventSeq(0)));
+            let (poll, ()) = tokio::join!(handler.safety_poll(true), async {
+                assert_eq!(page_calls.recv().await, Some(EventSeq(0)));
+                gate.add_permits(1);
+            });
+            poll.unwrap();
+            let WsFrame::Text(frame) = frames.try_recv().unwrap() else {
+                panic!("expected reset or error")
+            };
+            let frame: Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(frame["type"], expected_type);
+            if let Some(head) = expected_head {
+                assert_eq!(frame["payload"]["head"], head);
+                assert_eq!(handler.poll_position, None);
+                assert_eq!(*metrics.0.lock().unwrap(), vec![SafetyPollOutcome::Reset]);
+            } else {
+                assert_eq!(frame["payload"]["code"], "internal");
+                assert_eq!(handler.poll_position, Some(EventSeq(0)));
+                assert_eq!(*metrics.0.lock().unwrap(), vec![SafetyPollOutcome::Error]);
+            }
+            assert!(frames.try_recv().is_err());
+            assert!(page_calls.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_no_position_partial_hello_failure_and_wake() {
+        let identity = ConnectionIdentity {
+            user_id: UserId(Uuid::from_u128(1)),
+            device_id: DeviceId(Uuid::from_u128(2)),
+            session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
+        };
+        let sync = Arc::new(FakeSync::default());
+        sync.state.lock().unwrap().page_size = 1;
+        sync.push_event(msg_event(identity.user_id, 1, 10, 101, 1));
+        sync.push_event(msg_event(identity.user_id, 2, 10, 102, 2));
+        let bus = Arc::new(InProcessWakeBus::default());
+        let receipts = Arc::new(FakeReceipts::default());
+        let (handle, mut frames) = ConnectionHandle::channel(0);
+        let mut handler = WsHandler::new(
+            identity,
+            Arc::new(FakeMessaging::default()),
+            Arc::clone(&sync),
+            Arc::clone(&receipts),
+            Arc::clone(&bus),
+            SendLimiter::default(),
+            handle,
+        );
+        let mut gate = sync.gate_pages();
+        let task = tokio::spawn(async move {
+            let result = handler.handle_sync_hello(None, json!({"cursor": 0})).await;
+            (handler, result)
+        });
+        assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+        assert_eq!(sync.page_calls(), 1);
+        assert!(frames.try_recv().is_err());
+        sync.state.lock().unwrap().fail_pages = true;
+        gate.release_one();
+        assert_eq!(gate.entered.recv().await, Some(EventSeq(1)));
+        let WsFrame::Text(event) = frames.try_recv().unwrap() else {
+            panic!("expected first hello event")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&event).unwrap()["payload"]["event_seq"],
+            1
+        );
+        assert!(frames.try_recv().is_err());
+        assert_eq!(sync.page_calls(), 2);
+        sync.open_gate(&gate);
+        let (mut handler, result) = task.await.unwrap();
+        assert!(matches!(result.unwrap(), Some(WsFrame::Text(_))));
+        assert_eq!(handler.poll_position, None);
+        assert!(handler.wake_rx.is_some());
+        assert!(frames.try_recv().is_err());
+        let calls = sync.page_calls();
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls);
+
+        sync.state.lock().unwrap().fail_pages = false;
+        bus.publish(identity.user_id, EventSeq(2)).await.unwrap();
+        handler.next_wake().await.unwrap();
+        handler.catch_up().await.unwrap();
+        let WsFrame::Text(event) = frames.try_recv().unwrap() else {
+            panic!("expected wake event")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&event).unwrap()["payload"]["event_seq"],
+            2
+        );
+        assert_eq!(handler.poll_position, None);
+        assert_eq!(sync.page_calls(), calls + 1);
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls + 1);
+        assert!(frames.try_recv().is_err());
+
+        assert!(
+            handler
+                .handle_sync_hello(None, json!({"cursor": 2}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(handler.poll_position, Some(EventSeq(2)));
+        let WsFrame::Text(caught_up) = frames.try_recv().unwrap() else {
+            panic!("expected caught_up")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&caught_up).unwrap()["type"],
+            "sync.caught_up"
+        );
+        receipts.push_ack_result(Err(ReceiptsError::ResetRequired { head: EventSeq(2) }));
+        assert!(
+            handler
+                .handle_sync_ack(None, json!({"cursor": 2}))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(handler.poll_position, None);
+        let calls = sync.page_calls();
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), calls);
+        assert!(frames.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_no_position_skips_queries_and_counts_each_tick() {
+        let identity = ConnectionIdentity {
+            user_id: UserId(Uuid::from_u128(1)),
+            device_id: DeviceId(Uuid::from_u128(2)),
+            session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
+        };
+        let sync = Arc::new(FakeSync::default());
+        let receipts = Arc::new(FakeReceipts::default());
+        let metrics = Arc::new(PollCounts::default());
+        let (handle, mut frames) = ConnectionHandle::channel(0);
+        let mut handler = WsHandler::new(
+            identity,
+            Arc::new(FakeMessaging::default()),
+            Arc::clone(&sync),
+            Arc::clone(&receipts),
+            Arc::new(InProcessWakeBus::default()),
+            SendLimiter::default(),
+            handle,
+        )
+        .with_poll_metrics(metrics.clone());
+
+        assert!(handler.wake_rx.is_none());
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), 0);
+        assert!(frames.try_recv().is_err());
+        assert_eq!(
+            *metrics.0.lock().unwrap(),
+            vec![SafetyPollOutcome::NoPosition]
+        );
+
+        sync.state.lock().unwrap().fail_pages = true;
+        let mut gate = sync.gate_pages();
+        let (hello, ()) = tokio::join!(
+            handler.handle_sync_hello(None, json!({"cursor": 0})),
+            async {
+                assert_eq!(gate.entered.recv().await, Some(EventSeq(0)));
+                sync.open_gate(&gate);
+            }
+        );
+        assert!(matches!(hello.unwrap(), Some(WsFrame::Text(_))));
+        assert_eq!(handler.poll_position, None);
+        assert_eq!(sync.page_calls(), 1);
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), 1);
+        assert!(frames.try_recv().is_err());
+        assert_eq!(
+            *metrics.0.lock().unwrap(),
+            vec![SafetyPollOutcome::NoPosition; 2]
+        );
+
+        sync.state.lock().unwrap().fail_pages = false;
+        assert!(
+            handler
+                .handle_sync_hello(None, json!({"cursor": 0}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(frames.try_recv(), Ok(WsFrame::Text(_))));
+        assert_eq!(handler.poll_position, Some(EventSeq(0)));
+        receipts.push_ack_result(Err(ReceiptsError::ResetRequired { head: EventSeq(0) }));
+        assert!(matches!(
+            handler
+                .handle_sync_ack(None, json!({"cursor": 0}))
+                .await
+                .unwrap(),
+            Some(WsFrame::Text(_))
+        ));
+        assert_eq!(handler.poll_position, None);
+        assert!(handler.wake_rx.is_none());
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), 2);
+        assert!(frames.try_recv().is_err());
+        assert_eq!(
+            *metrics.0.lock().unwrap(),
+            vec![SafetyPollOutcome::NoPosition; 3]
+        );
+
+        let (sender, receiver) = watch::channel(None);
+        handler.wake_rx = Some(receiver);
+        drop(sender);
+        tokio::select! {
+            biased;
+            _ = handler.next_wake() => panic!("closed wake receiver cannot produce a page"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert!(handler.wake_rx.is_none());
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), 2);
+        assert!(frames.try_recv().is_err());
+        assert_eq!(
+            *metrics.0.lock().unwrap(),
+            vec![SafetyPollOutcome::NoPosition; 4]
+        );
+        assert!(
+            handler
+                .handle_sync_hello(None, json!({"cursor": 0}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(frames.try_recv(), Ok(WsFrame::Text(_))));
+        handler.safety_poll(true).await.unwrap();
+        assert_eq!(sync.page_calls(), 4);
+        assert_eq!(handler.poll_position, Some(EventSeq(0)));
+        assert!(frames.try_recv().is_err());
+        assert_eq!(
+            metrics.0.lock().unwrap().last(),
+            Some(&SafetyPollOutcome::Current)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_position_requires_caught_up_queue_success() {
+        let identity = ConnectionIdentity {
+            user_id: UserId(Uuid::from_u128(1)),
+            device_id: DeviceId(Uuid::from_u128(2)),
+            session_id: SessionId(Uuid::from_u128(3)),
+            family: None,
+        };
+        let sync = Arc::new(FakeSync::default());
+        let (handle, mut frames) = ConnectionHandle::channel(0);
+        for _ in 0..relay_protocol::limits::OUTBOUND_BUFFER_FRAMES {
+            handle.try_send(WsFrame::Pong(Vec::new())).unwrap();
+        }
+        let mut handler = WsHandler::new(
+            identity,
+            Arc::new(FakeMessaging::default()),
+            Arc::clone(&sync),
+            Arc::new(FakeReceipts::default()),
+            Arc::new(InProcessWakeBus::default()),
+            SendLimiter::default(),
+            handle,
+        );
+        assert!(
+            handler
+                .handle_sync_hello(None, json!({"cursor": 0}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(sync.page_calls(), 1);
+        assert_eq!(handler.poll_position, None);
+        for _ in 0..relay_protocol::limits::OUTBOUND_BUFFER_FRAMES {
+            assert!(matches!(frames.try_recv(), Ok(WsFrame::Pong(_))));
+        }
+        assert!(frames.try_recv().is_err());
+    }
+
     #[test]
     fn frame_during_a_page_read_waits_and_the_event_arrives_exactly_once() {
         run_with_deadline(async {
@@ -2659,8 +3941,8 @@ mod tests {
     #[test]
     fn counter_behind_an_event_answers_internal_once_without_a_reset() {
         run_with_deadline(async {
-            let mut h = Harness::start_live().await;
             let (logs, _guard) = crate::telemetry::capture_logs();
+            let mut h = Harness::start_live().await;
             let captured = || String::from_utf8(logs.lock().unwrap().clone()).unwrap();
             h.commit_events(1..=1);
             for (pages, error) in [
@@ -3245,7 +4527,7 @@ mod tests {
         let log_text = captured();
         assert!(log_text.contains("receipt storage failed"));
         assert!(log_text.contains("receipt caller device missing or not owned"));
-        assert!(log_text.contains(&Uuid::from_u128(2).to_string()));
+        assert!(log_text.contains(&Uuid::from_u128(7_000_000_000).to_string()));
         assert!(log_text.contains(&req_ack_storage.to_string()));
         assert!(log_text.contains(&req_read_storage.to_string()));
         assert!(!log_text.contains(&Uuid::from_u128(1).to_string()));

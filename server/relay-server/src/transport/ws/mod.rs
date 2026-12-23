@@ -15,7 +15,10 @@ pub use connection::{
     WsFrame, spawn, spawn_with,
 };
 pub use handler::{EventSyncer, MessageSender, WsHandler};
-pub use metrics::{CloseOutcome, CloseReason, InMemoryCloseMetrics, WsCloseMetrics};
+pub use metrics::{
+    CloseOutcome, CloseReason, InMemoryCloseMetrics, SafetyPollMetrics, SafetyPollOutcome,
+    WsCloseMetrics,
+};
 pub use rate_limit::SendLimiter;
 pub use receipts::{
     InMemoryReceiptMetrics, MeteredReceipts, ReceiptMetrics, ReceiptOperation, ReceiptOutcome,

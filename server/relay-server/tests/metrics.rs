@@ -26,7 +26,8 @@ use relay_server::{
         http::{self, state::AppState},
         ws::{
             CloseOutcome, CloseReason, ConnectionRegistry, ReceiptMetrics, ReceiptOperation,
-            ReceiptOutcome, WsCloseMetrics, kicker::RegistryKicker,
+            ReceiptOutcome, SafetyPollMetrics, SafetyPollOutcome, WsCloseMetrics,
+            kicker::RegistryKicker,
         },
     },
 };
@@ -38,6 +39,51 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+#[tokio::test(start_paused = true)]
+async fn safety_poll_metrics_series_are_bounded_and_counted() {
+    let metrics = ServerMetrics::new();
+    let before = metrics.encode_prometheus_text().unwrap();
+    assert_eq!(
+        before
+            .lines()
+            .filter(|line| line.starts_with("relay_ws_safety_polls_total{"))
+            .count(),
+        5
+    );
+    for outcome in [
+        SafetyPollOutcome::Current,
+        SafetyPollOutcome::Behind,
+        SafetyPollOutcome::Reset,
+        SafetyPollOutcome::NoPosition,
+        SafetyPollOutcome::Error,
+    ] {
+        metrics.safety_polls().record_poll(outcome);
+    }
+    let body = metrics.encode_prometheus_text().unwrap();
+    for (outcome, count) in [
+        ("current", 1),
+        ("behind", 1),
+        ("reset", 1),
+        ("no_position", 1),
+        ("error", 1),
+    ] {
+        assert!(body.contains(&format!(
+            "relay_ws_safety_polls_total{{outcome=\"{outcome}\"}} {count}"
+        )));
+    }
+    let series: Vec<_> = body
+        .lines()
+        .filter(|line| line.starts_with("relay_ws_safety_polls_total{"))
+        .collect();
+    assert_eq!(series.len(), 5);
+    for line in series {
+        assert!(!line.contains("user_id"));
+        assert!(!line.contains("device_id"));
+        assert!(!line.contains("request_id"));
+        assert_eq!(line.matches('=').count(), 1);
+    }
+}
 
 #[derive(Default)]
 struct TestOutboxStore {
@@ -207,6 +253,15 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
     receipt_metrics.record(ReceiptOperation::Ack, ReceiptOutcome::ResetRequired);
     receipt_metrics.record(ReceiptOperation::Ack, ReceiptOutcome::Inactive);
     receipt_metrics.record(ReceiptOperation::Read, ReceiptOutcome::Error);
+    for outcome in [
+        SafetyPollOutcome::Current,
+        SafetyPollOutcome::Behind,
+        SafetyPollOutcome::Reset,
+        SafetyPollOutcome::NoPosition,
+        SafetyPollOutcome::Error,
+    ] {
+        metrics.safety_polls().record_poll(outcome);
+    }
 
     let (status, ct_openmetrics, vary_om, body_om) = send_http(
         addr,
@@ -336,6 +391,21 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
 
     // SEC-001 hygiene: no UUIDs, emails, handles, or tokens in either format.
     for body in [&body_om, &body_prom] {
+        for outcome in ["current", "behind", "reset", "no_position", "error"] {
+            assert!(body.contains(&format!(
+                "relay_ws_safety_polls_total{{outcome=\"{outcome}\"}} 1"
+            )));
+        }
+        let poll_series: Vec<_> = body
+            .lines()
+            .filter(|line| line.starts_with("relay_ws_safety_polls_total{"))
+            .collect();
+        assert_eq!(poll_series.len(), 5);
+        for line in poll_series {
+            assert_eq!(line.matches('=').count(), 1);
+            assert!(!line.contains("user_id"));
+            assert!(!line.contains("device_id"));
+        }
         assert!(!contains_uuid(body), "UUID leaked in metrics:\n{body}");
         assert!(!body.contains(&user_id.0.to_string()));
         for forbidden in ["@", "Bearer", "v4.public", "alice", "token"] {

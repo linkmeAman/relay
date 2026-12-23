@@ -452,3 +452,40 @@ fn authenticated_handler_forwards_wakes_and_expiry_drops_a_blocked_page() {
         assert!(registry.is_empty());
     });
 }
+
+#[tokio::test]
+async fn authenticated_handler_forwards_safety_poll_methods() {
+    struct Polling(bool);
+    impl InboundHandler for Polling {
+        async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
+            Ok(None)
+        }
+        fn poll_phase(&self) -> Duration {
+            Duration::from_secs(9)
+        }
+        fn poll_pending(&self) -> bool {
+            self.0
+        }
+        async fn safety_poll(&mut self, start: bool) -> io::Result<()> {
+            self.0 = start;
+            Ok(())
+        }
+        async fn catch_up(&mut self) -> io::Result<()> {
+            unreachable!()
+        }
+    }
+    let (state, _, claims, _) = refresh_state();
+    let mut handler = AuthenticatedHandler::new(
+        Polling(false),
+        state.auth,
+        claims,
+        FAMILY,
+        Duration::from_secs(5),
+    );
+    assert_eq!(handler.poll_phase(), Duration::from_secs(9));
+    assert!(!handler.poll_pending());
+    handler.safety_poll(true).await.unwrap();
+    assert!(handler.poll_pending());
+    handler.safety_poll(false).await.unwrap();
+    assert!(!handler.poll_pending());
+}

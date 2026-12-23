@@ -37,3 +37,21 @@ yet. Hints may be lost or reordered; consumers catch up from PostgreSQL by curso
 `relay_outbox_dead_letter_rows`, `relay_outbox_lag_seconds`,
 `relay_outbox_purged_total`, and `relay_retention_runs_total` (`job="outbox_cleanup"`), and `relay_receipt_requests_total` (`operation="ack|read"`, `outcome="advanced|unchanged|rejected|reset_required|inactive|error"`), with alerting rules in
 `infrastructure/monitoring/prometheus/alerts.yml` (`OPS-010`, `BE-020`, `ADR-028`).
+
+The WebSocket safety poll compares each positioned connection with the durable
+event log every 15 seconds, with a device-derived first phase (`ADR-057`,
+`BE-027`). Position starts when `sync.caught_up` is queued, advances with
+queued events, and is cleared by a new hello or reset. A tick without position
+does no query; recovery waits for a successful hello. A read already in flight
+can delay the comparison, and missed ticks collapse. Under prompt scheduling a
+comparison starts within 15 seconds when idle, or after the active read and at
+most one waiting frame; this does not bound event delivery. Poll activity does
+not extend the inbound idle deadline. Storage errors retain the last queued
+position and retry on a later tick.
+
+`relay_ws_safety_polls_total{outcome}` records completed comparisons as
+`current`, `behind`, `reset`, `no_position` or `error`; cancelled polls do not
+count. `behind` also includes polls that beat a normal wake, so it is not a
+lost-wake counter. Labels contain no identifiers. No poll alert or threshold is
+defined. The dropped-hint PostgreSQL test runs in CI; Redis outage and the
+separate outbox-crash evidence remain open.

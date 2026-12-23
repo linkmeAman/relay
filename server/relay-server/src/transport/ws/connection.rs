@@ -93,6 +93,19 @@ pub trait InboundHandler: Send + 'static {
         None
     }
 
+    /// Delay before the first periodic safety poll.
+    fn poll_phase(&self) -> Duration {
+        Duration::from_secs(15)
+    }
+    /// Whether a poll has another page to read.
+    fn poll_pending(&self) -> bool {
+        false
+    }
+    /// Starts a comparison or continues its next page.
+    fn safety_poll(&mut self, _start: bool) -> impl Future<Output = io::Result<()>> + Send {
+        async { Ok(()) }
+    }
+
     /// Waits until a page is owed to this connection; default pends forever. It does no I/O and
     /// loses nothing when dropped: an owed page stays owed until [`Self::catch_up`].
     fn next_wake(&mut self) -> impl Future<Output = io::Result<()>> + Send {
@@ -536,6 +549,8 @@ async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
 enum Turn {
     Frame(Option<WsFrame>),
     Page,
+    Poll(bool),
+    Tick,
 }
 
 /// Waits for a frame or an owed page. The first branch is the non-blocking look at the input that
@@ -546,16 +561,22 @@ async fn next_turn<S: FrameSource, H: InboundHandler>(
     source: &mut S,
     handler: &mut H,
     frame_first: bool,
+    deadline: Instant,
 ) -> io::Result<Turn> {
+    let poll_pending = handler.poll_pending();
     if frame_first {
         tokio::select! {
             biased;
+            _ = sleep_until(deadline) => Ok(Turn::Tick),
             frame = source.next() => frame.map(Turn::Frame),
+            _ = async {}, if poll_pending => Ok(Turn::Poll(false)),
             wake = handler.next_wake() => wake.map(|()| Turn::Page),
         }
     } else {
         tokio::select! {
             biased;
+            _ = sleep_until(deadline) => Ok(Turn::Tick),
+            _ = async {}, if poll_pending => Ok(Turn::Poll(false)),
             wake = handler.next_wake() => wake.map(|()| Turn::Page),
             frame = source.next() => frame.map(Turn::Frame),
         }
@@ -571,10 +592,46 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
 ) -> io::Result<ReadExit> {
     let mut limiter = FrameLimiter::new(Instant::now());
     let mut frame_first = true;
+    let mut deadline = Instant::now() + handler.poll_phase();
+    let mut owed = false;
+    let mut owed_frame_allowed = false;
     loop {
-        let turn = next_turn(source, handler, frame_first).await?;
-        frame_first = matches!(turn, Turn::Page);
+        if Instant::now() >= deadline {
+            if !owed {
+                owed_frame_allowed = true;
+            }
+            owed = true;
+            while deadline <= Instant::now() {
+                deadline += Duration::from_secs(15);
+            }
+        }
+        let turn = if owed && !handler.poll_pending() {
+            let selected = tokio::select! {
+                biased;
+                frame = source.next(), if owed_frame_allowed => frame.map(Turn::Frame)?,
+                _ = async {} => Turn::Poll(true),
+            };
+            owed_frame_allowed = false;
+            owed = matches!(selected, Turn::Frame(_));
+            selected
+        } else {
+            next_turn(source, handler, frame_first, deadline).await?
+        };
+        if owed && matches!(turn, Turn::Frame(_)) {
+            owed_frame_allowed = false;
+        }
+        frame_first = matches!(turn, Turn::Page | Turn::Poll(_));
         match turn {
+            Turn::Tick => {
+                if !owed {
+                    owed_frame_allowed = true;
+                }
+                owed = true;
+                while deadline <= Instant::now() {
+                    deadline += Duration::from_secs(15);
+                }
+            }
+            Turn::Poll(start) => handler.safety_poll(start).await?,
             Turn::Frame(None) => return Ok(ReadExit::Eof),
             Turn::Frame(Some(frame)) => {
                 let now = Instant::now();
@@ -675,5 +732,484 @@ async fn auth_expired(mut deadline: watch::Receiver<Option<Instant>>) {
                 }
             } => return,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod safety_poll_tests {
+    use super::*;
+
+    struct Source(mpsc::Receiver<WsFrame>);
+
+    impl FrameSource for Source {
+        async fn next(&mut self) -> io::Result<Option<WsFrame>> {
+            Ok(self.0.recv().await)
+        }
+    }
+
+    struct Handler(mpsc::Sender<&'static str>);
+
+    impl InboundHandler for Handler {
+        async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
+            self.0.send("frame").await.unwrap();
+            Ok(None)
+        }
+
+        fn poll_phase(&self) -> Duration {
+            Duration::from_secs(5)
+        }
+
+        async fn safety_poll(&mut self, start: bool) -> io::Result<()> {
+            assert!(start);
+            self.0.send("poll").await.unwrap();
+            Ok(())
+        }
+
+        async fn catch_up(&mut self) -> io::Result<()> {
+            unreachable!()
+        }
+    }
+
+    struct HeldHandler {
+        signals: mpsc::Sender<&'static str>,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl InboundHandler for HeldHandler {
+        async fn handle(&mut self, text: String) -> io::Result<Option<WsFrame>> {
+            if text == "hello" {
+                self.signals.send("entered").await.unwrap();
+                self.gate.acquire().await.unwrap().forget();
+            } else {
+                self.signals.send("frame").await.unwrap();
+            }
+            Ok(None)
+        }
+
+        fn poll_phase(&self) -> Duration {
+            Duration::from_secs(5)
+        }
+
+        async fn safety_poll(&mut self, start: bool) -> io::Result<()> {
+            assert!(start);
+            self.signals.send("poll").await.unwrap();
+            Ok(())
+        }
+
+        async fn catch_up(&mut self) -> io::Result<()> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_close_after_held_hello_and_owed_tick() {
+        let (input, input_rx) = mpsc::channel(8);
+        let (signals, mut signal_rx) = mpsc::channel(8);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (handle, _outbound) = ConnectionHandle::channel(0);
+        let (activity, _activity_rx) = watch::channel(Instant::now());
+        let (expiry, _expiry_rx) = watch::channel(None);
+        let worker_gate = Arc::clone(&gate);
+        let task = tokio::spawn(async move {
+            let mut source = Source(input_rx);
+            let mut handler = HeldHandler {
+                signals,
+                gate: worker_gate,
+            };
+            read_frames(&mut source, &mut handler, &handle, activity, expiry).await
+        });
+        input.send(WsFrame::Text("hello".into())).await.unwrap();
+        assert_eq!(signal_rx.recv().await, Some("entered"));
+        tokio::time::advance(Duration::from_secs(46)).await;
+        input.send(WsFrame::Text("waiting".into())).await.unwrap();
+        assert!(signal_rx.try_recv().is_err());
+        gate.add_permits(1);
+        tokio::task::yield_now().await;
+        assert_eq!(signal_rx.try_recv().unwrap(), "frame");
+        assert_eq!(signal_rx.try_recv().unwrap(), "poll");
+        assert!(signal_rx.try_recv().is_err());
+        tokio::time::advance(Duration::from_secs(4)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(signal_rx.try_recv().unwrap(), "poll");
+        assert!(signal_rx.try_recv().is_err());
+        input.send(WsFrame::Close(None)).await.unwrap();
+        assert!(matches!(
+            task.await.unwrap().unwrap(),
+            ReadExit::PeerClose(None)
+        ));
+    }
+
+    struct FairnessHandler {
+        held: Arc<tokio::sync::Semaphore>,
+        pages: Arc<tokio::sync::Semaphore>,
+        signals: mpsc::Sender<&'static str>,
+        page_count: usize,
+        pending: bool,
+    }
+
+    impl InboundHandler for FairnessHandler {
+        async fn handle(&mut self, text: String) -> io::Result<Option<WsFrame>> {
+            if text == "held" {
+                self.signals.send("held").await.unwrap();
+                self.held.acquire().await.unwrap().forget();
+            } else {
+                self.signals.send("frame").await.unwrap();
+            }
+            Ok(None)
+        }
+
+        fn poll_phase(&self) -> Duration {
+            Duration::from_secs(5)
+        }
+        fn poll_pending(&self) -> bool {
+            self.pending
+        }
+
+        async fn safety_poll(&mut self, start: bool) -> io::Result<()> {
+            assert_eq!(start, self.page_count == 0);
+            self.page_count += 1;
+            self.pending = true;
+            self.signals.send("page").await.unwrap();
+            self.pages.acquire().await.unwrap().forget();
+            if self.page_count == 3 {
+                self.pending = false;
+            }
+            Ok(())
+        }
+
+        async fn catch_up(&mut self) -> io::Result<()> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_fairness_ready_input_alternates_with_poll_pages() {
+        let (input, input_rx) = mpsc::channel(32);
+        let (signals, mut received) = mpsc::channel(32);
+        let held = Arc::new(tokio::sync::Semaphore::new(0));
+        let pages = Arc::new(tokio::sync::Semaphore::new(0));
+        let (handle, _outbound) = ConnectionHandle::channel(0);
+        let (activity, _activity_rx) = watch::channel(Instant::now());
+        let (expiry, _expiry_rx) = watch::channel(None);
+        let worker_held = Arc::clone(&held);
+        let worker_pages = Arc::clone(&pages);
+        let task = tokio::spawn(async move {
+            let mut source = Source(input_rx);
+            let mut handler = FairnessHandler {
+                held: worker_held,
+                pages: worker_pages,
+                signals,
+                page_count: 0,
+                pending: false,
+            };
+            read_frames(&mut source, &mut handler, &handle, activity, expiry).await
+        });
+        input.send(WsFrame::Text("held".into())).await.unwrap();
+        assert_eq!(received.recv().await, Some("held"));
+        tokio::time::advance(Duration::from_secs(6)).await;
+        for _ in 0..10 {
+            input.send(WsFrame::Text("ready".into())).await.unwrap();
+        }
+        assert!(received.try_recv().is_err());
+        held.add_permits(1);
+        assert_eq!(received.recv().await, Some("frame"));
+        assert_eq!(received.recv().await, Some("page"));
+        assert!(received.try_recv().is_err());
+        pages.add_permits(1);
+        assert_eq!(received.recv().await, Some("frame"));
+        assert_eq!(received.recv().await, Some("page"));
+        assert!(received.try_recv().is_err());
+        pages.add_permits(1);
+        assert_eq!(received.recv().await, Some("frame"));
+        assert_eq!(received.recv().await, Some("page"));
+        assert!(received.try_recv().is_err());
+        pages.add_permits(1);
+        for _ in 0..7 {
+            assert_eq!(received.recv().await, Some("frame"));
+        }
+        assert!(received.try_recv().is_err());
+        input.send(WsFrame::Close(None)).await.unwrap();
+        assert!(matches!(
+            task.await.unwrap().unwrap(),
+            ReadExit::PeerClose(None)
+        ));
+    }
+
+    struct CancelPollHandler {
+        gate: Arc<tokio::sync::Semaphore>,
+        signals: mpsc::Sender<&'static str>,
+        pending: bool,
+        polls: usize,
+    }
+
+    impl InboundHandler for CancelPollHandler {
+        async fn handle(&mut self, text: String) -> io::Result<Option<WsFrame>> {
+            if text == "reset" {
+                self.pending = false;
+            }
+            self.signals.send("frame").await.unwrap();
+            Ok(None)
+        }
+        fn poll_phase(&self) -> Duration {
+            Duration::from_secs(5)
+        }
+        fn poll_pending(&self) -> bool {
+            self.pending
+        }
+        async fn safety_poll(&mut self, start: bool) -> io::Result<()> {
+            assert!(start);
+            self.polls += 1;
+            self.signals.send("poll").await.unwrap();
+            if self.polls == 1 {
+                self.pending = true;
+                self.gate.acquire().await.unwrap().forget();
+            }
+            Ok(())
+        }
+        async fn catch_up(&mut self) -> io::Result<()> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn owed_poll_after_frame_cancels_active_poll_does_not_take_second_frame() {
+        let (input, input_rx) = mpsc::channel(8);
+        let (signals, mut received) = mpsc::channel(8);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let worker_gate = Arc::clone(&gate);
+        let (handle, _outbound) = ConnectionHandle::channel(0);
+        let (activity, _activity_rx) = watch::channel(Instant::now());
+        let (expiry, _expiry_rx) = watch::channel(None);
+        let task = tokio::spawn(async move {
+            let mut source = Source(input_rx);
+            let mut handler = CancelPollHandler {
+                gate: worker_gate,
+                signals,
+                pending: false,
+                polls: 0,
+            };
+            read_frames(&mut source, &mut handler, &handle, activity, expiry).await
+        });
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert_eq!(received.recv().await, Some("poll"));
+        tokio::time::advance(Duration::from_secs(15)).await;
+        input.send(WsFrame::Text("reset".into())).await.unwrap();
+        input.send(WsFrame::Text("second".into())).await.unwrap();
+        gate.add_permits(1);
+        assert_eq!(received.recv().await, Some("frame"));
+        assert_eq!(received.recv().await, Some("poll"));
+        assert_eq!(received.recv().await, Some("frame"));
+        input.send(WsFrame::Close(None)).await.unwrap();
+        assert!(matches!(
+            task.await.unwrap().unwrap(),
+            ReadExit::PeerClose(None)
+        ));
+    }
+
+    struct StateHandler {
+        gate: Arc<tokio::sync::Semaphore>,
+        signals: mpsc::Sender<(&'static str, Option<u64>)>,
+        position: Option<u64>,
+    }
+
+    impl InboundHandler for StateHandler {
+        async fn handle(&mut self, text: String) -> io::Result<Option<WsFrame>> {
+            if text == "held" {
+                self.signals.send(("held", self.position)).await.unwrap();
+                self.gate.acquire().await.unwrap().forget();
+            } else {
+                match text.as_str() {
+                    "reset" | "failed_hello" => self.position = None,
+                    "successful_hello" => self.position = Some(7),
+                    "ack" => {}
+                    "second" => self.position = Some(99),
+                    _ => unreachable!(),
+                }
+                self.signals.send(("frame", self.position)).await.unwrap();
+            }
+            Ok(None)
+        }
+
+        fn poll_phase(&self) -> Duration {
+            Duration::from_secs(5)
+        }
+
+        async fn safety_poll(&mut self, start: bool) -> io::Result<()> {
+            assert!(start);
+            self.signals.send(("poll", self.position)).await.unwrap();
+            Ok(())
+        }
+
+        async fn catch_up(&mut self) -> io::Result<()> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_waiting_frame_uses_the_changed_position() {
+        for (frame, expected) in [
+            ("reset", None),
+            ("successful_hello", Some(7)),
+            ("failed_hello", None),
+            ("ack", Some(1)),
+        ] {
+            let (input, input_rx) = mpsc::channel(8);
+            let (signals, mut received) = mpsc::channel(8);
+            let gate = Arc::new(tokio::sync::Semaphore::new(0));
+            let worker_gate = Arc::clone(&gate);
+            let (handle, _outbound) = ConnectionHandle::channel(0);
+            let (activity, _activity_rx) = watch::channel(Instant::now());
+            let (expiry, _expiry_rx) = watch::channel(None);
+            let task = tokio::spawn(async move {
+                let mut source = Source(input_rx);
+                let mut handler = StateHandler {
+                    gate: worker_gate,
+                    signals,
+                    position: Some(1),
+                };
+                read_frames(&mut source, &mut handler, &handle, activity, expiry).await
+            });
+            input.send(WsFrame::Text("held".into())).await.unwrap();
+            assert_eq!(received.recv().await, Some(("held", Some(1))));
+            tokio::time::advance(Duration::from_secs(6)).await;
+            input.send(WsFrame::Text(frame.into())).await.unwrap();
+            input.send(WsFrame::Text("second".into())).await.unwrap();
+            assert!(received.try_recv().is_err());
+            gate.add_permits(1);
+            tokio::task::yield_now().await;
+            assert_eq!(received.try_recv().unwrap(), ("frame", expected));
+            assert_eq!(received.try_recv().unwrap(), ("poll", expected));
+            assert_eq!(received.try_recv().unwrap(), ("frame", Some(99)));
+            assert!(received.try_recv().is_err());
+            input.send(WsFrame::Close(None)).await.unwrap();
+            assert!(matches!(
+                task.await.unwrap().unwrap(),
+                ReadExit::PeerClose(None)
+            ));
+        }
+    }
+
+    struct HeldPageHandler {
+        wake: mpsc::Receiver<()>,
+        signals: mpsc::Sender<&'static str>,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl InboundHandler for HeldPageHandler {
+        async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
+            Ok(None)
+        }
+
+        fn poll_phase(&self) -> Duration {
+            Duration::from_secs(5)
+        }
+
+        async fn next_wake(&mut self) -> io::Result<()> {
+            if self.wake.recv().await.is_none() {
+                return std::future::pending().await;
+            }
+            Ok(())
+        }
+
+        async fn catch_up(&mut self) -> io::Result<()> {
+            self.signals.send("page").await.unwrap();
+            self.gate.acquire().await.unwrap().forget();
+            Ok(())
+        }
+
+        async fn safety_poll(&mut self, start: bool) -> io::Result<()> {
+            assert!(start);
+            self.signals.send("poll").await.unwrap();
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_owed_page_collapses_ticks_and_resumes_cadence() {
+        let (input, input_rx) = mpsc::channel(8);
+        let (wake, wake_rx) = mpsc::channel(1);
+        let (signals, mut signal_rx) = mpsc::channel(8);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (handle, _outbound) = ConnectionHandle::channel(0);
+        let (activity, _activity_rx) = watch::channel(Instant::now());
+        let (expiry, _expiry_rx) = watch::channel(None);
+        let worker_gate = Arc::clone(&gate);
+        let task = tokio::spawn(async move {
+            let mut source = Source(input_rx);
+            let mut handler = HeldPageHandler {
+                wake: wake_rx,
+                signals,
+                gate: worker_gate,
+            };
+            read_frames(&mut source, &mut handler, &handle, activity, expiry).await
+        });
+        wake.send(()).await.unwrap();
+        assert_eq!(signal_rx.recv().await, Some("page"));
+        tokio::time::advance(Duration::from_secs(46)).await;
+        assert!(signal_rx.try_recv().is_err());
+        gate.add_permits(1);
+        tokio::task::yield_now().await;
+        assert_eq!(signal_rx.try_recv().unwrap(), "poll");
+        assert!(signal_rx.try_recv().is_err());
+        tokio::time::advance(Duration::from_secs(4)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(signal_rx.try_recv().unwrap(), "poll");
+        assert!(signal_rx.try_recv().is_err());
+        input.send(WsFrame::Close(None)).await.unwrap();
+        assert!(matches!(
+            task.await.unwrap().unwrap(),
+            ReadExit::PeerClose(None)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn safety_poll_cadence_keeps_phase_across_inbound_frames() {
+        let (input, input_rx) = mpsc::channel(8);
+        let (signals, mut signal_rx) = mpsc::channel(8);
+        let (handle, _outbound) = ConnectionHandle::channel(0);
+        let (activity, activity_rx) = watch::channel(Instant::now());
+        let (expiry, _expiry_rx) = watch::channel(None);
+        let started = Instant::now();
+        let task = tokio::spawn(async move {
+            read_frames(
+                &mut Source(input_rx),
+                &mut Handler(signals),
+                &handle,
+                activity,
+                expiry,
+            )
+            .await
+        });
+        input.send(WsFrame::Text("hello".into())).await.unwrap();
+        assert_eq!(signal_rx.recv().await, Some("frame"));
+        tokio::time::advance(Duration::from_secs(4)).await;
+        assert!(signal_rx.try_recv().is_err());
+        input.send(WsFrame::Text("hello".into())).await.unwrap();
+        assert_eq!(signal_rx.recv().await, Some("frame"));
+        assert_eq!(*activity_rx.borrow(), started + Duration::from_secs(4));
+        tokio::time::advance(Duration::from_nanos(999_999_999)).await;
+        tokio::task::yield_now().await;
+        assert!(signal_rx.try_recv().is_err());
+        tokio::time::advance(Duration::from_nanos(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(signal_rx.try_recv().unwrap(), "poll");
+        assert_eq!(*activity_rx.borrow(), started + Duration::from_secs(4));
+        tokio::time::advance(Duration::from_secs(14)).await;
+        assert!(signal_rx.try_recv().is_err());
+        input.send(WsFrame::Text("hello".into())).await.unwrap();
+        assert_eq!(signal_rx.recv().await, Some("frame"));
+        tokio::time::advance(Duration::from_nanos(999_999_999)).await;
+        tokio::task::yield_now().await;
+        assert!(signal_rx.try_recv().is_err());
+        tokio::time::advance(Duration::from_nanos(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(signal_rx.try_recv().unwrap(), "poll");
+        assert!(signal_rx.try_recv().is_err());
+        input.send(WsFrame::Close(None)).await.unwrap();
+        assert!(matches!(
+            task.await.unwrap().unwrap(),
+            ReadExit::PeerClose(None)
+        ));
     }
 }

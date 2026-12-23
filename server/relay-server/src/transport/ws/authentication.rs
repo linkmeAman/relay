@@ -89,6 +89,18 @@ impl<H: InboundHandler, P: AuthPorts> InboundHandler for AuthenticatedHandler<H,
         Some(self.deadline)
     }
 
+    fn poll_phase(&self) -> Duration {
+        self.inner.poll_phase()
+    }
+
+    fn poll_pending(&self) -> bool {
+        self.inner.poll_pending()
+    }
+
+    async fn safety_poll(&mut self, start: bool) -> io::Result<()> {
+        self.inner.safety_poll(start).await
+    }
+
     async fn next_wake(&mut self) -> io::Result<()> {
         self.inner.next_wake().await
     }

@@ -80,7 +80,10 @@ async fn insert_user(pool: &PgPool, handle: &str) -> UserId {
 }
 
 async fn issue_token(pool: &PgPool, keys: &TokenKeyring, user: UserId) -> (String, DeviceId) {
-    let device = DeviceId(Uuid::now_v7());
+    // Give each device a 14-second first poll phase.
+    let device = DeviceId(Uuid::from_u128(
+        Uuid::now_v7().as_u128() / 15_000_000_000 * 15_000_000_000 + 14_000_000_000,
+    ));
     let session = SessionId(Uuid::now_v7());
     let now = OffsetDateTime::now_utc();
     sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")
