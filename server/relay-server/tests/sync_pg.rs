@@ -3,17 +3,27 @@
 use relay_domain::{ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use relay_server::{
     config::DatabaseConfig,
-    infrastructure::postgres::{self, PgUnitOfWork, sync::PgSyncRepository},
+    infrastructure::postgres::{self, PgTx, PgUnitOfWork, sync::PgSyncRepository},
     modules::{
-        sync::{EventType, NewUserEvent, SyncError, SyncRepository, SyncService},
+        sync::{
+            EventPage, EventType, NewUserEvent, SyncError, SyncRepository, SyncService, UserEvent,
+        },
         uow::UnitOfWork,
     },
+    telemetry::RedactingMakeWriter,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::{
+    future::Future,
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use testcontainers_modules::{
     postgres::Postgres,
     testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
 };
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 async fn setup_db() -> (ContainerAsync<Postgres>, PgPool) {
@@ -141,7 +151,7 @@ async fn lazy_counter_starts_at_one_two_users_independent_and_rollback_undoes_ap
         alice_page.events[0].event_type,
         EventType::ConversationCreated
     );
-    assert_eq!(alice_page.events[0].conversation_id, Some(conv_id));
+    assert_eq!(alice_page.events[0].conversation_id, conv_id);
     assert_eq!(alice_page.events[0].message_id, None);
     assert_eq!(alice_page.events[0].sequence_number, None);
 
@@ -240,7 +250,7 @@ async fn page_after_n_and_head_and_reset_threshold() {
 }
 
 #[tokio::test]
-async fn page_reads_receipt_events_with_and_without_actor_id_and_rejects_unknown_type() {
+async fn page_reads_receipt_events_with_and_without_actor_id_and_resets_past_unknown_type() {
     let (_container, pool) = setup_db().await;
     let alice = insert_user(&pool, "alice_rcpt_pg", "alice.rcpt.pg@example.com").await;
     let bob = insert_user(&pool, "bob_rcpt_pg", "bob.rcpt.pg@example.com").await;
@@ -297,7 +307,7 @@ async fn page_reads_receipt_events_with_and_without_actor_id_and_rejects_unknown
     assert_eq!(page.events[3].sequence_number, Some(SequenceNumber(11)));
     assert_eq!(page.events[3].actor_id, None);
 
-    // An unknown event type still fails with UnknownEventType as today.
+    // An unknown event type needs a reset to the user's head (`ADR-056`).
     sqlx::query("UPDATE user_event_counters SET last_event_seq = 5 WHERE user_id = $1")
         .bind(alice.0)
         .execute(&pool)
@@ -315,7 +325,444 @@ async fn page_reads_receipt_events_with_and_without_actor_id_and_rejects_unknown
 
     assert_eq!(
         service.page(alice, EventSeq(4), 10).await,
-        Err(SyncError::UnknownEventType)
+        Err(SyncError::ResetRequired { head: EventSeq(5) })
+    );
+
+    pool.close().await;
+}
+
+const UNKNOWN_TYPE: &str = "future.secret.event";
+
+/// Commits a good event through the real append path.
+async fn commit_good(pool: &PgPool, user: UserId) -> EventSeq {
+    commit_event(pool, user, Some(ConversationId(Uuid::now_v7()))).await
+}
+
+async fn commit_event(
+    pool: &PgPool,
+    user: UserId,
+    conversation_id: Option<ConversationId>,
+) -> EventSeq {
+    let uow = PgUnitOfWork::new(pool.clone());
+    let mut tx = uow.begin().await.unwrap();
+    let seq = SyncService::new(uow.clone(), PgSyncRepository)
+        .append(
+            &mut tx,
+            user,
+            NewUserEvent {
+                event_type: EventType::MessageNew,
+                conversation_id,
+                message_id: Some(MessageId(Uuid::now_v7())),
+                sequence_number: Some(SequenceNumber(1)),
+                actor_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    uow.commit(tx).await.unwrap();
+    seq
+}
+
+/// Commits an event of a type that this server does not know, as a newer writer would.
+async fn commit_unknown_type(pool: &PgPool, user: UserId) -> EventSeq {
+    let uow = PgUnitOfWork::new(pool.clone());
+    let mut tx = uow.begin().await.unwrap();
+    let seq = PgSyncRepository
+        .next_event_seq(&mut tx, user)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO user_events (user_id, event_seq, event_type, conversation_id)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(user.0)
+    .bind(i64::try_from(seq.0).unwrap())
+    .bind(UNKNOWN_TYPE)
+    .bind(Uuid::now_v7())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    uow.commit(tx).await.unwrap();
+    seq
+}
+
+async fn execute_for(pool: &PgPool, user: UserId, sql: &'static str) {
+    let done = sqlx::query(sql).bind(user.0).execute(pool).await.unwrap();
+    assert!(done.rows_affected() > 0);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum HoldAfter {
+    HeadRead,
+    PageRead,
+}
+
+/// The real repository, held once after one of its reads until the test releases it.
+struct HeldRepository {
+    after: HoldAfter,
+    hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+}
+
+impl HeldRepository {
+    async fn hold(&self, read: HoldAfter) {
+        if read != self.after {
+            return;
+        }
+        let hold = self.hold.lock().unwrap().take();
+        if let Some((reached, release)) = hold {
+            reached.send(()).unwrap();
+            release.await.unwrap();
+        }
+    }
+}
+
+impl SyncRepository<PgTx> for HeldRepository {
+    async fn next_event_seq(&self, tx: &mut PgTx, user: UserId) -> Result<EventSeq, SyncError> {
+        PgSyncRepository.next_event_seq(tx, user).await
+    }
+
+    async fn insert_event(
+        &self,
+        tx: &mut PgTx,
+        user: UserId,
+        seq: EventSeq,
+        event: &NewUserEvent,
+    ) -> Result<(), SyncError> {
+        PgSyncRepository.insert_event(tx, user, seq, event).await
+    }
+
+    async fn page_events(
+        &self,
+        tx: &mut PgTx,
+        user: UserId,
+        after: EventSeq,
+        limit: usize,
+    ) -> Result<Vec<UserEvent>, SyncError> {
+        let events = PgSyncRepository.page_events(tx, user, after, limit).await;
+        self.hold(HoldAfter::PageRead).await;
+        events
+    }
+
+    async fn head(&self, tx: &mut PgTx, user: UserId) -> Result<EventSeq, SyncError> {
+        let head = PgSyncRepository.head(tx, user).await;
+        self.hold(HoldAfter::HeadRead).await;
+        head
+    }
+}
+
+/// Pages from cursor 0 and runs `meanwhile` while that page is held after the given read.
+async fn page_held(
+    pool: &PgPool,
+    user: UserId,
+    after: HoldAfter,
+    meanwhile: impl Future<Output = ()>,
+) -> Result<EventPage, SyncError> {
+    let (reached_tx, reached) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    let service = SyncService::new(
+        PgUnitOfWork::new(pool.clone()),
+        HeldRepository {
+            after,
+            hold: Mutex::new(Some((reached_tx, release_rx))),
+        },
+    );
+    let (page, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(service.page(user, EventSeq(0), 100), async {
+            reached.await.unwrap();
+            meanwhile.await;
+            release.send(()).unwrap();
+        })
+    })
+    .await
+    .expect("the page must be held and must then finish without waiting for a lock");
+    page
+}
+
+#[tokio::test]
+async fn page_resets_past_an_unknown_type_and_a_missing_conversation() {
+    let (_container, pool) = setup_db().await;
+    let service = SyncService::new(PgUnitOfWork::new(pool.clone()), PgSyncRepository);
+
+    let alice = insert_user(&pool, "alice_unknown", "alice.unknown@example.com").await;
+    commit_good(&pool, alice).await;
+    assert_eq!(commit_unknown_type(&pool, alice).await, EventSeq(2));
+    commit_good(&pool, alice).await;
+    let bob = insert_user(&pool, "bob_missing", "bob.missing@example.com").await;
+    commit_good(&pool, bob).await;
+    assert_eq!(commit_event(&pool, bob, None).await, EventSeq(2));
+    commit_good(&pool, bob).await;
+
+    for user in [alice, bob] {
+        assert_eq!(
+            service.page(user, EventSeq(0), 100).await,
+            Err(SyncError::ResetRequired { head: EventSeq(3) })
+        );
+        // A page that ends before the bad event is not affected, and neither is one after it.
+        let before = service.page(user, EventSeq(0), 1).await.unwrap();
+        assert_eq!(before.events.len(), 1);
+        assert!(!before.caught_up);
+        let after = service.page(user, EventSeq(2), 100).await.unwrap();
+        assert_eq!(after.events.len(), 1);
+        assert!(after.caught_up);
+    }
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn page_resets_to_the_reread_head_when_the_bad_event_commits_after_the_first_head_read() {
+    let (_container, pool) = setup_db().await;
+    let alice = insert_user(&pool, "alice_race", "alice.race@example.com").await;
+    // The head must be above the cursor, or no page is read.
+    assert_eq!(commit_good(&pool, alice).await, EventSeq(1));
+
+    let page = page_held(&pool, alice, HoldAfter::HeadRead, async {
+        assert_eq!(commit_unknown_type(&pool, alice).await, EventSeq(2));
+    })
+    .await;
+    assert_eq!(page, Err(SyncError::ResetRequired { head: EventSeq(2) }));
+
+    pool.close().await;
+}
+
+async fn isolation(tx: &mut PgTx) -> String {
+    sqlx::query_scalar("SHOW transaction_isolation")
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
+}
+
+/// The reread must see commits made after the page read, also when the database defaults to a
+/// stricter isolation level (`ADR-056`).
+#[tokio::test]
+async fn page_resets_to_a_head_committed_after_detection_under_any_default_isolation() {
+    let (_container, pool) = setup_db().await;
+    let alice = insert_user(&pool, "alice_iso", "alice.iso@example.com").await;
+    commit_unknown_type(&pool, alice).await;
+
+    // Deliberately not the production pool (`TST-006`): its connections default to a stricter
+    // level. The first round below uses the production pool.
+    let strict_pool = PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET default_transaction_isolation = 'repeatable read'")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+
+    // Control: a plain BEGIN on this pool keeps showing the old head, so it would fail below.
+    let mut plain = strict_pool.begin().await.unwrap();
+    assert_eq!(isolation(&mut plain).await, "repeatable read");
+    assert_eq!(
+        PgSyncRepository.head(&mut plain, alice).await.unwrap(),
+        EventSeq(1)
+    );
+    assert_eq!(commit_good(&pool, alice).await, EventSeq(2));
+    assert_eq!(
+        PgSyncRepository.head(&mut plain, alice).await.unwrap(),
+        EventSeq(1)
+    );
+    plain.rollback().await.unwrap();
+
+    let uow = PgUnitOfWork::new(strict_pool.clone());
+    let mut tx = uow.begin().await.unwrap();
+    assert_eq!(isolation(&mut tx).await, "read committed");
+    uow.commit(tx).await.unwrap();
+
+    for (paging_pool, default, head) in [
+        (&pool, "read committed", 3),
+        (&strict_pool, "repeatable read", 4),
+    ] {
+        let effective: String = sqlx::query_scalar("SHOW default_transaction_isolation")
+            .fetch_one(paging_pool)
+            .await
+            .unwrap();
+        assert_eq!(effective, default);
+        let page = page_held(paging_pool, alice, HoldAfter::PageRead, async {
+            assert_eq!(commit_good(&pool, alice).await, EventSeq(head));
+        })
+        .await;
+        assert_eq!(
+            page,
+            Err(SyncError::ResetRequired {
+                head: EventSeq(head)
+            }),
+            "default isolation {default}"
+        );
+    }
+
+    strict_pool.close().await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn page_reset_does_not_wait_for_an_uncommitted_append() {
+    let (_container, pool) = setup_db().await;
+    let alice = insert_user(&pool, "alice_lock", "alice.lock@example.com").await;
+    commit_unknown_type(&pool, alice).await;
+
+    let uow = PgUnitOfWork::new(pool.clone());
+    let mut append = uow.begin().await.unwrap();
+    let page = page_held(&pool, alice, HoldAfter::PageRead, async {
+        let service = SyncService::new(uow.clone(), PgSyncRepository);
+        let event = message_event(ConversationId(Uuid::now_v7()), MessageId(Uuid::now_v7()), 1);
+        assert_eq!(
+            service.append(&mut append, alice, event).await.unwrap(),
+            EventSeq(2)
+        );
+        let blocked =
+            sqlx::query("SELECT 1 FROM user_event_counters WHERE user_id = $1 FOR SHARE NOWAIT")
+                .bind(alice.0)
+                .execute(&pool)
+                .await
+                .unwrap_err();
+        let code = blocked.as_database_error().unwrap().code().unwrap();
+        assert_eq!(code, "55P03", "the append must hold the counter lock");
+    })
+    .await;
+    assert_eq!(page, Err(SyncError::ResetRequired { head: EventSeq(1) }));
+    uow.commit(append).await.unwrap();
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn page_reports_a_counter_that_is_behind_an_unrepresentable_event() {
+    let (_container, pool) = setup_db().await;
+
+    // Lower than the bad event from the start.
+    let alice = insert_user(&pool, "alice_low", "alice.low@example.com").await;
+    commit_good(&pool, alice).await;
+    commit_good(&pool, alice).await;
+    commit_unknown_type(&pool, alice).await;
+    execute_for(
+        &pool,
+        alice,
+        "UPDATE user_event_counters SET last_event_seq = 2 WHERE user_id = $1",
+    )
+    .await;
+    let service = SyncService::new(PgUnitOfWork::new(pool.clone()), PgSyncRepository);
+    assert_eq!(
+        service.page(alice, EventSeq(0), 100).await,
+        Err(SyncError::CounterBehindEvent)
+    );
+
+    // Gone when it is read again. A counter that is missing from the start reads as head 0, and
+    // then no page is read at all.
+    let bob = insert_user(&pool, "bob_gone", "bob.gone@example.com").await;
+    commit_unknown_type(&pool, bob).await;
+    let page = page_held(
+        &pool,
+        bob,
+        HoldAfter::PageRead,
+        execute_for(
+            &pool,
+            bob,
+            "DELETE FROM user_event_counters WHERE user_id = $1",
+        ),
+    )
+    .await;
+    assert_eq!(page, Err(SyncError::CounterBehindEvent));
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn page_reset_head_does_not_depend_on_events_pruned_after_detection() {
+    let (_container, pool) = setup_db().await;
+    let alice = insert_user(&pool, "alice_prune", "alice.prune@example.com").await;
+    commit_good(&pool, alice).await;
+    commit_unknown_type(&pool, alice).await;
+    assert_eq!(commit_good(&pool, alice).await, EventSeq(3));
+
+    let page = page_held(&pool, alice, HoldAfter::PageRead, async {
+        execute_for(
+            &pool,
+            alice,
+            "DELETE FROM user_events WHERE user_id = $1 AND event_seq <= 3",
+        )
+        .await;
+        execute_for(
+            &pool,
+            alice,
+            "UPDATE user_event_counters SET pruned_before_seq = 3 WHERE user_id = $1",
+        )
+        .await;
+    })
+    .await;
+    assert_eq!(page, Err(SyncError::ResetRequired { head: EventSeq(3) }));
+
+    pool.close().await;
+}
+
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// SEC-001: the stored type and the conversation stay out of the logs. The exact fields prove that
+/// nothing else, like a device, is added.
+#[tokio::test]
+async fn page_reset_logs_only_the_user_the_sequence_and_a_fixed_reason() {
+    let (_container, pool) = setup_db().await;
+    let alice = insert_user(&pool, "alice_log", "alice.log@example.com").await;
+    commit_good(&pool, alice).await;
+    commit_unknown_type(&pool, alice).await;
+    let conversation: Uuid = sqlx::query_scalar(
+        "SELECT conversation_id FROM user_events WHERE user_id = $1 AND event_seq = 2",
+    )
+    .bind(alice.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let logs = Captured::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer(RedactingMakeWriter::new(move || writer.clone()))
+        .finish();
+    let guard = tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber));
+    let service = SyncService::new(PgUnitOfWork::new(pool.clone()), PgSyncRepository);
+    assert_eq!(
+        service.page(alice, EventSeq(0), 100).await,
+        Err(SyncError::ResetRequired { head: EventSeq(2) })
+    );
+    drop(guard);
+
+    let captured = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(!captured.contains(UNKNOWN_TYPE), "{captured}");
+    assert!(!captured.contains(&conversation.to_string()), "{captured}");
+    let decisions: Vec<serde_json::Value> = captured
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|line| line["target"] == "relay_server::modules::sync::service")
+        .collect();
+    assert_eq!(decisions.len(), 1, "{captured}");
+    assert_eq!(decisions[0]["level"], "WARN");
+    let mut fields = decisions[0]["fields"].as_object().unwrap().clone();
+    assert!(fields.remove("message").is_some());
+    assert_eq!(
+        serde_json::Value::Object(fields),
+        serde_json::json!({
+            "user_id": alice.to_string(),
+            "event_seq": 2,
+            "reason": "unknown_event_type",
+        })
     );
 
     pool.close().await;

@@ -36,6 +36,30 @@ must carry the `compat` label and document its impact on deployed clients
 
 Deploy head-emitting servers before enabling client snapshot recovery.
 
+### Reset past an event that cannot be sent (`ADR-056`, `BE-014`, `PRO-038`)
+
+- **Cause:** a page of the event log holds an event with an unknown stored type
+  or without a conversation. The server sends no event of that page and no
+  `sync.caught_up`. It answers `sync.reset_required`, to a `sync.hello` with its
+  `request_id` and during live delivery without one, and then sends no events
+  until the next `sync.hello`.
+- **Head:** the server reads the counter again after it found the event, in the
+  same transaction, and carries exactly that value `H`. `H` is never lower than
+  the event, so a client that resumes from `H` does not meet it again.
+- **Broken counter:** if the counter is lower than the event, no head is safe.
+  The server answers the `internal` error instead. Clients retry it with
+  backoff, but only a repair of the data ends it; the server log has the user,
+  the event sequence and the reason `counter_behind_event`.
+- **Rollout:** no message changes. The client limit of two snapshot attempts
+  (`ADR-056` item 5) is not built yet. Before this server is deployed, no CLI
+  built from tag `v0.1.1` may be in use, because it ignores `H` and can repeat
+  the reset, and this count must be 0:
+
+  ```sql
+  SELECT count(*) FROM user_events WHERE conversation_id IS NULL
+     OR event_type NOT IN ('message.new','message.delivered','message.read','conversation.created');
+  ```
+
 ## `unsupported_version` error from a newer server (`PRO-016`, `TST-012`)
 
 `fixtures/ws/error_unsupported_version.json` is intentionally envelope

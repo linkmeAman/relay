@@ -5,7 +5,7 @@ use std::{fmt, str::FromStr};
 use relay_domain::{ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use time::OffsetDateTime;
 
-use super::error::SyncError;
+use super::error::UnrepresentableReason;
 
 /// Persisted `user_events.event_type` discriminants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,13 +28,13 @@ impl EventType {
     }
 
     /// Parses a persisted event type string, rejecting unknown values.
-    pub fn parse(raw: &str) -> Result<Self, SyncError> {
+    pub fn parse(raw: &str) -> Result<Self, UnrepresentableReason> {
         match raw {
             "message.new" => Ok(Self::MessageNew),
             "message.delivered" => Ok(Self::MessageDelivered),
             "message.read" => Ok(Self::MessageRead),
             "conversation.created" => Ok(Self::ConversationCreated),
-            _ => Err(SyncError::UnknownEventType),
+            _ => Err(UnrepresentableReason::UnknownEventType),
         }
     }
 }
@@ -46,7 +46,7 @@ impl fmt::Display for EventType {
 }
 
 impl FromStr for EventType {
-    type Err = SyncError;
+    type Err = UnrepresentableReason;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::parse(value)
@@ -59,7 +59,7 @@ pub struct UserEvent {
     pub user_id: UserId,
     pub event_seq: EventSeq,
     pub event_type: EventType,
-    pub conversation_id: Option<ConversationId>,
+    pub conversation_id: ConversationId,
     pub message_id: Option<MessageId>,
     pub sequence_number: Option<SequenceNumber>,
     pub actor_id: Option<UserId>,
@@ -123,10 +123,11 @@ mod tests {
             "future.event",
         ] {
             let err = EventType::parse(bad).unwrap_err();
-            assert_eq!(err, SyncError::UnknownEventType);
+            assert_eq!(err, UnrepresentableReason::UnknownEventType);
             assert_eq!(bad.parse::<EventType>().unwrap_err(), err);
             if !bad.is_empty() {
                 assert!(!err.to_string().contains(bad));
+                assert!(!err.as_str().contains(bad));
             }
         }
     }

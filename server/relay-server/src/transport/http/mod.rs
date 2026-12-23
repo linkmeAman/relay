@@ -229,45 +229,9 @@ mod tests {
         );
     }
 
-    fn capture_logs() -> (
-        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-        tracing::dispatcher::DefaultGuard,
-    ) {
-        use std::sync::{Arc, Mutex};
-        use tracing_subscriber::fmt::MakeWriter;
-
-        #[derive(Clone, Default)]
-        struct Buf(Arc<Mutex<Vec<u8>>>);
-        struct BufWriter(Arc<Mutex<Vec<u8>>>);
-        impl<'a> MakeWriter<'a> for Buf {
-            type Writer = BufWriter;
-            fn make_writer(&'a self) -> Self::Writer {
-                BufWriter(self.0.clone())
-            }
-        }
-        impl std::io::Write for BufWriter {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let buf = Buf::default();
-        let inner = buf.0.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_writer(crate::telemetry::RedactingMakeWriter::new(buf))
-            .finish();
-        let guard = tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber));
-        (inner, guard)
-    }
-
     #[tokio::test]
     async fn readiness_logs_sanitized_storage_failure_and_returns_503() {
-        let (buf, _guard) = capture_logs();
+        let (buf, _guard) = crate::telemetry::capture_logs();
 
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://relay:secret_db_pw@localhost/relay")
@@ -314,7 +278,7 @@ mod tests {
             }
         }
 
-        let (buf, guard) = capture_logs();
+        let (buf, guard) = crate::telemetry::capture_logs();
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://relay:secret_db_pw@localhost/relay")
             .unwrap();
@@ -382,7 +346,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn readiness_probe_prompt_db_error_returns_503_with_sanitized_log() {
-        let (buf, guard) = capture_logs();
+        let (buf, guard) = crate::telemetry::capture_logs();
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/relay")
             .unwrap();

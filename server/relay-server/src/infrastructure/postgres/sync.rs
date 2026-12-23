@@ -7,7 +7,7 @@ use crate::{
     modules::{
         sync::{
             CursorBounds, EventType, NewUserEvent, SyncError, SyncReceiptRepository,
-            SyncRepository, UserEvent,
+            SyncRepository, UnrepresentableReason, UserEvent,
         },
         uow::StorageError,
     },
@@ -111,7 +111,15 @@ impl SyncRepository<PgTx> for PgSyncRepository {
                 let event_seq = u64::try_from(row.event_seq)
                     .map(EventSeq)
                     .map_err(|_| SyncError::Storage(StorageError))?;
-                let event_type = row.event_type.parse::<EventType>()?;
+                let unrepresentable = |reason| SyncError::Unrepresentable { event_seq, reason };
+                let event_type = row
+                    .event_type
+                    .parse::<EventType>()
+                    .map_err(unrepresentable)?;
+                let conversation_id = row
+                    .conversation_id
+                    .map(ConversationId)
+                    .ok_or_else(|| unrepresentable(UnrepresentableReason::MissingConversation))?;
                 let sequence_number = row
                     .sequence_number
                     .map(|n| u64::try_from(n).map(SequenceNumber))
@@ -121,7 +129,7 @@ impl SyncRepository<PgTx> for PgSyncRepository {
                     user_id: UserId(row.user_id),
                     event_seq,
                     event_type,
-                    conversation_id: row.conversation_id.map(ConversationId),
+                    conversation_id,
                     message_id: row.message_id.map(MessageId),
                     sequence_number,
                     actor_id: row.actor_id.map(UserId),

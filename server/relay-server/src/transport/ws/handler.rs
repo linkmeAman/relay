@@ -317,12 +317,19 @@ where
                     SyncResetRequired { head: Some(head) },
                 )?)));
             }
-            Err(SyncError::UnknownEventType | SyncError::Storage(_)) => {
-                tracing::error!(
-                    user_id = %self.identity.user_id,
-                    device_id = %self.identity.device_id,
-                    "sync page failed"
-                );
+            Err(
+                err @ (SyncError::Storage(_)
+                | SyncError::CounterBehindEvent
+                | SyncError::Unrepresentable { .. }),
+            ) => {
+                // `SyncService` logs the others itself, without the device (`ADR-056`).
+                if matches!(err, SyncError::Storage(_)) {
+                    tracing::error!(
+                        user_id = %self.identity.user_id,
+                        device_id = %self.identity.device_id,
+                        "sync page failed"
+                    );
+                }
                 if self.last_sent.is_none() {
                     self.wake_rx = None;
                 }
@@ -336,18 +343,6 @@ where
 
         let prev_cursor = cursor;
         for ev in page.events {
-            let Some(conversation_id) = ev.conversation_id else {
-                tracing::error!(
-                    user_id = %self.identity.user_id,
-                    event_seq = ev.event_seq.0,
-                    "user_events row missing required conversation_id"
-                );
-                return Ok(PageOutcome::Stopped(Some(error_frame(
-                    request_id,
-                    ErrorCode::Internal,
-                    "internal error",
-                )?)));
-            };
             let wire_event = Event {
                 event_seq: ev.event_seq,
                 event_type: match ev.event_type {
@@ -356,7 +351,7 @@ where
                     SyncEventType::MessageRead => WireEventType::MessageRead,
                     SyncEventType::ConversationCreated => WireEventType::ConversationCreated,
                 },
-                conversation_id,
+                conversation_id: ev.conversation_id,
                 message_id: ev.message_id,
                 sequence_number: ev.sequence_number,
                 actor_id: ev.actor_id,
@@ -600,7 +595,10 @@ mod tests {
     use super::*;
     use crate::{
         infrastructure::outbox::{InProcessWakeBus, OutboxError},
-        modules::{sync::UserEvent, uow::StorageError},
+        modules::{
+            sync::{NewUserEvent, UnrepresentableReason, UserEvent},
+            uow::StorageError,
+        },
         transport::ws::{
             ConnectionRegistry, FrameSink, FrameSource,
             connection::{CLOSE_TIMEOUT, IDLE_TIMEOUT, spawn_with},
@@ -609,7 +607,11 @@ mod tests {
     };
     use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber, SessionId};
     use serde_json::{Value, json};
-    use std::{collections::HashMap, sync::Mutex, time::Duration};
+    use std::{
+        collections::{HashMap, VecDeque},
+        sync::Mutex,
+        time::Duration,
+    };
     use time::OffsetDateTime;
     use tokio::{
         sync::{Semaphore, mpsc},
@@ -672,8 +674,71 @@ mod tests {
         }
     }
 
+    struct NoUow;
+
+    impl UnitOfWork for NoUow {
+        type Tx = ();
+
+        async fn begin(&self) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        async fn commit(&self, _tx: ()) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+
+    /// An endless log whose only bad event is `bad_seq`. Each head read takes the next head.
+    struct BadEventLog {
+        bad_seq: u64,
+        heads: Mutex<VecDeque<u64>>,
+    }
+
+    impl SyncRepository<()> for BadEventLog {
+        async fn next_event_seq(&self, _: &mut (), _: UserId) -> Result<EventSeq, SyncError> {
+            Err(SyncError::Storage(StorageError))
+        }
+
+        async fn insert_event(
+            &self,
+            _: &mut (),
+            _: UserId,
+            _: EventSeq,
+            _: &NewUserEvent,
+        ) -> Result<(), SyncError> {
+            Err(SyncError::Storage(StorageError))
+        }
+
+        async fn page_events(
+            &self,
+            _: &mut (),
+            user: UserId,
+            after: EventSeq,
+            limit: usize,
+        ) -> Result<Vec<UserEvent>, SyncError> {
+            (after.0 + 1..)
+                .take(limit)
+                .map(|seq| {
+                    if seq == self.bad_seq {
+                        return Err(SyncError::Unrepresentable {
+                            event_seq: EventSeq(seq),
+                            reason: UnrepresentableReason::UnknownEventType,
+                        });
+                    }
+                    Ok(msg_event(user, seq, 10, 100 + u128::from(seq), seq))
+                })
+                .collect()
+        }
+
+        async fn head(&self, _: &mut (), _: UserId) -> Result<EventSeq, SyncError> {
+            Ok(EventSeq(self.heads.lock().unwrap().pop_front().unwrap()))
+        }
+    }
+
     #[derive(Default)]
     struct FakeSyncState {
+        /// Answers instead of this fake, for tests that also need the real paging decisions.
+        service: Option<Arc<SyncService<NoUow, BadEventLog>>>,
         events: Vec<UserEvent>,
         head: u64,
         page_size: usize,
@@ -783,10 +848,15 @@ mod tests {
     impl EventSyncer for FakeSync {
         async fn page(
             &self,
-            _user: UserId,
+            user: UserId,
             after: EventSeq,
             limit: usize,
         ) -> Result<EventPage, SyncError> {
+            let service = self.state.lock().unwrap().service.clone();
+            if let Some(service) = service {
+                self.state.lock().unwrap().page_calls += 1;
+                return service.page(user, after, limit).await;
+            }
             let page = self.read_page(after, limit);
             let gate = self.state.lock().unwrap().gate.clone();
             if let Some((entered, permits)) = gate {
@@ -1016,7 +1086,7 @@ mod tests {
             user_id,
             event_seq: EventSeq(seq),
             event_type: SyncEventType::MessageNew,
-            conversation_id: Some(ConversationId(Uuid::from_u128(conv))),
+            conversation_id: ConversationId(Uuid::from_u128(conv)),
             message_id: Some(MessageId(Uuid::from_u128(msg))),
             sequence_number: Some(SequenceNumber(msg_seq)),
             actor_id: None,
@@ -1256,7 +1326,7 @@ mod tests {
             user_id: h.identity.user_id,
             event_seq: EventSeq(1),
             event_type: SyncEventType::ConversationCreated,
-            conversation_id: Some(ConversationId(Uuid::from_u128(10))),
+            conversation_id: ConversationId(Uuid::from_u128(10)),
             message_id: None,
             sequence_number: None,
             actor_id: None,
@@ -1348,7 +1418,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_hello_reset_required_and_null_conversation_id_error() {
+    async fn sync_hello_reset_required_when_the_cursor_is_ahead_or_too_far_behind() {
         let mut h = Harness::start();
         h.sync.state.lock().unwrap().reset_if_after_above_or_lag = Some(10);
         for seq in 1..=12 {
@@ -1388,34 +1458,6 @@ mod tests {
         assert_eq!(reset_old["type"], "sync.reset_required");
         assert_eq!(reset_old["request_id"], req_old.to_string());
         assert_eq!(reset_old["payload"]["head"], 12);
-
-        // NULL conversation_id row -> error internal (do not skip!).
-        h.sync.state.lock().unwrap().reset_if_after_above_or_lag = None;
-        h.sync.push_event(UserEvent {
-            user_id: h.identity.user_id,
-            event_seq: EventSeq(13),
-            event_type: SyncEventType::MessageNew,
-            conversation_id: None,
-            message_id: Some(MessageId(Uuid::from_u128(999))),
-            sequence_number: Some(SequenceNumber(13)),
-            actor_id: None,
-            created_at: OffsetDateTime::UNIX_EPOCH,
-        });
-        let req_null = Uuid::now_v7();
-        h.send_json(json!({
-            "version": 1,
-            "type": "sync.hello",
-            "request_id": req_null,
-            "payload": { "cursor": 11 }
-        }))
-        .await;
-        let ev12 = h.recv_json().await;
-        assert_eq!(ev12["payload"]["event_seq"], 12);
-        let err = h.recv_json().await;
-        assert_eq!(err["type"], "error");
-        assert_eq!(err["request_id"], req_null.to_string());
-        assert_eq!(err["payload"]["code"], "internal");
-        assert_eq!(err["payload"]["retryable"], true);
 
         h.shutdown().await;
     }
@@ -1640,8 +1682,6 @@ mod tests {
 
     #[tokio::test]
     async fn sync_reset_required_carries_decision_head() {
-        use crate::modules::sync::NewUserEvent;
-
         #[derive(Default)]
         struct AdvancingState {
             heads: HashMap<UserId, u64>,
@@ -1839,8 +1879,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_hello_streams_receipt_events_with_and_without_actor_id_and_rejects_unknown_event_type()
-     {
+    async fn sync_hello_streams_receipt_events_with_and_without_actor_id_and_reports_a_low_counter()
+    {
         let mut h = Harness::start();
         let actor_id = UserId(Uuid::from_u128(0xABCD));
         let conv_id = ConversationId(Uuid::from_u128(10));
@@ -1850,7 +1890,7 @@ mod tests {
             user_id: h.identity.user_id,
             event_seq: EventSeq(1),
             event_type: SyncEventType::MessageDelivered,
-            conversation_id: Some(conv_id),
+            conversation_id: conv_id,
             message_id: Some(msg_id),
             sequence_number: Some(SequenceNumber(42)),
             actor_id: Some(actor_id),
@@ -1860,7 +1900,7 @@ mod tests {
             user_id: h.identity.user_id,
             event_seq: EventSeq(2),
             event_type: SyncEventType::MessageDelivered,
-            conversation_id: Some(conv_id),
+            conversation_id: conv_id,
             message_id: Some(msg_id),
             sequence_number: Some(SequenceNumber(43)),
             actor_id: None,
@@ -1870,7 +1910,7 @@ mod tests {
             user_id: h.identity.user_id,
             event_seq: EventSeq(3),
             event_type: SyncEventType::MessageRead,
-            conversation_id: Some(conv_id),
+            conversation_id: conv_id,
             message_id: None,
             sequence_number: Some(SequenceNumber(42)),
             actor_id: Some(actor_id),
@@ -1880,7 +1920,7 @@ mod tests {
             user_id: h.identity.user_id,
             event_seq: EventSeq(4),
             event_type: SyncEventType::MessageRead,
-            conversation_id: Some(conv_id),
+            conversation_id: conv_id,
             message_id: None,
             sequence_number: Some(SequenceNumber(43)),
             actor_id: None,
@@ -1923,19 +1963,19 @@ mod tests {
         assert_eq!(caught_up["type"], "sync.caught_up");
         assert_eq!(caught_up["payload"]["head"], 4);
 
-        // Unknown event type from sync still surfaces retryable `internal` error.
-        h.sync.state.lock().unwrap().next_error = Some(SyncError::UnknownEventType);
-        let req_unknown = Uuid::now_v7();
+        // A counter behind a stored event surfaces the retryable `internal` error (`ADR-056`).
+        h.sync.state.lock().unwrap().next_error = Some(SyncError::CounterBehindEvent);
+        let req_behind = Uuid::now_v7();
         h.send_json(json!({
             "version": 1,
             "type": "sync.hello",
-            "request_id": req_unknown,
+            "request_id": req_behind,
             "payload": { "cursor": 4 }
         }))
         .await;
         let err = h.recv_json().await;
         assert_eq!(err["type"], "error");
-        assert_eq!(err["request_id"], req_unknown.to_string());
+        assert_eq!(err["request_id"], req_behind.to_string());
         assert_eq!(err["payload"]["code"], "internal");
         assert_eq!(err["payload"]["retryable"], true);
 
@@ -2233,7 +2273,9 @@ mod tests {
             h.commit_events(3..=3);
             h.wake(3).await;
             h.send_message().await;
+            h.wake(3).await;
             h.send_message().await;
+            h.expect_silence().await;
             assert_eq!(h.sync.page_calls(), 2);
 
             // A wake while the new hello is paging belongs to the new stream.
@@ -2250,6 +2292,89 @@ mod tests {
             h.expect_events(4..=4).await;
             assert_eq!(h.sync.page_calls(), 4);
             h.expect_only_marker(5).await;
+            h.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn unrepresentable_event_in_a_later_page_resets_after_the_events_of_the_earlier_page() {
+        run_with_deadline(async {
+            for live in [false, true] {
+                let mut h = Harness::start_live().await;
+                // Events 1 to 100 fill the first page. The head moves on before it is read again.
+                h.sync.state.lock().unwrap().service = Some(Arc::new(SyncService::new(
+                    NoUow,
+                    BadEventLog {
+                        bad_seq: 150,
+                        heads: Mutex::new(VecDeque::from([160, 160, 170])),
+                    },
+                )));
+                let hello = if live {
+                    h.wake(160).await;
+                    None
+                } else {
+                    Some(h.queue("sync.hello", json!({ "cursor": 0 })).await)
+                };
+                h.expect_events(1..=100).await;
+                let reset = h.recv_json().await;
+                assert_eq!(reset["type"], "sync.reset_required", "{reset}");
+                assert_eq!(
+                    reset.get("request_id").and_then(Value::as_str),
+                    hello.map(|id| id.to_string()).as_deref()
+                );
+                assert_eq!(reset["payload"], json!({ "head": 170 }));
+
+                // No caught_up frame follows, and a later wake reads and sends nothing.
+                h.expect_silence().await;
+                h.wake(171).await;
+                h.expect_silence().await;
+                assert_eq!(h.sync.page_calls(), 1 + 2);
+                h.shutdown().await;
+            }
+        });
+    }
+
+    #[test]
+    fn counter_behind_an_event_answers_internal_once_without_a_reset() {
+        run_with_deadline(async {
+            let mut h = Harness::start_live().await;
+            let (logs, _guard) = crate::telemetry::capture_logs();
+            let captured = || String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+            h.commit_events(1..=1);
+            for (pages, error) in [
+                (3, SyncError::CounterBehindEvent),
+                // `SyncService` never returns this one. It must not become a reset either.
+                (
+                    5,
+                    SyncError::Unrepresentable {
+                        event_seq: EventSeq(1),
+                        reason: UnrepresentableReason::UnknownEventType,
+                    },
+                ),
+            ] {
+                h.sync.state.lock().unwrap().next_error = Some(error);
+                h.wake(1).await;
+                let frame = h.recv_json().await;
+                assert_eq!(frame["type"], "error", "{frame}");
+                assert_eq!(frame["payload"]["code"], "internal");
+                assert!(frame.get("request_id").is_none());
+                h.expect_silence().await;
+
+                h.sync.state.lock().unwrap().next_error = Some(error);
+                let hello = h.queue("sync.hello", json!({ "cursor": 0 })).await;
+                let frame = h.recv_json().await;
+                assert_eq!(frame["type"], "error", "{frame}");
+                assert_eq!(frame["payload"]["code"], "internal");
+                assert_eq!(frame["request_id"], hello.to_string());
+                h.expect_silence().await;
+                assert_eq!(h.sync.page_calls(), pages);
+            }
+            // `SyncService` has logged the decision; only a storage failure is logged here.
+            assert_eq!(captured(), "");
+            h.sync.state.lock().unwrap().fail_pages = true;
+            h.wake(1).await;
+            assert_eq!(h.recv_json().await["payload"]["code"], "internal");
+            assert_eq!(captured().matches("sync page failed").count(), 1);
             h.shutdown().await;
         });
     }
