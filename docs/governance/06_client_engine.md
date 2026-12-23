@@ -270,17 +270,17 @@
 
 ### CE-033 — Snapshot reset on sync.reset_required
 - **Level:** MUST
-- **Rule:** On receiving `sync.reset_required`, the client MUST record the user's event head captured before the snapshot starts, fetch the snapshot (conversation list plus latest N messages per conversation), atomically replace synced local state while preserving `pending_sends`, store the captured event head as `event_cursor`, and resume sync from that cursor.
+- **Rule:** On receiving `sync.reset_required`, the client MUST record the user's event head captured before the snapshot starts, fetch the snapshot (conversation list plus latest N messages per conversation), atomically replace synced local state while preserving `pending_sends`, store the captured event head as `event_cursor`, and resume sync from that cursor, except when ADR-056's limit of two snapshot attempts without intervening durable event progress is exhausted: on a third reset request the client MUST start no snapshot, advance no cursor, preserve credentials, committed state and `pending_sends`, stop automatic sync, and publish `ConnectionFailed` until explicit retry or lifecycle resume starts a fresh budget.
 - **Why:** Recovers clients whose cursors expired past the 30-day server event log retention floor without losing pending sends or events written during snapshot fetch.
-- **Source:** doc 02 §3.2; ADR-015
+- **Source:** doc 02 §3.2; ADR-015; ADR-056
 - **Enforced by:** test:sync-snapshot-reset
 - **Gate:** G5
 
 ### CE-034 — Resend pending messages in creation order after sync
 - **Level:** MUST
-- **Rule:** `relay-sync` MUST resend unacknowledged `pending_sends` rows only after `sync.caught_up` (or snapshot reset completion), in ascending local creation order, reusing each row's original `client_message_id`.
+- **Rule:** `relay-sync` MUST resend unacknowledged `pending_sends` rows only after `sync.caught_up`, including after snapshot reset, in ascending local creation order, reusing each row's original `client_message_id`.
 - **Why:** Preserves user send ordering and relies on server idempotency keys rather than creating duplicate messages.
-- **Source:** doc 02 §3.2; doc 02 §6
+- **Source:** doc 02 §3.2; doc 02 §6; ADR-056
 - **Enforced by:** test:pending-send-resend; test:proptest
 - **Gate:** G5
 

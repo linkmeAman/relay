@@ -324,9 +324,9 @@ ADR-052 applies to every server closure, including idle and peer-initiated close
 
 ### PRO-035 — Stream events in pages up to 500, emit sync.caught_up, then push live events
 - **Level:** MUST
-- **Rule:** Upon valid `sync.hello`, `relay-server` MUST stream events with `event_seq > event_cursor` in pages of up to `500`, send `sync.caught_up` when backlog replay finishes, and then continue pushing live events in strictly increasing `event_seq` order (step 3 of `doc 02 §3.2`).
+- **Rule:** Upon valid `sync.hello`, `relay-server` MUST stream events with `event_seq > event_cursor` in pages of up to `500`, send `sync.caught_up` when backlog replay finishes, and then continue pushing live events in strictly increasing `event_seq` order (step 3 of `doc 02 §3.2`). This requirement is subject to the unrepresentable-row reset and invariant-failure handling specified by ADR-056.
 - **Why:** Delivers missed history and live updates over one ordered stream without missing the handoff boundary.
-- **Source:** doc 02 §3.2; doc 03 §3
+- **Source:** doc 02 §3.2; doc 03 §3; ADR-056
 - **Enforced by:** test:sync-catchup-stream
 - **Gate:** G3
 
@@ -348,9 +348,9 @@ ADR-052 applies to every server closure, including idle and peer-initiated close
 
 ### PRO-038 — Handle sync.reset_required with snapshot and pre-snapshot event head
 - **Level:** MUST
-- **Rule:** When `event_cursor` predates the server's 30-day retention floor, `relay-server` MUST respond with `sync.reset_required` (step 6 of `doc 02 §3.2`); the client MUST fetch a snapshot (conversation list and latest N messages per conversation), record the `event_seq` head captured before the snapshot began, and resume `sync.hello` from that head.
+- **Rule:** When `event_cursor` predates the server's 30-day retention floor, `relay-server` MUST respond with `sync.reset_required`; an unrepresentable row MUST trigger the ADR-056 reset when its head invariant holds, or an error requiring repair when it does not; the client MUST fetch a snapshot (conversation list and latest N messages per conversation), record the `event_seq` head captured before the snapshot began, and resume `sync.hello` from that head, except when ADR-056's two-attempt snapshot limit without intervening durable event progress is exhausted, on which the client MUST start no snapshot, advance no cursor, preserve state, and stop automatic sync until explicit retry or lifecycle resume.
 - **Why:** Recovers long-offline clients safely without losing events committed while the snapshot is fetched.
-- **Source:** doc 02 §3.2; ADR-015; doc 03 §5
+- **Source:** doc 02 §3.2; ADR-015; doc 03 §5; ADR-056
 - **Enforced by:** test:sync-reset-required
 - **Gate:** G3
 
