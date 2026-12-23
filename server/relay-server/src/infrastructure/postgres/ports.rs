@@ -12,6 +12,7 @@ use crate::{
         email_codes::PgEmailCodeRepository,
         messaging::PgMessageRepository,
         outbox::PgOutboxWriter,
+        receipts::PgDeliverySnapshotRepository,
         sync::PgSyncRepository,
         users::PgUserRepository,
     },
@@ -19,6 +20,7 @@ use crate::{
         auth::{AuthPorts, SessionKicker, email::EmailSender},
         devices::DeviceService,
         messaging::MessagingPorts,
+        receipts::ReceiptsPorts,
         users::UserService,
     },
 };
@@ -176,5 +178,61 @@ impl MessagingPorts for PgMessagingPorts {
 
     fn clock(&self) -> &Self::Clock {
         &self.clock
+    }
+}
+
+/// Production `ReceiptsPorts` over PostgreSQL.
+pub struct PgReceiptsPorts {
+    uow: PgUnitOfWork,
+    devices: PgDeviceRepository,
+    conversations: PgConversationRepository,
+    sync: PgSyncRepository,
+    snapshots: PgDeliverySnapshotRepository,
+    outbox: PgOutboxWriter,
+}
+
+impl PgReceiptsPorts {
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            uow: PgUnitOfWork::new(pool.clone()),
+            devices: PgDeviceRepository::new(pool),
+            conversations: PgConversationRepository,
+            sync: PgSyncRepository,
+            snapshots: PgDeliverySnapshotRepository,
+            outbox: PgOutboxWriter,
+        }
+    }
+}
+
+impl ReceiptsPorts for PgReceiptsPorts {
+    type Uow = PgUnitOfWork;
+    type Devices = PgDeviceRepository;
+    type Conversations = PgConversationRepository;
+    type Sync = PgSyncRepository;
+    type Snapshots = PgDeliverySnapshotRepository;
+    type Outbox = PgOutboxWriter;
+
+    fn uow(&self) -> &Self::Uow {
+        &self.uow
+    }
+
+    fn devices(&self) -> &Self::Devices {
+        &self.devices
+    }
+
+    fn conversations(&self) -> &Self::Conversations {
+        &self.conversations
+    }
+
+    fn sync(&self) -> &Self::Sync {
+        &self.sync
+    }
+
+    fn snapshots(&self) -> &Self::Snapshots {
+        &self.snapshots
+    }
+
+    fn outbox(&self) -> &Self::Outbox {
+        &self.outbox
     }
 }

@@ -1,13 +1,16 @@
 //! PostgreSQL implementation of `DeviceRepository` (ARC-021, ARC-022, BE-035, BE-036, SEC-001).
 
-use relay_domain::{DeviceId, UserId};
+use relay_domain::{DeviceId, EventSeq, UserId};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
 use crate::{
     infrastructure::postgres::{PgTx, failure::storage_error},
     modules::{
-        devices::{DeviceName, DeviceRepository, DeviceRow, DevicesError, NewDevice, Platform},
+        devices::{
+            DeviceAckRepository, DeviceAckState, DeviceName, DeviceRepository, DeviceRow,
+            DevicesError, NewDevice, Platform,
+        },
         uow::StorageError,
     },
 };
@@ -155,6 +158,68 @@ impl DeviceRepository<PgTx> for PgDeviceRepository {
         .await
         .map_err(storage_error("devices.touch_last_seen"))?;
 
+        Ok(())
+    }
+}
+
+impl DeviceAckRepository<PgTx> for PgDeviceRepository {
+    async fn lock_for_ack(
+        &self,
+        tx: &mut PgTx,
+        user_id: UserId,
+    ) -> Result<Vec<DeviceAckState>, DevicesError> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT id, acked_event_seq, revoked_at
+            FROM devices
+            WHERE user_id = $1
+            ORDER BY id ASC
+            FOR NO KEY UPDATE
+            "#,
+            user_id.0,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage_error("devices.lock_for_ack"))?;
+
+        rows.into_iter()
+            .map(|row| {
+                let acked_event_seq = u64::try_from(row.acked_event_seq)
+                    .map(EventSeq)
+                    .map_err(|_| DevicesError::Storage(StorageError))?;
+                Ok(DeviceAckState {
+                    id: DeviceId(row.id),
+                    acked_event_seq,
+                    revoked_at: row.revoked_at,
+                })
+            })
+            .collect()
+    }
+
+    async fn advance_acked_cursor(
+        &self,
+        tx: &mut PgTx,
+        user_id: UserId,
+        device_id: DeviceId,
+        cursor: EventSeq,
+    ) -> Result<(), DevicesError> {
+        let seq = i64::try_from(cursor.0).map_err(|_| DevicesError::Storage(StorageError))?;
+        let res = sqlx::query!(
+            r#"
+            UPDATE devices
+            SET acked_event_seq = GREATEST(acked_event_seq, $3)
+            WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+            "#,
+            device_id.0,
+            user_id.0,
+            seq,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error("devices.advance_acked_cursor"))?;
+        if res.rows_affected() != 1 {
+            return Err(DevicesError::Storage(StorageError));
+        }
         Ok(())
     }
 }

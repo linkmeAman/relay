@@ -5,7 +5,10 @@ use relay_domain::{ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use crate::{
     infrastructure::postgres::{PgTx, failure::storage_error},
     modules::{
-        sync::{EventType, NewUserEvent, SyncError, SyncRepository, UserEvent},
+        sync::{
+            CursorBounds, EventType, NewUserEvent, SyncError, SyncReceiptRepository,
+            SyncRepository, UserEvent,
+        },
         uow::StorageError,
     },
 };
@@ -57,9 +60,10 @@ impl SyncRepository<PgTx> for PgSyncRepository {
                 event_type,
                 conversation_id,
                 message_id,
-                sequence_number
+                sequence_number,
+                actor_id
             )
-            VALUES ($1, $2, $3, $4, $5, $6)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
             user.0,
             event_seq,
@@ -67,6 +71,7 @@ impl SyncRepository<PgTx> for PgSyncRepository {
             event.conversation_id.map(|id| id.0),
             event.message_id.map(|id| id.0),
             sequence_number,
+            event.actor_id.map(|id| id.0),
         )
         .execute(&mut **tx)
         .await
@@ -145,5 +150,66 @@ impl SyncRepository<PgTx> for PgSyncRepository {
                 .map_err(|_| SyncError::Storage(StorageError)),
             None => Ok(EventSeq(0)),
         }
+    }
+}
+
+impl SyncReceiptRepository<PgTx> for PgSyncRepository {
+    async fn cursor_bounds(&self, tx: &mut PgTx, user: UserId) -> Result<CursorBounds, SyncError> {
+        let row = sqlx::query!(
+            r#"
+            SELECT last_event_seq, pruned_before_seq
+            FROM user_event_counters
+            WHERE user_id = $1
+            "#,
+            user.0,
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage_error("sync.cursor_bounds"))?;
+
+        match row {
+            Some(row) => Ok(CursorBounds {
+                head: u64::try_from(row.last_event_seq)
+                    .map(EventSeq)
+                    .map_err(|_| SyncError::Storage(StorageError))?,
+                pruned_before_seq: u64::try_from(row.pruned_before_seq)
+                    .map(EventSeq)
+                    .map_err(|_| SyncError::Storage(StorageError))?,
+            }),
+            None => Ok(CursorBounds {
+                head: EventSeq(0),
+                pruned_before_seq: EventSeq(0),
+            }),
+        }
+    }
+
+    async fn reserve_event_seqs(
+        &self,
+        tx: &mut PgTx,
+        user: UserId,
+        count: u64,
+    ) -> Result<EventSeq, SyncError> {
+        if count == 0 {
+            return Err(SyncError::Storage(StorageError));
+        }
+        let delta = i64::try_from(count).map_err(|_| SyncError::Storage(StorageError))?;
+        let seq = sqlx::query_scalar!(
+            r#"
+            INSERT INTO user_event_counters (user_id, last_event_seq)
+            VALUES ($1, $2)
+            ON CONFLICT (user_id) DO UPDATE
+            SET last_event_seq = user_event_counters.last_event_seq + $2
+            RETURNING last_event_seq
+            "#,
+            user.0,
+            delta,
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("sync.reserve_event_seqs"))?;
+
+        u64::try_from(seq)
+            .map(EventSeq)
+            .map_err(|_| SyncError::Storage(StorageError))
     }
 }

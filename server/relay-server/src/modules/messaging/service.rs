@@ -145,6 +145,7 @@ impl<P: MessagingPorts> MessagingService<P> {
             conversation_id: Some(message.conversation_id),
             message_id: Some(stored.id),
             sequence_number: Some(sequence),
+            actor_id: None,
         };
         let mut rows = Vec::with_capacity(members.len());
         for user in members {

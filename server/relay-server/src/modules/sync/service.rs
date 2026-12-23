@@ -180,7 +180,7 @@ mod tests {
                 conversation_id: event.conversation_id,
                 message_id: event.message_id,
                 sequence_number: event.sequence_number,
-                actor_id: None,
+                actor_id: event.actor_id,
                 created_at: self.now,
             });
             Ok(())
@@ -255,6 +255,7 @@ mod tests {
             conversation_id: Some(ConversationId(Uuid::from_u128(conv))),
             message_id: Some(MessageId(Uuid::from_u128(msg))),
             sequence_number: Some(SequenceNumber(seq)),
+            actor_id: None,
         }
     }
 
@@ -284,6 +285,7 @@ mod tests {
                     conversation_id: Some(ConversationId(Uuid::from_u128(11))),
                     message_id: None,
                     sequence_number: None,
+                    actor_id: None,
                 }
             )
             .await,

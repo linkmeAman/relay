@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use relay_domain::{DeviceId, UserId};
+use relay_domain::{DeviceId, EventSeq, UserId};
 use time::OffsetDateTime;
 
 use super::{
@@ -85,5 +85,32 @@ pub trait DeviceSessionRevoker<Tx: Send>: Send + Sync {
         tx: &mut Tx,
         device_id: DeviceId,
         at: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), DevicesError>> + Send;
+}
+
+/// Device cursor and revocation state locked during `sync.ack` (`BE-023`, `ADR-053`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceAckState {
+    pub id: DeviceId,
+    pub acked_event_seq: EventSeq,
+    pub revoked_at: Option<OffsetDateTime>,
+}
+
+/// Persistence port for `devices.acked_event_seq` updates inside `sync.ack` (`ARC-022`, `ARC-024`).
+pub trait DeviceAckRepository<Tx: Send>: Send + Sync {
+    /// Locks all devices (active and revoked) of `user_id` ordered by `id ASC FOR NO KEY UPDATE`.
+    fn lock_for_ack(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+    ) -> impl Future<Output = Result<Vec<DeviceAckState>, DevicesError>> + Send;
+
+    /// Monotonically advances `acked_event_seq` for an active owned device inside `tx`.
+    fn advance_acked_cursor(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+        device_id: DeviceId,
+        cursor: EventSeq,
     ) -> impl Future<Output = Result<(), DevicesError>> + Send;
 }
