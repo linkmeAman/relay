@@ -22,7 +22,7 @@ use relay_server::{
             conversations::PgConversationRepository,
             messaging::PgMessageRepository,
             outbox::PgOutboxWriter,
-            ports::{PgAuthPorts, PgMessagingPorts},
+            ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
             sync::PgSyncRepository,
             users::PgUserRepository,
         },
@@ -35,6 +35,7 @@ use relay_server::{
         },
         conversations::{ConversationApi, ConversationHttpService, ConversationsService},
         messaging::{ContentType, MessageBody, MessagingService, SendCommand},
+        receipts::ReceiptsService,
         sync::SyncService,
         users::{Handle, UserService},
     },
@@ -260,6 +261,11 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
     let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
     let keys = TokenKeyring::new(
         "authz-test".into(),
+        vec![("authz-test".into(), pair.secret.clone())],
+    )
+    .unwrap();
+    let auth_keys = TokenKeyring::new(
+        "authz-test".into(),
         vec![("authz-test".into(), pair.secret)],
     )
     .unwrap();
@@ -287,7 +293,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
             RegistryKicker::new(registry.clone()),
         ),
         PasswordHasherPool::new(2),
-        keys,
+        auth_keys,
         "http://127.0.0.1".into(),
     ));
     let uow = PgUnitOfWork::new(pool.clone());
@@ -332,6 +338,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
     let ws_state = WsState::new(
         messaging.clone(),
         Arc::new(SyncService::new(uow, PgSyncRepository)),
+        Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone()))),
         Arc::clone(&wake_bus),
         registry,
         cancel.clone(),
@@ -477,6 +484,21 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
     assert_eq!(caught_up["payload"]["head"], 1);
     let forbidden = send_frame_expecting_error(&mut outsider_ws, conversation.id).await;
     assert_eq!(forbidden["payload"]["code"], "forbidden");
+    // SEC-014, SEC-015: non-member conversation.read is also forbidden without updating state.
+    let read_req = Uuid::now_v7();
+    send_frame(
+        &mut outsider_ws,
+        json!({
+            "version": 1,
+            "type": "conversation.read",
+            "request_id": read_req,
+            "payload": { "conversation_id": conversation.id, "last_read_sequence": 1 }
+        }),
+    )
+    .await;
+    let read_forbidden = recv_of_type(&mut outsider_ws, "error").await;
+    assert_eq!(read_forbidden["request_id"], read_req.to_string());
+    assert_eq!(read_forbidden["payload"]["code"], "forbidden");
     let stored: i64 =
         sqlx::query_scalar("SELECT count(*) FROM messages WHERE conversation_id = $1")
             .bind(conversation.id.0)
@@ -485,7 +507,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
             .unwrap();
     assert_eq!(stored, 1, "forbidden send must not persist a message");
 
-    // Member rows over the same operations succeed.
+    // Member rows over the same operations succeed, including sync.ack and conversation.read.
     let mut alice_ws = connect_ws(&ws_url, Some(&alice_token)).await.unwrap();
     send_frame(
         &mut alice_ws,
@@ -505,6 +527,78 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
         conversation.id.0.to_string()
     );
     assert_eq!(accepted["payload"]["sequence_number"], 2);
+    send_frame(
+        &mut alice_ws,
+        json!({
+            "version": 1,
+            "type": "sync.ack",
+            "request_id": Uuid::now_v7(),
+            "payload": { "cursor": 2 }
+        }),
+    )
+    .await;
+    send_frame(
+        &mut alice_ws,
+        json!({
+            "version": 1,
+            "type": "conversation.read",
+            "request_id": Uuid::now_v7(),
+            "payload": { "conversation_id": conversation.id, "last_read_sequence": 2 }
+        }),
+    )
+    .await;
+    let third = send_message(&mut alice_ws, conversation.id, "third").await;
+    assert_eq!(third["payload"]["sequence_number"], 3);
+
+    // Live-socket receipt operations refuse a revoked device and a deleted user with 4002 (SEC-015).
+    let live_revoked_user = insert_user(&pool, "live_revoked_authz").await;
+    let live_deleted_user = insert_user(&pool, "live_deleted_authz").await;
+    let (live_revoked_token, live_revoked_dev) = issue_token(&pool, &keys, live_revoked_user).await;
+    let (live_deleted_token, _) = issue_token(&pool, &keys, live_deleted_user).await;
+    for (op, token, sql, bind_id) in [
+        (
+            "sync.ack",
+            live_revoked_token.as_str(),
+            "UPDATE devices SET revoked_at = now() WHERE id = $1",
+            live_revoked_dev.0,
+        ),
+        (
+            "conversation.read",
+            live_deleted_token.as_str(),
+            "UPDATE users SET deleted_at = now() WHERE id = $1",
+            live_deleted_user.0,
+        ),
+    ] {
+        let mut ws = connect_ws(&ws_url, Some(token)).await.unwrap();
+        sqlx::query(sql).bind(bind_id).execute(&pool).await.unwrap();
+        let payload = if op == "sync.ack" {
+            json!({ "cursor": 0 })
+        } else {
+            json!({ "conversation_id": conversation.id, "last_read_sequence": 1 })
+        };
+        send_frame(
+            &mut ws,
+            json!({
+                "version": 1,
+                "type": op,
+                "request_id": Uuid::now_v7(),
+                "payload": payload
+            }),
+        )
+        .await;
+        let close = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match ws.next().await {
+                    Some(Ok(Message::Close(Some(frame)))) => break Some(u16::from(frame.code)),
+                    Some(Ok(_)) => continue,
+                    _ => break None,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(close, Some(4002), "{op}");
+    }
 
     // A member can revoke their own device; the foreign-device row above proved nobody else can.
     let (status, _) = http_request(

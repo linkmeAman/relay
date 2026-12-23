@@ -16,7 +16,9 @@ use prometheus_client::{
 
 use crate::{
     infrastructure::outbox::publisher::OutboxMetrics,
-    transport::ws::{CloseOutcome, CloseReason, WsCloseMetrics},
+    transport::ws::{
+        CloseOutcome, CloseReason, ReceiptMetrics, ReceiptOperation, ReceiptOutcome, WsCloseMetrics,
+    },
 };
 
 /// Bucket bounds in seconds for `relay_ws_close_duration_seconds`, dense around the
@@ -43,6 +45,19 @@ const CLOSE_OUTCOMES: [CloseOutcome; 3] = [
     CloseOutcome::Error,
 ];
 
+/// Every receipt `operation` label value, used to pre-register series (`ADR-028` §4).
+const RECEIPT_OPERATIONS: [ReceiptOperation; 2] = [ReceiptOperation::Ack, ReceiptOperation::Read];
+
+/// Every receipt `outcome` label value, used to pre-register series (`ADR-028` §4).
+const RECEIPT_OUTCOMES: [ReceiptOutcome; 6] = [
+    ReceiptOutcome::Advanced,
+    ReceiptOutcome::Unchanged,
+    ReceiptOutcome::Rejected,
+    ReceiptOutcome::ResetRequired,
+    ReceiptOutcome::Inactive,
+    ReceiptOutcome::Error,
+];
+
 impl EncodeLabelValue for CloseReason {
     fn encode(&self, encoder: &mut LabelValueEncoder) -> Result<(), fmt::Error> {
         encoder.write_str(match self {
@@ -67,6 +82,32 @@ impl EncodeLabelValue for CloseOutcome {
             Self::Error => "error",
         })
     }
+}
+
+impl EncodeLabelValue for ReceiptOperation {
+    fn encode(&self, encoder: &mut LabelValueEncoder) -> Result<(), fmt::Error> {
+        encoder.write_str(self.as_str())
+    }
+}
+
+impl EncodeLabelValue for ReceiptOutcome {
+    fn encode(&self, encoder: &mut LabelValueEncoder) -> Result<(), fmt::Error> {
+        encoder.write_str(match self {
+            Self::Advanced => "advanced",
+            Self::Unchanged => "unchanged",
+            Self::Rejected => "rejected",
+            Self::ResetRequired => "reset_required",
+            Self::Inactive => "inactive",
+            Self::Error => "error",
+        })
+    }
+}
+
+/// Typed label set for `relay_receipt_requests_total` (`ADR-028` §4, `SEC-001`).
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct ReceiptRequestLabels {
+    pub operation: ReceiptOperation,
+    pub outcome: ReceiptOutcome,
 }
 
 /// Typed label set for `relay_ws_closes_total` (`ADR-028` §4, `ADR-052`).
@@ -158,6 +199,7 @@ pub struct ServerMetrics {
     retention_runs: Family<RetentionRunLabels, Counter>,
     ws_closes: Family<WsCloseLabels, Counter>,
     ws_close_duration: Family<WsCloseDurationLabels, Histogram, fn() -> Histogram>,
+    receipt_requests: Family<ReceiptRequestLabels, Counter>,
 }
 
 impl Default for ServerMetrics {
@@ -259,6 +301,19 @@ impl ServerMetrics {
             ws_close_duration.clone(),
         );
 
+        let receipt_requests = Family::<ReceiptRequestLabels, Counter>::default();
+        for operation in RECEIPT_OPERATIONS {
+            for outcome in RECEIPT_OUTCOMES {
+                let _ =
+                    receipt_requests.get_or_create(&ReceiptRequestLabels { operation, outcome });
+            }
+        }
+        registry.register(
+            "relay_receipt_requests",
+            "Total receipt requests by operation and outcome",
+            receipt_requests.clone(),
+        );
+
         Self {
             registry,
             outbox_attempts,
@@ -270,6 +325,7 @@ impl ServerMetrics {
             retention_runs,
             ws_closes,
             ws_close_duration,
+            receipt_requests,
         }
     }
 
@@ -296,6 +352,13 @@ impl ServerMetrics {
         PrometheusWsCloseMetrics {
             closes: self.ws_closes.clone(),
             duration: self.ws_close_duration.clone(),
+        }
+    }
+
+    /// Returns a lightweight [`ReceiptMetrics`] adapter backed by this registry's handles.
+    pub fn receipts(&self) -> PrometheusReceiptMetrics {
+        PrometheusReceiptMetrics {
+            requests: self.receipt_requests.clone(),
         }
     }
 
@@ -400,5 +463,19 @@ impl WsCloseMetrics for PrometheusWsCloseMetrics {
         self.duration
             .get_or_create(&WsCloseDurationLabels { outcome })
             .observe(duration.as_secs_f64());
+    }
+}
+
+/// Prometheus implementation of [`ReceiptMetrics`] wired in `bootstrap::run()` (`ADR-028` §4).
+#[derive(Clone, Debug)]
+pub struct PrometheusReceiptMetrics {
+    requests: Family<ReceiptRequestLabels, Counter>,
+}
+
+impl ReceiptMetrics for PrometheusReceiptMetrics {
+    fn record(&self, operation: ReceiptOperation, outcome: ReceiptOutcome) {
+        self.requests
+            .get_or_create(&ReceiptRequestLabels { operation, outcome })
+            .inc();
     }
 }

@@ -115,23 +115,44 @@ with bounded reconnect backoff without counting or resetting), gives HTTP-read
 `sync.caught_up`, and prints `connection failed` and exits with status 4 on
 either bound; a new invocation is the explicit retry. No wire format changes.
 
-## Receipt actor and summary cursors (`ADR-053`, `PRO-013`, `PRO-014`)
+## Receipt actor, summary cursors, and server receipt writers (`ADR-053`, `PRO-013`, `PRO-014`, `PRO-040`)
 
 - **`Event.actor_id`** is an optional field on WebSocket `event` frames
   (envelope version `1`). On receipt events (`message.delivered`,
   `message.read`) it names the acting user; other events omit it. The fixtures
   `fixtures/ws/event_message_delivered.json` and
-  `fixtures/ws/event_message_read.json` show the schema. The server does not
-  populate this field yet.
+  `fixtures/ws/event_message_read.json` show the schema. The server populates
+  this field when writing `message.delivered` and `message.read` events.
 - **`ConversationSummary` receipt cursors** are optional HTTP response fields:
   `last_read_sequence` (the caller's read cursor), `peer_delivered_sequence` and
   `peer_read_sequence` (the peer's cursors in a direct conversation), shown in
   `fixtures/http/conversation_list_response_with_cursors.json`. The server
   projects them on `POST /v1/conversations/direct` and `GET /v1/conversations`
-  from `conversation_members` (reporting `0` when unconfirmed; receipt writers
-  are not wired yet), and clients ignore them for now. An absent cursor means
-  the server did not report it: once clients store cursors, `ADR-053` requires
-  them to keep any previously confirmed value, or use `0` if there is none.
+  from `conversation_members` (reporting `0` when unconfirmed), and clients
+  ignore them until PR6a/PR7. An absent cursor means the server did not report
+  it: once clients store cursors, `ADR-053` requires them to keep any previously
+  confirmed value, or use `0` if there is none.
+- **Receipt frame handling (`sync.ack`, `conversation.read`):**
+  - Success sends **no** reply frame (`PRO-011`). An advancing `conversation.read`
+    is confirmed to every conversation member (including the caller's own
+    devices) via the `message.read` event; an equal or lower read produces no
+    event and confirms through the summary cursor.
+  - Malformed payload, missing `request_id`, non-object payload, above-head ack
+    cursor (`InvalidCursor`), or above-head read sequence
+    (`InvalidReadSequence`) replies with `invalid_frame` (echoing `request_id`
+    when present).
+  - Unknown conversation or non-member on `conversation.read` replies with
+    identical `forbidden` (`SEC-014`).
+  - Stale ack cursor (`ResetRequired { head }`) stops live event streaming
+    until the next `sync.hello` and replies with `sync.reset_required` carrying
+    that exact `head`.
+  - Revoked device or deleted user closes the WebSocket with `4002` (`PRO-033`,
+    `SEC-011`, `SEC-037`). A missing or unowned device (broken invariant) logs
+    an error and closes the WebSocket with `4001` (`PRO-019` catalog meaning:
+    unauthorized).
+  - Storage failure replies with retryable `internal` and keeps the socket open.
 - **N/N-1 compatibility:** all four fields are additive. Older clients ignore
   them (`PRO-014`), newer clients read a missing or `null` field as `None`, and
-  `None` is omitted on serialization, so existing wire bytes stay identical.
+  `None` is omitted on serialization, so existing wire bytes stay identical. See
+  [receipt-writers-rollout.md](../runbooks/receipt-writers-rollout.md) for
+  deployment prerequisites.

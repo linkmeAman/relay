@@ -32,7 +32,7 @@ use relay_server::{
             messaging::PgMessageRepository,
             outbox::PgOutboxStore,
             outbox::PgOutboxWriter,
-            ports::{PgAuthPorts, PgMessagingPorts},
+            ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
             sync::PgSyncRepository,
             users::PgUserRepository,
         },
@@ -46,6 +46,7 @@ use relay_server::{
         },
         conversations::{ConversationApi, ConversationHttpService, ConversationsService},
         messaging::MessagingService,
+        receipts::ReceiptsService,
         sync::{EventPage, EventType, NewUserEvent, SyncError, SyncService},
         uow::UnitOfWork,
         users::{Handle, UserService},
@@ -234,6 +235,7 @@ async fn server_integration_ws_chat_end_to_end_live_wake_reconnect_backlog_and_a
 
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
+    let receipts = Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone())));
     let wake_bus = Arc::new(InProcessWakeBus::default());
     let cancel = CancellationToken::new();
 
@@ -248,6 +250,7 @@ async fn server_integration_ws_chat_end_to_end_live_wake_reconnect_backlog_and_a
     let ws_state = WsState::new(
         messaging,
         sync,
+        receipts,
         Arc::clone(&wake_bus),
         registry,
         cancel.clone(),
@@ -594,6 +597,7 @@ async fn unrepresentable_event_resets_catch_up_and_live_delivery_until_the_next_
     let ws_state = WsState::new(
         Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone()))),
         Arc::clone(&sync),
+        Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone()))),
         Arc::clone(&wake_bus),
         registry,
         cancel.clone(),

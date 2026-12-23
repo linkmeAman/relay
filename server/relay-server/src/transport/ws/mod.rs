@@ -6,6 +6,7 @@ pub mod handler;
 pub mod kicker;
 mod metrics;
 mod rate_limit;
+mod receipts;
 mod registry;
 mod upgrade;
 
@@ -16,6 +17,10 @@ pub use connection::{
 pub use handler::{EventSyncer, MessageSender, WsHandler};
 pub use metrics::{CloseOutcome, CloseReason, InMemoryCloseMetrics, WsCloseMetrics};
 pub use rate_limit::SendLimiter;
+pub use receipts::{
+    InMemoryReceiptMetrics, MeteredReceipts, ReceiptMetrics, ReceiptOperation, ReceiptOutcome,
+    ReceiptWriter,
+};
 pub use registry::{ConnectionHandle, ConnectionIdentity, ConnectionRegistry};
 pub use upgrade::{UpgradeHook, UpgradeStage, WsState, router};
 

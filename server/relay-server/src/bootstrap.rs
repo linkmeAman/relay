@@ -19,13 +19,19 @@ use crate::{
             InProcessWakeBus,
             publisher::{NoopPushPublisher, OutboxPublisher},
         },
-        postgres::{self, ports::PgAuthPorts},
+        postgres::{
+            self,
+            ports::{PgAuthPorts, PgReceiptsPorts},
+        },
     },
-    modules::auth::{AuthService, EmailCodePruner, PasswordHasherPool, TokenKeyring},
+    modules::{
+        auth::{AuthService, EmailCodePruner, PasswordHasherPool, TokenKeyring},
+        receipts::ReceiptsService,
+    },
     observability::{self, ServerMetrics},
     transport::{
         http::{self, state::AppState},
-        ws::{ConnectionRegistry, WsState, kicker::RegistryKicker},
+        ws::{ConnectionRegistry, MeteredReceipts, WsState, kicker::RegistryKicker},
     },
 };
 
@@ -165,6 +171,10 @@ pub async fn run() -> anyhow::Result<()> {
     let readiness = http::ReadinessState::new(pool.clone());
     let wake_bus = Arc::new(InProcessWakeBus::default());
     let metrics = Arc::new(ServerMetrics::new());
+    let receipts = Arc::new(MeteredReceipts::new(
+        ReceiptsService::new(PgReceiptsPorts::new(pool.clone())),
+        metrics.receipts(),
+    ));
     let publisher = OutboxPublisher::new(
         postgres::outbox::PgOutboxStore::new(pool.clone()),
         Arc::clone(&wake_bus),
@@ -190,6 +200,7 @@ pub async fn run() -> anyhow::Result<()> {
     let ws_state = WsState::new(
         messaging,
         sync,
+        receipts,
         Arc::clone(&wake_bus),
         registry,
         ws_drain_token,
@@ -248,18 +259,19 @@ pub fn spawn_metrics_server(
 /// 2. Run `before_stop_accept` (no-op in production; synchronization hook in tests).
 /// 3. Cancel acceptance (`accept_token`).
 /// 4. Join in-flight HTTP shutdown and the `4010` WebSocket drain without cancelling either.
-pub async fn serve_with_ordered_drain<M, S, W, F, H, Fut>(
+pub async fn serve_with_ordered_drain<M, S, R, W, F, H, Fut>(
     listener: tokio::net::TcpListener,
     router: axum::Router,
     readiness: http::ReadinessState,
     accept_token: CancellationToken,
-    ws_state: WsState<M, S, W>,
+    ws_state: WsState<M, S, R, W>,
     shutdown: F,
     before_stop_accept: H,
 ) -> std::io::Result<()>
 where
     M: crate::transport::ws::MessageSender,
     S: crate::transport::ws::EventSyncer,
+    R: crate::transport::ws::ReceiptWriter,
     W: crate::infrastructure::outbox::WakeBus + 'static,
     F: std::future::Future<Output = ()>,
     H: FnOnce() -> Fut,
@@ -376,6 +388,30 @@ mod tests {
                 unreachable!()
             }
         }
+        struct UnusedReceipts;
+        impl crate::transport::ws::ReceiptWriter for UnusedReceipts {
+            async fn ack_cursor(
+                &self,
+                _: relay_domain::UserId,
+                _: relay_domain::DeviceId,
+                _: relay_domain::EventSeq,
+            ) -> Result<crate::modules::receipts::AckOutcome, crate::modules::receipts::ReceiptsError>
+            {
+                unreachable!()
+            }
+            async fn mark_read(
+                &self,
+                _: relay_domain::UserId,
+                _: relay_domain::DeviceId,
+                _: relay_domain::ConversationId,
+                _: relay_domain::SequenceNumber,
+            ) -> Result<
+                crate::modules::receipts::ReadOutcome,
+                crate::modules::receipts::ReceiptsError,
+            > {
+                unreachable!()
+            }
+        }
 
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/relay")
@@ -386,6 +422,7 @@ mod tests {
         let ws_state = super::WsState::new(
             Arc::new(UnusedMessaging),
             Arc::new(UnusedSync),
+            Arc::new(UnusedReceipts),
             Arc::new(super::InProcessWakeBus::default()),
             super::ConnectionRegistry::default(),
             ws_drain_token.clone(),

@@ -36,7 +36,7 @@ use super::connection::spawn_reserved;
 use super::connection::{ReplaceHook, spawn_reserved_with_hook};
 use super::{
     ConnectionHandle, ConnectionIdentity, ConnectionRegistry, EventSyncer, FrameSink, FrameSource,
-    MessageSender, SendLimiter, WsFrame, WsHandler,
+    MessageSender, ReceiptWriter, SendLimiter, WsFrame, WsHandler,
     metrics::{CloseOutcome, CloseReason, InMemoryCloseMetrics, WsCloseMetrics},
     registry::PendingConnection,
 };
@@ -61,9 +61,10 @@ pub type UpgradeHook =
     Arc<dyn Fn(UpgradeStage) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Shared state for WebSocket upgrades, connection tracking, and graceful shutdown.
-pub struct WsState<M, S, W> {
+pub struct WsState<M, S, R, W> {
     messaging: Arc<M>,
     sync: Arc<S>,
+    receipts: Arc<R>,
     wake_bus: Arc<W>,
     registry: ConnectionRegistry,
     send_limiter: SendLimiter,
@@ -92,11 +93,12 @@ pub(super) struct WriteBlockProbe {
     pub write_blocked: Arc<tokio::sync::Notify>,
 }
 
-impl<M, S, W> Clone for WsState<M, S, W> {
+impl<M, S, R, W> Clone for WsState<M, S, R, W> {
     fn clone(&self) -> Self {
         Self {
             messaging: Arc::clone(&self.messaging),
             sync: Arc::clone(&self.sync),
+            receipts: Arc::clone(&self.receipts),
             wake_bus: Arc::clone(&self.wake_bus),
             registry: self.registry.clone(),
             send_limiter: self.send_limiter.clone(),
@@ -114,16 +116,18 @@ impl<M, S, W> Clone for WsState<M, S, W> {
     }
 }
 
-impl<M, S, W> WsState<M, S, W>
+impl<M, S, R, W> WsState<M, S, R, W>
 where
     M: MessageSender,
     S: EventSyncer,
+    R: ReceiptWriter,
     W: WakeBus + 'static,
 {
     /// Builds WebSocket upgrade state sharing the server's `ConnectionRegistry` and shutdown token.
     pub fn new(
         messaging: Arc<M>,
         sync: Arc<S>,
+        receipts: Arc<R>,
         wake_bus: Arc<W>,
         registry: ConnectionRegistry,
         drain: CancellationToken,
@@ -131,6 +135,7 @@ where
         Self {
             messaging,
             sync,
+            receipts,
             wake_bus,
             registry,
             send_limiter: SendLimiter::default(),
@@ -358,6 +363,7 @@ where
         }
         let messaging = Arc::clone(&self.messaging);
         let sync = Arc::clone(&self.sync);
+        let receipts = Arc::clone(&self.receipts);
         let wake_bus = Arc::clone(&self.wake_bus);
         let send_limiter = self.send_limiter.clone();
         let sink = AxumSink {
@@ -368,7 +374,15 @@ where
         };
         let make_handler = move |handle| {
             super::authentication::AuthenticatedHandler::new(
-                WsHandler::new(identity, messaging, sync, wake_bus, send_limiter, handle),
+                WsHandler::new(
+                    identity,
+                    messaging,
+                    sync,
+                    receipts,
+                    wake_bus,
+                    send_limiter,
+                    handle,
+                ),
                 auth,
                 caller,
                 family,
@@ -709,15 +723,16 @@ impl FrameSink for AxumSink {
 }
 
 /// Returns the authenticated `GET /v1/ws` router.
-pub fn router<P, M, S, W>(state: AppState<P>, ws: WsState<M, S, W>) -> Router
+pub fn router<P, M, S, R, W>(state: AppState<P>, ws: WsState<M, S, R, W>) -> Router
 where
     P: AuthPorts,
     M: MessageSender,
     S: EventSyncer,
+    R: ReceiptWriter,
     W: WakeBus + 'static,
 {
     Router::new()
-        .route(paths::WS, get(upgrade::<P, M, S, W>))
+        .route(paths::WS, get(upgrade::<P, M, S, R, W>))
         // Runs before every extractor of `upgrade`, so a refused connect costs no
         // token verification or session lookup (SEC-021).
         .route_layer(axum::middleware::from_fn_with_state(
@@ -744,16 +759,17 @@ async fn connect_limit<P: AuthPorts>(
     }
 }
 
-async fn upgrade<P, M, S, W>(
+async fn upgrade<P, M, S, R, W>(
     caller: AccessClaims,
     State(state): State<AppState<P>>,
-    Extension(ws_state): Extension<WsState<M, S, W>>,
+    Extension(ws_state): Extension<WsState<M, S, R, W>>,
     ws: WebSocketUpgrade,
 ) -> Response
 where
     P: AuthPorts,
     M: MessageSender,
     S: EventSyncer,
+    R: ReceiptWriter,
     W: WakeBus + 'static,
 {
     if ws_state.drain.is_cancelled() {
@@ -859,6 +875,7 @@ mod tests {
             },
             devices::DeviceService,
             messaging::{MessagingError, SendCommand, SendOutcome},
+            receipts::{AckOutcome, ReadOutcome, ReceiptsError},
             sync::{EventPage, SyncError},
             uow::StorageError,
             users::UserService,
@@ -866,7 +883,10 @@ mod tests {
         transport::http::error::ApiError,
     };
     use axum::{extract::FromRequestParts, http::Request};
-    use relay_domain::{DeviceId, EventSeq, SessionId, SystemClock, UserId, UuidV7Generator};
+    use relay_domain::{
+        ConversationId, DeviceId, EventSeq, SequenceNumber, SessionId, SystemClock, UserId,
+        UuidV7Generator,
+    };
     use sqlx::types::Uuid;
     use time::OffsetDateTime;
 
@@ -886,6 +906,28 @@ mod tests {
     impl EventSyncer for UnusedSyncer {
         async fn page(&self, _: UserId, _: EventSeq, _: usize) -> Result<EventPage, SyncError> {
             Err(SyncError::ResetRequired { head: EventSeq(0) })
+        }
+    }
+
+    struct UnusedReceipts;
+    impl ReceiptWriter for UnusedReceipts {
+        async fn ack_cursor(
+            &self,
+            _: UserId,
+            _: DeviceId,
+            _: EventSeq,
+        ) -> Result<AckOutcome, ReceiptsError> {
+            Err(ReceiptsError::Storage(StorageError))
+        }
+
+        async fn mark_read(
+            &self,
+            _: UserId,
+            _: DeviceId,
+            _: ConversationId,
+            _: SequenceNumber,
+        ) -> Result<ReadOutcome, ReceiptsError> {
+            Err(ReceiptsError::Storage(StorageError))
         }
     }
 
@@ -927,6 +969,7 @@ mod tests {
         let ws = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
+            Arc::new(UnusedReceipts),
             Arc::new(InProcessWakeBus::default()),
             registry.clone(),
             drain.clone(),
@@ -1036,6 +1079,7 @@ mod tests {
         let ws_state = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
+            Arc::new(UnusedReceipts),
             Arc::new(InProcessWakeBus::default()),
             ConnectionRegistry::default(),
             CancellationToken::new(),
@@ -1093,6 +1137,7 @@ mod tests {
         let ws_state = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
+            Arc::new(UnusedReceipts),
             Arc::new(InProcessWakeBus::default()),
             ConnectionRegistry::default(),
             CancellationToken::new(),
@@ -1375,6 +1420,7 @@ mod tests {
         let ws_state = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
+            Arc::new(UnusedReceipts),
             Arc::new(InProcessWakeBus::default()),
             registry.clone(),
             drain,
@@ -1440,6 +1486,7 @@ mod tests {
         let ws_state = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
+            Arc::new(UnusedReceipts),
             Arc::new(InProcessWakeBus::default()),
             registry.clone(),
             drain,
@@ -1501,6 +1548,7 @@ mod tests {
         let ws_state = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
+            Arc::new(UnusedReceipts),
             Arc::new(InProcessWakeBus::default()),
             registry.clone(),
             drain,
@@ -1587,6 +1635,7 @@ mod tests {
         let ws_state = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
+            Arc::new(UnusedReceipts),
             Arc::new(InProcessWakeBus::default()),
             registry.clone(),
             CancellationToken::new(),
@@ -1688,6 +1737,7 @@ mod tests {
         let ws_state = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
+            Arc::new(UnusedReceipts),
             Arc::new(InProcessWakeBus::default()),
             registry.clone(),
             CancellationToken::new(),
@@ -1883,6 +1933,7 @@ mod tests {
                     dropped: Mutex::new(Some(handler_dropped_tx)),
                 }),
                 Arc::new(UnusedSyncer),
+                Arc::new(UnusedReceipts),
                 Arc::new(InProcessWakeBus::default()),
                 registry.clone(),
                 CancellationToken::new(),
@@ -2123,6 +2174,7 @@ mod tests {
             let ws_state = WsState::new(
                 Arc::new(UnusedSender),
                 Arc::new(UnusedSyncer),
+                Arc::new(UnusedReceipts),
                 Arc::new(InProcessWakeBus::default()),
                 registry.clone(),
                 CancellationToken::new(),
@@ -2211,6 +2263,7 @@ mod tests {
             let ws_state = WsState::new(
                 Arc::new(UnusedSender),
                 Arc::new(UnusedSyncer),
+                Arc::new(UnusedReceipts),
                 Arc::new(InProcessWakeBus::default()),
                 registry.clone(),
                 CancellationToken::new(),
@@ -2287,6 +2340,7 @@ mod tests {
             let ws_state = WsState::new(
                 Arc::new(UnusedSender),
                 Arc::new(UnusedSyncer),
+                Arc::new(UnusedReceipts),
                 Arc::new(InProcessWakeBus::default()),
                 registry.clone(),
                 CancellationToken::new(),
@@ -2366,6 +2420,7 @@ mod tests {
             let ws_state = WsState::new(
                 Arc::new(UnusedSender),
                 Arc::new(UnusedSyncer),
+                Arc::new(UnusedReceipts),
                 Arc::new(InProcessWakeBus::default()),
                 registry.clone(),
                 CancellationToken::new(),
@@ -2451,6 +2506,7 @@ mod tests {
             let ws_state = WsState::new(
                 Arc::new(UnusedSender),
                 Arc::new(UnusedSyncer),
+                Arc::new(UnusedReceipts),
                 Arc::new(InProcessWakeBus::default()),
                 registry.clone(),
                 CancellationToken::new(),
@@ -2547,6 +2603,7 @@ mod tests {
         let ws_state = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
+            Arc::new(UnusedReceipts),
             Arc::new(InProcessWakeBus::default()),
             registry.clone(),
             CancellationToken::new(),
@@ -2609,6 +2666,7 @@ mod tests {
             let ws_state = WsState::new(
                 Arc::new(UnusedSender),
                 Arc::new(UnusedSyncer),
+                Arc::new(UnusedReceipts),
                 Arc::new(InProcessWakeBus::default()),
                 registry.clone(),
                 CancellationToken::new(),
@@ -2678,6 +2736,7 @@ mod tests {
         let ws_state = WsState::new(
             Arc::new(UnusedSender),
             Arc::new(UnusedSyncer),
+            Arc::new(UnusedReceipts),
             Arc::new(InProcessWakeBus::default()),
             registry.clone(),
             CancellationToken::new(),
@@ -2736,6 +2795,7 @@ mod tests {
             let ws_state = WsState::new(
                 Arc::new(UnusedSender),
                 Arc::new(UnusedSyncer),
+                Arc::new(UnusedReceipts),
                 Arc::new(InProcessWakeBus::default()),
                 registry.clone(),
                 CancellationToken::new(),

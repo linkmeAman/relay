@@ -1275,11 +1275,12 @@ pub fn router_with_chat<
     C: crate::modules::conversations::ConversationApi,
     M: crate::transport::ws::MessageSender,
     S: crate::transport::ws::EventSyncer,
+    R: crate::transport::ws::ReceiptWriter,
     W: crate::infrastructure::outbox::WakeBus + 'static,
 >(
     state: AppState<P>,
     conversations: std::sync::Arc<C>,
-    ws: crate::transport::ws::WsState<M, S, W>,
+    ws: crate::transport::ws::WsState<M, S, R, W>,
 ) -> Router {
     router_with_conversations(state.clone(), conversations).merge(
         crate::transport::ws::router(state, ws).layer(axum::middleware::from_fn(trace_route)),

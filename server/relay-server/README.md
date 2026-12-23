@@ -20,7 +20,7 @@ network and MUST NEVER publish the metrics port publicly.
 | `src/infrastructure/email/` | SMTP email adapter. |
 | `src/transport/` | HTTP and WebSocket transport. |
 | `migrations/` | Forward-only schema migrations. |
-| `tests/` | Server integration tests; `outbox_pg.rs` covers rollback, parallel claims, retry, dead-letter exclusion, and cleanup. |
+| `tests/` | Server integration tests; `outbox_pg.rs` covers rollback, parallel claims, retry, dead-letter exclusion, and cleanup; `receipts_pg.rs` and `ws_receipts_pg.rs` cover delivery/read receipts and WebSocket wiring. |
 
 The outbox writer uses the send transaction. Each publisher worker owns a separate
 `PgOutboxStore`: claim at most 100 rows, settle each with `mark_published`,
@@ -35,6 +35,5 @@ yet. Hints may be lost or reordered; consumers catch up from PostgreSQL by curso
 (ADR-009, ARC-035). The outbox publisher exports `relay_outbox_attempts_total`,
 `relay_outbox_batch_errors_total`, `relay_outbox_dead_letter_total`,
 `relay_outbox_dead_letter_rows`, `relay_outbox_lag_seconds`,
-`relay_outbox_purged_total`, and `relay_retention_runs_total`
-(`job="outbox_cleanup"`), with alerting rules in
+`relay_outbox_purged_total`, and `relay_retention_runs_total` (`job="outbox_cleanup"`), and `relay_receipt_requests_total` (`operation="ack|read"`, `outcome="advanced|unchanged|rejected|reset_required|inactive|error"`), with alerting rules in
 `infrastructure/monitoring/prometheus/alerts.yml` (`OPS-010`, `BE-020`, `ADR-028`).
