@@ -222,10 +222,10 @@
 
 ### BE-027 — Poll every connected device for missed wake-ups
 - **Level:** MUST
-- **Rule:** Each gateway MUST run a safety poll every 15 seconds per connected device, comparing the user's event head with the device's delivered position and catching up from the durable log when behind.
+- **Rule:** Each gateway MUST run a safety poll every 15 seconds per connected device, skipping any comparison while no poll position exists, delaying and collapsing missed ticks during an active hello or page read, and otherwise running a head comparison and catch-up from the durable log when behind.
 - **Why:** Redis loss and missed hints affect latency without losing messages.
-- **Source:** doc 02 §2 (prj-docs/02_architecture_and_decisions.md:62); ADR-009 (prj-docs/02_architecture_and_decisions.md:177)
-- **Enforced by:** review:Does a dropped-hint or Redis-outage check prove every connected device catches up through the 15-second safety poll?
+- **Source:** doc 02 §2 (prj-docs/02_architecture_and_decisions.md:62); ADR-009 (prj-docs/02_architecture_and_decisions.md:177); ADR-057
+- **Enforced by:** review:Does a dropped-hint or Redis-outage check prove that every connected device with a poll position catches up through the 15-second safety poll, and that a device without one recovers through its next `sync.hello`?
 - **Gate:** G3
 
 ### BE-028 — Scope Redis subscriptions to locally connected users
