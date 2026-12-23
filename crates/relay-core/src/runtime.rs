@@ -110,8 +110,11 @@ impl EngineRuntime {
             .clone()
     }
 
-    /// Start or reattach after hot restart. A changed configuration is rejected
-    /// while active so credentials cannot silently move to a different server.
+    /// Start, or reattach when a new Dart side finds the engine active (hot
+    /// restart, or the app reopened after Android Back). Reattaching keeps the
+    /// state: a paused engine stays `Paused` until [`Self::resume`]. A changed
+    /// configuration is rejected while active so credentials cannot silently
+    /// move to a different server.
     pub fn start(config: EngineConfig) -> Result<Arc<Self>, CoreError> {
         if !matches!(config.platform.as_str(), "android" | "ios") {
             return Err(CoreError::InvalidInput);
@@ -162,7 +165,7 @@ impl EngineRuntime {
             .state)
     }
 
-    /// State transition only until the socket/storage increment (CONTEXT §13a).
+    /// Enter `Paused` and stop the chat driver with its socket (CE-011, CE-047).
     pub fn pause(&self) -> Result<(), CoreError> {
         let mut life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
         if !matches!(life.state, EngineState::Online | EngineState::Offline) {
@@ -173,7 +176,8 @@ impl EngineRuntime {
         Ok(())
     }
 
-    /// Resume the account-only engine; a future socket implementation owns Online.
+    /// Leave `Paused` and restart the chat driver in the background, if chat is
+    /// configured and signed in; the socket may open after this returns (CE-012).
     pub fn resume(&self) -> Result<(), CoreError> {
         let mut life = self.lifecycle.lock().map_err(|_| CoreError::Internal)?;
         if life.state != EngineState::Paused {

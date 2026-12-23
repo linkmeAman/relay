@@ -3,7 +3,9 @@
 //! start and connect chat sync. The journeys use the production engine, account
 //! and chat activation against a loopback fake server with a real WebSocket
 //! endpoint (CE-043, CE-047, PRO-020).
-use relay_core::{CoreError, EngineConfig, EngineRuntime, chat::sync_driver::SyncState};
+use relay_core::{
+    CoreError, EngineConfig, EngineRuntime, EngineState, chat::sync_driver::SyncState,
+};
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -452,6 +454,51 @@ fn login_while_paused_connects_on_resume() {
     server.stop.store(true, Ordering::Relaxed);
 }
 
+/// Reopening the app after Android Back: a new Dart side attaches with the same
+/// configuration to the engine the old one paused. Attaching keeps `Paused`
+/// and opens no socket, although account reads work (CE-010, CE-047); the
+/// resume brings the chat driver back (CE-012).
+fn reattach_while_paused_connects_on_resume() {
+    let server = spawn_server();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start_engine(&server, dir.path());
+    login_live(&engine, &server, "login");
+    engine.pause().unwrap();
+    let before = server.ws.load(Ordering::SeqCst);
+
+    let reattached = EngineRuntime::start(EngineConfig {
+        server_url: server.url.clone(),
+        platform: "android".into(),
+        device_name: None,
+    })
+    .unwrap();
+    assert!(Arc::ptr_eq(&engine, &reattached));
+    assert_eq!(reattached.state().unwrap(), EngineState::Paused);
+    let runner = reattached.clone();
+    run(&reattached, async move {
+        runner.account_me().await.unwrap();
+        assert_eq!(
+            *runner.chat_state().borrow(),
+            SyncState::Offline { retry_in_ms: 0 }
+        );
+    });
+    assert_eq!(reattached.state().unwrap(), EngineState::Paused);
+
+    reattached.resume().unwrap();
+    let runner = reattached.clone();
+    run(&reattached, async move {
+        assert!(
+            wait_state(&runner, SyncState::Live).await,
+            "resume must restart the driver"
+        );
+    });
+    // Exactly one new socket: the paused engine opened none.
+    assert_eq!(server.ws.load(Ordering::SeqCst), before + 1);
+
+    engine.shutdown().unwrap();
+    server.stop.store(true, Ordering::Relaxed);
+}
+
 /// Bursts of concurrent login, sign-out, chat reads, pause and resume; once
 /// the app is foreground and signed in, a chat read must bring sync live.
 fn concurrent_relogin_settles_live() {
@@ -534,5 +581,6 @@ fn concurrent_relogin_settles_live() {
 fn relogin_journeys_reconnect_chat_sync() {
     sign_out_then_login_connects();
     login_while_paused_connects_on_resume();
+    reattach_while_paused_connects_on_resume();
     concurrent_relogin_settles_live();
 }

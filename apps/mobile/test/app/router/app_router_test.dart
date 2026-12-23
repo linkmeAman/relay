@@ -110,6 +110,101 @@ class _App {
   }
 }
 
+/// Holds session reads while [readGate] is set, and fails on demand.
+class _GatedStore extends FakeSessionStore {
+  Completer<void>? readGate;
+  bool readFails = false;
+  bool writeFails = false;
+
+  @override
+  Future<StoredSession?> readSession() async {
+    await readGate?.future;
+    if (readFails) throw StateError('storage');
+    return super.readSession();
+  }
+
+  @override
+  Future<void> writeSession(StoredSession value) async {
+    if (writeFails) throw StateError('storage');
+    return super.writeSession(value);
+  }
+}
+
+/// An engine that kept a signed-in session with an expired access token, and
+/// its server: a refresh token works once, and presenting a used one revokes
+/// the session (ADR-017).
+class _SignedInEngineBridge extends FakeEngineBridge {
+  StoredSession? _held;
+  bool _accessValid = false;
+  int rotations = 0;
+  bool familyRevoked = false;
+  bool socketOpen = false;
+
+  /// The one refresh token the server accepts.
+  late String validToken;
+
+  void hold(StoredSession session) {
+    validToken = session.refreshToken;
+    _held = session;
+    emit(EngineSessionEvent.rotated(session));
+  }
+
+  /// Replaces the held session by the presented one and rotates it, like
+  /// `AccountService::restore`.
+  StoredSession restore(StoredSession session) {
+    _held = session;
+    _accessValid = false;
+    return _refresh();
+  }
+
+  StoredSession _refresh() {
+    final held = _held!;
+    if (familyRevoked || held.refreshToken != validToken) {
+      familyRevoked = true;
+      socketOpen = false;
+      _held = null;
+      emit(const EngineSessionEvent.signedOut());
+      throw const RelayFailure(RelayErrorCode.tokenReused);
+    }
+    validToken = 'rotated-${++rotations}';
+    final next = _held = sampleSession(refreshToken: validToken);
+    _accessValid = true;
+    emit(EngineSessionEvent.rotated(next));
+    return next;
+  }
+
+  @override
+  void pause() {
+    super.pause();
+    socketOpen = false;
+  }
+
+  /// Restarts the chat driver, which refreshes before it connects when the
+  /// access token has expired.
+  @override
+  void resume() {
+    super.resume();
+    if (_held == null) return;
+    if (!_accessValid) _refresh();
+    socketOpen = true;
+  }
+}
+
+class _EngineAuthRepository extends FakeAuthRepository {
+  _EngineAuthRepository(this._engine);
+
+  final _SignedInEngineBridge _engine;
+
+  @override
+  Future<StoredSession> restore({
+    required String serverUrl,
+    required StoredSession session,
+  }) async {
+    await super.restore(serverUrl: serverUrl, session: session);
+    return _engine.restore(session);
+  }
+}
+
 _App _signedIn() => _App(store: FakeSessionStore()..session = sampleSession());
 
 void main() {
@@ -759,7 +854,7 @@ void main() {
       foreground(tester);
       expect(lifecycleCalls(), ['pause', 'resume']);
       await signIn(tester);
-      // Nothing was held, so signing in sends no further lifecycle call.
+      // Nothing was held, so signing in changes nothing in the engine.
       expect(lifecycleCalls(), ['pause', 'resume']);
     });
 
@@ -782,6 +877,360 @@ void main() {
       expect(lifecycleCalls(), ['pause']);
       foreground(tester);
       expect(lifecycleCalls(), ['pause', 'resume']);
+    });
+  });
+
+  group('reopening on an engine left paused by Back (UIA-037, CE-047)', () {
+    late FakeEngineBridge bridge;
+    late _GatedStore store;
+    late FakeAuthRepository auth;
+    late EngineService engine;
+
+    void lifecycle(WidgetTester tester, List<AppLifecycleState> states) =>
+        states.forEach(tester.binding.handleAppLifecycleStateChanged);
+
+    void background(WidgetTester tester) => lifecycle(tester, [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]);
+
+    void foreground(WidgetTester tester) => lifecycle(tester, [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]);
+
+    /// Every resume the app sent, accepted or refused.
+    int resumes() => [
+      ...bridge.calls,
+      ...bridge.refusedCalls,
+    ].where((call) => call == 'resume').length;
+
+    SessionStatus status(_App app) =>
+        app.container.read(sessionControllerProvider).status;
+
+    Future<void> signIn(
+      WidgetTester tester,
+      _App app, {
+      String serverUrl = 'http://127.0.0.1:8080',
+    }) async {
+      final login = app.container
+          .read(sessionControllerProvider.notifier)
+          .login(
+            serverUrl: serverUrl,
+            handle: 'alice',
+            password: 'password123',
+          );
+      // Switching servers cancels a native stream, which completes outside the
+      // test's fake clock.
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      await login;
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.chats);
+    }
+
+    setUp(() {
+      bridge = FakeEngineBridge();
+      store = _GatedStore()
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = sampleSession();
+      auth = FakeAuthRepository();
+    });
+
+    /// The process as Android Back leaves it, and the next activity's service.
+    Future<_App> reopen(
+      WidgetTester tester, {
+      required AppLifecycleState state,
+      bool started = true,
+    }) async {
+      final first = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(first.dispose);
+      await first.ensureStarted();
+      final held = bridge;
+      if (held is _SignedInEngineBridge) {
+        held.hold(store.session!);
+        await first.flushEvents();
+      }
+      first.pause();
+
+      engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      if (started) await engine.ensureStarted();
+      tester.binding.handleAppLifecycleStateChanged(state);
+      expect(bridge.state, FakeEngineState.paused);
+      return _App(store: store, engine: engine, auth: auth);
+    }
+
+    testWidgets('in the foreground the restored session resumes it', (
+      tester,
+    ) async {
+      final app = await reopen(tester, state: AppLifecycleState.resumed);
+      await app.pump(tester);
+      expect(app.location, AppRoutes.chats);
+      expect(bridge.state, FakeEngineState.running);
+      expect(resumes(), 1);
+    });
+
+    testWidgets('restored before the foreground, onResume resumes it', (
+      tester,
+    ) async {
+      final app = await reopen(tester, state: AppLifecycleState.inactive);
+      await app.pump(tester);
+      expect(app.location, AppRoutes.chats);
+      expect(resumes(), 0);
+
+      lifecycle(tester, [AppLifecycleState.resumed]);
+      expect(bridge.state, FakeEngineState.running);
+      expect(resumes(), 1);
+    });
+
+    testWidgets('left again before the restore ends, it stays paused', (
+      tester,
+    ) async {
+      final gate = auth.restoreGate = Completer<void>();
+      final app = await reopen(tester, state: AppLifecycleState.inactive);
+      await app.pump(tester, settle: false);
+      lifecycle(tester, [AppLifecycleState.resumed]);
+      background(tester);
+      // The pause is not deferred: it reached the engine, already paused.
+      expect(bridge.refusedCalls, ['pause']);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(status(app), SessionStatus.signedIn);
+      expect(bridge.state, FakeEngineState.paused);
+      expect(resumes(), 0);
+
+      foreground(tester);
+      expect(bridge.state, FakeEngineState.running);
+      expect(resumes(), 1);
+    });
+
+    // Every way a restore ends while the app is already in the foreground.
+    for (final (name, arrange, settled) in [
+      ('success', () {}, SessionStatus.signedIn),
+      (
+        'offline with the retained session',
+        () {
+          auth.failures['restore'] = const RelayFailure(RelayErrorCode.network);
+          auth.engineIdentity = sampleSession().identity;
+        },
+        SessionStatus.signedIn,
+      ),
+      (
+        'rejected credentials',
+        () => auth.failures['restore'] = const RelayFailure(
+          RelayErrorCode.tokenReused,
+        ),
+        SessionStatus.signedOut,
+      ),
+      (
+        'no stored session',
+        () => store.session = null,
+        SessionStatus.signedOut,
+      ),
+      (
+        'a storage error',
+        () => store.readFails = true,
+        SessionStatus.signedOut,
+      ),
+      (
+        'a session of another server',
+        () => store.session = sampleSession(serverUrl: 'http://other'),
+        SessionStatus.signedOut,
+      ),
+      (
+        'an error with no session kept',
+        () => auth.failures['restore'] = const RelayFailure(
+          RelayErrorCode.internal,
+        ),
+        SessionStatus.restoreFailed,
+      ),
+      (
+        'a timeout',
+        () => auth.restoreGate = Completer<void>(),
+        SessionStatus.restoreFailed,
+      ),
+    ]) {
+      testWidgets('onResume waits for the restore: $name', (tester) async {
+        final app = await reopen(tester, state: AppLifecycleState.inactive);
+        final read = store.readGate = Completer<void>();
+        arrange();
+        await app.pump(tester, settle: false);
+        lifecycle(tester, [AppLifecycleState.resumed]);
+        expect(status(app), SessionStatus.unknown);
+        expect(resumes(), 0);
+
+        read.complete();
+        await tester.pump();
+        await tester.pump(SessionController.restoreTimeout);
+        await tester.pumpAndSettle();
+        expect(status(app), settled);
+
+        if (settled == SessionStatus.restoreFailed) {
+          // The retry presents the stored token again, so it is still held.
+          background(tester);
+          foreground(tester);
+          expect(resumes(), 0);
+          auth
+            ..failures.clear()
+            ..restoreGate = null;
+          await app.container
+              .read(sessionControllerProvider.notifier)
+              .restore();
+          await tester.pumpAndSettle();
+        } else if (settled == SessionStatus.signedOut) {
+          expect(resumes(), 0);
+          await signIn(tester, app);
+        }
+        expect(app.location, AppRoutes.chats);
+        expect(bridge.state, FakeEngineState.running);
+        expect(resumes(), 1);
+      });
+    }
+
+    testWidgets('a resume before the engine is attached is not lost', (
+      tester,
+    ) async {
+      store.session = null;
+      final app = await reopen(
+        tester,
+        state: AppLifecycleState.inactive,
+        started: false,
+      );
+      await app.pump(tester);
+      lifecycle(tester, [AppLifecycleState.resumed]);
+      expect(bridge.state, FakeEngineState.paused);
+
+      await signIn(tester, app);
+      expect(bridge.state, FakeEngineState.running);
+    });
+
+    testWidgets('a retained session survives onResume during its restore', (
+      tester,
+    ) async {
+      final signedIn = _SignedInEngineBridge();
+      bridge = signedIn;
+      final gate = Completer<void>();
+      auth = _EngineAuthRepository(signedIn)..restoreGate = gate;
+      final app = await reopen(tester, state: AppLifecycleState.inactive);
+      await app.pump(tester, settle: false);
+      await tester.pump();
+      // The app has read the stored token and is about to present it.
+      expect(auth.restoreCalls, 1);
+      lifecycle(tester, [AppLifecycleState.resumed]);
+      await tester.pump();
+
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(signedIn.familyRevoked, isFalse);
+      expect(signedIn.rotations, 1);
+      expect(app.location, AppRoutes.chats);
+      expect(signedIn.socketOpen, isTrue);
+      expect(resumes(), 1);
+      // The next start presents the token the server expects.
+      expect(store.session?.refreshToken, signedIn.validToken);
+    });
+
+    testWidgets('a retained session survives onResume during a retry', (
+      tester,
+    ) async {
+      final signedIn = _SignedInEngineBridge();
+      bridge = signedIn;
+      auth = _EngineAuthRepository(signedIn)..restoreGate = Completer<void>();
+      final app = await reopen(tester, state: AppLifecycleState.resumed);
+      await app.pump(tester, settle: false);
+      await tester.pump(SessionController.restoreTimeout);
+      await tester.pumpAndSettle();
+      expect(status(app), SessionStatus.restoreFailed);
+
+      final gate = auth.restoreGate = Completer<void>();
+      final retry = app.container
+          .read(sessionControllerProvider.notifier)
+          .restore();
+      await tester.pump();
+      expect(auth.restoreCalls, 2);
+      background(tester);
+      foreground(tester);
+      await tester.pump();
+
+      gate.complete();
+      await retry;
+      await tester.pumpAndSettle();
+      expect(signedIn.familyRevoked, isFalse);
+      expect(signedIn.rotations, 1);
+      expect(app.location, AppRoutes.chats);
+      expect(signedIn.socketOpen, isTrue);
+      expect(store.session?.refreshToken, signedIn.validToken);
+    });
+
+    testWidgets('a held onResume still writes a rotation storage refused', (
+      tester,
+    ) async {
+      auth.failures['restore'] = const RelayFailure(RelayErrorCode.internal);
+      final app = await reopen(tester, state: AppLifecycleState.resumed);
+      await app.pump(tester);
+      expect(status(app), SessionStatus.restoreFailed);
+      store.writeFails = true;
+      bridge.emit(
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'rotated')),
+      );
+      // Every retry of the first write.
+      for (final delay in EngineService.persistRetryDelays) {
+        await tester.pump(delay);
+      }
+      await tester.pump();
+      expect(engine.credentialsUnsaved, isTrue);
+
+      store.writeFails = false;
+      background(tester);
+      foreground(tester);
+      await tester.pumpAndSettle();
+      expect(store.session?.refreshToken, 'rotated');
+      expect(engine.credentialsUnsaved, isFalse);
+      expect(resumes(), 0);
+    });
+
+    testWidgets('a sign-in to another server resumes a held onResume', (
+      tester,
+    ) async {
+      final gate = auth.restoreGate = Completer<void>();
+      final app = await reopen(tester, state: AppLifecycleState.resumed);
+      await app.pump(tester, settle: false);
+      background(tester);
+      foreground(tester);
+      auth.failures['restore'] = const RelayFailure(RelayErrorCode.tokenReused);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(status(app), SessionStatus.signedOut);
+
+      await signIn(tester, app, serverUrl: 'http://127.0.0.1:9090');
+      expect(bridge.startedUrls.last, 'http://127.0.0.1:9090');
+      expect(bridge.state, FakeEngineState.running);
+    });
+
+    testWidgets('a login that overtakes the restore resumes a held onResume', (
+      tester,
+    ) async {
+      auth.restoreGate = Completer<void>();
+      final app = await reopen(tester, state: AppLifecycleState.inactive);
+      await app.pump(tester, settle: false);
+      lifecycle(tester, [AppLifecycleState.resumed]);
+      expect(resumes(), 0);
+      await signIn(tester, app);
+      expect(bridge.state, FakeEngineState.running);
+      expect(resumes(), 1);
+      await tester.pump(SessionController.restoreTimeout);
+      expect(status(app), SessionStatus.signedIn);
     });
   });
 

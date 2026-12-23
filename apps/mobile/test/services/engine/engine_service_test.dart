@@ -7,8 +7,23 @@ import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../support/fakes.dart';
 
+/// The lifecycle states of the Rust engine that decide which calls it accepts.
+enum FakeEngineState { stopped, running, paused }
+
+/// Models the one engine of the process (CE-005, CE-009, CE-010): it keeps its
+/// state, configuration and session when a second [EngineService] attaches,
+/// and refuses a call in the wrong state with the code the bridge gives.
 class FakeEngineBridge implements EngineBridge {
+  /// The calls the engine accepted, plus every `start`; see [refusedCalls].
   final List<String> calls = [];
+
+  /// `start`, `pause` and `resume` calls refused in the engine's state.
+  final List<String> refusedCalls = [];
+
+  /// Thrown by the next `pause` or `resume` when set.
+  RelayFailure? lifecycleFailure;
+  FakeEngineState state = FakeEngineState.stopped;
+  (String, String, String?)? _config;
   final List<String> startedUrls = [];
   final List<String> startedPlatforms = [];
   final List<String?> startedDeviceNames = [];
@@ -34,21 +49,47 @@ class FakeEngineBridge implements EngineBridge {
     if (invalidUrls.contains(serverUrl)) {
       throw const RelayFailure(RelayErrorCode.invalidInput, 'bad url');
     }
+    final config = (serverUrl, platform, deviceName);
+    if (state != FakeEngineState.stopped) {
+      // The same configuration reattaches and changes nothing.
+      if (config == _config) return;
+      _refuse('start:$serverUrl');
+    }
+    state = FakeEngineState.running;
+    _config = config;
     startedUrls.add(serverUrl);
     startedPlatforms.add(platform);
     startedDeviceNames.add(deviceName);
     _currentState = const EngineSessionEvent.signedOut();
   }
 
-  @override
-  void pause() => calls.add('pause');
+  Never _refuse(String call) {
+    refusedCalls.add(call);
+    throw const RelayFailure(RelayErrorCode.invalidInput, 'invalid state');
+  }
+
+  void _transition(String call, FakeEngineState from, FakeEngineState to) {
+    final failure = lifecycleFailure;
+    lifecycleFailure = null;
+    if (failure != null) throw failure;
+    if (state != from) _refuse(call);
+    calls.add(call);
+    state = to;
+  }
 
   @override
-  void resume() => calls.add('resume');
+  void pause() =>
+      _transition('pause', FakeEngineState.running, FakeEngineState.paused);
+
+  @override
+  void resume() =>
+      _transition('resume', FakeEngineState.paused, FakeEngineState.running);
 
   @override
   void shutdown() {
     calls.add('shutdown');
+    state = FakeEngineState.stopped;
+    _config = null;
     _streamController?.close();
     _streamController = null;
   }
@@ -89,6 +130,19 @@ class _GatedSessionStore extends FakeSessionStore {
   }
 }
 
+/// Holds or fails the write of a new server address.
+class _ServerUrlStore extends FakeSessionStore {
+  Completer<void>? writeGate;
+  bool failWrites = false;
+
+  @override
+  Future<void> writeServerUrl(String value) async {
+    await writeGate?.future;
+    if (failWrites) throw StateError('storage');
+    await super.writeServerUrl(value);
+  }
+}
+
 class _ShutdownGatedBridge extends FakeEngineBridge {
   Completer<void>? stopped;
 
@@ -106,6 +160,21 @@ class _ShutdownGatedBridge extends FakeEngineBridge {
   void shutdown() {
     stopped!.complete();
     super.shutdown();
+  }
+}
+
+/// Holds the cancellation of the session stream, which a restart waits for
+/// between stopping the engine and starting it again.
+class _GatedCancelBridge extends FakeEngineBridge {
+  Completer<void>? cancelGate;
+
+  @override
+  Stream<EngineSessionEvent> sessionStream() {
+    final controller = StreamController<EngineSessionEvent>(
+      onCancel: () => cancelGate?.future,
+    );
+    controller.add(const EngineSessionEvent.signedOut());
+    return controller.stream;
   }
 }
 
@@ -428,8 +497,10 @@ void main() {
     await service.ensureStarted();
     service.pause();
     service.pause();
+    expect(bridge.state, FakeEngineState.paused);
     service.resume();
     service.resume();
+    expect(bridge.state, FakeEngineState.running);
 
     expect(bridge.calls, [
       'init',
@@ -440,12 +511,246 @@ void main() {
     ]);
   });
 
+  group('the engine alone knows whether it is paused (CE-009, CE-047)', () {
+    const url = 'http://127.0.0.1:8080';
+    late FakeEngineBridge bridge;
+
+    EngineService newService({
+      String serverUrl = url,
+      EngineBridge? engineBridge,
+      FakeSessionStore? store,
+    }) {
+      final service = EngineService(
+        bridge: engineBridge ?? bridge,
+        sessionStore: (store ?? FakeSessionStore())..serverUrl = serverUrl,
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+      return service;
+    }
+
+    /// Android Back: the activity and its service go, the engine stays paused.
+    Future<void> leaveWithBack() async {
+      final first = newService();
+      await first.ensureStarted();
+      first.pause();
+      await first.dispose();
+      expect(bridge.state, FakeEngineState.paused);
+    }
+
+    setUp(() => bridge = FakeEngineBridge());
+
+    test('a new service resumes the engine an earlier one paused', () async {
+      await leaveWithBack();
+      final service = newService();
+      await service.ensureStarted();
+      // Attaching never resumes: the app may be in the background.
+      expect(bridge.state, FakeEngineState.paused);
+
+      service.resume();
+      expect(bridge.state, FakeEngineState.running);
+
+      for (var round = 0; round < 2; round++) {
+        service.pause();
+        expect(bridge.state, FakeEngineState.paused);
+        service.resume();
+        expect(bridge.state, FakeEngineState.running);
+      }
+
+      await service.ensureStarted('http://192.168.1.10:8080');
+      expect(bridge.state, FakeEngineState.running);
+      service.pause();
+      expect(bridge.state, FakeEngineState.paused);
+      service.resume();
+      expect(bridge.state, FakeEngineState.running);
+    });
+
+    test('a refused pause leaves the service able to resume', () async {
+      await leaveWithBack();
+      final service = newService();
+      await service.ensureStarted();
+
+      service.pause();
+      expect(bridge.refusedCalls, ['pause']);
+      expect(bridge.state, FakeEngineState.paused);
+
+      service.resume();
+      expect(bridge.state, FakeEngineState.running);
+    });
+
+    test('a resume before the start does not resume while attaching', () async {
+      await leaveWithBack();
+      final service = newService()..resume();
+      await service.ensureStarted();
+      expect(bridge.state, FakeEngineState.paused);
+
+      service.resume();
+      expect(bridge.state, FakeEngineState.running);
+    });
+
+    test('a new service with another server is refused', () async {
+      await leaveWithBack();
+      const other = 'http://192.168.1.10:8080';
+      final service = newService(serverUrl: other);
+
+      // The stored address is refused like any unusable one.
+      await service.ensureStarted();
+      expect(service.serverConfigured, isFalse);
+      await expectLater(
+        service.ensureStarted(other),
+        throwsA(
+          isA<RelayFailure>().having(
+            (f) => f.code,
+            'code',
+            RelayErrorCode.invalidInput,
+          ),
+        ),
+      );
+
+      // The unknown engine is neither stopped nor moved to the other server.
+      expect(bridge.refusedCalls, ['start:$other', 'start:$other']);
+      expect(bridge.calls, isNot(contains('shutdown')));
+      expect(bridge.startedUrls, [url]);
+      expect(bridge.state, FakeEngineState.paused);
+    });
+
+    test('failures other than a wrong state surface', () async {
+      final service = newService();
+      await service.ensureStarted();
+      final internal = throwsA(
+        isA<RelayFailure>().having(
+          (f) => f.code,
+          'code',
+          RelayErrorCode.internal,
+        ),
+      );
+
+      bridge.lifecycleFailure = const RelayFailure(RelayErrorCode.internal);
+      expect(service.pause, internal);
+      service.pause();
+      expect(bridge.state, FakeEngineState.paused);
+
+      bridge.lifecycleFailure = const RelayFailure(RelayErrorCode.internal);
+      expect(service.resume, internal);
+      service.resume();
+      expect(bridge.state, FakeEngineState.running);
+    });
+
+    for (final (name, restart) in [
+      (
+        'a server switch',
+        (EngineService service) =>
+            service.ensureStarted('http://192.168.1.10:8080'),
+      ),
+      (
+        'ending the local session',
+        (EngineService service) => service.endLocalSession(),
+      ),
+    ]) {
+      /// Starts [restart] and returns once the old engine is stopped and the
+      /// new one is not started.
+      Future<(EngineService, Future<void>, Completer<void>)> midRestart({
+        bool pausedBefore = false,
+      }) async {
+        final gated = _GatedCancelBridge();
+        bridge = gated;
+        final service = newService();
+        await service.ensureStarted();
+        if (pausedBefore) service.pause();
+        final cancelled = gated.cancelGate = Completer<void>();
+        final done = restart(service);
+        await Future<void>.delayed(Duration.zero);
+        expect(bridge.state, FakeEngineState.stopped);
+        expect(service.currentServerUrl, isNull);
+        return (service, done, cancelled);
+      }
+
+      test('a pause during $name holds after the start', () async {
+        final (service, done, cancelled) = await midRestart();
+        service.pause();
+        cancelled.complete();
+        await done;
+        expect(bridge.state, FakeEngineState.paused);
+
+        service.resume();
+        expect(bridge.state, FakeEngineState.running);
+      });
+
+      test('a pause before $name holds after the start', () async {
+        final (service, done, cancelled) = await midRestart(pausedBefore: true);
+        cancelled.complete();
+        await done;
+        expect(bridge.state, FakeEngineState.paused);
+
+        service.resume();
+        expect(bridge.state, FakeEngineState.running);
+      });
+
+      test('a resume during $name leaves the engine running', () async {
+        final (service, done, cancelled) = await midRestart(pausedBefore: true);
+        service.resume();
+        cancelled.complete();
+        await done;
+        expect(bridge.state, FakeEngineState.running);
+      });
+    }
+
+    for (final failing in [true, false]) {
+      final write = failing ? 'failing' : 'slow';
+      test(
+        'a pause during a server switch survives a $write address write',
+        () async {
+          final gated = _GatedCancelBridge();
+          bridge = gated;
+          final store = _ServerUrlStore();
+          final service = newService(store: store);
+          await service.ensureStarted();
+          final cancelled = gated.cancelGate = Completer<void>();
+          final written = store.writeGate = Completer<void>();
+          store.failWrites = failing;
+
+          final done = service.ensureStarted('http://192.168.1.10:8080');
+          await Future<void>.delayed(Duration.zero);
+          expect(bridge.state, FakeEngineState.stopped);
+          service.pause();
+          cancelled.complete();
+          if (!failing) {
+            // The engine does not run in the background while storage waits.
+            await Future<void>.delayed(Duration.zero);
+            expect(bridge.startedUrls.last, 'http://192.168.1.10:8080');
+            expect(bridge.state, FakeEngineState.paused);
+          }
+          written.complete();
+          await (failing ? expectLater(done, throwsStateError) : done);
+          expect(bridge.state, FakeEngineState.paused);
+
+          service.resume();
+          expect(bridge.state, FakeEngineState.running);
+        },
+      );
+    }
+  });
+
   group('a rotated session secure storage refuses is not swallowed (F8)', () {
     late FakeEngineBridge bridge;
     late FailingSessionStore store;
     late EngineService service;
     late List<Duration> waits;
     late List<bool> reports;
+
+    /// Holds a write sequence between two attempts while set.
+    Completer<void>? delayGate;
+    const sequence = 4; // The first write and its three retries.
+
+    /// The app leaves and returns [times] times without waiting for storage.
+    void reopen({int times = 1}) {
+      for (var i = 0; i < times; i++) {
+        service.pause();
+        service.resume();
+        // The signed-in listener can ask again right after the observer.
+        service.resume();
+      }
+    }
 
     Future<void> rotate(StoredSession session) async {
       bridge.emit(EngineSessionEvent.rotated(session));
@@ -461,11 +766,15 @@ void main() {
         ..session = sampleSession(refreshToken: 'stored-refresh');
       waits = [];
       reports = [];
+      delayGate = null;
       service = EngineService(
         bridge: bridge,
         sessionStore: store,
         platform: 'android',
-        retryDelay: (delay) async => waits.add(delay),
+        retryDelay: (delay) async {
+          waits.add(delay);
+          await delayGate?.future;
+        },
       );
       addTearDown(service.dispose);
       final sub = service.credentialsUnsavedStream.listen(reports.add);
@@ -502,6 +811,71 @@ void main() {
       expect(store.session?.serverUrl, 'http://127.0.0.1:8080');
       expect(service.credentialsUnsaved, isFalse);
       expect(reports, [true, false]);
+    });
+
+    test('overlapping resumes share one retry while storage fails', () async {
+      store.failWrites = true;
+      await rotate(sampleSession(refreshToken: 'rotated-1'));
+      expect(store.failedWrites, sequence);
+
+      reopen(times: 3);
+      await service.flushEvents();
+      expect(store.failedWrites, 2 * sequence);
+      expect(service.credentialsUnsaved, isTrue);
+
+      // A finished retry does not block the next one.
+      reopen(times: 2);
+      await service.flushEvents();
+      expect(store.failedWrites, 3 * sequence);
+    });
+
+    test('overlapping resumes write once when storage recovers', () async {
+      store.failWrites = true;
+      await rotate(sampleSession(refreshToken: 'rotated-1'));
+
+      final gate = delayGate = Completer<void>();
+      reopen();
+      await Future<void>.delayed(Duration.zero);
+      expect(store.failedWrites, sequence + 1);
+      reopen(times: 2);
+      store.failWrites = false;
+      gate.complete();
+      await service.flushEvents();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(store.failedWrites, sequence + 1);
+      expect(store.writeCalls, 1);
+      expect(store.session?.refreshToken, 'rotated-1');
+      expect(reports, [true, false]);
+    });
+
+    test('a newer rotation gets its own retry on resume', () async {
+      store.failWrites = true;
+      await rotate(sampleSession(refreshToken: 'rotated-1'));
+
+      final gate = delayGate = Completer<void>();
+      reopen();
+      await Future<void>.delayed(Duration.zero);
+      expect(store.failedWrites, sequence + 1);
+      // The retry of the first session is running; the second one arrives.
+      bridge.emit(
+        EngineSessionEvent.rotated(sampleSession(refreshToken: 'rotated-2')),
+      );
+      await Future<void>.delayed(Duration.zero);
+      reopen(times: 2);
+      gate.complete();
+      await service.flushEvents();
+
+      // The old retry stops; the rotation writes, then one retry follows.
+      expect(store.failedWrites, sequence + 1 + 2 * sequence);
+      expect(service.credentialsUnsaved, isTrue);
+
+      store.failWrites = false;
+      reopen(times: 2);
+      await service.flushEvents();
+      expect(store.writeCalls, 1);
+      expect(store.session?.refreshToken, 'rotated-2');
+      expect(service.credentialsUnsaved, isFalse);
     });
 
     test('the next rotation clears the warning when its write works', () async {
