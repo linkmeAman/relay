@@ -777,3 +777,163 @@ fn late_error_for_replaced_read_request_leaves_newer_intent_intact() {
             }]
     );
 }
+
+#[test]
+fn replaced_rejected_read_uncorrelated_rate_limit_delivers_all_reads_within_bound() {
+    // Reviewer's sequence repeated on every burst with more chats (25) than bucket (7):
+    // A1 is rejected, A2 replaces A1 for the same chat before the error arrives, so the
+    // rate_limited error is uncorrelated (or carries A1's superseded sequence).
+    for uncorrelated_error in [true, false] {
+        let chat_count = 25usize;
+        let bucket = 7usize;
+        let mut m = SyncMachine::for_user(EventSeq(0), own_user());
+        let chats: Vec<ConversationId> = (1..=chat_count as u64).map(chat).collect();
+        let mut expected: std::collections::HashMap<ConversationId, SequenceNumber> =
+            std::collections::HashMap::new();
+        for (idx, &cid) in chats.iter().enumerate() {
+            let seq = SequenceNumber((idx + 1) as u64);
+            expected.insert(cid, seq);
+            m.handle(Input::LocalRead {
+                conversation_id: cid,
+                last_read_sequence: seq,
+            });
+        }
+        m.handle(Input::Connected);
+
+        let mut received: std::collections::HashMap<ConversationId, SequenceNumber> =
+            std::collections::HashMap::new();
+        let mut actions = m.handle(caught(0));
+        let mut pauses = 0usize;
+
+        loop {
+            let wave: Vec<(ConversationId, SequenceNumber)> = actions
+                .iter()
+                .filter_map(|a| match a {
+                    Action::SendRead {
+                        conversation_id,
+                        last_read_sequence,
+                    } => Some((*conversation_id, *last_read_sequence)),
+                    _ => None,
+                })
+                .collect();
+            if wave.is_empty() {
+                break;
+            }
+            if wave.len() <= bucket {
+                for (cid, seq) in wave {
+                    let entry = received.entry(cid).or_insert(SequenceNumber(0));
+                    *entry = (*entry).max(seq);
+                }
+                if received == expected {
+                    break;
+                }
+            } else {
+                // Server admits the first `bucket` reads, rejects wave[bucket] (A1), drops the rest.
+                for &(cid, seq) in &wave[..bucket] {
+                    let entry = received.entry(cid).or_insert(SequenceNumber(0));
+                    *entry = (*entry).max(seq);
+                }
+                if received == expected {
+                    break;
+                }
+                let (rejected_cid, rejected_seq) = wave[bucket];
+                // Before A1's error arrives, LocalRead replaces A1 with A2 (dropped by server too).
+                let a2_seq = SequenceNumber(rejected_seq.0 + 100);
+                expected.insert(rejected_cid, a2_seq);
+                let a2_actions = m.handle(Input::LocalRead {
+                    conversation_id: rejected_cid,
+                    last_read_sequence: a2_seq,
+                });
+                assert!(
+                    a2_actions
+                        == vec![Action::SendRead {
+                            conversation_id: rejected_cid,
+                            last_read_sequence: a2_seq,
+                        }]
+                );
+
+                let error_frame = if uncorrelated_error {
+                    ServerFrame::Error {
+                        client_message_id: None,
+                        payload: ErrorFrame::rate_limited("frame limit", 50),
+                    }
+                } else {
+                    ServerFrame::ReadError {
+                        conversation_id: rejected_cid,
+                        last_read_sequence: rejected_seq,
+                        payload: ErrorFrame::rate_limited("frame limit", 50),
+                    }
+                };
+                let pause_actions = m.handle(Input::Frame(error_frame));
+                assert!(pause_actions == vec![Action::PauseSends { retry_after_ms: 50 }]);
+                // Late error must never alter A2's newer intent.
+                assert_eq!(m.receipt_state(rejected_cid).target_read_sequence, a2_seq);
+
+                pauses += 1;
+                assert!(
+                    pauses <= chat_count,
+                    "starved after {pauses} pauses (uncorrelated={uncorrelated_error})"
+                );
+                actions = m.handle(Input::SendsResumed);
+            }
+        }
+
+        assert_eq!(received, expected);
+        assert!(pauses <= chat_count);
+    }
+
+    // Pending MessageSend keeps priority and PRO-018 pacing on uncorrelated read rate limits.
+    let mut m = SyncMachine::for_user(EventSeq(0), own_user());
+    let c1 = chat(1);
+    let c2 = chat(2);
+    m.handle(Input::LocalRead {
+        conversation_id: c1,
+        last_read_sequence: SequenceNumber(1),
+    });
+    m.handle(Input::LocalRead {
+        conversation_id: c2,
+        last_read_sequence: SequenceNumber(2),
+    });
+    m.handle(send(1));
+    m.handle(Input::Connected);
+    let live = m.handle(caught(0));
+    assert!(matches!(
+        live.as_slice(),
+        [
+            Action::SendMessage { client_message_id: mid, .. },
+            Action::SendRead { conversation_id: r1, .. },
+            Action::SendRead { conversation_id: r2, .. },
+        ] if *mid == id(1) && *r1 == c1 && *r2 == c2
+    ));
+    // Replace c1 before uncorrelated rate_limited arrives.
+    m.handle(Input::LocalRead {
+        conversation_id: c1,
+        last_read_sequence: SequenceNumber(10),
+    });
+    assert!(
+        m.handle(Input::Frame(ServerFrame::Error {
+            client_message_id: None,
+            payload: ErrorFrame::rate_limited("frame limit", 50),
+        })) == vec![Action::PauseSends { retry_after_ms: 50 }]
+    );
+    let resumed = m.handle(Input::SendsResumed);
+    assert!(
+        resumed
+            == vec![
+                Action::SendMessage {
+                    client_message_id: id(1),
+                    conversation_id: conversation(),
+                    body: "test body".into(),
+                },
+                Action::SendRead {
+                    conversation_id: c2,
+                    last_read_sequence: SequenceNumber(2),
+                },
+                Action::SendRead {
+                    conversation_id: c1,
+                    last_read_sequence: SequenceNumber(10),
+                },
+            ]
+    );
+    assert_eq!(m.paced_send_in_flight().map(|(mid, _)| mid), Some(id(1)));
+}

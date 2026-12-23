@@ -1644,4 +1644,127 @@ mod tests {
         ));
         assert_eq!(fresh_read_requests.len(), 1);
     }
+
+    #[tokio::test]
+    async fn read_requests_replaced_rate_limit_rotates_and_delivers_all_reads_within_bound() {
+        let own: UserId = "00000000-0000-0000-0000-000000000001".parse().unwrap();
+        let chat_count = 25usize;
+        let bucket = 7usize;
+        let chats: Vec<ConversationId> = (10..10 + chat_count as u64)
+            .map(|n| format!("00000000-0000-0000-0000-{n:012}").parse().unwrap())
+            .collect();
+        let sender = ReadRecordingSender {
+            reads: Mutex::new(Vec::new()),
+        };
+        let cancel = CancellationToken::new();
+        let mut requests = HashMap::new();
+        let mut read_requests = ReadRequests::default();
+        let mut machine = SyncMachine::for_user(EventSeq(0), own);
+        let mut expected = HashMap::new();
+        for (idx, &cid) in chats.iter().enumerate() {
+            let seq = SequenceNumber((idx + 1) as u64);
+            expected.insert(cid, seq);
+            machine.handle(Input::LocalRead {
+                conversation_id: cid,
+                last_read_sequence: seq,
+            });
+        }
+        machine.handle(Input::Connected);
+
+        let mut received: HashMap<ConversationId, SequenceNumber> = HashMap::new();
+        let mut actions = machine.handle(Input::Frame(ServerFrame::SyncCaughtUp(SyncCaughtUp {
+            head: EventSeq(0),
+        })));
+        let mut pauses = 0usize;
+
+        loop {
+            let mut wave = Vec::new();
+            for action in actions {
+                if let Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } = action
+                {
+                    assert!(matches!(
+                        send_read_action(
+                            &cancel,
+                            &sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await,
+                        Ok(true)
+                    ));
+                    let req_id = format!("read-{}", sender.reads.lock().unwrap().len());
+                    wave.push((req_id, conversation_id, last_read_sequence));
+                }
+            }
+            if wave.is_empty() {
+                break;
+            }
+            let admitted = bucket.min(wave.len());
+            for &(_, cid, seq) in &wave[..admitted] {
+                let entry = received.entry(cid).or_insert(SequenceNumber(0));
+                *entry = (*entry).max(seq);
+            }
+            if received == expected || wave.len() <= bucket {
+                break;
+            }
+
+            // A1 is rejected by the server, then A2 replaces A1 in ReadRequests before the error arrives.
+            let (a1_req_id, rej_cid, rej_seq) = wave[bucket].clone();
+            let a2_seq = SequenceNumber(rej_seq.0 + 100);
+            expected.insert(rej_cid, a2_seq);
+            for action in machine.handle(Input::LocalRead {
+                conversation_id: rej_cid,
+                last_read_sequence: a2_seq,
+            }) {
+                if let Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } = action
+                {
+                    assert!(matches!(
+                        send_read_action(
+                            &cancel,
+                            &sender,
+                            conversation_id,
+                            last_read_sequence,
+                            &mut read_requests,
+                        )
+                        .await,
+                        Ok(true)
+                    ));
+                }
+            }
+
+            let frame = map_wire_error(
+                Some(a1_req_id),
+                ErrorFrame::rate_limited("frame limit", 50),
+                &mut requests,
+                &mut read_requests,
+            );
+            assert!(matches!(
+                frame,
+                ServerFrame::Error {
+                    client_message_id: None,
+                    ..
+                }
+            ));
+            assert!(
+                machine.handle(Input::Frame(frame))
+                    == vec![Action::PauseSends { retry_after_ms: 50 }]
+            );
+            assert_eq!(machine.receipt_state(rej_cid).target_read_sequence, a2_seq);
+            assert!(read_requests.len() <= chat_count);
+
+            pauses += 1;
+            assert!(pauses <= chat_count, "starved after {pauses} pauses");
+            actions = machine.handle(Input::SendsResumed);
+        }
+
+        assert_eq!(received, expected);
+        assert!(pauses <= chat_count);
+    }
 }

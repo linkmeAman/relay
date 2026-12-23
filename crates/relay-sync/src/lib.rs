@@ -53,6 +53,7 @@ pub struct SyncMachine {
     pacing: Pacing,
     receipts: BTreeMap<[u8; 16], ConversationReadEntry>,
     read_cursor: Option<[u8; 16]>,
+    wave_start: Option<[u8; 16]>,
     sent_reads_wave: Vec<SentRead>,
     tx_seq: u64,
     // shortcut: completed IDs live until drop; use durable lookups if long sessions need bounded caches.
@@ -110,6 +111,7 @@ impl SyncMachine {
             pacing: Pacing::default(),
             receipts: BTreeMap::new(),
             read_cursor: None,
+            wave_start: None,
             sent_reads_wave: Vec::new(),
             tx_seq: 0,
             completed_clients: Vec::new(),
@@ -230,6 +232,9 @@ impl SyncMachine {
                 let key = conversation_id.0.into_bytes();
                 self.sent_reads_wave
                     .retain(|r| !(r.key == key && r.seq <= last_read_sequence));
+                if self.sent_reads_wave.is_empty() {
+                    self.wave_start = None;
+                }
                 Vec::new()
             }
             Input::PacedSendTimedOut { client_message_id }
@@ -257,6 +262,7 @@ impl SyncMachine {
                     entry.sent_read = SequenceNumber(0);
                 }
                 self.read_cursor = None;
+                self.wave_start = None;
                 self.sent_reads_wave.clear();
                 self.hello()
             }
@@ -288,6 +294,7 @@ impl SyncMachine {
             entry.sent_read = SequenceNumber(0);
         }
         self.read_cursor = None;
+        self.wave_start = None;
         self.sent_reads_wave.clear();
         // A pause outlives the socket: the caller still owes the full retry_after_ms.
         self.pacing.in_flight = None;
@@ -448,6 +455,9 @@ impl SyncMachine {
             let key = event.conversation_id.0.into_bytes();
             self.sent_reads_wave
                 .retain(|r| !(r.key == key && r.seq <= seq));
+            if self.sent_reads_wave.is_empty() {
+                self.wave_start = None;
+            }
         } else {
             entry.state.peer_read_sequence = entry.state.peer_read_sequence.max(seq);
         }
@@ -516,6 +526,9 @@ impl SyncMachine {
             } else {
                 prev_sent
             };
+        if self.wave_start.is_none() {
+            self.wave_start = Some(key);
+        }
         self.sent_reads_wave.push(SentRead {
             key,
             seq,
@@ -546,9 +559,37 @@ impl SyncMachine {
                 .map(|entry| entry.conversation_id)
                 .collect(),
         };
-        ids.into_iter()
-            .filter_map(|id| self.emit_read(id))
-            .collect()
+        let mut actions = Vec::new();
+        let mut first_key = None;
+        for id in ids {
+            if let Some(action) = self.emit_read(id) {
+                if first_key.is_none() {
+                    first_key = Some(id.0.into_bytes());
+                }
+                actions.push(action);
+            }
+        }
+        if first_key.is_some() {
+            self.wave_start = first_key;
+        } else if self.sent_reads_wave.is_empty() {
+            self.wave_start = None;
+        }
+        actions
+    }
+
+    fn next_receipt_key_after(&self, key: [u8; 16]) -> Option<[u8; 16]> {
+        use std::ops::Bound;
+        self.receipts
+            .range((Bound::Excluded(key), Bound::Unbounded))
+            .next()
+            .or_else(|| self.receipts.iter().next())
+            .map(|(next, _)| *next)
+    }
+
+    fn advance_read_cursor_after_unknown_cutoff(&mut self) {
+        if let Some(start) = self.wave_start.take() {
+            self.read_cursor = self.next_receipt_key_after(start);
+        }
     }
 
     /// Emits the oldest pending send while paced, unless one is in flight or paused.
@@ -618,12 +659,8 @@ impl SyncMachine {
                 .find(|p| p.client_message_id == msg_id)
                 .map(|p| p.last_tx_seq)
         });
-        let mut first_rewound = None;
         for r in &mut self.sent_reads_wave {
             if cutoff.is_none_or(|seq| r.tx_seq > seq) {
-                if first_rewound.is_none() {
-                    first_rewound = Some(r.key);
-                }
                 if let Some(entry) = self.receipts.get_mut(&r.key)
                     && entry.sent_read <= r.seq
                 {
@@ -632,8 +669,9 @@ impl SyncMachine {
                 r.rewound = true;
             }
         }
-        if id.is_none() && self.read_cursor.is_none() {
-            self.read_cursor = first_rewound;
+        if cutoff.is_none() {
+            self.sent_reads_wave.clear();
+            self.advance_read_cursor_after_unknown_cutoff();
         }
         self.pause_pacing(retry_after_ms)
     }
@@ -665,6 +703,8 @@ impl SyncMachine {
                     entry.sent_read = r.prev_sent;
                 }
             }
+            self.wave_start = None;
+            self.read_cursor = Some(key);
         } else {
             for r in &self.sent_reads_wave {
                 if let Some(entry) = self.receipts.get_mut(&r.key)
@@ -673,9 +713,9 @@ impl SyncMachine {
                     entry.sent_read = r.prev_sent;
                 }
             }
+            self.advance_read_cursor_after_unknown_cutoff();
         }
         self.sent_reads_wave.clear();
-        self.read_cursor = Some(key);
         self.pause_pacing(retry_after_ms)
     }
 
