@@ -25,7 +25,7 @@ mod test_wait;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::test_wait::Bounded as _;
+    use super::test_wait::{Bounded as _, run_with_deadline};
     use super::*;
     use crate::transport::ws::{ConnectionIdentity, ConnectionRegistry};
     use relay_protocol::{CloseCode, limits::OUTBOUND_BUFFER_FRAMES};
@@ -82,6 +82,10 @@ mod tests {
     impl InboundHandler for Echo {
         async fn handle(&mut self, text: String) -> io::Result<Option<WsFrame>> {
             Ok(Some(WsFrame::Text(text)))
+        }
+
+        async fn catch_up(&mut self) -> io::Result<()> {
+            Ok(())
         }
     }
 
@@ -456,6 +460,9 @@ mod tests {
         impl InboundHandler for Expiring {
             async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
                 std::future::pending().await
+            }
+            async fn catch_up(&mut self) -> io::Result<()> {
+                Ok(())
             }
             fn auth_deadline(&self) -> Option<tokio::time::Instant> {
                 Some(self.0)
@@ -1049,6 +1056,9 @@ mod tests {
             async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
                 Ok(self.reply_close.map(|c| WsFrame::Close(Some(c))))
             }
+            async fn catch_up(&mut self) -> io::Result<()> {
+                Ok(())
+            }
             fn auth_deadline(&self) -> Option<tokio::time::Instant> {
                 self.auth_at
             }
@@ -1457,5 +1467,68 @@ mod tests {
             );
             f.finish().bounded().await;
         }
+    }
+
+    /// Both inputs of the read loop are ready at every look, in the loop itself (BE-014, BE-026).
+    #[test]
+    fn ws_read_loop_strictly_alternates_between_ready_frames_and_owed_pages() {
+        const TURNS: usize = 10_000;
+        type Turns = Arc<std::sync::Mutex<Vec<char>>>;
+
+        struct ReadyFrames(Turns);
+        impl FrameSource for ReadyFrames {
+            async fn next(&mut self) -> io::Result<Option<WsFrame>> {
+                let mut turns = self.0.lock().unwrap();
+                if turns.len() >= TURNS {
+                    return Ok(None);
+                }
+                turns.push('f');
+                Ok(Some(WsFrame::Pong(Vec::new())))
+            }
+        }
+        struct ReadyPages(Turns);
+        impl InboundHandler for ReadyPages {
+            async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
+                Ok(None)
+            }
+            async fn next_wake(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            async fn catch_up(&mut self) -> io::Result<()> {
+                let mut turns = self.0.lock().unwrap();
+                turns.push('p');
+                // Ends the test when a broken loop only reads pages.
+                if turns.len() > TURNS {
+                    return Err(io::Error::other("no frame got a turn"));
+                }
+                Ok(())
+            }
+        }
+
+        run_with_deadline(async {
+            let mut f = Fixture::new();
+            let turns = Turns::default();
+            let (sink, _output) = mpsc::channel(16);
+            spawn(
+                &mut f.tasks,
+                f.registry.clone(),
+                identity(1),
+                ReadyFrames(Arc::clone(&turns)),
+                Sink {
+                    frames: sink,
+                    blocked: false,
+                    block_close: false,
+                    close_delay: None,
+                },
+                ReadyPages(Arc::clone(&turns)),
+                f.drain.clone(),
+            );
+            f.tasks.join_next().await.unwrap().unwrap().unwrap();
+            let turns = turns.lock().unwrap();
+            assert_eq!(turns.len(), TURNS);
+            for pair in turns.chunks(2) {
+                assert_eq!(pair, ['f', 'p']);
+            }
+        });
     }
 }

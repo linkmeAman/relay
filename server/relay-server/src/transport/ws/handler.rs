@@ -88,9 +88,20 @@ pub struct WsHandler<M, S, W> {
     handle: ConnectionHandle,
     wake_rx: Option<watch::Receiver<Option<EventSeq>>>,
     last_sent: Option<EventSeq>,
-    /// Head of a wake already taken from `wake_rx` whose catch-up has not finished.
+    /// Head of a wake already taken from `wake_rx`; a page is owed while this is set.
     pending_wake: Option<EventSeq>,
     closing: bool,
+}
+
+/// Result of reading and queueing one page of the event log.
+enum PageOutcome {
+    /// The log continues after this cursor.
+    More(EventSeq),
+    CaughtUp {
+        head: EventSeq,
+    },
+    /// Streaming ended, with the reset or error frame to send unless the outbound queue is gone.
+    Stopped(Option<WsFrame>),
 }
 
 impl<M, S, W> WsHandler<M, S, W>
@@ -236,7 +247,7 @@ where
             )?));
         };
 
-        // This hello replaces the stream an interrupted wake belonged to and pages the log itself;
+        // This hello replaces the stream an owed page belonged to and pages the log itself;
         // wakes published from here on stay unseen in `wake_rx`.
         self.pending_wake = None;
 
@@ -259,115 +270,127 @@ where
             }
         }
 
-        self.stream_pages(hello.cursor, request_id, true).await
-    }
-
-    async fn stream_pages(
-        &mut self,
-        mut cursor: EventSeq,
-        request_id: Option<Uuid>,
-        emit_caught_up: bool,
-    ) -> io::Result<Option<WsFrame>> {
+        let mut cursor = hello.cursor;
         loop {
-            let page = match self
-                .sync
-                .page(self.identity.user_id, cursor, SYNC_PAGE_SIZE)
-                .await
-            {
-                Ok(page) => page,
-                Err(SyncError::ResetRequired { head }) => {
-                    self.last_sent = None;
-                    self.wake_rx = None;
-                    self.pending_wake = None;
-                    return Ok(Some(encode_envelope(
-                        FrameType::SyncResetRequired,
-                        request_id,
-                        SyncResetRequired { head: Some(head) },
-                    )?));
+            match self.send_page(cursor, request_id).await? {
+                PageOutcome::More(next) => {
+                    cursor = next;
+                    // Let `write_frames` drain the bounded outbound queue between pages.
+                    tokio::task::yield_now().await;
                 }
-                Err(SyncError::UnknownEventType | SyncError::Storage(_)) => {
-                    tracing::error!(
-                        user_id = %self.identity.user_id,
-                        device_id = %self.identity.device_id,
-                        "sync page failed"
-                    );
-                    if self.last_sent.is_none() {
-                        self.wake_rx = None;
-                    }
-                    return Ok(Some(error_frame(
-                        request_id,
-                        ErrorCode::Internal,
-                        "internal error",
-                    )?));
-                }
-            };
-
-            let prev_cursor = cursor;
-            for ev in page.events {
-                let Some(conversation_id) = ev.conversation_id else {
-                    tracing::error!(
-                        user_id = %self.identity.user_id,
-                        event_seq = ev.event_seq.0,
-                        "user_events row missing required conversation_id"
-                    );
-                    return Ok(Some(error_frame(
-                        request_id,
-                        ErrorCode::Internal,
-                        "internal error",
-                    )?));
-                };
-                let wire_event = Event {
-                    event_seq: ev.event_seq,
-                    event_type: match ev.event_type {
-                        SyncEventType::MessageNew => WireEventType::MessageNew,
-                        SyncEventType::MessageDelivered => WireEventType::MessageDelivered,
-                        SyncEventType::MessageRead => WireEventType::MessageRead,
-                        SyncEventType::ConversationCreated => WireEventType::ConversationCreated,
-                    },
-                    conversation_id,
-                    message_id: ev.message_id,
-                    sequence_number: ev.sequence_number,
-                    actor_id: ev.actor_id,
-                };
-                let frame = encode_envelope(FrameType::Event, None, wire_event)?;
-                if !self.send_outbound(frame) {
-                    return Ok(None);
-                }
-                // No `.await` between queueing the event and this update: a dropped future can
-                // neither repeat nor skip an event.
-                cursor = ev.event_seq;
-                self.last_sent = Some(ev.event_seq);
-            }
-
-            if page.caught_up {
-                self.last_sent = Some(self.last_sent.map_or(page.head, |sent| sent.max(page.head)));
-                if emit_caught_up {
+                PageOutcome::CaughtUp { head } => {
                     return Ok(Some(encode_envelope(
                         FrameType::SyncCaughtUp,
                         request_id,
-                        SyncCaughtUp { head: page.head },
+                        SyncCaughtUp { head },
                     )?));
                 }
-                return Ok(None);
+                PageOutcome::Stopped(frame) => return Ok(frame),
             }
+        }
+    }
 
-            if cursor == prev_cursor {
+    /// Ends live delivery until the next hello.
+    fn stop_stream(&mut self) {
+        self.last_sent = None;
+        self.wake_rx = None;
+        self.pending_wake = None;
+    }
+
+    /// Reads one page after `cursor` and queues its events (`BE-014`).
+    async fn send_page(
+        &mut self,
+        mut cursor: EventSeq,
+        request_id: Option<Uuid>,
+    ) -> io::Result<PageOutcome> {
+        let page = match self
+            .sync
+            .page(self.identity.user_id, cursor, SYNC_PAGE_SIZE)
+            .await
+        {
+            Ok(page) => page,
+            Err(SyncError::ResetRequired { head }) => {
+                self.stop_stream();
+                return Ok(PageOutcome::Stopped(Some(encode_envelope(
+                    FrameType::SyncResetRequired,
+                    request_id,
+                    SyncResetRequired { head: Some(head) },
+                )?)));
+            }
+            Err(SyncError::UnknownEventType | SyncError::Storage(_)) => {
                 tracing::error!(
                     user_id = %self.identity.user_id,
-                    cursor = cursor.0,
-                    head = page.head.0,
-                    "sync page returned empty non-caught-up batch"
+                    device_id = %self.identity.device_id,
+                    "sync page failed"
                 );
-                return Ok(Some(error_frame(
+                if self.last_sent.is_none() {
+                    self.wake_rx = None;
+                }
+                return Ok(PageOutcome::Stopped(Some(error_frame(
                     request_id,
                     ErrorCode::Internal,
                     "internal error",
-                )?));
+                )?)));
             }
+        };
 
-            // Let `write_frames` drain the bounded outbound queue between catch-up pages.
-            tokio::task::yield_now().await;
+        let prev_cursor = cursor;
+        for ev in page.events {
+            let Some(conversation_id) = ev.conversation_id else {
+                tracing::error!(
+                    user_id = %self.identity.user_id,
+                    event_seq = ev.event_seq.0,
+                    "user_events row missing required conversation_id"
+                );
+                return Ok(PageOutcome::Stopped(Some(error_frame(
+                    request_id,
+                    ErrorCode::Internal,
+                    "internal error",
+                )?)));
+            };
+            let wire_event = Event {
+                event_seq: ev.event_seq,
+                event_type: match ev.event_type {
+                    SyncEventType::MessageNew => WireEventType::MessageNew,
+                    SyncEventType::MessageDelivered => WireEventType::MessageDelivered,
+                    SyncEventType::MessageRead => WireEventType::MessageRead,
+                    SyncEventType::ConversationCreated => WireEventType::ConversationCreated,
+                },
+                conversation_id,
+                message_id: ev.message_id,
+                sequence_number: ev.sequence_number,
+                actor_id: ev.actor_id,
+            };
+            let frame = encode_envelope(FrameType::Event, None, wire_event)?;
+            if !self.send_outbound(frame) {
+                return Ok(PageOutcome::Stopped(None));
+            }
+            // No `.await` between queueing the event and this update: a dropped future can
+            // neither repeat nor skip an event.
+            cursor = ev.event_seq;
+            self.last_sent = Some(ev.event_seq);
         }
+
+        if page.caught_up {
+            self.last_sent = Some(self.last_sent.map_or(page.head, |sent| sent.max(page.head)));
+            return Ok(PageOutcome::CaughtUp { head: page.head });
+        }
+
+        if cursor == prev_cursor {
+            tracing::error!(
+                user_id = %self.identity.user_id,
+                cursor = cursor.0,
+                head = page.head.0,
+                "sync page returned empty non-caught-up batch"
+            );
+            return Ok(PageOutcome::Stopped(Some(error_frame(
+                request_id,
+                ErrorCode::Internal,
+                "internal error",
+            )?)));
+        }
+
+        Ok(PageOutcome::More(cursor))
     }
 
     fn handle_sync_ack(
@@ -476,25 +499,39 @@ where
         }
     }
 
-    /// Cancellation safe (`BE-026`): an inbound frame drops this future while a page is awaited, so
-    /// the head stays in `pending_wake` and the next call resumes from `last_sent`. Wakes published
-    /// meanwhile stay unseen in `wake_rx` for a later call.
+    /// Cancellation safe (`BE-026`): there is no `.await` between taking a head from `wake_rx` and
+    /// storing it. Heads that `last_sent` already covers owe no page.
     async fn next_wake(&mut self) -> io::Result<()> {
-        let Some(rx) = self.wake_rx.as_mut() else {
-            return std::future::pending().await;
-        };
-        if self.pending_wake.is_none() {
+        while self.pending_wake.is_none() {
+            let Some(rx) = self.wake_rx.as_mut() else {
+                return std::future::pending().await;
+            };
             if rx.changed().await.is_err() {
                 self.wake_rx = None;
+                continue;
+            }
+            let wake_head = *rx.borrow_and_update();
+            self.pending_wake =
+                wake_head.filter(|head| self.last_sent.is_some_and(|sent| *head > sent));
+        }
+        Ok(())
+    }
+
+    async fn catch_up(&mut self) -> io::Result<()> {
+        let Some(last_sent) = self.last_sent else {
+            self.pending_wake = None;
+            return Ok(());
+        };
+        match self.send_page(last_sent, None).await? {
+            // The next page stays owed. Let `write_frames` drain the bounded outbound queue first.
+            PageOutcome::More(_) => {
+                tokio::task::yield_now().await;
                 return Ok(());
             }
-            self.pending_wake = *rx.borrow_and_update();
-        }
-        if let (Some(wake_head), Some(last_sent)) = (self.pending_wake, self.last_sent)
-            && wake_head > last_sent
-            && let Some(frame) = self.stream_pages(last_sent, None, false).await?
-        {
-            let _ = self.send_outbound(frame);
+            PageOutcome::CaughtUp { .. } | PageOutcome::Stopped(None) => {}
+            PageOutcome::Stopped(Some(frame)) => {
+                let _ = self.send_outbound(frame);
+            }
         }
         // Also after a paging error, so a failing query cannot spin: clients reconnect on the
         // retryable `internal` frame, any later wake pages from `last_sent` again, and the rest is
@@ -564,7 +601,11 @@ mod tests {
     use crate::{
         infrastructure::outbox::{InProcessWakeBus, OutboxError},
         modules::{sync::UserEvent, uow::StorageError},
-        transport::ws::{ConnectionRegistry, FrameSink, FrameSource, connection::spawn_with},
+        transport::ws::{
+            ConnectionRegistry, FrameSink, FrameSource,
+            connection::{CLOSE_TIMEOUT, IDLE_TIMEOUT, spawn_with},
+            test_wait::{run_with_deadline, run_with_paused_limit},
+        },
     };
     use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber, SessionId};
     use serde_json::{Value, json};
@@ -666,6 +707,11 @@ mod tests {
         fn release_one(&self) {
             self.permits.add_permits(1);
         }
+
+        /// Pages held now: each one keeps its clone of `permits` until its future is dropped.
+        fn blocked_pages(&self) -> usize {
+            Arc::strong_count(&self.permits) - 2
+        }
     }
 
     impl FakeSync {
@@ -680,7 +726,7 @@ mod tests {
         }
 
         fn gate_pages(&self) -> PageGate {
-            let (entered_tx, entered) = mpsc::channel(16);
+            let (entered_tx, entered) = mpsc::channel(256);
             let permits = Arc::new(Semaphore::new(0));
             self.state.lock().unwrap().gate = Some((entered_tx, Arc::clone(&permits)));
             PageGate { entered, permits }
@@ -780,18 +826,19 @@ mod tests {
 
     struct Sink {
         frames: mpsc::Sender<WsFrame>,
+        block_close: bool,
     }
 
     impl FrameSink for Sink {
         async fn send(&mut self, frame: WsFrame) -> io::Result<()> {
+            if self.block_close && matches!(frame, WsFrame::Close(_)) {
+                std::future::pending::<()>().await;
+            }
             self.frames.send(frame).await.map_err(io::Error::other)
         }
 
         async fn close(&mut self, code: CloseCode) -> io::Result<()> {
-            self.frames
-                .send(WsFrame::Close(Some(code.as_u16())))
-                .await
-                .map_err(io::Error::other)
+            self.send(WsFrame::Close(Some(code.as_u16()))).await
         }
     }
 
@@ -805,10 +852,15 @@ mod tests {
         in_tx: mpsc::Sender<io::Result<WsFrame>>,
         out_rx: mpsc::Receiver<WsFrame>,
         identity: ConnectionIdentity,
+        handle: ConnectionHandle,
     }
 
     impl Harness {
         fn start() -> Self {
+            Self::start_with(false)
+        }
+
+        fn start_with(block_close: bool) -> Self {
             let identity = ConnectionIdentity {
                 user_id: UserId(Uuid::from_u128(1)),
                 device_id: DeviceId(Uuid::from_u128(2)),
@@ -821,17 +873,21 @@ mod tests {
             let registry = ConnectionRegistry::default();
             let mut tasks = JoinSet::new();
             let drain = CancellationToken::new();
-            let (in_tx, in_rx) = mpsc::channel(32);
+            // Larger than in production, so a test can queue a whole flood behind one page.
+            let (in_tx, in_rx) = mpsc::channel(256);
             let (out_tx, out_rx) = mpsc::channel(512);
             let m = Arc::clone(&messaging);
             let s = Arc::clone(&sync);
             let w = Arc::clone(&wake_bus);
-            spawn_with(
+            let handle = spawn_with(
                 &mut tasks,
                 registry.clone(),
                 identity,
                 Source(in_rx),
-                Sink { frames: out_tx },
+                Sink {
+                    frames: out_tx,
+                    block_close,
+                },
                 move |handle| WsHandler::new(identity, m, s, w, SendLimiter::default(), handle),
                 drain.clone(),
             );
@@ -845,6 +901,7 @@ mod tests {
                 in_tx,
                 out_rx,
                 identity,
+                handle,
             }
         }
 
@@ -1531,7 +1588,10 @@ mod tests {
             ConnectionRegistry::default(),
             identity,
             Source(in_rx),
-            Sink { frames: out_tx },
+            Sink {
+                frames: out_tx,
+                block_close: false,
+            },
             |handle| {
                 WsHandler::new(
                     identity,
@@ -1676,7 +1736,10 @@ mod tests {
             ConnectionRegistry::default(),
             identity,
             Source(in_rx),
-            Sink { frames: out_tx },
+            Sink {
+                frames: out_tx,
+                block_close: false,
+            },
             |handle| {
                 WsHandler::new(
                     identity,
@@ -1879,36 +1942,15 @@ mod tests {
         h.shutdown().await;
     }
 
-    /// Runs a test on paused time, where a deadline only passes once every task is idle. A busy
-    /// loop never gets there, so the whole test also has a wall-clock deadline on its own thread.
-    fn run_with_deadline(test: impl Future<Output = ()> + Send + 'static) {
-        let (done_tx, done) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            let _done_tx = done_tx;
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .start_paused(true)
-                .build()
-                .unwrap()
-                .block_on(async { tokio::time::timeout(Duration::from_secs(30), test).await })
-                .expect("the test is blocked");
-        });
-        // The sender is dropped when the test ends, also by a panic.
-        assert_eq!(
-            done.recv_timeout(Duration::from_secs(30)),
-            Err::<(), _>(std::sync::mpsc::RecvTimeoutError::Disconnected),
-            "the test is stuck in a busy loop"
-        );
-        if let Err(panic) = thread.join() {
-            std::panic::resume_unwind(panic);
-        }
-    }
-
-    /// Helpers for wakes interrupted by inbound frames (`BE-014`, `BE-026`, `PRO-035`).
+    /// Helpers for wakes and frames that compete for one connection (`BE-014`, `BE-026`, `PRO-035`).
     impl Harness {
         /// Starts a connection that is caught up at head 0 after one page query.
         async fn start_live() -> Self {
-            let mut h = Self::start();
+            Self::start_live_with(false).await
+        }
+
+        async fn start_live_with(block_close: bool) -> Self {
+            let mut h = Self::start_with(block_close);
             h.hello(0).await;
             let caught_up = h.recv_json().await;
             assert_eq!(caught_up["type"], "sync.caught_up");
@@ -1950,9 +1992,8 @@ mod tests {
             }
         }
 
-        /// Sends a frame and waits for its reply. The connection has then handled the frame, and
-        /// nothing else was sent before the reply.
-        async fn interrupt(&mut self, frame_type: &str, payload: Value, reply_type: &str) {
+        /// Queues a frame without waiting for its reply.
+        async fn queue(&self, frame_type: &str, payload: Value) -> Uuid {
             let request_id = Uuid::now_v7();
             self.send_json(json!({
                 "version": 1,
@@ -1961,20 +2002,42 @@ mod tests {
                 "payload": payload
             }))
             .await;
-            let reply = self.recv_json().await;
-            assert_eq!(reply["type"], reply_type, "unexpected frame: {reply}");
-            assert_eq!(reply["request_id"], request_id.to_string());
+            request_id
         }
 
-        async fn interrupt_with_send(&mut self) {
+        async fn queue_message(&self) -> Uuid {
             let payload = json!({
                 "client_message_id": Uuid::now_v7(),
                 "conversation_id": Uuid::from_u128(10),
                 "content_type": "text/plain",
                 "body": "hello"
             });
-            self.interrupt("message.send", payload, "message.accepted")
-                .await;
+            self.queue("message.send", payload).await
+        }
+
+        /// The reply to `request_id` must be the next frame.
+        async fn expect_reply(&mut self, request_id: Uuid, reply_type: &str) {
+            let reply = self.recv_json().await;
+            assert_eq!(reply["type"], reply_type, "unexpected frame: {reply}");
+            assert_eq!(reply["request_id"], request_id.to_string());
+        }
+
+        async fn send_message(&mut self) {
+            let request_id = self.queue_message().await;
+            self.expect_reply(request_id, "message.accepted").await;
+        }
+
+        async fn expect_silence_except_heartbeats(&mut self, time: Duration) {
+            let end = tokio::time::Instant::now() + time;
+            while let Ok(frame) = tokio::time::timeout_at(end, self.out_rx.recv()).await {
+                assert!(matches!(frame, Some(WsFrame::Ping(_))), "{frame:?}");
+            }
+        }
+
+        /// Paused time passes only when every task is idle, so nothing more is about to be sent.
+        async fn expect_silence(&mut self) {
+            let frame = tokio::time::timeout(Duration::from_millis(1), self.out_rx.recv()).await;
+            assert!(frame.is_err(), "unexpected frame: {frame:?}");
         }
 
         /// Commits and wakes `seq` as a marker: it must be the next frame, after one page query.
@@ -1983,13 +2046,13 @@ mod tests {
             self.commit_events(seq..=seq);
             self.wake(seq).await;
             self.expect_events(seq..=seq).await;
-            self.interrupt_with_send().await;
+            self.send_message().await;
             assert_eq!(self.sync.page_calls(), calls + 1);
         }
     }
 
     #[test]
-    fn wake_interrupted_by_an_inbound_frame_is_delivered_exactly_once() {
+    fn frame_during_a_page_read_waits_and_the_event_arrives_exactly_once() {
         run_with_deadline(async {
             let mut h = Harness::start_live().await;
             let mut gate = h.sync.gate_pages();
@@ -1997,50 +2060,59 @@ mod tests {
             h.wake(1).await;
             assert_eq!(gate.entered().await, EventSeq(0));
 
-            h.interrupt_with_send().await;
+            let message = h.queue_message().await;
+            h.expect_silence().await;
+            assert_eq!(h.messaging.state.lock().unwrap().calls, 0);
 
-            // No other wake and no reconnect: the event must still arrive.
+            // No other wake and no reconnect: the event arrives from the same page read.
             h.sync.open_gate(&gate);
             h.expect_events(1..=1).await;
-            assert_eq!(h.sync.page_calls(), 3);
+            h.expect_reply(message, "message.accepted").await;
+            assert_eq!(h.sync.page_calls(), 2);
             h.expect_only_marker(2).await;
             h.shutdown().await;
         });
     }
 
     #[test]
-    fn wake_interrupted_repeatedly_is_delivered_in_order_with_one_page_per_interruption() {
+    fn frames_during_a_catch_up_take_turns_with_its_pages() {
         run_with_deadline(async {
             let mut h = Harness::start_live().await;
             h.sync.state.lock().unwrap().page_size = 2;
             let mut gate = h.sync.gate_pages();
             h.commit_events(1..=5);
             h.wake(5).await;
+            assert_eq!(gate.entered().await, EventSeq(0));
 
             // A rejected hello does not replace the stream, so it must not drop the wake either.
-            for (frame_type, payload) in [
-                ("sync.hello", json!({ "wrong": true })),
-                ("sync.ack", json!({ "wrong": true })),
-                ("error", json!({})),
-            ] {
-                assert_eq!(gate.entered().await, EventSeq(0));
-                h.interrupt(frame_type, payload, "error").await;
-            }
-            assert_eq!(gate.entered().await, EventSeq(0));
-            h.interrupt_with_send().await;
-            assert_eq!(gate.entered().await, EventSeq(0));
-            assert_eq!(h.sync.page_calls(), 1 + 5);
+            let bad_hello = h.queue("sync.hello", json!({ "wrong": true })).await;
+            let bad_ack = h.queue("sync.ack", json!({ "wrong": true })).await;
+            let bad_type = h.queue("error", json!({})).await;
+            let message = h.queue_message().await;
+            h.expect_silence().await;
 
+            gate.release_one();
+            h.expect_events(1..=2).await;
+            h.expect_reply(bad_hello, "error").await;
+            assert_eq!(gate.entered().await, EventSeq(2));
+            h.expect_silence().await;
+            gate.release_one();
+            h.expect_events(3..=4).await;
+            h.expect_reply(bad_ack, "error").await;
+            assert_eq!(gate.entered().await, EventSeq(4));
+            h.expect_silence().await;
             h.sync.open_gate(&gate);
-            h.expect_events(1..=5).await;
-            assert_eq!(h.sync.page_calls(), 1 + 5 + 2);
+            h.expect_events(5..=5).await;
+            h.expect_reply(bad_type, "error").await;
+            h.expect_reply(message, "message.accepted").await;
+            assert_eq!(h.sync.page_calls(), 1 + 3);
             h.expect_only_marker(6).await;
             h.shutdown().await;
         });
     }
 
     #[test]
-    fn wake_interrupted_between_pages_resumes_after_the_last_sent_event() {
+    fn frame_during_a_later_page_does_not_restart_the_catch_up() {
         run_with_deadline(async {
             let mut h = Harness::start_live().await;
             h.sync.state.lock().unwrap().page_size = 2;
@@ -2052,12 +2124,14 @@ mod tests {
             h.expect_events(1..=2).await;
             assert_eq!(gate.entered().await, EventSeq(2));
 
-            h.interrupt_with_send().await;
+            let message = h.queue_message().await;
+            h.expect_silence().await;
 
-            assert_eq!(gate.entered().await, EventSeq(2));
             h.sync.open_gate(&gate);
-            h.expect_events(3..=5).await;
-            assert_eq!(h.sync.page_calls(), 5);
+            h.expect_events(3..=4).await;
+            h.expect_reply(message, "message.accepted").await;
+            h.expect_events(5..=5).await;
+            assert_eq!(h.sync.page_calls(), 4);
             h.expect_only_marker(6).await;
             h.shutdown().await;
         });
@@ -2066,7 +2140,7 @@ mod tests {
     #[test]
     fn wakes_published_while_a_page_is_blocked_need_one_more_catch_up_at_most() {
         run_with_deadline(async {
-            for interrupted in [false, true] {
+            for with_frame in [false, true] {
                 let mut h = Harness::start_live().await;
                 let mut gate = h.sync.gate_pages();
                 h.commit_events(1..=1);
@@ -2078,17 +2152,37 @@ mod tests {
                     h.commit_events(seq..=seq);
                     h.wake(seq).await;
                 }
-                if interrupted {
-                    // The repeated page reads all four events, so the later wakes are covered.
-                    h.interrupt_with_send().await;
-                    assert_eq!(gate.entered().await, EventSeq(0));
+                let mut message = None;
+                if with_frame {
+                    message = Some(h.queue_message().await);
+                    h.expect_silence().await;
                 }
                 h.sync.open_gate(&gate);
-                h.expect_events(1..=4).await;
+                h.expect_events(1..=1).await;
+                if let Some(message) = message {
+                    h.expect_reply(message, "message.accepted").await;
+                }
+                h.expect_events(2..=4).await;
                 assert_eq!(h.sync.page_calls(), 3);
                 h.expect_only_marker(5).await;
                 h.shutdown().await;
             }
+
+            // Wakes for events that the blocked page already contains need no other page.
+            let mut h = Harness::start_live().await;
+            let mut gate = h.sync.gate_pages();
+            h.commit_events(1..=4);
+            h.wake(1).await;
+            assert_eq!(gate.entered().await, EventSeq(0));
+            for seq in 2..=4 {
+                h.wake(seq).await;
+            }
+            h.sync.open_gate(&gate);
+            h.expect_events(1..=4).await;
+            h.expect_silence().await;
+            assert_eq!(h.sync.page_calls(), 2);
+            h.expect_only_marker(5).await;
+            h.shutdown().await;
         });
     }
 
@@ -2114,7 +2208,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_drops_an_interrupted_wake_and_a_new_hello_misses_nothing() {
+    fn reset_drops_the_owed_wake_and_a_new_hello_misses_nothing() {
         run_with_deadline(async {
             let mut h = Harness::start_live().await;
             h.sync.state.lock().unwrap().reset_if_after_above_or_lag = Some(0);
@@ -2122,8 +2216,8 @@ mod tests {
             h.commit_events(1..=1);
             h.wake(1).await;
             assert_eq!(gate.entered().await, EventSeq(0));
-            h.interrupt_with_send().await;
-            assert_eq!(gate.entered().await, EventSeq(0));
+            let message = h.queue_message().await;
+            h.expect_silence().await;
 
             // A wake during the reset belongs to the stream that ends here.
             h.commit_events(2..=2);
@@ -2132,14 +2226,15 @@ mod tests {
             let reset = h.recv_json().await;
             assert_eq!(reset["type"], "sync.reset_required");
             assert_eq!(reset["payload"]["head"], 1);
+            h.expect_reply(message, "message.accepted").await;
             h.sync.state.lock().unwrap().reset_if_after_above_or_lag = None;
 
             // Nothing is paged or sent before the client says hello again.
             h.commit_events(3..=3);
             h.wake(3).await;
-            h.interrupt_with_send().await;
-            h.interrupt_with_send().await;
-            assert_eq!(h.sync.page_calls(), 3);
+            h.send_message().await;
+            h.send_message().await;
+            assert_eq!(h.sync.page_calls(), 2);
 
             // A wake while the new hello is paging belongs to the new stream.
             let mut gate = h.sync.gate_pages();
@@ -2153,24 +2248,29 @@ mod tests {
             assert_eq!(caught_up["type"], "sync.caught_up");
             assert_eq!(caught_up["payload"]["head"], 3);
             h.expect_events(4..=4).await;
-            assert_eq!(h.sync.page_calls(), 5);
+            assert_eq!(h.sync.page_calls(), 4);
             h.expect_only_marker(5).await;
             h.shutdown().await;
         });
     }
 
     #[test]
-    fn new_hello_replaces_an_interrupted_wake_even_when_its_page_fails() {
+    fn new_hello_replaces_an_owed_page_even_when_its_own_page_fails() {
         run_with_deadline(async {
             for fails in [false, true] {
                 let mut h = Harness::start_live().await;
+                h.sync.state.lock().unwrap().page_size = 1;
                 let mut gate = h.sync.gate_pages();
-                h.commit_events(1..=1);
-                h.wake(1).await;
+                h.commit_events(1..=2);
+                h.wake(2).await;
                 assert_eq!(gate.entered().await, EventSeq(0));
 
+                // The hello gets its turn after the first page, while the second is still owed.
                 h.sync.state.lock().unwrap().fail_pages = fails;
                 h.hello(0).await;
+                h.expect_silence().await;
+                gate.release_one();
+                h.expect_events(1..=1).await;
                 assert_eq!(gate.entered().await, EventSeq(0));
                 h.sync.open_gate(&gate);
                 if fails {
@@ -2178,18 +2278,59 @@ mod tests {
                     let error = h.recv_json().await;
                     assert_eq!(error["payload"]["code"], "internal");
                     assert!(error.get("request_id").is_some());
-                    h.interrupt_with_send().await;
+                    h.send_message().await;
                     h.sync.state.lock().unwrap().fail_pages = false;
                     assert_eq!(h.sync.page_calls(), 3);
+                    h.commit_events(3..=3);
+                    h.wake(3).await;
+                    h.expect_events(2..=3).await;
+                } else {
+                    // Its cursor is older than what this connection got, so event 1 comes again.
+                    h.expect_events(1..=2).await;
+                    assert_eq!(h.recv_json().await["type"], "sync.caught_up");
+                    h.expect_silence().await;
+                    assert_eq!(h.sync.page_calls(), 4);
+                }
+                h.expect_only_marker(3 + u64::from(fails)).await;
+                h.shutdown().await;
+            }
+        });
+    }
+
+    #[test]
+    fn hello_queued_behind_the_last_page_replays_or_fails_on_its_own() {
+        run_with_deadline(async {
+            for fails in [false, true] {
+                let mut h = Harness::start_live().await;
+                h.sync.state.lock().unwrap().fail_pages = fails;
+                let mut gate = h.sync.gate_pages();
+                h.commit_events(1..=1);
+                h.wake(1).await;
+                assert_eq!(gate.entered().await, EventSeq(0));
+                h.hello(0).await;
+                h.expect_silence().await;
+                h.sync.open_gate(&gate);
+                if fails {
+                    // Two reads failed, and each reports its own error.
+                    for from_hello in [false, true] {
+                        let error = h.recv_json().await;
+                        assert_eq!(error["payload"]["code"], "internal");
+                        assert_eq!(error.get("request_id").is_some(), from_hello);
+                    }
+                } else {
+                    h.expect_events(1..=1).await;
+                    h.expect_events(1..=1).await;
+                    assert_eq!(h.recv_json().await["type"], "sync.caught_up");
+                }
+                h.expect_silence().await;
+                assert_eq!(h.sync.page_calls(), 3);
+                h.sync.state.lock().unwrap().fail_pages = false;
+                if fails {
                     h.commit_events(2..=2);
                     h.wake(2).await;
                     h.expect_events(1..=2).await;
-                } else {
-                    h.expect_events(1..=1).await;
-                    assert_eq!(h.recv_json().await["type"], "sync.caught_up");
-                    assert_eq!(h.sync.page_calls(), 3);
                 }
-                h.expect_only_marker(3 - u64::from(!fails)).await;
+                h.expect_only_marker(2 + u64::from(fails)).await;
                 h.shutdown().await;
             }
         });
@@ -2199,13 +2340,13 @@ mod tests {
     fn wake_paging_error_is_reported_once_and_the_next_wake_catches_up() {
         run_with_deadline(async {
             let mut h = Harness::start_live().await;
+            h.sync.state.lock().unwrap().fail_pages = true;
             let mut gate = h.sync.gate_pages();
             h.commit_events(1..=1);
             h.wake(1).await;
             assert_eq!(gate.entered().await, EventSeq(0));
-            h.sync.state.lock().unwrap().fail_pages = true;
-            h.interrupt_with_send().await;
-            assert_eq!(gate.entered().await, EventSeq(0));
+            let message = h.queue_message().await;
+            h.expect_silence().await;
             h.sync.open_gate(&gate);
 
             let error = h.recv_json().await;
@@ -2213,18 +2354,176 @@ mod tests {
             assert_eq!(error["payload"]["code"], "internal");
             assert_eq!(error["payload"]["retryable"], true);
             assert!(error.get("request_id").is_none());
+            h.expect_reply(message, "message.accepted").await;
 
             // Every page still fails, so a retry loop would send more errors and count more pages.
-            h.interrupt_with_send().await;
-            h.interrupt_with_send().await;
-            assert_eq!(h.sync.page_calls(), 3);
+            h.send_message().await;
+            h.send_message().await;
+            assert_eq!(h.sync.page_calls(), 2);
 
             h.sync.state.lock().unwrap().fail_pages = false;
             h.commit_events(2..=2);
             h.wake(2).await;
             h.expect_events(1..=2).await;
-            assert_eq!(h.sync.page_calls(), 4);
+            assert_eq!(h.sync.page_calls(), 3);
             h.expect_only_marker(3).await;
+            h.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn flood_during_a_page_read_neither_restarts_nor_delays_the_event() {
+        run_with_deadline(async {
+            let mut h = Harness::start_live().await;
+            let mut gate = h.sync.gate_pages();
+            h.commit_events(1..=1);
+            h.wake(1).await;
+            assert_eq!(gate.entered().await, EventSeq(0));
+
+            // The hello took one of the 100 tokens: 99 pings are admitted, one is rejected and the
+            // rest are dropped without a reply (SEC-022).
+            for _ in 0..150 {
+                h.in_tx.send(Ok(WsFrame::Ping(vec![7]))).await.unwrap();
+            }
+            h.expect_silence().await;
+            assert_eq!(h.sync.page_calls(), 2);
+            h.sync.open_gate(&gate);
+
+            let first = tokio::time::timeout(Duration::from_secs(2), h.out_rx.recv()).await;
+            let Ok(Some(WsFrame::Text(first))) = first else {
+                unreachable!("the event must come before every reply: {first:?}");
+            };
+            assert!(first.contains(r#""event_seq":1"#));
+            for _ in 0..99 {
+                let reply = h.out_rx.recv().await;
+                assert!(reply == Some(WsFrame::Pong(vec![7])), "{reply:?}");
+            }
+            assert_eq!(h.recv_json().await["payload"]["code"], "rate_limited");
+            h.expect_silence().await;
+            assert_eq!(h.sync.page_calls(), 2);
+            h.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn pages_and_frames_strictly_alternate_while_both_are_ready() {
+        run_with_deadline(async {
+            // Pages of 100 events also spend the task budget in `write_frames`.
+            for page_size in [1, 100] {
+                let mut h = Harness::start_live().await;
+                h.sync.state.lock().unwrap().page_size = page_size;
+                let page_size = u64::try_from(page_size).unwrap();
+                let mut gate = h.sync.gate_pages();
+                h.commit_events(1..=20 * page_size);
+                h.wake(20 * page_size).await;
+                assert_eq!(gate.entered().await, EventSeq(0));
+                for _ in 0..25 {
+                    h.in_tx.send(Ok(WsFrame::Ping(vec![7]))).await.unwrap();
+                }
+                h.sync.open_gate(&gate);
+
+                for page in 0..20 {
+                    let first = page * page_size + 1;
+                    h.expect_events(first..=first + page_size - 1).await;
+                    let reply = h.out_rx.recv().await;
+                    assert!(reply == Some(WsFrame::Pong(vec![7])), "{reply:?}");
+                }
+                assert_eq!(h.sync.page_calls(), 1 + 20);
+                h.shutdown().await;
+            }
+        });
+    }
+
+    #[test]
+    fn wake_streams_more_than_the_outbound_buffer_from_instantly_ready_pages() {
+        run_with_deadline(async {
+            let mut h = Harness::start_live().await;
+            h.sync.state.lock().unwrap().page_size = 100;
+            h.commit_events(1..=1_000);
+            h.wake(1_000).await;
+            h.expect_events(1..=1_000).await;
+            assert_eq!(h.sync.page_calls(), 1 + 10);
+            h.expect_only_marker(1_001).await;
+            h.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn every_close_trigger_drops_a_blocked_page_within_the_close_deadline() {
+        type Trigger = fn(&Harness);
+        let triggers: [(Trigger, u16); 6] = [
+            (|h| h.drain.cancel(), 4010),
+            (|h| h.handle.revoke.cancel(), 4002),
+            (|h| h.handle.replace.cancel(), 4012),
+            (|h| h.handle.overflow.cancel(), 4008),
+            (
+                |h| {
+                    let preface = WsFrame::Text("{}".into());
+                    h.handle
+                        .trigger_protocol_close(preface, CloseCode::ProtocolViolation);
+                },
+                4003,
+            ),
+            (|h| h.handle.trigger_peer_close(Some(1000)), 1000),
+        ];
+        run_with_deadline(async move {
+            for (trigger, code) in triggers {
+                for block_close in [false, true] {
+                    let mut h = Harness::start_live_with(block_close).await;
+                    let mut gate = h.sync.gate_pages();
+                    h.commit_events(1..=1);
+                    h.wake(1).await;
+                    assert_eq!(gate.entered().await, EventSeq(0));
+                    h.queue_message().await;
+                    h.expect_silence().await;
+                    assert_eq!(gate.blocked_pages(), 1);
+
+                    // The page is never released.
+                    let started = tokio::time::Instant::now();
+                    trigger(&h);
+                    if block_close {
+                        while let Ok(Some(_)) =
+                            tokio::time::timeout(Duration::from_millis(1), h.out_rx.recv()).await
+                        {
+                        }
+                        assert_eq!(gate.blocked_pages(), 0);
+                    } else {
+                        assert_eq!(h.recv_close().await, Some(code));
+                        assert_eq!(gate.blocked_pages(), 0);
+                    }
+                    while let Some(res) = h.tasks.join_next().await {
+                        res.unwrap().unwrap();
+                    }
+                    let expected = if block_close {
+                        CLOSE_TIMEOUT
+                    } else {
+                        Duration::ZERO
+                    };
+                    assert_eq!(started.elapsed(), expected, "close code {code}");
+                    assert_eq!(h.messaging.state.lock().unwrap().calls, 0);
+                    assert_eq!(h.sync.page_calls(), 2);
+                    assert!(h.registry.is_empty());
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn idle_timeout_ends_a_connection_whose_page_never_returns() {
+        run_with_paused_limit(IDLE_TIMEOUT + Duration::from_secs(1), async {
+            let mut h = Harness::start_live().await;
+            let mut gate = h.sync.gate_pages();
+            h.commit_events(1..=1);
+            h.wake(1).await;
+            assert_eq!(gate.entered().await, EventSeq(0));
+            tokio::time::advance(IDLE_TIMEOUT / 2).await;
+            // This frame waits for the page, so it is not activity yet.
+            h.queue_message().await;
+            h.expect_silence_except_heartbeats(IDLE_TIMEOUT / 2 - Duration::from_millis(1))
+                .await;
+            assert_eq!(gate.blocked_pages(), 1);
+            assert_eq!(h.recv_close().await, Some(1000));
+            assert_eq!(gate.blocked_pages(), 0);
             h.shutdown().await;
         });
     }

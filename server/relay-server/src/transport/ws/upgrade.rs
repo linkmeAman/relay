@@ -901,6 +901,9 @@ mod tests {
             async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
                 unreachable!()
             }
+            async fn catch_up(&mut self) -> io::Result<()> {
+                Ok(())
+            }
         }
         struct HeldClose {
             entered: Arc<tokio::sync::Notify>,
