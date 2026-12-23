@@ -5,7 +5,7 @@ use relay_domain::{EventSeq, UserId};
 use crate::modules::uow::UnitOfWork;
 
 use super::{
-    error::SyncError,
+    error::{SyncError, UnrepresentableReason},
     model::{EventPage, NewUserEvent},
     ports::SyncRepository,
 };
@@ -44,7 +44,9 @@ where
     }
 
     /// Pages events strictly after `after` (clamping `limit` to `1..=MAX_PAGE_LIMIT`).
-    /// Returns `SyncError::ResetRequired { head }` if the cursor is ahead or too far behind.
+    ///
+    /// Returns `SyncError::ResetRequired { head }` if the cursor is ahead or too far behind, or if
+    /// the page holds an event without a wire form (`ADR-056`).
     pub async fn page(
         &self,
         user: UserId,
@@ -60,7 +62,15 @@ where
         let events = if after >= head {
             Vec::new()
         } else {
-            self.repo.page_events(&mut tx, user, after, limit).await?
+            match self.repo.page_events(&mut tx, user, after, limit).await {
+                Ok(events) => events,
+                Err(SyncError::Unrepresentable { event_seq, reason }) => {
+                    // Read again: the event can be newer than the first read of the head.
+                    let head = self.repo.head(&mut tx, user).await?;
+                    return Err(reset_past(user, event_seq, reason, head));
+                }
+                Err(err) => return Err(err),
+            }
         };
         if let Some(last) = events.last()
             && last.event_seq > head
@@ -77,6 +87,32 @@ where
             caught_up,
         })
     }
+}
+
+/// Decides how a client gets past an event without a wire form, and logs only the fields that
+/// `ADR-056` allows.
+fn reset_past(
+    user: UserId,
+    event_seq: EventSeq,
+    reason: UnrepresentableReason,
+    head: EventSeq,
+) -> SyncError {
+    if head < event_seq {
+        tracing::error!(
+            user_id = %user,
+            event_seq = event_seq.0,
+            reason = "counter_behind_event",
+            "sync event counter needs repair"
+        );
+        return SyncError::CounterBehindEvent;
+    }
+    tracing::warn!(
+        user_id = %user,
+        event_seq = event_seq.0,
+        reason = reason.as_str(),
+        "sync reset past an event that cannot be sent"
+    );
+    SyncError::ResetRequired { head }
 }
 
 #[cfg(test)]
@@ -96,10 +132,19 @@ mod tests {
     use time::OffsetDateTime;
     use uuid::Uuid;
 
+    type StoredEvent = Result<UserEvent, UnrepresentableReason>;
+    type Commit = Box<dyn FnOnce(&mut FakeState) + Send>;
+
     #[derive(Default)]
     struct FakeState {
         counters: HashMap<UserId, u64>,
-        events: HashMap<UserId, Vec<UserEvent>>,
+        events: HashMap<UserId, Vec<(EventSeq, StoredEvent)>>,
+        head_reads: usize,
+        page_reads: usize,
+        /// Runs once after the next page read, like a commit by another transaction.
+        after_page_read: Option<Commit>,
+        fail_page_read: bool,
+        fail_head_read: Option<usize>,
         committed_count: usize,
         rolled_back_count: usize,
         fail_next_seq: bool,
@@ -173,16 +218,20 @@ mod tests {
             if state.fail_insert {
                 return Err(SyncError::Storage(StorageError));
             }
-            state.events.entry(user).or_default().push(UserEvent {
-                user_id: user,
-                event_seq: seq,
-                event_type: event.event_type,
-                conversation_id: event.conversation_id,
-                message_id: event.message_id,
-                sequence_number: event.sequence_number,
-                actor_id: event.actor_id,
-                created_at: self.now,
-            });
+            let stored = event
+                .conversation_id
+                .ok_or(UnrepresentableReason::MissingConversation)
+                .map(|conversation_id| UserEvent {
+                    user_id: user,
+                    event_seq: seq,
+                    event_type: event.event_type,
+                    conversation_id,
+                    message_id: event.message_id,
+                    sequence_number: event.sequence_number,
+                    actor_id: event.actor_id,
+                    created_at: self.now,
+                });
+            state.events.entry(user).or_default().push((seq, stored));
             Ok(())
         }
 
@@ -193,22 +242,37 @@ mod tests {
             after: EventSeq,
             limit: usize,
         ) -> Result<Vec<UserEvent>, SyncError> {
-            let state = self.state.lock().unwrap();
-            let Some(list) = state.events.get(&user) else {
-                return Ok(Vec::new());
-            };
-            let mut out: Vec<UserEvent> = list
-                .iter()
-                .filter(|ev| ev.event_seq > after)
+            let mut state = self.state.lock().unwrap();
+            state.page_reads += 1;
+            if state.fail_page_read {
+                return Err(SyncError::Storage(StorageError));
+            }
+            let mut out: Vec<(EventSeq, StoredEvent)> = state
+                .events
+                .get(&user)
+                .into_iter()
+                .flatten()
+                .filter(|(event_seq, _)| *event_seq > after)
                 .cloned()
                 .collect();
-            out.sort_by_key(|ev| ev.event_seq);
+            if let Some(commit) = state.after_page_read.take() {
+                commit(&mut state);
+            }
+            out.sort_by_key(|(event_seq, _)| *event_seq);
             out.truncate(limit);
-            Ok(out)
+            out.into_iter()
+                .map(|(event_seq, stored)| {
+                    stored.map_err(|reason| SyncError::Unrepresentable { event_seq, reason })
+                })
+                .collect()
         }
 
         async fn head(&self, _tx: &mut FakeTx, user: UserId) -> Result<EventSeq, SyncError> {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            state.head_reads += 1;
+            if state.fail_head_read == Some(state.head_reads) {
+                return Err(SyncError::Storage(StorageError));
+            }
             Ok(EventSeq(*state.counters.get(&user).unwrap_or(&0)))
         }
     }
@@ -243,7 +307,48 @@ mod tests {
             self.uow.commit(tx).await.unwrap();
             seq
         }
+
+        /// Commits one event per item: a good one, or one that cannot be sent for this reason.
+        async fn append_all(&self, user: UserId, rows: &[Option<UnrepresentableReason>]) {
+            for bad in rows {
+                let seq = self.append_committed(user, msg_event(1, 1, 1)).await;
+                if let Some(reason) = bad {
+                    let mut state = self.state.lock().unwrap();
+                    let row = state.events.get_mut(&user).unwrap().last_mut().unwrap();
+                    *row = (seq, Err(*reason));
+                }
+            }
+        }
+
+        /// Pages once and checks that the transaction was not committed.
+        async fn page_error(&self, user: UserId, after: u64) -> SyncError {
+            let before = {
+                let mut state = self.state.lock().unwrap();
+                state.head_reads = 0;
+                state.page_reads = 0;
+                (state.committed_count, state.rolled_back_count)
+            };
+            let err = self
+                .service
+                .page(user, EventSeq(after), 100)
+                .await
+                .unwrap_err();
+            let state = self.state.lock().unwrap();
+            assert_eq!(state.committed_count, before.0);
+            assert_eq!(state.rolled_back_count, before.1 + 1);
+            err
+        }
+
+        fn reads(&self) -> (usize, usize) {
+            let state = self.state.lock().unwrap();
+            (state.head_reads, state.page_reads)
+        }
     }
+
+    const GOOD: Option<UnrepresentableReason> = None;
+    const UNKNOWN: Option<UnrepresentableReason> = Some(UnrepresentableReason::UnknownEventType);
+    const NO_CONVERSATION: Option<UnrepresentableReason> =
+        Some(UnrepresentableReason::MissingConversation);
 
     fn uid(n: u128) -> UserId {
         UserId(Uuid::from_u128(n))
@@ -439,5 +544,153 @@ mod tests {
             h.service.append(&mut tx, alice, msg_event(1, 1, 1)).await,
             Err(SyncError::Storage(StorageError))
         );
+    }
+
+    #[tokio::test]
+    async fn unrepresentable_event_resets_to_the_head_without_the_good_events_before_it() {
+        for bad in [UNKNOWN, NO_CONVERSATION] {
+            let h = Harness::new();
+            h.append_all(uid(1), &[GOOD, GOOD, bad, GOOD]).await;
+            assert_eq!(
+                h.page_error(uid(1), 0).await,
+                SyncError::ResetRequired { head: EventSeq(4) }
+            );
+            assert_eq!(h.reads(), (2, 1));
+
+            // Paging on from the reset head goes past the bad event.
+            let page = h.service.page(uid(1), EventSeq(4), 100).await.unwrap();
+            assert!(page.events.is_empty() && page.caught_up);
+        }
+
+        // The bad event can be the newest one.
+        let h = Harness::new();
+        h.append_all(uid(1), &[GOOD, UNKNOWN]).await;
+        assert_eq!(
+            h.page_error(uid(1), 1).await,
+            SyncError::ResetRequired { head: EventSeq(2) }
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_past_an_unrepresentable_event_uses_the_head_read_after_detection() {
+        let h = Harness::new();
+        h.append_all(uid(1), &[GOOD, UNKNOWN]).await;
+        h.state.lock().unwrap().after_page_read = Some(Box::new(|state| {
+            state.counters.insert(uid(1), 7);
+        }));
+        assert_eq!(
+            h.page_error(uid(1), 0).await,
+            SyncError::ResetRequired { head: EventSeq(7) }
+        );
+        assert_eq!(h.reads(), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn counter_behind_an_unrepresentable_event_is_an_error_and_not_a_reset() {
+        let (logs, _guard) = crate::telemetry::capture_logs();
+        // Lower than the bad event from the start.
+        let h = Harness::new();
+        h.append_all(uid(1), &[GOOD, GOOD, UNKNOWN]).await;
+        h.state.lock().unwrap().counters.insert(uid(1), 2);
+        assert_eq!(h.page_error(uid(1), 0).await, SyncError::CounterBehindEvent);
+        assert_decision_logs(&logs, &[("ERROR", 3, "counter_behind_event")]);
+
+        // Gone when it is read again.
+        let h = Harness::new();
+        h.append_all(uid(1), &[GOOD, GOOD, UNKNOWN]).await;
+        h.state.lock().unwrap().after_page_read = Some(Box::new(|state| {
+            state.counters.remove(&uid(1));
+        }));
+        assert_eq!(h.page_error(uid(1), 0).await, SyncError::CounterBehindEvent);
+    }
+
+    #[tokio::test]
+    async fn unrepresentable_event_only_affects_the_page_that_holds_it() {
+        let h = Harness::new();
+        h.append_all(uid(1), &[UNKNOWN, GOOD, GOOD, NO_CONVERSATION])
+            .await;
+
+        // Event 1 is below the cursor and event 4 is in a later page.
+        let page = h.service.page(uid(1), EventSeq(1), 2).await.unwrap();
+        assert_eq!(
+            page.events.iter().map(|e| e.event_seq).collect::<Vec<_>>(),
+            vec![EventSeq(2), EventSeq(3)]
+        );
+        assert_eq!(page.head, EventSeq(4));
+        assert!(!page.caught_up);
+        assert_eq!(
+            h.page_error(uid(1), 3).await,
+            SyncError::ResetRequired { head: EventSeq(4) }
+        );
+    }
+
+    #[tokio::test]
+    async fn lagging_cursor_resets_without_reading_a_page_that_holds_a_bad_event() {
+        let h = Harness::new();
+        h.append_all(uid(1), &[UNKNOWN]).await;
+        h.state.lock().unwrap().counters.insert(uid(1), 1_001);
+        assert_eq!(
+            h.page_error(uid(1), 0).await,
+            SyncError::ResetRequired {
+                head: EventSeq(1_001)
+            }
+        );
+        assert_eq!(h.reads(), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn reset_past_unrepresentable_events_logs_the_first_one_once() {
+        let h = Harness::new();
+        h.append_all(uid(1), &[GOOD, NO_CONVERSATION, UNKNOWN])
+            .await;
+        let (logs, _guard) = crate::telemetry::capture_logs();
+        assert_eq!(
+            h.page_error(uid(1), 0).await,
+            SyncError::ResetRequired { head: EventSeq(3) }
+        );
+        assert_decision_logs(&logs, &[("WARN", 2, "missing_conversation_id")]);
+    }
+
+    /// The captured lines must be exactly these decisions about `uid(1)`, with no other field.
+    fn assert_decision_logs(logs: &Mutex<Vec<u8>>, expected: &[(&str, u64, &str)]) {
+        let captured = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        let lines: Vec<serde_json::Value> = captured
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), expected.len(), "{captured}");
+        for (line, (level, event_seq, reason)) in lines.iter().zip(expected) {
+            assert_eq!(line["level"], *level);
+            let mut fields = line["fields"].as_object().unwrap().clone();
+            assert!(fields.remove("message").is_some());
+            assert_eq!(
+                serde_json::Value::Object(fields),
+                serde_json::json!({
+                    "user_id": uid(1).to_string(),
+                    "event_seq": event_seq,
+                    "reason": reason,
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn storage_failures_around_an_unrepresentable_event_stay_storage_errors() {
+        let h = Harness::new();
+        h.append_all(uid(1), &[GOOD, UNKNOWN]).await;
+        h.state.lock().unwrap().fail_page_read = true;
+        assert_eq!(
+            h.page_error(uid(1), 0).await,
+            SyncError::Storage(StorageError)
+        );
+        assert_eq!(h.reads(), (1, 1));
+
+        h.state.lock().unwrap().fail_page_read = false;
+        h.state.lock().unwrap().fail_head_read = Some(2);
+        assert_eq!(
+            h.page_error(uid(1), 0).await,
+            SyncError::Storage(StorageError)
+        );
+        assert_eq!(h.reads(), (2, 1));
     }
 }

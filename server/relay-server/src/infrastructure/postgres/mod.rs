@@ -49,8 +49,11 @@ impl crate::modules::uow::UnitOfWork for PgUnitOfWork {
     type Tx = PgTx;
 
     async fn begin(&self) -> Result<PgTx, crate::modules::uow::StorageError> {
+        // Explicit, because a database or role default can be stricter. Every statement must see
+        // the newest commits: the sync head reread (`ADR-056`) and the services that read after
+        // they waited for a lock rely on it.
         self.pool
-            .begin()
+            .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
             .await
             .map_err(failure::storage_error("uow_begin"))
     }

@@ -28,6 +28,9 @@ pub trait SyncRepository<Tx: Send>: Send + Sync {
     ) -> impl Future<Output = Result<(), SyncError>> + Send;
 
     /// Reads up to `limit` events for `user` strictly after `after`, ordered by `event_seq ASC`.
+    ///
+    /// Fails with `SyncError::Unrepresentable` for the first row that has no wire form (`ADR-056`).
+    /// `tx` stays usable then.
     fn page_events(
         &self,
         tx: &mut Tx,

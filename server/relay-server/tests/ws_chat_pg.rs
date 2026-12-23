@@ -5,19 +5,25 @@
 //! `session_revocation_control_pg.rs` and `ws/upgrade/tests/refresh_tests.rs`.
 //! The server has no Redis code yet to cover.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::{SinkExt, StreamExt};
 use pasetors::{
     keys::{AsymmetricKeyPair, Generate},
     version4::V4,
 };
-use relay_domain::{DeviceId, SessionId, UserId, UuidV7Generator};
+use relay_domain::{ConversationId, DeviceId, EventSeq, SessionId, UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
     infrastructure::{
         outbox::{
-            InProcessWakeBus,
+            InProcessWakeBus, OutboxError, WakeBus,
             publisher::{AtomicOutboxMetrics, NoopPushPublisher, OutboxPublisher},
         },
         postgres::{
@@ -40,12 +46,13 @@ use relay_server::{
         },
         conversations::{ConversationApi, ConversationHttpService, ConversationsService},
         messaging::MessagingService,
-        sync::SyncService,
+        sync::{EventPage, EventType, NewUserEvent, SyncError, SyncService},
+        uow::UnitOfWork,
         users::{Handle, UserService},
     },
     transport::{
         http::{self, state::AppState},
-        ws::{ConnectionRegistry, WsState, kicker::RegistryKicker},
+        ws::{ConnectionRegistry, EventSyncer, WsState, kicker::RegistryKicker},
     },
 };
 use serde_json::{Value, json};
@@ -55,6 +62,7 @@ use testcontainers_modules::{
     testcontainers::{ImageExt, runners::AsyncRunner},
 };
 use time::OffsetDateTime;
+use tokio::sync::watch;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest, http::HeaderValue},
@@ -467,6 +475,202 @@ async fn server_integration_ws_chat_end_to_end_live_wake_reconnect_backlog_and_a
     cancel.cancel();
     ws_state.shutdown().await;
     publisher_task.await.unwrap();
+    server.await.unwrap().unwrap();
+    pool.close().await;
+}
+
+/// The real sync service, counting its page reads.
+struct CountingSyncer {
+    service: SyncService<PgUnitOfWork, PgSyncRepository>,
+    pages: AtomicUsize,
+}
+
+impl EventSyncer for CountingSyncer {
+    async fn page(
+        &self,
+        user: UserId,
+        after: EventSeq,
+        limit: usize,
+    ) -> Result<EventPage, SyncError> {
+        self.pages.fetch_add(1, Ordering::SeqCst);
+        self.service.page(user, after, limit).await
+    }
+}
+
+/// Wake bus for one user that shows whether the server still listens. `InProcessWakeBus` hides
+/// that; the end-to-end test above uses it (`TST-006`).
+struct ObservedWakeBus(watch::Sender<Option<EventSeq>>);
+
+impl ObservedWakeBus {
+    /// Waits until no connection can take a wake any more.
+    async fn unsubscribed(&self) {
+        tokio::time::timeout(Duration::from_secs(20), self.0.closed())
+            .await
+            .expect("a reset must end the wake subscription");
+    }
+}
+
+impl WakeBus for ObservedWakeBus {
+    async fn publish(&self, _: UserId, head: EventSeq) -> Result<(), OutboxError> {
+        self.0.send_modify(|last| *last = (*last).max(Some(head)));
+        Ok(())
+    }
+
+    async fn subscribe(&self, _: UserId) -> Result<watch::Receiver<Option<EventSeq>>, OutboxError> {
+        Ok(self.0.subscribe())
+    }
+}
+
+/// Commits a `message.new` event; without a conversation it cannot be sent.
+async fn commit_event(pool: &PgPool, user: UserId, conversation_id: Option<ConversationId>) {
+    let uow = PgUnitOfWork::new(pool.clone());
+    let mut tx = uow.begin().await.unwrap();
+    SyncService::new(uow.clone(), PgSyncRepository)
+        .append(
+            &mut tx,
+            user,
+            NewUserEvent {
+                event_type: EventType::MessageNew,
+                conversation_id,
+                message_id: None,
+                sequence_number: None,
+                actor_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    uow.commit(tx).await.unwrap();
+}
+
+/// ADR-056 on the wire: the same reset during catch-up and live delivery, then silence until the
+/// next hello.
+#[tokio::test]
+async fn unrepresentable_event_resets_catch_up_and_live_delivery_until_the_next_hello() {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let db_url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let db_config =
+        DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
+    let pool = postgres::connect_pool(&db_config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+    let alice = insert_user(&pool, "ws_reset").await;
+    let conversation = Some(ConversationId(Uuid::now_v7()));
+
+    let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+    let keys = TokenKeyring::new("ws-test".into(), vec![("ws-test".into(), pair.secret)]).unwrap();
+    let (token, _, _) = issue_token(&pool, &keys, alice).await;
+    let registry = ConnectionRegistry::default();
+    let auth = Arc::new(AuthService::new(
+        PgAuthPorts::new(
+            pool.clone(),
+            UnusedEmail,
+            RegistryKicker::new(registry.clone()),
+        ),
+        PasswordHasherPool::new(2),
+        keys,
+        "http://127.0.0.1".into(),
+    ));
+    let uow = PgUnitOfWork::new(pool.clone());
+    let conversations = Arc::new(ConversationHttpService::new(
+        ConversationsService::new(uow.clone(), PgConversationRepository, UuidV7Generator),
+        UserService::new(PgUserRepository::new(pool.clone())),
+        SyncService::new(uow.clone(), PgSyncRepository),
+        PgOutboxWriter,
+        PgMessageRepository,
+    ));
+    let sync = Arc::new(CountingSyncer {
+        service: SyncService::new(uow, PgSyncRepository),
+        pages: AtomicUsize::new(0),
+    });
+    let wake_bus = Arc::new(ObservedWakeBus(watch::Sender::new(None)));
+    let cancel = CancellationToken::new();
+    let ws_state = WsState::new(
+        Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone()))),
+        Arc::clone(&sync),
+        Arc::clone(&wake_bus),
+        registry,
+        cancel.clone(),
+    );
+    let router = http::router_with_chat(AppState::new(auth), conversations, ws_state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_url = format!("ws://{}/v1/ws", listener.local_addr().unwrap());
+    let server = tokio::spawn(http::serve(listener, router, cancel.clone()));
+    let mut ws = connect_ws(&ws_url, Some(&token)).await;
+
+    // 1. Catch-up: event 1 is good, but its page also holds event 2.
+    commit_event(&pool, alice, conversation).await;
+    commit_event(&pool, alice, None).await;
+    let hello = |cursor: u64, request_id: Uuid| {
+        json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": request_id,
+            "payload": { "cursor": cursor }
+        })
+    };
+    let request_id = Uuid::now_v7();
+    send_frame(&mut ws, hello(0, request_id)).await;
+    let reset = recv_json(&mut ws).await;
+    assert_eq!(reset["type"], "sync.reset_required", "{reset}");
+    assert_eq!(reset["request_id"], request_id.to_string());
+    assert_eq!(reset["payload"], json!({ "head": 2 }));
+    wake_bus.unsubscribed().await;
+
+    let request_id = Uuid::now_v7();
+    send_frame(&mut ws, hello(2, request_id)).await;
+    let caught_up = recv_json(&mut ws).await;
+    assert_eq!(caught_up["type"], "sync.caught_up", "{caught_up}");
+    assert_eq!(caught_up["request_id"], request_id.to_string());
+    assert_eq!(caught_up["payload"]["head"], 2);
+
+    // 2. Live delivery: the wake for event 3 gets the same answer, without a request id.
+    commit_event(&pool, alice, None).await;
+    wake_bus.publish(alice, EventSeq(3)).await.unwrap();
+    let reset = recv_json(&mut ws).await;
+    assert_eq!(reset["type"], "sync.reset_required", "{reset}");
+    assert!(reset.get("request_id").is_none());
+    assert_eq!(reset["payload"], json!({ "head": 3 }));
+
+    // 3. Nothing is read or sent for a later good event. The server took no wake for it: its
+    // subscription is gone before the wake is published, and still gone afterwards.
+    wake_bus.unsubscribed().await;
+    let pages = sync.pages.load(Ordering::SeqCst);
+    commit_event(&pool, alice, conversation).await;
+    wake_bus.publish(alice, EventSeq(4)).await.unwrap();
+    let request_id = Uuid::now_v7();
+    send_frame(
+        &mut ws,
+        json!({ "version": 1, "type": "sync.ack", "request_id": request_id, "payload": {} }),
+    )
+    .await;
+    let marker = recv_json(&mut ws).await;
+    assert_eq!(marker["type"], "error", "{marker}");
+    assert_eq!(marker["request_id"], request_id.to_string());
+    wake_bus.unsubscribed().await;
+    assert_eq!(sync.pages.load(Ordering::SeqCst), pages);
+
+    // 4. The next hello resumes from the reset head and misses nothing.
+    let request_id = Uuid::now_v7();
+    send_frame(&mut ws, hello(3, request_id)).await;
+    let event = recv_json(&mut ws).await;
+    assert_eq!(event["type"], "event", "{event}");
+    assert_eq!(event["payload"]["event_seq"], 4);
+    let caught_up = recv_json(&mut ws).await;
+    assert_eq!(caught_up["type"], "sync.caught_up", "{caught_up}");
+    assert_eq!(caught_up["request_id"], request_id.to_string());
+    assert_eq!(caught_up["payload"]["head"], 4);
+    assert_eq!(sync.pages.load(Ordering::SeqCst), pages + 1);
+
+    ws.close(None).await.unwrap();
+    cancel.cancel();
+    ws_state.shutdown().await;
     server.await.unwrap().unwrap();
     pool.close().await;
 }
