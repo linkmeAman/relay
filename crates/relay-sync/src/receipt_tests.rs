@@ -700,16 +700,30 @@ fn message_sends_keep_priority_and_pacing_alongside_rate_limited_reads() {
     }));
     assert!(read_pause == vec![Action::PauseSends { retry_after_ms: 20 }]);
 
-    // On SendsResumed: SendMessage(2) has priority before SendRead(conv2, conv3),
-    // while SendRead(conv1) was admitted before conv2 and is not repeated.
+    // On SendsResumed: SendMessage(2) runs alone under pacing; reads wait until
+    // queued messages finish so they cannot spend budget ahead of them.
     let resumed = m.handle(Input::SendsResumed);
     assert!(
         resumed
+            == vec![Action::SendMessage {
+                client_message_id: id(2),
+                conversation_id: conversation(),
+                body: "test body".into(),
+            }]
+    );
+    assert_eq!(m.paced_send_in_flight().map(|(mid, _)| mid), Some(id(2)));
+    assert!(m.is_pacing());
+
+    // Once the last queued message is accepted, pacing ends and waiting reads go out
+    // (SendRead(conv1) was admitted before conv2 and is not repeated).
+    let finished = m.handle(accepted(2, 2));
+    assert!(
+        finished
             == vec![
-                Action::SendMessage {
+                Action::MarkConfirmed {
                     client_message_id: id(2),
-                    conversation_id: conversation(),
-                    body: "test body".into(),
+                    message_id: message(2),
+                    sequence_number: SequenceNumber(2),
                 },
                 Action::SendRead {
                     conversation_id: conv2,
@@ -721,7 +735,7 @@ fn message_sends_keep_priority_and_pacing_alongside_rate_limited_reads() {
                 },
             ]
     );
-    assert_eq!(m.paced_send_in_flight().map(|(mid, _)| mid), Some(id(2)));
+    assert!(!m.is_pacing());
 }
 
 #[test]
@@ -919,11 +933,21 @@ fn replaced_rejected_read_uncorrelated_rate_limit_delivers_all_reads_within_boun
     let resumed = m.handle(Input::SendsResumed);
     assert!(
         resumed
+            == vec![Action::SendMessage {
+                client_message_id: id(1),
+                conversation_id: conversation(),
+                body: "test body".into(),
+            }]
+    );
+    assert_eq!(m.paced_send_in_flight().map(|(mid, _)| mid), Some(id(1)));
+    let finished = m.handle(accepted(1, 1));
+    assert!(
+        finished
             == vec![
-                Action::SendMessage {
+                Action::MarkConfirmed {
                     client_message_id: id(1),
-                    conversation_id: conversation(),
-                    body: "test body".into(),
+                    message_id: message(1),
+                    sequence_number: SequenceNumber(1),
                 },
                 Action::SendRead {
                     conversation_id: c2,
@@ -935,5 +959,601 @@ fn replaced_rejected_read_uncorrelated_rate_limit_delivers_all_reads_within_boun
                 },
             ]
     );
-    assert_eq!(m.paced_send_in_flight().map(|(mid, _)| mid), Some(id(1)));
+}
+
+#[test]
+fn paced_queued_messages_all_accepted_before_any_read_is_sent_then_all_reads_arrive() {
+    let mut m = SyncMachine::for_user(EventSeq(0), own_user());
+    let chats: Vec<ConversationId> = (1..=10).map(chat).collect();
+    for (idx, &cid) in chats.iter().enumerate() {
+        m.handle(Input::LocalRead {
+            conversation_id: cid,
+            last_read_sequence: SequenceNumber((idx + 1) as u64),
+        });
+    }
+    for n in 1..=5 {
+        m.handle(send(n));
+    }
+    m.handle(Input::Connected);
+
+    let bucket = 2usize;
+    let refill = 2usize;
+    let mut accepted_msgs = std::collections::BTreeSet::new();
+    let mut received_reads: std::collections::HashMap<ConversationId, SequenceNumber> =
+        std::collections::HashMap::new();
+    let mut saw_rate_limit = false;
+    let mut reads_sent_after_rate_limit = 0usize;
+
+    let mut actions = m.handle(caught(0));
+    let mut tokens = bucket;
+
+    for step in 0..40 {
+        assert!(step < 39, "did not finish within bound");
+        let msgs: Vec<ClientMessageId> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::SendMessage {
+                    client_message_id, ..
+                } => Some(*client_message_id),
+                _ => None,
+            })
+            .collect();
+        let reads: Vec<(ConversationId, SequenceNumber)> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } => Some((*conversation_id, *last_read_sequence)),
+                _ => None,
+            })
+            .collect();
+        if saw_rate_limit {
+            if accepted_msgs.len() < 5 {
+                assert!(
+                    reads.is_empty(),
+                    "reads emitted while messages still queued: {reads:?}"
+                );
+            } else {
+                reads_sent_after_rate_limit += reads.len();
+            }
+        }
+        if msgs.is_empty() && reads.is_empty() {
+            break;
+        }
+
+        // Collect all emitted frames in wire order.
+        enum Frame {
+            Msg(ClientMessageId),
+            Read(ConversationId, SequenceNumber),
+        }
+        let frames: Vec<Frame> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::SendMessage {
+                    client_message_id, ..
+                } => Some(Frame::Msg(*client_message_id)),
+                Action::SendRead {
+                    conversation_id,
+                    last_read_sequence,
+                } => Some(Frame::Read(*conversation_id, *last_read_sequence)),
+                _ => None,
+            })
+            .collect();
+
+        if frames.len() <= tokens {
+            tokens -= frames.len();
+            let mut next_actions = Vec::new();
+            for frame in frames {
+                match frame {
+                    Frame::Msg(cid) => {
+                        let n = (1..=5).find(|n| id(*n) == cid).unwrap();
+                        accepted_msgs.insert(n);
+                        next_actions.extend(m.handle(accepted(n, n)));
+                    }
+                    Frame::Read(conv, seq) => {
+                        received_reads.insert(conv, seq);
+                    }
+                }
+            }
+            if next_actions
+                .iter()
+                .any(|a| matches!(a, Action::SendMessage { .. } | Action::SendRead { .. }))
+            {
+                actions = next_actions;
+                continue;
+            }
+            break;
+        }
+
+        // Admit `tokens` frames, rate-limit frame[tokens], drop the rest.
+        let mut next_actions = Vec::new();
+        for frame in &frames[..tokens] {
+            match frame {
+                Frame::Msg(cid) => {
+                    let n = (1..=5).find(|n| id(*n) == *cid).unwrap();
+                    accepted_msgs.insert(n);
+                    next_actions.extend(m.handle(accepted(n, n)));
+                }
+                Frame::Read(conv, seq) => {
+                    received_reads.insert(*conv, *seq);
+                }
+            }
+        }
+        // In unpaced initial burst, accepted() emits only MarkConfirmed.
+        assert!(
+            !next_actions
+                .iter()
+                .any(|a| matches!(a, Action::SendMessage { .. } | Action::SendRead { .. }))
+        );
+        saw_rate_limit = true;
+        let pause = match frames[tokens] {
+            Frame::Msg(cid) => m.handle(Input::Frame(ServerFrame::Error {
+                client_message_id: Some(cid),
+                payload: ErrorFrame::rate_limited("send limit", 50),
+            })),
+            Frame::Read(conv, seq) => m.handle(Input::Frame(ServerFrame::ReadError {
+                conversation_id: conv,
+                last_read_sequence: seq,
+                payload: ErrorFrame::rate_limited("frame limit", 50),
+            })),
+        };
+        assert!(pause == vec![Action::PauseSends { retry_after_ms: 50 }]);
+        tokens = refill.min(bucket);
+        actions = m.handle(Input::SendsResumed);
+    }
+
+    assert_eq!(accepted_msgs.len(), 5);
+    assert!(reads_sent_after_rate_limit >= 10);
+    assert_eq!(received_reads.len(), 10);
+    for (idx, &cid) in chats.iter().enumerate() {
+        assert_eq!(
+            received_reads.get(&cid),
+            Some(&SequenceNumber((idx + 1) as u64))
+        );
+    }
+    assert!(!m.is_pacing());
+}
+
+#[test]
+fn reads_start_when_last_paced_message_fails_permanently_or_empties_on_reconnect() {
+    let c1 = chat(1);
+    let c2 = chat(2);
+    let c3 = chat(3);
+
+    // 1. Multi-message paced queue: first accepted, last fails permanently -> reads go out.
+    for code in [
+        ErrorCode::Forbidden,
+        ErrorCode::InvalidFrame,
+        ErrorCode::IdempotencyConflict,
+    ] {
+        let mut m = SyncMachine::for_user(EventSeq(0), own_user());
+        for (cid, seq) in [(c1, 1), (c2, 2), (c3, 3)] {
+            m.handle(Input::LocalRead {
+                conversation_id: cid,
+                last_read_sequence: SequenceNumber(seq),
+            });
+        }
+        m.handle(send(1));
+        m.handle(send(2));
+        m.handle(Input::Connected);
+        m.handle(caught(0));
+        m.handle(Input::Frame(ServerFrame::Error {
+            client_message_id: Some(id(1)),
+            payload: ErrorFrame::rate_limited("limit", 50),
+        }));
+        assert!(
+            m.handle(Input::SendsResumed)
+                == vec![Action::SendMessage {
+                    client_message_id: id(1),
+                    conversation_id: conversation(),
+                    body: "test body".into(),
+                }]
+        );
+        assert!(
+            m.handle(accepted(1, 1))
+                == vec![
+                    Action::MarkConfirmed {
+                        client_message_id: id(1),
+                        message_id: message(1),
+                        sequence_number: SequenceNumber(1),
+                    },
+                    Action::SendMessage {
+                        client_message_id: id(2),
+                        conversation_id: conversation(),
+                        body: "test body".into(),
+                    },
+                ]
+        );
+        let failed = m.handle(Input::Frame(ServerFrame::Error {
+            client_message_id: Some(id(2)),
+            payload: ErrorFrame::new(code, "permanent"),
+        }));
+        assert!(
+            failed
+                == vec![
+                    Action::MarkFailed {
+                        client_message_id: id(2),
+                        code,
+                    },
+                    Action::SendRead {
+                        conversation_id: c1,
+                        last_read_sequence: SequenceNumber(1),
+                    },
+                    Action::SendRead {
+                        conversation_id: c2,
+                        last_read_sequence: SequenceNumber(2),
+                    },
+                    Action::SendRead {
+                        conversation_id: c3,
+                        last_read_sequence: SequenceNumber(3),
+                    },
+                ]
+        );
+        assert!(!m.is_pacing());
+    }
+
+    // 2. Last paced message confirmed via live MessageNew echo (BatchApplied): reads go out.
+    {
+        let mut m = SyncMachine::for_user(EventSeq(0), own_user());
+        m.handle(Input::LocalRead {
+            conversation_id: c1,
+            last_read_sequence: SequenceNumber(5),
+        });
+        m.handle(send(1));
+        m.handle(Input::Connected);
+        m.handle(caught(0));
+        m.handle(Input::Frame(ServerFrame::Error {
+            client_message_id: Some(id(1)),
+            payload: ErrorFrame::rate_limited("limit", 50),
+        }));
+        assert!(
+            m.handle(Input::SendsResumed)
+                == vec![Action::SendMessage {
+                    client_message_id: id(1),
+                    conversation_id: conversation(),
+                    body: "test body".into(),
+                }]
+        );
+        assert!(matches!(
+            m.handle(Input::Frame(ServerFrame::Event {
+                event: event(1),
+                own_client_message_id: Some(id(1)),
+            }))
+            .as_slice(),
+            [Action::ApplyBatch { .. }]
+        ));
+        let applied = m.handle(Input::BatchApplied { up_to: EventSeq(1) });
+        assert!(
+            applied
+                == vec![
+                    Action::MarkConfirmed {
+                        client_message_id: id(1),
+                        message_id: message(1),
+                        sequence_number: SequenceNumber(1),
+                    },
+                    Action::SendRead {
+                        conversation_id: c1,
+                        last_read_sequence: SequenceNumber(5),
+                    },
+                    Action::SendAck {
+                        cursor: EventSeq(1)
+                    },
+                ]
+        );
+        assert!(!m.is_pacing());
+    }
+
+    // 3. PacedSendTimedOut -> reconnect: queued send blocks reads until resolved either by
+    // (a) resend + acceptance after empty catch-up, or (b) own MessageNew during catch-up.
+    let setup_timed_out_paced_send = || {
+        let mut m = SyncMachine::for_user(EventSeq(0), own_user());
+        for (cid, seq) in [(c1, 1), (c2, 2), (c3, 3)] {
+            m.handle(Input::LocalRead {
+                conversation_id: cid,
+                last_read_sequence: SequenceNumber(seq),
+            });
+        }
+        m.handle(send(1));
+        assert!(m.handle(Input::Connected) == hello(0));
+        let live = m.handle(caught(0));
+        assert!(matches!(
+            live.as_slice(),
+            [
+                Action::SendMessage { client_message_id: mid, .. },
+                Action::SendRead { conversation_id: r1, .. },
+                Action::SendRead { conversation_id: r2, .. },
+                Action::SendRead { conversation_id: r3, .. },
+            ] if *mid == id(1) && *r1 == c1 && *r2 == c2 && *r3 == c3
+        ));
+        assert!(
+            m.handle(Input::Frame(ServerFrame::Error {
+                client_message_id: Some(id(1)),
+                payload: ErrorFrame::rate_limited("limit", 50),
+            })) == vec![Action::PauseSends { retry_after_ms: 50 }]
+        );
+        assert!(m.is_pacing());
+        assert!(
+            m.handle(Input::LocalRead {
+                conversation_id: c1,
+                last_read_sequence: SequenceNumber(5),
+            })
+            .is_empty()
+        );
+        assert!(
+            m.handle(Input::SendsResumed)
+                == vec![Action::SendMessage {
+                    client_message_id: id(1),
+                    conversation_id: conversation(),
+                    body: "test body".into(),
+                }]
+        );
+        assert_eq!(m.paced_send_in_flight().map(|(mid, _)| mid), Some(id(1)));
+        // Newer and regressive LocalReads wait while the paced send is in flight.
+        for (cid, seq) in [(c1, 4), (c1, 8), (c2, 9)] {
+            assert!(
+                m.handle(Input::LocalRead {
+                    conversation_id: cid,
+                    last_read_sequence: SequenceNumber(seq),
+                })
+                .is_empty()
+            );
+        }
+        assert!(
+            m.handle(Input::PacedSendTimedOut {
+                client_message_id: id(1),
+            }) == vec![Action::Reconnect {
+                retry_after_ms: None,
+            }]
+        );
+        assert!(m.paced_send_in_flight().is_none());
+        assert!(m.is_pacing());
+        assert!(
+            m.handle(Input::LocalRead {
+                conversation_id: c3,
+                last_read_sequence: SequenceNumber(6),
+            })
+            .is_empty()
+        );
+        assert!(m.handle(Input::Connected) == hello(0));
+        m
+    };
+
+    // 3a. Empty catch-up resends the queued message with no read before it; acceptance ends pacing.
+    {
+        let mut m = setup_timed_out_paced_send();
+        assert!(
+            m.handle(caught(0))
+                == vec![Action::SendMessage {
+                    client_message_id: id(1),
+                    conversation_id: conversation(),
+                    body: "test body".into(),
+                }]
+        );
+        assert!(m.is_pacing());
+        assert_eq!(m.paced_send_in_flight().map(|(mid, _)| mid), Some(id(1)));
+        assert!(
+            m.handle(Input::LocalRead {
+                conversation_id: c2,
+                last_read_sequence: SequenceNumber(11),
+            })
+            .is_empty()
+        );
+        assert!(
+            m.handle(accepted(1, 1))
+                == vec![
+                    Action::MarkConfirmed {
+                        client_message_id: id(1),
+                        message_id: message(1),
+                        sequence_number: SequenceNumber(1),
+                    },
+                    Action::SendRead {
+                        conversation_id: c1,
+                        last_read_sequence: SequenceNumber(8),
+                    },
+                    Action::SendRead {
+                        conversation_id: c2,
+                        last_read_sequence: SequenceNumber(11),
+                    },
+                    Action::SendRead {
+                        conversation_id: c3,
+                        last_read_sequence: SequenceNumber(6),
+                    },
+                ]
+        );
+        assert!(!m.is_pacing());
+        assert!(m.handle(caught(0)).is_empty());
+        assert!(
+            m.handle(Input::LocalRead {
+                conversation_id: c1,
+                last_read_sequence: SequenceNumber(8),
+            })
+            .is_empty()
+        );
+    }
+
+    // 3b. Own MessageNew during catch-up confirms the message without resending; reads go out once.
+    {
+        let mut m = setup_timed_out_paced_send();
+        assert!(
+            m.handle(Input::Frame(ServerFrame::Event {
+                event: event(1),
+                own_client_message_id: Some(id(1)),
+            }))
+            .is_empty()
+        );
+        assert!(matches!(
+            m.handle(caught(1)).as_slice(),
+            [Action::ApplyBatch {
+                new_cursor: EventSeq(1),
+                ..
+            }]
+        ));
+        assert!(m.is_pacing());
+        assert!(
+            m.handle(Input::BatchApplied { up_to: EventSeq(1) })
+                == vec![
+                    Action::MarkConfirmed {
+                        client_message_id: id(1),
+                        message_id: message(1),
+                        sequence_number: SequenceNumber(1),
+                    },
+                    Action::SendAck {
+                        cursor: EventSeq(1),
+                    },
+                    Action::SendRead {
+                        conversation_id: c1,
+                        last_read_sequence: SequenceNumber(8),
+                    },
+                    Action::SendRead {
+                        conversation_id: c2,
+                        last_read_sequence: SequenceNumber(9),
+                    },
+                    Action::SendRead {
+                        conversation_id: c3,
+                        last_read_sequence: SequenceNumber(6),
+                    },
+                ]
+        );
+        assert!(!m.is_pacing());
+        assert!(m.handle(caught(1)).is_empty());
+        assert!(
+            m.handle(Input::LocalRead {
+                conversation_id: c2,
+                last_read_sequence: SequenceNumber(9),
+            })
+            .is_empty()
+        );
+    }
+
+    // 4. PaceSends on a machine with no pending messages: reads go out immediately and pacing ends.
+    {
+        let mut m = SyncMachine::for_user(EventSeq(0), own_user());
+        m.handle(Input::LocalRead {
+            conversation_id: c1,
+            last_read_sequence: SequenceNumber(4),
+        });
+        m.handle(Input::PaceSends);
+        m.handle(Input::Connected);
+        let live = m.handle(caught(0));
+        assert!(
+            live == vec![Action::SendRead {
+                conversation_id: c1,
+                last_read_sequence: SequenceNumber(4),
+            }]
+        );
+        assert!(!m.is_pacing());
+    }
+}
+
+#[test]
+fn new_local_read_during_pacing_waits_and_sends_newest_value_once() {
+    let mut m = SyncMachine::for_user(EventSeq(0), own_user());
+    let c1 = chat(1);
+    let c2 = chat(2);
+    m.handle(send(1));
+    m.handle(send(2));
+    m.handle(Input::Connected);
+    m.handle(caught(0));
+    assert!(
+        m.handle(Input::Frame(ServerFrame::Error {
+            client_message_id: Some(id(1)),
+            payload: ErrorFrame::rate_limited("limit", 50),
+        })) == vec![Action::PauseSends { retry_after_ms: 50 }]
+    );
+
+    // Paused: LocalRead waits.
+    assert!(
+        m.handle(Input::LocalRead {
+            conversation_id: c1,
+            last_read_sequence: SequenceNumber(3),
+        })
+        .is_empty()
+    );
+
+    // Resumed with message 1 in flight: LocalRead still waits and keeps newest target.
+    assert!(
+        m.handle(Input::SendsResumed)
+            == vec![Action::SendMessage {
+                client_message_id: id(1),
+                conversation_id: conversation(),
+                body: "test body".into(),
+            }]
+    );
+    assert!(
+        m.handle(Input::LocalRead {
+            conversation_id: c1,
+            last_read_sequence: SequenceNumber(5),
+        })
+        .is_empty()
+    );
+    assert!(
+        m.handle(Input::LocalRead {
+            conversation_id: c1,
+            last_read_sequence: SequenceNumber(9),
+        })
+        .is_empty()
+    );
+    assert!(
+        m.handle(Input::LocalRead {
+            conversation_id: c2,
+            last_read_sequence: SequenceNumber(4),
+        })
+        .is_empty()
+    );
+
+    // Message 1 accepted -> message 2 paced in flight; reads still wait.
+    assert!(
+        m.handle(accepted(1, 1))
+            == vec![
+                Action::MarkConfirmed {
+                    client_message_id: id(1),
+                    message_id: message(1),
+                    sequence_number: SequenceNumber(1),
+                },
+                Action::SendMessage {
+                    client_message_id: id(2),
+                    conversation_id: conversation(),
+                    body: "test body".into(),
+                },
+            ]
+    );
+    // Regressive then newer LocalRead while message 2 is in flight.
+    assert!(
+        m.handle(Input::LocalRead {
+            conversation_id: c1,
+            last_read_sequence: SequenceNumber(7),
+        })
+        .is_empty()
+    );
+    assert!(
+        m.handle(Input::LocalRead {
+            conversation_id: c1,
+            last_read_sequence: SequenceNumber(12),
+        })
+        .is_empty()
+    );
+    assert_eq!(m.receipt_state(c1).target_read_sequence, SequenceNumber(12));
+
+    // Message 2 accepted -> pacing ends and each chat sends once with its newest value.
+    let finished = m.handle(accepted(2, 2));
+    assert!(
+        finished
+            == vec![
+                Action::MarkConfirmed {
+                    client_message_id: id(2),
+                    message_id: message(2),
+                    sequence_number: SequenceNumber(2),
+                },
+                Action::SendRead {
+                    conversation_id: c1,
+                    last_read_sequence: SequenceNumber(12),
+                },
+                Action::SendRead {
+                    conversation_id: c2,
+                    last_read_sequence: SequenceNumber(4),
+                },
+            ]
+    );
+    assert!(!m.is_pacing());
 }

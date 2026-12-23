@@ -626,6 +626,8 @@ proptest! {
     #[test]
     fn proptest_read_bursts_with_frame_bucket_deliver_every_read_without_starvation(
         chat_count in 2usize..35,
+        msg_count in 0usize..12,
+        fail_last_msg in any::<bool>(),
         bucket in 1usize..12,
         refill in 1usize..12,
         initial_seqs in prop::collection::vec(1u64..20, 35),
@@ -645,6 +647,10 @@ proptest! {
                 last_read_sequence: seq,
             });
         }
+        let mut remaining_msgs: BTreeSet<u64> = (1..=msg_count as u64).collect();
+        for &n in &remaining_msgs {
+            m.handle(send(n));
+        }
         m.handle(Input::Connected);
 
         let mut received: HashMap<ConversationId, SequenceNumber> = HashMap::new();
@@ -652,26 +658,111 @@ proptest! {
         let mut tokens = bucket;
         let mut pauses = 0usize;
         let mut updates = mid_updates.into_iter();
-        let max_pauses = chat_count + 15;
+        let mut saw_rate_limit = false;
+        let max_pauses = chat_count + msg_count * 2 + 20;
+
+        #[derive(Clone, Copy)]
+        enum Frame {
+            Msg(ClientMessageId),
+            Read(ConversationId, SequenceNumber),
+        }
 
         loop {
-            let wave: Vec<(ConversationId, SequenceNumber)> = actions
+            let frames: Vec<Frame> = actions
                 .iter()
                 .filter_map(|a| match a {
+                    Action::SendMessage {
+                        client_message_id, ..
+                    } => Some(Frame::Msg(*client_message_id)),
                     Action::SendRead {
                         conversation_id,
                         last_read_sequence,
-                    } => Some((*conversation_id, *last_read_sequence)),
+                    } => Some(Frame::Read(*conversation_id, *last_read_sequence)),
                     _ => None,
                 })
                 .collect();
-            if wave.is_empty() {
+
+            if saw_rate_limit && !remaining_msgs.is_empty() {
+                prop_assert!(
+                    !frames.iter().any(|f| matches!(f, Frame::Read(..))),
+                    "reads emitted while messages remained queued/in-flight"
+                );
+            }
+            let first_read_pos = frames.iter().position(|f| matches!(f, Frame::Read(..)));
+            let last_msg_pos = frames.iter().rposition(|f| matches!(f, Frame::Msg(..)));
+            if let (Some(r), Some(msg)) = (first_read_pos, last_msg_pos) {
+                prop_assert!(msg < r, "read emitted ahead of queued message");
+            }
+
+            if frames.is_empty() {
+                prop_assert!(
+                    remaining_msgs.is_empty(),
+                    "stalled with remaining messages: {:?}",
+                    remaining_msgs
+                );
+                if let Some((idx_raw, seq_raw)) = updates.next() {
+                    let cid = chats[idx_raw % chat_count];
+                    let seq = SequenceNumber(seq_raw);
+                    let exp = expected.get_mut(&cid).unwrap();
+                    *exp = (*exp).max(seq);
+                    actions = m.handle(Input::LocalRead {
+                        conversation_id: cid,
+                        last_read_sequence: seq,
+                    });
+                    tokens = refill.min(bucket);
+                    continue;
+                }
                 break;
             }
-            if wave.len() <= tokens {
-                for (cid, seq) in wave {
-                    let entry = received.entry(cid).or_insert(SequenceNumber(0));
-                    *entry = (*entry).max(seq);
+
+            if frames.len() <= tokens {
+                tokens -= frames.len();
+                let mut next_actions = Vec::new();
+                for frame in frames {
+                    match frame {
+                        Frame::Msg(cid) => {
+                            let n = remaining_msgs
+                                .iter()
+                                .copied()
+                                .find(|n| id(*n) == cid)
+                                .unwrap();
+                            let is_last = remaining_msgs.len() == 1;
+                            remaining_msgs.remove(&n);
+                            if saw_rate_limit
+                                && !remaining_msgs.is_empty()
+                                && let Some((idx_raw, seq_raw)) = updates.next()
+                            {
+                                let ucid = chats[idx_raw % chat_count];
+                                let useq = SequenceNumber(seq_raw);
+                                let exp = expected.get_mut(&ucid).unwrap();
+                                *exp = (*exp).max(useq);
+                                let during_flight = m.handle(Input::LocalRead {
+                                    conversation_id: ucid,
+                                    last_read_sequence: useq,
+                                });
+                                prop_assert!(during_flight.is_empty());
+                            }
+                            if fail_last_msg && is_last {
+                                next_actions.extend(m.handle(Input::Frame(ServerFrame::Error {
+                                    client_message_id: Some(cid),
+                                    payload: ErrorFrame::new(ErrorCode::Forbidden, "permanent"),
+                                })));
+                            } else {
+                                next_actions.extend(m.handle(accepted(n, n)));
+                            }
+                        }
+                        Frame::Read(cid, seq) => {
+                            let entry = received.entry(cid).or_insert(SequenceNumber(0));
+                            *entry = (*entry).max(seq);
+                        }
+                    }
+                }
+                if next_actions
+                    .iter()
+                    .any(|a| matches!(a, Action::SendMessage { .. } | Action::SendRead { .. }))
+                {
+                    actions = next_actions;
+                    continue;
                 }
                 if let Some((idx_raw, seq_raw)) = updates.next() {
                     let cid = chats[idx_raw % chat_count];
@@ -687,17 +778,45 @@ proptest! {
                 }
                 break;
             }
+
             // Admit `tokens`, reject the next with rate_limited, drop the rest.
-            for &(cid, seq) in &wave[..tokens] {
-                let entry = received.entry(cid).or_insert(SequenceNumber(0));
-                *entry = (*entry).max(seq);
+            let mut admit_actions = Vec::new();
+            for frame in &frames[..tokens] {
+                match *frame {
+                    Frame::Msg(cid) => {
+                        let n = remaining_msgs
+                            .iter()
+                            .copied()
+                            .find(|n| id(*n) == cid)
+                            .unwrap();
+                        remaining_msgs.remove(&n);
+                        admit_actions.extend(m.handle(accepted(n, n)));
+                    }
+                    Frame::Read(cid, seq) => {
+                        let entry = received.entry(cid).or_insert(SequenceNumber(0));
+                        *entry = (*entry).max(seq);
+                    }
+                }
             }
-            let (rejected_cid, rejected_seq) = wave[tokens];
-            let pause = m.handle(Input::Frame(ServerFrame::ReadError {
-                conversation_id: rejected_cid,
-                last_read_sequence: rejected_seq,
-                payload: ErrorFrame::rate_limited("frame limit", 50),
-            }));
+            let unexpected_emit = admit_actions
+                .iter()
+                .any(|a| matches!(a, Action::SendMessage { .. } | Action::SendRead { .. }));
+            prop_assert!(!unexpected_emit);
+
+            saw_rate_limit = true;
+            let pause = match frames[tokens] {
+                Frame::Msg(cid) => m.handle(Input::Frame(ServerFrame::Error {
+                    client_message_id: Some(cid),
+                    payload: ErrorFrame::rate_limited("send limit", 50),
+                })),
+                Frame::Read(rejected_cid, rejected_seq) => {
+                    m.handle(Input::Frame(ServerFrame::ReadError {
+                        conversation_id: rejected_cid,
+                        last_read_sequence: rejected_seq,
+                        payload: ErrorFrame::rate_limited("frame limit", 50),
+                    }))
+                }
+            };
             let is_expected_pause = pause == vec![Action::PauseSends { retry_after_ms: 50 }];
             prop_assert!(is_expected_pause);
             pauses += 1;
@@ -719,6 +838,7 @@ proptest! {
             actions = m.handle(Input::SendsResumed);
         }
 
+        prop_assert!(remaining_msgs.is_empty());
         prop_assert_eq!(received, expected);
     }
 

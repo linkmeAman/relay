@@ -207,9 +207,11 @@ impl SyncMachine {
             Input::SendsResumed => {
                 self.pacing.paused = false;
                 self.sent_reads_wave.retain(|r| !r.rewound);
-                let mut actions = self.pump();
-                actions.extend(self.pump_reads());
-                actions
+                if self.pacing.paced {
+                    self.pump()
+                } else {
+                    self.pump_reads()
+                }
             }
             Input::LocalRead {
                 conversation_id,
@@ -487,8 +489,8 @@ impl SyncMachine {
             for idx in 0..self.pending.len() {
                 actions.push(self.emit_send(idx));
             }
+            actions.extend(self.pump_reads());
         }
-        actions.extend(self.pump_reads());
         actions
     }
 
@@ -499,7 +501,7 @@ impl SyncMachine {
     }
 
     fn emit_read(&mut self, conversation_id: ConversationId) -> Option<Action> {
-        if !self.live || self.pacing.paused {
+        if !self.live || self.pacing.paused || self.pacing.paced {
             return None;
         }
         let key = conversation_id.0.into_bytes();
@@ -543,7 +545,7 @@ impl SyncMachine {
     }
 
     fn pump_reads(&mut self) -> Vec<Action> {
-        if !self.live || self.pacing.paused {
+        if !self.live || self.pacing.paused || self.pacing.paced {
             return Vec::new();
         }
         let ids: Vec<ConversationId> = match self.read_cursor {
@@ -592,7 +594,7 @@ impl SyncMachine {
         }
     }
 
-    /// Emits the oldest pending send while paced, unless one is in flight or paused.
+    /// Emits the oldest pending send while paced, or releases waiting reads once drained.
     fn pump(&mut self) -> Vec<Action> {
         if !self.pacing.paced || self.pacing.paused || !self.live || self.pacing.in_flight.is_some()
         {
@@ -600,7 +602,7 @@ impl SyncMachine {
         }
         if self.pending.is_empty() {
             self.pacing.paced = false;
-            return Vec::new();
+            return self.pump_reads();
         }
         self.pacing.in_flight = Some(self.pending[0].client_message_id);
         self.pacing.attempts += 1;
