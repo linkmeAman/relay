@@ -1,7 +1,7 @@
 """A throwaway PostgreSQL, Mailpit and relay-server for the cutover rehearsal and
 the timing measurement. Everything listens on loopback ports chosen at run time;
-the containers have unique names, are found only by those names and are removed
-by `close`. No image is pulled and no password, code or token is printed.
+the containers have unique names, and `close` removes only those this process
+created, by the IDs Podman returned. No image is pulled and no password, code or token is printed.
 """
 
 import json
@@ -57,6 +57,42 @@ def interrupted(*_):
     raise KeyboardInterrupt
 
 
+def export_revision(root, revision, directory):
+    """Writes the tracked files of `revision` into `directory`/source."""
+    source = os.path.join(directory, "source")
+    archive = os.path.join(directory, "source.tar")
+    os.makedirs(source)
+    quiet(
+        ["git", "-C", root, "archive", "--format=tar", "-o", archive, revision],
+        "exporting the old revision",
+    )
+    quiet(["tar", "-xf", archive, "-C", source], "unpacking the old revision")
+    os.remove(archive)
+    return source
+
+
+def cargo_build(source, target, packages, label, log_dir, release=False):
+    """Builds `packages` offline, after BUILD_WAIT when that is set."""
+    require_free_disk(log_dir)
+    wait = os.environ.get("BUILD_WAIT")
+    if wait:
+        subprocess.run([wait], check=True)
+    print(f"building {label}", file=sys.stderr, flush=True)
+    command = ["cargo", "build", "--locked", "--offline"]
+    if release:
+        command.append("--release")
+    for package in packages:
+        command += ["-p", package]
+    env = {**os.environ, "CARGO_TARGET_DIR": target, "CARGO_BUILD_JOBS": "2"}
+    log_path = os.path.join(log_dir, f"build-{label}.log")
+    with open(log_path, "w") as log:
+        if subprocess.run(command, cwd=source, env=env, stdout=log, stderr=log).returncode:
+            with open(log_path) as failed:
+                sys.stderr.write("".join(failed.readlines()[-30:]))
+            raise Failure(f"build of {label}")
+    require_free_disk(log_dir)
+
+
 class Server:
     def __init__(self, process, port, log):
         self.process = process
@@ -98,12 +134,17 @@ class Stack:
         self.close()
 
     def _run_container(self, name, arguments, env=None):
-        self.created.append(name)
-        quiet(
-            ["podman", "run", "-d", "--pull=never", "--name", name, *arguments],
-            f"starting container {name}",
+        """Creates and starts a container; returns its ID."""
+        # Only an ID from a successful create is ever removed: a name that was
+        # already taken makes create fail and stays untouched.
+        container = quiet(
+            ["podman", "create", "--pull=never", "--name", name, *arguments],
+            f"creating container {name}",
             env={**os.environ, **(env or {})},
-        )
+        ).strip()
+        self.created.append(container)
+        quiet(["podman", "start", container], f"starting container {name}")
+        return container
 
     def _port(self, name, inside):
         mapping = quiet(["podman", "port", name, f"{inside}/tcp"], "reading a port")
@@ -112,7 +153,7 @@ class Stack:
     def _start_containers(self):
         # PGDATA outside the image's volume path: no volume is created, and the
         # data (with real fsync) goes away with the container.
-        self._run_container(
+        self.pg = self._run_container(
             self.pg,
             [
                 "-e", "POSTGRES_USER=relay",
@@ -125,7 +166,7 @@ class Stack:
             ],
             env={"POSTGRES_PASSWORD": self.db_password},
         )
-        self._run_container(
+        self.mail = self._run_container(
             self.mail,
             [
                 "-e", "MP_MAX_MESSAGES=100000",
@@ -159,8 +200,8 @@ class Stack:
     def close(self):
         for server in self.servers:
             server.stop()
-        for name in self.created:
-            subprocess.run(["podman", "rm", "-f", "-v", name], capture_output=True)
+        for container in self.created:
+            subprocess.run(["podman", "rm", "-f", "-v", container], capture_output=True)
         self.created = []
         if self.owns_dir:
             shutil.rmtree(self.dir, ignore_errors=True)

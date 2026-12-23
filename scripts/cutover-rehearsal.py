@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Isolated rehearsal of the ADR-050/ADR-051 cutover (REL-017, TST-014).
 
-Builds the last server from before the change out of `git archive`, then proves
+Builds a server from before the change out of `git archive`, then proves
 on a throwaway database and mail capture:
 
   a. old server + new CLI: verify succeeds but the chosen password is ignored;
@@ -14,8 +14,8 @@ Usage, from anywhere in the repository:
     python3 scripts/cutover-rehearsal.py
 
 Optional environment:
-  OLD_REF      commit of the old server (default: the last main commit without
-               the change)
+  OLD_REF      commit of the old server (default: 13f7744, the main commit this
+               was last rehearsed against; it does not have the change)
   OLD_CLI      an existing `relay` binary from before the change; built from
                OLD_REF when unset
   BUILD_WAIT   command run before each cargo build (a shared build queue)
@@ -37,13 +37,14 @@ from isolated_stack import (  # noqa: E402
     VERIFY_SUBJECT,
     Failure,
     Stack,
+    cargo_build,
+    export_revision,
     main_guard,
     random_password,
-    require_free_disk,
 )
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OLD_REF = os.environ.get("OLD_REF", "d779d41")
+OLD_REF = os.environ.get("OLD_REF", "13f7744")
 NEW_MIGRATION = 6
 LOGIN_DELAY = 2.1  # ADR-047: after two failed logins the next one must wait 2 s.
 
@@ -52,25 +53,6 @@ def check(condition, step):
     if not condition:
         raise Failure(step)
     print(f"PASS {step}", flush=True)
-
-
-def build(source, target, packages, label, log_dir):
-    require_free_disk(ROOT)
-    wait = os.environ.get("BUILD_WAIT")
-    if wait:
-        subprocess.run([wait], check=True)
-    print(f"building {label}", flush=True)
-    command = ["cargo", "build", "--locked", "--offline"]
-    for package in packages:
-        command += ["-p", package]
-    env = {**os.environ, "CARGO_TARGET_DIR": target, "CARGO_BUILD_JOBS": "2"}
-    log_path = os.path.join(log_dir, f"build-{label}.log")
-    with open(log_path, "w") as log:
-        if subprocess.run(command, cwd=source, env=env, stdout=log, stderr=log).returncode:
-            with open(log_path) as failed:
-                sys.stderr.write("".join(failed.readlines()[-30:]))
-            raise Failure(f"build of {label}")
-    require_free_disk(ROOT)
 
 
 class Cli:
@@ -268,21 +250,13 @@ def rehearse(stack, old_server, old_cli_path, new_server, new_cli_path):
 
 def main():
     with Stack("rehearsal") as stack:
-        old_source = os.path.join(stack.dir, "old-source")
-        os.makedirs(old_source)
-        archive = os.path.join(stack.dir, "old.tar")
-        for command in (
-            ["git", "-C", ROOT, "archive", "--format=tar", "-o", archive, OLD_REF],
-            ["tar", "-xf", archive, "-C", old_source],
-        ):
-            if subprocess.run(command).returncode:
-                raise Failure("exporting the old revision")
+        old_source = export_revision(ROOT, OLD_REF, stack.dir)
         old_target = os.path.join(stack.dir, "old-target")
         old_cli = os.environ.get("OLD_CLI")
         packages = ["relay-server"] if old_cli else ["relay-server", "relay-cli"]
-        build(old_source, old_target, packages, "old", stack.dir)
+        cargo_build(old_source, old_target, packages, "old", stack.dir)
         new_target = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
-        build(ROOT, new_target, ["relay-server", "relay-cli"], "new", stack.dir)
+        cargo_build(ROOT, new_target, ["relay-server", "relay-cli"], "new", stack.dir)
         rehearse(
             stack,
             os.path.join(old_target, "debug", "relay-server"),
