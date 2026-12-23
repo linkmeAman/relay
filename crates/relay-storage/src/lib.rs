@@ -8,6 +8,7 @@ pub use recovery::*;
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, types::Type};
 use std::{
+    collections::HashMap,
     fmt::Write,
     path::Path,
     str::FromStr,
@@ -66,9 +67,10 @@ fn open_error(error: rusqlite::Error) -> StorageError {
 }
 
 /// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_read_state.sql"),
+    include_str!("../migrations/0003_receipt_cursors.sql"),
 ];
 
 /// The newest `user_version` this build can open (CE-024).
@@ -92,6 +94,31 @@ pub struct ConversationRow {
     pub last_sequence: SequenceNumber,
     /// Local activity time used to order the chat list.
     pub last_activity: String,
+    /// Cursors the server reported with this summary; empty on rows read back from the
+    /// store, where [`Store::receipt_cursors`] returns the confirmed values.
+    pub reported: ReportedCursors,
+}
+/// Optional receipt cursors of one server summary. `None` means the server did not
+/// report the cursor, so the stored value stays as it is (ADR-053 §2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReportedCursors {
+    /// The signed-in user's read cursor, as the server knows it.
+    pub last_read_sequence: Option<SequenceNumber>,
+    /// The peer's delivery cursor.
+    pub peer_delivered_sequence: Option<SequenceNumber>,
+    /// The peer's read cursor.
+    pub peer_read_sequence: Option<SequenceNumber>,
+}
+/// Server-confirmed cursors stored for one conversation; `0` means nothing is confirmed
+/// yet (ADR-053 §3). The local read cursor is [`ConversationOverview::last_read_sequence`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceiptCursors {
+    /// The signed-in user's read cursor that the server has confirmed.
+    pub synced_read_sequence: SequenceNumber,
+    /// The peer's delivery cursor.
+    pub peer_delivered_sequence: SequenceNumber,
+    /// The peer's read cursor.
+    pub peer_read_sequence: SequenceNumber,
 }
 /// Who wrote the newest item of a conversation (ADR-032 §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,9 +356,30 @@ impl Store {
                 peer_handle: r.get(2)?,
                 last_sequence: SequenceNumber(decode_sequence(r, 3)?),
                 last_activity: r.get(4)?,
+                reported: ReportedCursors::default(),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+    /// The server-confirmed cursors of one conversation, if it is known (ADR-053 §3).
+    pub fn receipt_cursors(
+        &self,
+        id: ConversationId,
+    ) -> Result<Option<ReceiptCursors>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT synced_read_sequence, peer_delivered_sequence, peer_read_sequence FROM conversations WHERE id = ?1",
+                [id.to_string()],
+                |r| {
+                    Ok(ReceiptCursors {
+                        synced_read_sequence: SequenceNumber(decode_sequence(r, 0)?),
+                        peer_delivered_sequence: SequenceNumber(decode_sequence(r, 1)?),
+                        peer_read_sequence: SequenceNumber(decode_sequence(r, 2)?),
+                    })
+                },
+            )
+            .optional()?)
     }
     /// Chat-list rows, newest activity first; `own` is the signed-in user (ADR-032 §2).
     pub fn overviews(&self, own: UserId) -> Result<Vec<ConversationOverview>, StorageError> {
@@ -372,6 +420,7 @@ impl Store {
                     peer_handle: r.get(2)?,
                     last_sequence: SequenceNumber(decode_sequence(r, 3)?),
                     last_activity: r.get(4)?,
+                    reported: ReportedCursors::default(),
                 };
                 let pending: Option<Vec<u8>> = r.get(6)?;
                 let confirmed: Option<String> = r.get(8)?;
@@ -605,34 +654,27 @@ impl Store {
     ) -> Result<(), StorageError> {
         let cursor = encode_sequence(head.0)?;
         let tx = self.conn.transaction()?;
-        // Read cursors are local state the server can't resend (ADR-032 §1).
-        let read_cursors: Vec<(String, i64)> = {
-            let mut s = tx.prepare("SELECT id, last_read_sequence FROM conversations")?;
-            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()?
+        // The local read cursor is state the server can't resend (ADR-032 §1), and it may
+        // leave out the confirmed cursors (ADR-053 §2).
+        let known: HashMap<String, StoredCursors> = {
+            let mut s = tx.prepare("SELECT id, last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence FROM conversations")?;
+            s.query_map([], |r| {
+                Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]))
+            })?
+            .collect::<Result<_, _>>()?
         };
         tx.execute("DELETE FROM messages", [])?;
         tx.execute("DELETE FROM conversations", [])?;
         for conversation in &snapshot.conversations {
             upsert_conversation(&tx, conversation)?;
+            let known = known.get(&conversation.id.to_string());
+            reset_cursors(&tx, conversation, known)?;
         }
         for message in &snapshot.messages {
             if insert_message(&tx, message)? == 0 {
                 return Err(StorageError::Database);
             }
             update_activity(&tx, message)?;
-        }
-        // A conversation new to this device starts fully read, so a reset never
-        // invents an unread flood; a known one keeps its cursor, clamped.
-        tx.execute(
-            "UPDATE conversations SET last_read_sequence = last_sequence",
-            [],
-        )?;
-        for (id, read) in &read_cursors {
-            tx.execute(
-                "UPDATE conversations SET last_read_sequence = min(?2, last_sequence) WHERE id = ?1",
-                params![id, read],
-            )?;
         }
         tx.execute(
             "UPDATE sync_state SET event_cursor = ?1 WHERE id = 1",
@@ -642,8 +684,74 @@ impl Store {
         Ok(())
     }
 }
+/// The local read cursor, then the synced read, peer delivery and peer read cursors.
+type StoredCursors = [i64; 4];
+
+/// A reported cursor as a SQL value. One too large for SQLite is cut to the largest value
+/// it has; every statement then limits it to `last_sequence`.
+fn reported_cursor(value: Option<SequenceNumber>) -> Option<i64> {
+    value.map(|value| i64::try_from(value.0).unwrap_or(i64::MAX))
+}
+/// Inserts or updates a summary. It can be older than events already applied, so neither
+/// `last_sequence` nor a confirmed cursor moves backwards. The local read cursor is not
+/// touched. `min` with an absent (NULL) report is NULL, which counts as 0 here.
 fn upsert_conversation(conn: &Connection, c: &ConversationRow) -> Result<(), StorageError> {
-    conn.execute("INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, last_sequence=max(last_sequence, excluded.last_sequence), last_activity=max(last_activity, excluded.last_activity)", params![c.id.to_string(), c.peer_user_id.to_string(), c.peer_handle, encode_sequence(c.last_sequence.0)?, c.last_activity])?;
+    conn.execute(
+        "INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity, synced_read_sequence, peer_delivered_sequence, peer_read_sequence) \
+         VALUES (?1, ?2, ?3, ?4, ?5, coalesce(min(?6, ?4), 0), coalesce(min(?7, ?4), 0), coalesce(min(?8, ?4), 0)) \
+         ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, \
+         last_sequence=max(last_sequence, excluded.last_sequence), last_activity=max(last_activity, excluded.last_activity), \
+         synced_read_sequence=max(synced_read_sequence, coalesce(min(?6, max(last_sequence, excluded.last_sequence)), 0)), \
+         peer_delivered_sequence=max(peer_delivered_sequence, coalesce(min(?7, max(last_sequence, excluded.last_sequence)), 0)), \
+         peer_read_sequence=max(peer_read_sequence, coalesce(min(?8, max(last_sequence, excluded.last_sequence)), 0))",
+        params![
+            c.id.to_string(),
+            c.peer_user_id.to_string(),
+            c.peer_handle,
+            encode_sequence(c.last_sequence.0)?,
+            c.last_activity,
+            reported_cursor(c.reported.last_read_sequence),
+            reported_cursor(c.reported.peer_delivered_sequence),
+            reported_cursor(c.reported.peer_read_sequence),
+        ],
+    )?;
+    Ok(())
+}
+/// Sets the cursors of a conversation that a snapshot reset has just inserted again.
+///
+/// The snapshot is read after the events this device applied, so a reported cursor
+/// replaces the stored one even when it is lower: the server lost data. An absent one
+/// keeps the stored value exactly (ADR-053 §2). The local read cursor takes the further
+/// of both read positions, limited to `last_sequence`: messages above it no longer exist
+/// on the server, and a higher cursor would hide the next new ones as read.
+///
+/// A conversation new to this device (`known` is `None`) starts fully read, so a reset
+/// never invents an unread flood (ADR-032 §1); only reported cursors count as confirmed.
+fn reset_cursors(
+    conn: &Connection,
+    c: &ConversationRow,
+    known: Option<&StoredCursors>,
+) -> Result<(), StorageError> {
+    let [local_read, synced_read, delivered, peer_read] =
+        known.copied().unwrap_or([i64::MAX, 0, 0, 0]);
+    conn.execute(
+        "UPDATE conversations SET \
+         last_read_sequence = min(max(?2, coalesce(?3, 0)), last_sequence), \
+         synced_read_sequence = coalesce(min(?3, last_sequence), ?4), \
+         peer_delivered_sequence = coalesce(min(?5, last_sequence), ?6), \
+         peer_read_sequence = coalesce(min(?7, last_sequence), ?8) \
+         WHERE id = ?1",
+        params![
+            c.id.to_string(),
+            local_read,
+            reported_cursor(c.reported.last_read_sequence),
+            synced_read,
+            reported_cursor(c.reported.peer_delivered_sequence),
+            delivered,
+            reported_cursor(c.reported.peer_read_sequence),
+            peer_read,
+        ],
+    )?;
     Ok(())
 }
 fn upsert_message(

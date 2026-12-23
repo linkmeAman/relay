@@ -21,7 +21,7 @@ pub use account::{
 pub use chat::{ChatService, Me, network::NetworkChatApi, ports::ChatApi, store::StoreHandle};
 pub use chat_runtime::{
     ConfirmedMessage, ConversationOverview, ConversationRow, OpenOutcome, PendingSend,
-    PendingStatus, PreviewKind, PreviewState,
+    PendingStatus, PreviewKind, PreviewState, ReportedCursors,
 };
 pub use error::CoreError;
 pub use relay_domain::{DeviceId, SequenceNumber, SessionId, UserId};

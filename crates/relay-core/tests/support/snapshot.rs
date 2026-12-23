@@ -2,7 +2,9 @@ use super::*;
 use relay_core::chat::sync_driver::{ChatChange, SyncHandle};
 use relay_domain::{SequenceNumber, UserId};
 use relay_protocol::{Event, EventType, SyncCaughtUp};
-use relay_storage::{ConfirmedMessage, ConversationRow, PendingSend, PendingStatus, Store};
+use relay_storage::{
+    ConfirmedMessage, ConversationRow, PendingSend, PendingStatus, ReportedCursors, Store,
+};
 use std::{collections::VecDeque, path::PathBuf};
 
 #[derive(Default)]
@@ -130,6 +132,7 @@ fn row(c: &ConversationSummary) -> ConversationRow {
         peer_handle: c.peer.handle.clone(),
         last_sequence: c.last_sequence,
         last_activity: c.created_at.clone(),
+        reported: ReportedCursors::default(),
     }
 }
 fn confirmed(c: ConversationId, m: &MessageSummary) -> ConfirmedMessage {
@@ -506,4 +509,40 @@ async fn sync_snapshot_reset_ignores_abandoned_completion() {
         h.state(SyncState::Live).await;
         h.script_consumed().await;
     }
+}
+
+/// ADR-053 §2: a reset stores reported cursors; one from a server that omits them keeps
+/// what was confirmed.
+#[tokio::test]
+async fn sync_snapshot_reset_stores_reported_receipt_cursors_and_keeps_absent_ones() {
+    let a = conversation(10);
+    let mut reported = a.clone();
+    reported.last_read_sequence = Some(SequenceNumber(2));
+    reported.peer_delivered_sequence = Some(SequenceNumber(3));
+    reported.peer_read_sequence = Some(SequenceNumber(1));
+    let mut script = Script::default();
+    for summary in [reported, a.clone()] {
+        script.list(None, vec![summary], None);
+        script.history(a.id, None, Ok(vec![]));
+    }
+    let mut h = Harness::start(script).await;
+    for head in [5, 9] {
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+        let store = h.store();
+        let cursors = store.receipt_cursors(a.id).unwrap().unwrap();
+        assert_eq!(
+            (
+                cursors.synced_read_sequence,
+                cursors.peer_delivered_sequence,
+                cursors.peer_read_sequence,
+            ),
+            (SequenceNumber(2), SequenceNumber(3), SequenceNumber(1)),
+            "reset to {head}"
+        );
+        let own = support::stored("").user_id;
+        let overview = store.overview(own, a.id).unwrap().unwrap();
+        assert_eq!(overview.last_read_sequence, SequenceNumber(2));
+    }
+    h.script_consumed().await;
 }

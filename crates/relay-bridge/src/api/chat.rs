@@ -592,6 +592,7 @@ mod tests {
                 peer_handle: "bob".into(),
                 last_sequence: SequenceNumber(9),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                reported: relay_core::ReportedCursors::default(),
             },
             last_read_sequence: SequenceNumber(4),
             preview: Some("hi".into()),

@@ -1,5 +1,6 @@
 //! ADR-029 reset: fetch everything before atomically replacing synced state.
 use super::{
+    conversation_row,
     ports::ChatApi,
     store::StoreHandle,
     sync_driver::{ChatChange, still_current},
@@ -7,7 +8,7 @@ use super::{
 use crate::{AccountApi, AccountService, CoreError, account::session::SessionStamp};
 use relay_domain::EventSeq;
 use relay_protocol::http::{HISTORY_DEFAULT_LIMIT, HistoryQuery};
-use relay_storage::{ConfirmedMessage, ConversationRow, Snapshot};
+use relay_storage::{ConfirmedMessage, Snapshot};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -40,17 +41,7 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
         };
         snapshot
             .conversations
-            .extend(
-                page.conversations
-                    .into_iter()
-                    .map(|summary| ConversationRow {
-                        id: summary.id,
-                        peer_user_id: summary.peer.user_id,
-                        peer_handle: summary.peer.handle,
-                        last_sequence: summary.last_sequence,
-                        last_activity: summary.created_at,
-                    }),
-            );
+            .extend(page.conversations.into_iter().map(conversation_row));
         match page.next_cursor {
             Some(next) => cursor = Some(next),
             None => break,

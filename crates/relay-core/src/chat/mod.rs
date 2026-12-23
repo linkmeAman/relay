@@ -21,6 +21,7 @@ use relay_protocol::{
 };
 use relay_storage::{
     ConfirmedMessage, ConversationOverview, ConversationRow, PendingSend, PendingStatus,
+    ReportedCursors,
 };
 use std::{
     fmt,
@@ -79,6 +80,23 @@ impl Me {
             handle: field("handle")?,
             email: field("email")?,
         })
+    }
+}
+
+/// The one mapping of a server summary to a local row, so that every path stores the
+/// same fields (ADR-053 §2).
+fn conversation_row(summary: ConversationSummary) -> ConversationRow {
+    ConversationRow {
+        id: summary.id,
+        peer_user_id: summary.peer.user_id,
+        peer_handle: summary.peer.handle,
+        last_sequence: summary.last_sequence,
+        last_activity: summary.created_at,
+        reported: ReportedCursors {
+            last_read_sequence: summary.last_read_sequence,
+            peer_delivered_sequence: summary.peer_delivered_sequence,
+            peer_read_sequence: summary.peer_read_sequence,
+        },
     }
 }
 
@@ -216,13 +234,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         Ok(value)
     }
     async fn save_conversation(&self, summary: ConversationSummary) -> Result<(), CoreError> {
-        let row = ConversationRow {
-            id: summary.id,
-            peer_user_id: summary.peer.user_id,
-            peer_handle: summary.peer.handle,
-            last_sequence: summary.last_sequence,
-            last_activity: summary.created_at,
-        };
+        let row = conversation_row(summary);
         let write = self.store.run(move |s| s.upsert_conversation(&row));
         #[cfg(test)]
         let write = crate::chat_runtime::report_if_pending(write, self.write_waiting.as_ref());

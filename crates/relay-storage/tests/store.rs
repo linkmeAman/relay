@@ -56,6 +56,7 @@ fn conversation() -> relay_storage::ConversationRow {
         peer_handle: "peer".into(),
         last_sequence: SequenceNumber(2),
         last_activity: "2026-01-01".into(),
+        reported: relay_storage::ReportedCursors::default(),
     }
 }
 fn message(id: &str, sequence: i64) -> relay_storage::ConfirmedMessage {

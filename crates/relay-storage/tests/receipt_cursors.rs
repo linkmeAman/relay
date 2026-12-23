@@ -1,0 +1,278 @@
+#![allow(clippy::unwrap_used)]
+//! Server-confirmed receipt cursors: summary upserts, event batches and snapshot resets
+//! (ADR-053 §2, §3; ADR-032 §1).
+
+use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
+use relay_storage::{
+    ConfirmedMessage, ConversationRow, ReceiptCursors, ReportedCursors, Snapshot, Store,
+};
+
+const CHAT: u64 = 0xc;
+
+fn uuid(n: u64) -> String {
+    format!("00000000-0000-0000-0000-{n:012x}")
+}
+fn chat() -> ConversationId {
+    uuid(CHAT).parse().unwrap()
+}
+fn own() -> UserId {
+    uuid(0xa).parse().unwrap()
+}
+fn new_store(dir: &tempfile::TempDir) -> Store {
+    Store::open(dir.path().join("store.db"), &[41; 32]).unwrap()
+}
+/// `(last_read_sequence, peer_delivered_sequence, peer_read_sequence)` as reported.
+type Report = (Option<u64>, Option<u64>, Option<u64>);
+const ABSENT: Report = (None, None, None);
+
+fn all(value: u64) -> Report {
+    (Some(value), Some(value), Some(value))
+}
+fn row(last_sequence: u64, (read, delivered, peer_read): Report) -> ConversationRow {
+    ConversationRow {
+        id: chat(),
+        peer_user_id: uuid(0xb).parse().unwrap(),
+        peer_handle: "bob".into(),
+        last_sequence: SequenceNumber(last_sequence),
+        last_activity: "2026-12-01T00:00:00Z".into(),
+        reported: ReportedCursors {
+            last_read_sequence: read.map(SequenceNumber),
+            peer_delivered_sequence: delivered.map(SequenceNumber),
+            peer_read_sequence: peer_read.map(SequenceNumber),
+        },
+    }
+}
+/// `(synced_read_sequence, peer_delivered_sequence, peer_read_sequence)` as stored.
+fn confirmed(store: &Store) -> (u64, u64, u64) {
+    let ReceiptCursors {
+        synced_read_sequence,
+        peer_delivered_sequence,
+        peer_read_sequence,
+    } = store.receipt_cursors(chat()).unwrap().unwrap();
+    (
+        synced_read_sequence.0,
+        peer_delivered_sequence.0,
+        peer_read_sequence.0,
+    )
+}
+fn local_read(store: &Store) -> u64 {
+    let overview = store.overview(own(), chat()).unwrap().unwrap();
+    overview.last_read_sequence.0
+}
+/// A chat at sequence 10, read locally up to `read`, with confirmed cursors 6, 8 and 5.
+fn known_chat(dir: &tempfile::TempDir, read: u64) -> Store {
+    let store = new_store(dir);
+    store
+        .upsert_conversation(&row(10, (Some(6), Some(8), Some(5))))
+        .unwrap();
+    store.mark_read(chat(), SequenceNumber(read)).unwrap();
+    assert_eq!(confirmed(&store), (6, 8, 5));
+    assert_eq!(local_read(&store), read);
+    store
+}
+fn reset(store: &mut Store, conversation: ConversationRow) {
+    let snapshot = Snapshot {
+        conversations: vec![conversation],
+        messages: vec![],
+    };
+    store.reset_snapshot(&snapshot, EventSeq(20)).unwrap();
+}
+
+#[test]
+fn unknown_conversation_has_no_receipt_cursors() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(new_store(&dir).receipt_cursors(chat()).unwrap(), None);
+}
+
+// Ordinary summary upsert.
+
+#[test]
+fn upsert_of_a_new_chat_stores_reported_cursors_up_to_last_sequence() {
+    for (report, expected) in [
+        ((Some(3), Some(4), Some(2)), (3, 4, 2)),
+        (all(10), (10, 10, 10)),
+        (all(11), (10, 10, 10)),
+        (all(u64::MAX), (10, 10, 10)),
+        (all(0), (0, 0, 0)),
+        (ABSENT, (0, 0, 0)),
+        ((None, Some(4), None), (0, 4, 0)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = new_store(&dir);
+        store.upsert_conversation(&row(10, report)).unwrap();
+        assert_eq!(confirmed(&store), expected, "{report:?}");
+        assert_eq!(local_read(&store), 0, "{report:?}");
+    }
+}
+
+#[test]
+fn upsert_of_a_known_chat_never_moves_a_confirmed_cursor_backwards() {
+    for (last_sequence, report, expected) in [
+        // Higher values advance, each cursor on its own.
+        (10, (Some(7), Some(9), Some(8)), (7, 9, 8)),
+        (10, (Some(7), None, None), (7, 8, 5)),
+        // An answer older than the applied events changes nothing.
+        (10, all(1), (6, 8, 5)),
+        (4, all(4), (6, 8, 5)),
+        (10, ABSENT, (6, 8, 5)),
+        // Values above the sequence the row has after the upsert are cut to it.
+        (10, all(11), (10, 10, 10)),
+        (12, all(u64::MAX), (12, 12, 12)),
+        // An older summary keeps the row at 10, and 10 is the limit, not 9.
+        (9, all(11), (10, 10, 10)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = known_chat(&dir, 7);
+        store
+            .upsert_conversation(&row(last_sequence, report))
+            .unwrap();
+        assert_eq!(confirmed(&store), expected, "{last_sequence} {report:?}");
+        // The local read position of this device is not touched.
+        assert_eq!(local_read(&store), 7, "{last_sequence} {report:?}");
+    }
+}
+
+#[test]
+fn upsert_keeps_a_confirmed_cursor_above_last_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = known_chat(&dir, 7);
+    // The server lost messages and does not report cursors: kept exactly, above 3.
+    reset(&mut store, row(3, ABSENT));
+    assert_eq!(confirmed(&store), (6, 8, 5));
+    store.upsert_conversation(&row(3, all(3))).unwrap();
+    assert_eq!(confirmed(&store), (6, 8, 5));
+}
+
+// Event batches.
+
+#[test]
+fn batch_stores_reported_cursors_with_the_same_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = new_store(&dir);
+    let mut apply = |conversation, cursor| {
+        store
+            .apply_batch_with_conversations(&[conversation], &[], EventSeq(cursor), own())
+            .unwrap();
+        confirmed(&store)
+    };
+    let first = row(10, (Some(3), Some(4), Some(11)));
+    assert_eq!(apply(first.clone(), 1), (3, 4, 10));
+    // Replaying the batch gives the same state (CE-030).
+    assert_eq!(apply(first, 1), (3, 4, 10));
+    assert_eq!(apply(row(10, all(5)), 2), (5, 5, 10));
+    assert_eq!(apply(row(10, all(2)), 3), (5, 5, 10));
+    assert_eq!(apply(row(10, ABSENT), 4), (5, 5, 10));
+}
+
+#[test]
+fn failed_batch_rolls_back_cursors_with_the_event_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = known_chat(&dir, 7);
+    let orphan = ConfirmedMessage {
+        id: uuid(0x101).parse().unwrap(),
+        conversation_id: uuid(0xdead).parse().unwrap(),
+        sender_id: uuid(0xb).parse().unwrap(),
+        client_message_id: uuid(0x201).parse().unwrap(),
+        sequence_number: SequenceNumber(1),
+        body: b"hi".to_vec(),
+        created_at: "2026-12-01T00:00:01Z".into(),
+        parked: false,
+    };
+    assert!(
+        store
+            .apply_batch_with_conversations(&[row(12, all(12))], &[orphan], EventSeq(9), own())
+            .is_err()
+    );
+    assert_eq!(confirmed(&store), (6, 8, 5));
+    assert_eq!(store.cursor().unwrap(), EventSeq(0));
+    store
+        .apply_batch_with_conversations(&[row(12, all(12))], &[], EventSeq(9), own())
+        .unwrap();
+    assert_eq!(confirmed(&store), (12, 12, 12));
+    assert_eq!(store.cursor().unwrap(), EventSeq(9));
+}
+
+// Snapshot reset.
+
+#[test]
+fn reset_replaces_confirmed_cursors_of_a_known_chat_with_reported_values() {
+    for (last_sequence, report, expected) in [
+        (12, (Some(7), Some(12), Some(9)), (7, 12, 9)),
+        // Lower than stored: the server lost data, so its value wins.
+        (12, (Some(1), Some(2), Some(0)), (1, 2, 0)),
+        (12, all(13), (12, 12, 12)),
+        (4, all(u64::MAX), (4, 4, 4)),
+        // Absent: kept exactly, also above the new last_sequence.
+        (12, ABSENT, (6, 8, 5)),
+        (4, ABSENT, (6, 8, 5)),
+        (4, (Some(3), None, Some(9)), (3, 8, 4)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = known_chat(&dir, 7);
+        reset(&mut store, row(last_sequence, report));
+        assert_eq!(confirmed(&store), expected, "{last_sequence} {report:?}");
+    }
+}
+
+#[test]
+fn reset_of_a_new_chat_starts_read_but_confirms_only_reported_values() {
+    for (report, expected) in [
+        ((Some(3), Some(4), Some(2)), (3, 4, 2)),
+        (all(11), (10, 10, 10)),
+        (all(u64::MAX), (10, 10, 10)),
+        (all(0), (0, 0, 0)),
+        (ABSENT, (0, 0, 0)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = new_store(&dir);
+        reset(&mut store, row(10, report));
+        assert_eq!(confirmed(&store), expected, "{report:?}");
+        // Fully read here (ADR-032 §1), but never claimed as confirmed by the server.
+        assert_eq!(local_read(&store), 10, "{report:?}");
+    }
+}
+
+#[test]
+fn reset_takes_the_further_read_position_up_to_last_sequence() {
+    for (local, last_sequence, server, expected) in [
+        // Another device read further.
+        (2, 12, Some(9), 9),
+        // This device read further than the server knows; the intent stays.
+        (7, 12, Some(3), 7),
+        (7, 12, Some(0), 7),
+        (7, 12, None, 7),
+        (7, 12, Some(13), 12),
+        // Snapshot behind the local cursor: the server lost those messages, so keeping 7
+        // would hide the next new messages as read.
+        (7, 4, Some(2), 4),
+        (7, 4, None, 4),
+        (7, 4, Some(9), 4),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = known_chat(&dir, local);
+        reset(&mut store, row(last_sequence, (server, None, None)));
+        assert_eq!(
+            local_read(&store),
+            expected,
+            "{local} {last_sequence} {server:?}"
+        );
+    }
+}
+
+#[test]
+fn failed_reset_rolls_back_every_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = known_chat(&dir, 7);
+    let mut second = row(3, all(3));
+    second.id = uuid(0xd).parse().unwrap();
+    // SQLite has no value for this sequence, so the reset fails after the first row.
+    second.last_sequence = SequenceNumber(u64::MAX);
+    let snapshot = Snapshot {
+        conversations: vec![row(12, all(1)), second],
+        messages: vec![],
+    };
+    assert!(store.reset_snapshot(&snapshot, EventSeq(20)).is_err());
+    assert_eq!(confirmed(&store), (6, 8, 5));
+    assert_eq!(local_read(&store), 7);
+    assert_eq!(store.cursor().unwrap(), EventSeq(0));
+}
