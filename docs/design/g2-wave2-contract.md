@@ -178,7 +178,7 @@ impl<U: UnitOfWork, UR: UserRepository<U::Tx>, DU: DeviceUnitOfWork<Tx = U::Tx>,
 ## 6. Open Questions (not decided by `CONTEXT.md`)
 
 1. **`REL-016` message exchange scope (owner decision pending):** Never decided here; keep `W2-10` / `W2-13` scoped to WS auth/refresh/revocation until the owner decides minimal G2 message exchange vs G3.
-2. **Live `4002` revocation bus (`SEC-011`, `CONTEXT §3`):** `redis` is not in root `Cargo.toml`; clarify whether wave-2 uses an in-process revocation broadcast port first or adds `redis`.
+2. **Live revocation bus (decided; implementation outstanding):** Accepted ADR-055 selects workspace `redis = "=1.8.5"`, defaults disabled, `tokio-comp` only, owned by `relay-server`; ADR-054 supplies revocation timing and recovery limits. `redis` is not yet in root `Cargo.toml`; in-process kicks do not satisfy cross-instance `user:{id}` control. Follow the [Redis outage runbook](../runbooks/redis-outage.md) and retain the first-PR evidence requirements in `13_workflow.md` (WF rules).
 3. **Email delivery failure on `register`:** Clarify whether `register` rolls back the user if `EmailSender::send` fails or dispatches asynchronously via a bounded queue (`BE-032`, `T2 §2.4`).
 4. **Startup env & SMTP TLS policy (`BE-047`, `T2 §2.6`):** Confirm env var names (`RELAY_PASETO_ACTIVE_KID`, `RELAY_PASETO_KEYS`, `RELAY_EMAIL_BASE_URL`, `RELAY_SMTP_URL`, `RELAY_SMTP_FROM`) and prod TLS/auth enforcement on `SmtpEmailSender`.
 5. **`devices.last_seen_at`:** Clarify whether `last_seen_at` is set only at login or updated on `refresh` and `/v1/ws` upgrade.

@@ -216,9 +216,11 @@
 - **Level:** MUST
 - **Rule:** Before Gate `G4` passes, automated tests MUST prove that revoking a device or session sets `revoked_at`, publishes on `user:{id}`, immediately stops matching connection work on notification, attempts `4002` delivery when writable, and rejects subsequent requests. Tests MUST verify successful delivery when writable and forced transport drop/ownership cleanup for blocked sockets within ADR-052's single 2-second closure deadline (normal scheduling latency excluded), without requiring peer receipt of `4002`.
 - **Why:** Proves immediate server-side loss of access and bounded closure independently of close-frame delivery.
-- **Source:** doc 01 §4; doc 03 §6; ADR-017; ADR-052
+- **Source:** doc 01 §4; doc 03 §6; ADR-017; ADR-052; ADR-054; ADR-055
 - **Enforced by:** gate-review:G4; ci:cargo-test; test:token-reuse-and-revocation
 - **Gate:** G4
+
+Redis evidence must also cover ADR-054's recovery and pre-expiry fail-closed bounds using ADR-055's pinned image; that implementation and coverage remain outstanding. The existing in-process revocation tests do not satisfy the cross-instance requirement.
 
 ### REL-025 — Metrics, redacted logs, and health endpoints verified
 - **Level:** MUST

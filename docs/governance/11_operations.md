@@ -130,10 +130,10 @@ Observability redaction follows SEC-001 in `09_security_privacy.md`.
 
 ### OPS-016 — Readiness endpoint
 - **Level:** MUST
-- **Rule:** `/readyz` MUST check PostgreSQL only; Redis outage MUST report degraded status with a metric and alert without making readiness fail.
+- **Rule:** `/readyz` MUST check PostgreSQL only; Redis outage MUST report degraded status with a metric and alert without making readiness fail. Redis revocation recovery MUST obey ADR-054's bounded connection/command waits, jittered reconnect, batch pacing, pool-inclusive timeout and subscription/epoch limits (see `04_backend.md`, BE rules).
 - **Why:** Keeps Redis outages from removing healthy servers from service.
-- **Source:** doc 04 §3; ADR-049; GOV
-- **Enforced by:** review:Does the evidence show that `/readyz` MUST check PostgreSQL only, Redis outage MUST report degraded status with a metric and alert without making readiness fail?
+- **Source:** doc 04 §3; ADR-049; GOV; ADR-054
+- **Enforced by:** review:Does readiness depend only on PostgreSQL, with Redis degradation metric and alert, and does revocation recovery obey ADR-054 limits?
 - **Gate:** G2
 
 ### OPS-017 — Metrics endpoint
@@ -306,10 +306,10 @@ Migration compatibility follows `04_backend.md` (BE rules).
 
 ### OPS-036 — Redis outage runbook
 - **Level:** MUST
-- **Rule:** A Redis outage runbook MUST exist in `docs/runbooks/` with trigger, diagnosis, action, and verification.
+- **Rule:** A Redis outage runbook MUST exist in `docs/runbooks/` with trigger, diagnosis, action, and verification, reflecting ADR-054's recovery and fail-closed timing and ADR-055's client/image and deployment TLS requirements.
 - **Why:** Provides a repeatable Redis outage response.
-- **Source:** doc 01 §8; GOV
-- **Enforced by:** review:Does the evidence show that A Redis outage runbook MUST exist in `docs/runbooks/` with trigger, diagnosis, action, and verification?
+- **Source:** doc 01 §8; GOV; ADR-054; ADR-055
+- **Enforced by:** review:Does docs/runbooks/redis-outage.md cover trigger, diagnosis, action and verification under ADR-054/055, with implementation and drill gaps explicit?
 - **Gate:** G7
 
 ### OPS-037 — Reconnect storm runbook

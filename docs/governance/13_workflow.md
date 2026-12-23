@@ -140,19 +140,23 @@
 
 ### WF-017 — Workspace-level Rust dependency declarations
 - **Level:** MUST
-- **Rule:** Shared Rust dependencies MUST declare their version and default feature set in the root `Cargo.toml` `[workspace.dependencies]` table and be referenced by crates via `workspace = true`.
+- **Rule:** Shared Rust dependencies MUST declare their version and default feature set in the root `Cargo.toml` `[workspace.dependencies]` table and be referenced by crates via `workspace = true`. Redis MUST use version requirement `=1.8.5`, `default-features = false`, `features = ["tokio-comp"]`, with only `relay-server` using it and the existing `deny.toml` direct-parent wrapper retained; commit the application lockfile.
 - **Why:** Prevents version fragmentation and duplicate compilation across workspace crates.
-- **Source:** doc 03 §2; doc 04 §1
+- **Source:** doc 03 §2; doc 04 §1; ADR-055
 - **Enforced by:** ci:cargo-deny; review:Are shared Rust dependencies declared in root Cargo.toml [workspace.dependencies]?
 - **Gate:** G0
+
+ADR-055 enables no Redis TLS feature; decide and enable TLS before deployment. The client dependency is selected, not yet added.
 
 ### WF-018 — Concrete feature need and vetting for new dependencies
 - **Level:** MUST
 - **Rule:** Adding a Rust crate or Flutter package MUST serve an active concrete feature and document a PR review of license compatibility, active maintenance, known advisories, and Android/iOS platform support (plus package size for mobile deps; see `08_ui_design_and_decisions.md`, UID rules).
 - **Why:** Avoids supply-chain bloat, unmaintained crates, and unexpected mobile cross-compilation failures.
-- **Source:** doc 03 §2; doc 03 §6; GOV
+- **Source:** doc 03 §2; doc 03 §6; GOV; ADR-055
 - **Enforced by:** ci:cargo-deny; review:Does the PR document feature need, license, maintenance, advisories, and mobile support for each new dependency?
 - **Gate:** G0
+
+Before the first Redis PR merges, ADR-055 requires binary size impact, ordered message handling while commands are pending, cancellation/shutdown evidence, passing `cargo deny check` and `cargo audit`, and the full dependency review including Android/iOS support and current advisories. These properties remain unproven; review the resolved dependency graph and licences in that PR. Redis 7.4 uses RSALv2 or SSPLv1, neither open source; retain ADR-055's image-licence constraints in the review.
 
 ### WF-019 — Framework-class dependencies require an Accepted ADR
 - **Level:** MUST
@@ -164,9 +168,9 @@
 
 ### WF-020 — Continuous license, source, and vulnerability audits
 - **Level:** MUST
-- **Rule:** `cargo deny check` (enforcing `deny.toml` licenses, banned crates, and allowed sources) and `cargo audit` MUST run on PRs touching dependencies and on a scheduled CI workflow (`.github/workflows/audit.yml`), blocking merge or release on unaddressed failures.
+- **Rule:** `cargo deny check` (enforcing `deny.toml` licenses, banned crates, and allowed sources) and `cargo audit` MUST run on PRs touching dependencies and on a scheduled CI workflow (`.github/workflows/audit.yml`), blocking merge or release on unaddressed failures. Redis implementation MUST add ADR-055's crate-scoped `xxhash-rust` exception for `BSL-1.0` without widening the global licence allow list.
 - **Why:** Detects newly disclosed vulnerabilities and forbidden licenses before binaries ship.
-- **Source:** doc 03 §6; doc 03 §10; doc 04 §1
+- **Source:** doc 03 §6; doc 03 §10; doc 04 §1; ADR-055
 - **Enforced by:** ci:cargo-deny; ci:cargo-audit; ci:audit.yml
 - **Gate:** G0
 

@@ -1,16 +1,16 @@
 # G2 Auth Threat Model
 
-> Target: ADR-050/051; code follows in the implementation PR.
+> Target: ADR-050/051 and ADR-054/055; code follows in implementation PRs. Redis is not used by code yet; cross-instance revocation and timing evidence remain outstanding.
 
 Lane H · task T2 (`IDEA/DOC`) · branch `g2/t2` · `≤ 200` lines.
-Sources: `g2/CONTEXT.md` (§2, §5, §6, §8), `ADR-017`, `ADR-022`, `ADR-023`/`ADR-031` (partially superseded by `ADR-050`/`ADR-051`), `ADR-024`, `ADR-047` (login delays), `ADR-050`/`ADR-051` (target authentication), `ADR-052` (closure), `09_security_privacy.md` (`SEC-*`), `04_backend.md` (`BE-030/035/036`), `11_operations.md` (`OPS-024/031/038`), `12_release_gates.md` (`REL-014..017/023..025`), `02_architecture.md` (`ARC-*`).
+Sources: `g2/CONTEXT.md` (§2, §5, §6, §8), `ADR-017`, `ADR-022`, `ADR-023`/`ADR-031` (partially superseded by `ADR-050`/`ADR-051`), `ADR-024`, `ADR-047` (login delays), `ADR-050`/`ADR-051` (target authentication), `ADR-052` (closure), `ADR-054` (revocation bounds), `ADR-055` (Redis client/image), `09_security_privacy.md` (`SEC-*`), `04_backend.md` (`BE-030/035/036`), `11_operations.md` (`OPS-024/031/038`), `12_release_gates.md` (`REL-014..017/023..025`), `02_architecture.md` (`ARC-*`).
 Scope: HTTP auth, identity, sessions, devices, email flows, and observability in `server/relay-server`. Gaps below are marked **Proposed** for the owner (not decided here).
 
 ## 1. Trust Boundaries & Assumptions
 
 - Untrusted clients over public networks terminate TLS before `relay-server` (`SEC-023`; plaintext loopback allowed only in local dev/test).
 - PostgreSQL and SMTP servers are trusted internal/configured services; `EmailSender` (`lettre`) and SQLx repos sit behind ports (`ARC-012`, `ARC-022/024`).
-- Redis-backed live WebSocket revocation (`4002`, `SEC-011`, `REL-024`) lands with WS work; wave-2 HTTP revokes DB sessions immediately.
+- Redis-backed live WebSocket revocation (`4002`, `SEC-011`, `REL-024`) is required but unimplemented. PostgreSQL remains authoritative; ADR-054 bounds recovery and pre-expiry checks. ADR-055 selects a client without TLS features, so decide and enable Redis TLS before deployment; plaintext is limited to loopback local development/test harnesses (`SEC-023`).
 
 ## 2. STRIDE Analysis by Asset
 
@@ -32,7 +32,7 @@ Scope: HTTP auth, identity, sessions, devices, email flows, and observability in
 | **R** | Unattributed API actions | **Decided:** Verified claims bind every request to `sub` (`user_id`), `did` (`device_id`), `sid` (`session_id`) (`SEC-004`). |
 | **I** | Token or signing-key theft | **Decided:** Engine memory only on mobile (`SEC-028`), WS `Authorization: Bearer` header (never query string, `SEC-008/009`, `ADR-017`), TLS (`SEC-023`), redacted logs (`SEC-001`), no repo/binary secrets (`SEC-032`). **Gap — Proposed:** define keyring env/KMS config format and `docs/runbooks/` rotation + emergency key-revocation runbook (`SEC-007`, `OPS-038`). |
 | **D** | Outage during key rotation or expiry | **Decided:** Multi-`kid` verifier keyring (active + previous) (`ADR-024`, `SEC-007`); in-band WS refresh avoids reconnect storms (`ADR-017`, `SEC-010`). |
-| **E** | Revoked session still accepted | **Decided:** `SEC-012` / `ADR-017` accept up to 15-min WS delay when Redis is down. **Gap — Proposed:** decide if HTTP Bearer middleware queries `sessions.revoked_at` / `users.deleted_at` or relies on 15-min stateless TTL. |
+| **E** | Revoked session still accepted | **Decided:** `SEC-012` / `ADR-054` retain the at-most-15-minute fallback, with a PostgreSQL current check starting 3 s before expiry and a 1 s total timeout including pool acquisition. Failure or timeout stops work and delivery, leaving 2 s for ADR-052 closure; the refresh grace cannot extend this. **Gap — Proposed:** decide if HTTP Bearer middleware queries `sessions.revoked_at` / `users.deleted_at` or relies on 15-min stateless TTL. |
 
 ### 2.3 Refresh-Token Families (`sessions.refresh_token_hash`, `family_id`)
 | STRIDE | Threat | Status: Decided Mitigation or Gap (**Proposed** for owner) |
