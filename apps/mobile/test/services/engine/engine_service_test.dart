@@ -130,6 +130,19 @@ class _GatedSessionStore extends FakeSessionStore {
   }
 }
 
+/// Holds or fails the write of a new server address.
+class _ServerUrlStore extends FakeSessionStore {
+  Completer<void>? writeGate;
+  bool failWrites = false;
+
+  @override
+  Future<void> writeServerUrl(String value) async {
+    await writeGate?.future;
+    if (failWrites) throw StateError('storage');
+    await super.writeServerUrl(value);
+  }
+}
+
 class _ShutdownGatedBridge extends FakeEngineBridge {
   Completer<void>? stopped;
 
@@ -505,10 +518,11 @@ void main() {
     EngineService newService({
       String serverUrl = url,
       EngineBridge? engineBridge,
+      FakeSessionStore? store,
     }) {
       final service = EngineService(
         bridge: engineBridge ?? bridge,
-        sessionStore: FakeSessionStore()..serverUrl = serverUrl,
+        sessionStore: (store ?? FakeSessionStore())..serverUrl = serverUrl,
         platform: 'android',
       );
       addTearDown(service.dispose);
@@ -679,6 +693,41 @@ void main() {
         await done;
         expect(bridge.state, FakeEngineState.running);
       });
+    }
+
+    for (final failing in [true, false]) {
+      final write = failing ? 'failing' : 'slow';
+      test(
+        'a pause during a server switch survives a $write address write',
+        () async {
+          final gated = _GatedCancelBridge();
+          bridge = gated;
+          final store = _ServerUrlStore();
+          final service = newService(store: store);
+          await service.ensureStarted();
+          final cancelled = gated.cancelGate = Completer<void>();
+          final written = store.writeGate = Completer<void>();
+          store.failWrites = failing;
+
+          final done = service.ensureStarted('http://192.168.1.10:8080');
+          await Future<void>.delayed(Duration.zero);
+          expect(bridge.state, FakeEngineState.stopped);
+          service.pause();
+          cancelled.complete();
+          if (!failing) {
+            // The engine does not run in the background while storage waits.
+            await Future<void>.delayed(Duration.zero);
+            expect(bridge.startedUrls.last, 'http://192.168.1.10:8080');
+            expect(bridge.state, FakeEngineState.paused);
+          }
+          written.complete();
+          await (failing ? expectLater(done, throwsStateError) : done);
+          expect(bridge.state, FakeEngineState.paused);
+
+          service.resume();
+          expect(bridge.state, FakeEngineState.running);
+        },
+      );
     }
   });
 

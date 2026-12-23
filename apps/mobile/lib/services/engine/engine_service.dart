@@ -265,6 +265,7 @@ class EngineService {
     }
 
     _startedServerUrl = activeUrl;
+    _applyWantedPause();
     if (serverUrl != null) {
       await _sessionStore.writeServerUrl(activeUrl);
     }
@@ -352,10 +353,6 @@ class EngineService {
       }
       rethrow;
     }
-    // A fresh engine runs, also when the app left before or during the start
-    // (CE-047). The opposite is never done here: an engine attached while
-    // paused waits for the app observer's resume (UIA-037).
-    if (_pauseWanted) _pauseEngine();
   }
 
   Future<void> _handleSessionEvent(
@@ -602,7 +599,17 @@ class EngineService {
       deviceName: _deviceName,
     );
     _startedServerUrl = serverUrl;
+    _applyWantedPause();
     await _attachSessionStream();
+  }
+
+  /// Pauses a freshly started engine when the app left before or during the
+  /// start (CE-047). It runs before anything that can wait or fail; from here
+  /// on [pause] reaches the engine itself. The opposite is never done: an
+  /// engine attached while paused waits for the app observer's resume
+  /// (UIA-037).
+  void _applyWantedPause() {
+    if (_pauseWanted) _pauseEngine();
   }
 
   /// Pauses the engine; only the app observer calls it (UIA-037). Without a
