@@ -17,7 +17,7 @@ use relay_server::{
     infrastructure::postgres::{self, ports::PgAuthPorts},
     modules::{
         auth::{
-            AuthService, PasswordHasherPool, SessionKicker, TokenKeyring,
+            AuthService, AuthServiceError, PasswordHasherPool, SessionKicker, TokenKeyring,
             email::{EmailError, EmailSender, OutgoingEmail},
         },
         devices::Platform,
@@ -230,6 +230,27 @@ async fn install_rotate_pause_trigger(pool: &PgPool) {
     .execute(pool)
     .await
     .unwrap();
+}
+
+async fn wait_for_row_lock_count(pool: &PgPool, min_count: i64) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pg_stat_activity
+                 WHERE wait_event IN ('transactionid', 'tuple')
+                   AND datname = current_database()",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if count >= min_count {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("request must reach the lock barrier");
 }
 
 async fn wait_for_lock(pool: &PgPool, event: &str) {
@@ -630,4 +651,238 @@ async fn concurrent_refresh_against_device_revoke_and_reset_stay_consistent() {
     assert_eq!(deadlock_count(&pool).await, 0);
     drain.cancel();
     server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn auth_operations_serialize_and_fk_inserts_do_not_wait_under_for_no_key_update() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let auth = service(pool.clone(), &sender);
+
+    // 1. Pending user: verification against password reset serializes on users(U) FOR NO KEY UPDATE,
+    // and foreign-key inserts into user_events do not wait on FOR NO KEY UPDATE.
+    auth.register(
+        handle("alice_pending"),
+        email("alice.pending@example.com"),
+        password("provisional pw"),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    let verify_code = sender.last_verify_code();
+
+    auth.request_password_reset("alice.pending@example.com")
+        .await
+        .unwrap();
+    auth.flush_email().await;
+    let reset_code = sender.last_reset_code();
+
+    let pending_user_id = UserId(
+        sqlx::query_scalar("SELECT id FROM users WHERE handle = 'alice_pending'")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+    );
+
+    sqlx::raw_sql(
+        "CREATE FUNCTION pause_auth_code_consume() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NEW.used_at IS NOT NULL AND OLD.used_at IS NULL THEN
+                PERFORM pg_advisory_xact_lock(831);
+            END IF;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER pause_auth_code_consume AFTER UPDATE OF used_at ON email_codes
+        FOR EACH ROW EXECUTE FUNCTION pause_auth_code_consume();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(831)")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+    let a1 = Arc::clone(&auth);
+    let verify_task = tokio::spawn(async move {
+        a1.verify_email(
+            "alice.pending@example.com",
+            &verify_code,
+            "verified-pw-1",
+            None,
+        )
+        .await
+    });
+    wait_for_lock(&pool, "advisory").await;
+
+    // While verify_email holds users(U) FOR NO KEY UPDATE, a foreign-key insert referencing users(U)
+    // takes FOR KEY SHARE and commits immediately without waiting.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut fk_tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO user_events (user_id, event_seq, event_type)
+             VALUES ($1, 1, 'conversation.created')",
+        )
+        .bind(pending_user_id.0)
+        .execute(&mut *fk_tx)
+        .await
+        .unwrap();
+        fk_tx.commit().await.unwrap();
+    })
+    .await
+    .expect("FK KEY SHARE insert must not wait on FOR NO KEY UPDATE");
+
+    // Concurrent reset blocks on users(U) FOR NO KEY UPDATE (transactionid) until verify commits.
+    let a2 = Arc::clone(&auth);
+    let reset_task = tokio::spawn(async move {
+        a2.confirm_password_reset(
+            "alice.pending@example.com",
+            &reset_code,
+            password("reset-pw-lost"),
+        )
+        .await
+    });
+    wait_for_lock(&pool, "transactionid").await;
+
+    blocker.commit().await.unwrap();
+    let (verify_res, reset_res) = tokio::join!(verify_task, reset_task);
+    verify_res.unwrap().unwrap();
+    assert!(
+        matches!(reset_res.unwrap(), Err(AuthServiceError::InvalidCode)),
+        "reset serialized behind verify must see invalidated code"
+    );
+    assert!(
+        auth.login(
+            handle("alice_pending"),
+            password("verified-pw-1"),
+            Platform::Android,
+            None,
+        )
+        .await
+        .is_ok()
+    );
+
+    // 2. Two auth operations at once (concurrent password resets) + reset against login.
+    sqlx::query("UPDATE email_codes SET created_at = created_at - interval '1 hour'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    auth.request_password_reset("alice.pending@example.com")
+        .await
+        .unwrap();
+    auth.flush_email().await;
+    let reset_code_2 = sender.last_reset_code();
+
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(831)")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+    let a1 = Arc::clone(&auth);
+    let rc1 = reset_code_2.clone();
+    let reset_1 = tokio::spawn(async move {
+        a1.confirm_password_reset(
+            "alice.pending@example.com",
+            &rc1,
+            password("new valid password"),
+        )
+        .await
+    });
+    wait_for_lock(&pool, "advisory").await;
+
+    // Second reset blocks on users(U) FOR NO KEY UPDATE, and login with old password also blocks.
+    let a2 = Arc::clone(&auth);
+    let rc2 = reset_code_2.clone();
+    let reset_2 = tokio::spawn(async move {
+        a2.confirm_password_reset(
+            "alice.pending@example.com",
+            &rc2,
+            password("other valid password"),
+        )
+        .await
+    });
+    let a3 = Arc::clone(&auth);
+    let login_old = tokio::spawn(async move {
+        a3.login(
+            handle("alice_pending"),
+            password("verified-pw-1"),
+            Platform::Android,
+            None,
+        )
+        .await
+    });
+    wait_for_row_lock_count(&pool, 2).await;
+
+    blocker.commit().await.unwrap();
+    let (r1, r2, l_old) = tokio::join!(reset_1, reset_2, login_old);
+    r1.unwrap().unwrap();
+    assert!(matches!(r2.unwrap(), Err(AuthServiceError::InvalidCode)));
+    assert!(
+        matches!(l_old.unwrap(), Err(AuthServiceError::InvalidCredentials)),
+        "serialized login must observe updated password hash and reject old password"
+    );
+
+    sqlx::raw_sql(
+        "DROP TRIGGER pause_auth_code_consume ON email_codes; DROP FUNCTION pause_auth_code_consume();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 3. Concurrent logins at 4/5 devices serialize on users(U) FOR NO KEY UPDATE:
+    // reset revoked all devices, so seed 4 devices then race 2 logins -> 1 succeeds, 1 hits DeviceLimit.
+    for _ in 0..4 {
+        auth.login(
+            handle("alice_pending"),
+            password("new valid password"),
+            Platform::Android,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    let barrier = Arc::new(Barrier::new(2));
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..2 {
+        let a = Arc::clone(&auth);
+        let b = Arc::clone(&barrier);
+        tasks.spawn(async move {
+            b.wait().await;
+            a.login(
+                handle("alice_pending"),
+                password("new valid password"),
+                Platform::Ios,
+                None,
+            )
+            .await
+        });
+    }
+    let mut ok_count = 0;
+    let mut limit_count = 0;
+    while let Some(res) = tasks.join_next().await {
+        match res.unwrap() {
+            Ok(_) => ok_count += 1,
+            Err(err) => {
+                assert!(matches!(err, AuthServiceError::DeviceLimit), "{err:?}");
+                limit_count += 1;
+            }
+        }
+    }
+    assert_eq!(ok_count, 1);
+    assert_eq!(limit_count, 1);
+
+    let active_devices: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM devices WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(pending_user_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(active_devices, 5);
+    assert_eq!(deadlock_count(&pool).await, 0);
+
+    pool.close().await;
 }

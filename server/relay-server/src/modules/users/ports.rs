@@ -145,7 +145,8 @@ pub trait UserRepository<Tx: Send>: Send + Sync {
         async { Ok(None) }
     }
 
-    /// Acquires a `FOR UPDATE` row lock if the user exists and is not deleted.
+    /// Acquires a `FOR NO KEY UPDATE` row lock if the user exists and is not deleted.
+    /// Serializes auth mutations while allowing foreign-key `KEY SHARE` inserts (e.g. `user_events`).
     fn lock_active(
         &self,
         tx: &mut Tx,

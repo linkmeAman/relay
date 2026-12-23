@@ -1353,3 +1353,154 @@ async fn receipts_migration_preserves_n_minus_1_inserts_without_new_columns() {
 
     pool.close().await;
 }
+
+#[tokio::test]
+async fn receipt_lookup_indexes_migration_applies_fresh_and_from_0007() {
+    let (_fresh, pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+
+    let dev_indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'devices'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        dev_indexes
+            .iter()
+            .any(|def| def.contains("devices_user_id_id_idx") && def.contains("(user_id, id)")),
+        "missing devices_user_id_id_idx: {dev_indexes:?}"
+    );
+
+    let member_indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'conversation_members'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        member_indexes.iter().any(|def| {
+            def.contains("conversation_members_user_conv_idx")
+                && def.contains("(user_id, conversation_id)")
+        }),
+        "missing conversation_members_user_conv_idx: {member_indexes:?}"
+    );
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let dev_plan: Vec<String> = sqlx::query_scalar(
+        "EXPLAIN SELECT id FROM devices WHERE user_id = '00000000-0000-0000-0000-000000000001'::uuid ORDER BY id ASC",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert!(
+        dev_plan
+            .iter()
+            .any(|line| line.contains("devices_user_id_id_idx")),
+        "expected devices_user_id_id_idx plan, got: {dev_plan:?}"
+    );
+    let member_plan: Vec<String> = sqlx::query_scalar(
+        "EXPLAIN SELECT conversation_id FROM conversation_members WHERE user_id = '00000000-0000-0000-0000-000000000001'::uuid",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert!(
+        member_plan
+            .iter()
+            .any(|line| line.contains("conversation_members_user_conv_idx")),
+        "expected conversation_members_user_conv_idx plan, got: {member_plan:?}"
+    );
+    tx.rollback().await.unwrap();
+    pool.close().await;
+
+    // N-1: a database at 0007 receives 0008 forward-only, preserving existing devices and members.
+    let (_n_minus_1, pool) = start_postgres().await;
+    migrator_through(7).run(&pool).await.unwrap();
+    let versions: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM _sqlx_migrations WHERE success = true ORDER BY version",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        versions,
+        vec![1, 2, 3, 4, 5, 6, 7],
+        "the previous release must include 0007 and not 0008"
+    );
+
+    let (user_id, conv_id) = seed_n_minus_1_chat_rows(&pool, "alice_idx_upg", Some(3)).await;
+    let device_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'android')")
+        .bind(device_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version = 8 AND success = true",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(applied, 1, "0008 must be recorded once");
+
+    let dev_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM devices WHERE id = $1 AND user_id = $2")
+            .bind(device_id)
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(dev_count, 1);
+
+    let member_seq: i64 = sqlx::query_scalar(
+        "SELECT last_read_sequence FROM conversation_members WHERE conversation_id = $1 AND user_id = $2",
+    )
+    .bind(conv_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(member_seq, 3);
+
+    let dev_indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'devices'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        dev_indexes
+            .iter()
+            .any(|def| def.contains("devices_user_id_id_idx") && def.contains("(user_id, id)")),
+        "missing devices_user_id_id_idx after 0008 upgrade: {dev_indexes:?}"
+    );
+
+    let member_indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'conversation_members'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        member_indexes.iter().any(|def| {
+            def.contains("conversation_members_user_conv_idx")
+                && def.contains("(user_id, conversation_id)")
+        }),
+        "missing conversation_members_user_conv_idx after 0008 upgrade: {member_indexes:?}"
+    );
+    pool.close().await;
+}
