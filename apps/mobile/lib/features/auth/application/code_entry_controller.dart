@@ -46,9 +46,16 @@ class CodeEntryController extends Notifier<CodeEntryState> {
   @override
   CodeEntryState build() => const CodeEntryState();
 
-  /// Checks [code] for [email]. A reset also sets [newPassword]. Each try
-  /// clears the last failure first, so a repeated wrong code is a new error.
-  Future<bool> verify(String email, String code, {String? newPassword}) {
+  /// Checks [code] for [email] and sets [newPassword] with it. Verifying an
+  /// email also claims [handle], or the handle the account asked for when it
+  /// is null (ADR-051); a reset ignores it. Each try clears the last failure
+  /// first, so a repeated wrong code is a new error.
+  Future<bool> verify(
+    String email,
+    String code, {
+    required String newPassword,
+    String? handle,
+  }) {
     if (state.busy || state.resending) return Future.value(false);
     return _run(busy: true, (repository, serverUrl) async {
       switch (purpose) {
@@ -57,13 +64,15 @@ class CodeEntryController extends Notifier<CodeEntryState> {
             serverUrl: serverUrl,
             email: email,
             code: code,
+            newPassword: newPassword,
+            handle: handle,
           );
         case CodePurpose.resetPassword:
           await repository.resetPassword(
             serverUrl: serverUrl,
             email: email,
             code: code,
-            newPassword: newPassword ?? '',
+            newPassword: newPassword,
           );
       }
     });

@@ -14,7 +14,12 @@ async fn all_public_account_flows_use_the_port() {
         .await
         .unwrap();
     service
-        .verify_email("a@example.org".into(), "483920".into())
+        .verify_email(
+            "a@example.org".into(),
+            "483920".into(),
+            "chosen-password123".into(),
+            None,
+        )
         .await
         .unwrap();
     service
@@ -558,5 +563,59 @@ async fn refresh_not_signed_in_does_not_sign_out() {
         service.restore(stored("saved-refresh")).await,
         Err(CoreError::NotSignedIn)
     );
+    assert!(!events.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn verify_email_forwards_password_and_optional_handle_without_caching_or_leaking() {
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    let mut events = service.session_stream();
+    events.borrow_and_update();
+    let secret = "chosen-verify-password-123";
+
+    api.verify_errors([
+        CoreError::Api(HttpErrorCode::HandleTaken),
+        CoreError::Api(HttpErrorCode::InvalidCode),
+        CoreError::Api(HttpErrorCode::InvalidRequest),
+    ]);
+
+    for expected in [
+        HttpErrorCode::HandleTaken,
+        HttpErrorCode::InvalidCode,
+        HttpErrorCode::InvalidRequest,
+    ] {
+        let err = service
+            .verify_email(
+                "a@example.org".into(),
+                "483920".into(),
+                secret.into(),
+                Some("alice_2".into()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, CoreError::Api(expected));
+        assert_eq!(err.code(), expected.as_str());
+        let text = format!("{err:?} {err} {service:?}");
+        assert!(!text.contains(secret));
+        assert!(!text.contains("483920"));
+    }
+
+    service
+        .verify_email(
+            "a@example.org".into(),
+            "483920".into(),
+            secret.into(),
+            Some("alice_3".into()),
+        )
+        .await
+        .unwrap();
+
+    let sent = api.last_verify().unwrap();
+    assert_eq!(sent.email, "a@example.org");
+    assert_eq!(sent.code, "483920");
+    assert_eq!(sent.new_password, secret);
+    assert_eq!(sent.handle.as_deref(), Some("alice_3"));
+    assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
     assert!(!events.has_changed().unwrap());
 }

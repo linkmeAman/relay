@@ -199,10 +199,10 @@ CODE2="$(fetch_email_code "$EMAIL2" subject 'is your Relay code' 2>/dev/null)" |
 [ -n "$CODE2" ] || fail "fetch verification code for user 2"
 pass "fetch verification code for user 2"
 
-out="$(run_phone "" verify --email "$EMAIL1" "$CODE1" 2>&1)" || fail "verify user 1"
+out="$(run_phone "$PW1" verify --email "$EMAIL1" "$CODE1" 2>&1)" || fail "verify user 1"
 expect_output "verify user 1" "Email verified." "$out"
 
-out="$(run_phone "" verify --email "$EMAIL2" "$CODE2" 2>&1)" || fail "verify user 2"
+out="$(run_phone "$PW2" verify --email "$EMAIL2" "$CODE2" 2>&1)" || fail "verify user 2"
 expect_output "verify user 2" "Email verified." "$out"
 
 out="$(run_phone "$PW1" login "$USER1" 2>&1)" || fail "login user 1"

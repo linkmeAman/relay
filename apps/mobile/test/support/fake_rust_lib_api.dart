@@ -9,7 +9,12 @@ class FakeRustLibApi implements RustLibApi {
     required String password,
   })?
   onRegister;
-  Future<void> Function({required String email, required String code})?
+  Future<void> Function({
+    required String email,
+    required String code,
+    required String newPassword,
+    String? handle,
+  })?
   onVerifyEmail;
   Future<void> Function({required String email})? onResendVerification;
   Future<Me> Function()? onMe;
@@ -80,7 +85,14 @@ class FakeRustLibApi implements RustLibApi {
   Future<void> crateApiAccountAccountVerifyEmail({
     required String email,
     required String code,
-  }) => onVerifyEmail!(email: email, code: code);
+    required String newPassword,
+    String? handle,
+  }) => onVerifyEmail!(
+    email: email,
+    code: code,
+    newPassword: newPassword,
+    handle: handle,
+  );
 
   @override
   Future<void> crateApiAccountAccountResendVerification({

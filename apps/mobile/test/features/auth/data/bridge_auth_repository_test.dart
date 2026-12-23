@@ -116,4 +116,59 @@ void main() {
       expect(rotated.refreshToken, 'new-refresh');
     },
   );
+
+  // ADR-051: the password and the handle travel in the same request as the
+  // code; without a handle the server claims the one it stored.
+  test('verifyEmail passes the code, password and handle through', () async {
+    final sent = <(String, String, String, String?)>[];
+    api.onVerifyEmail =
+        ({required email, required code, required newPassword, handle}) async {
+          sent.add((email, code, newPassword, handle));
+        };
+
+    await repository.verifyEmail(
+      serverUrl: 'http://127.0.0.1:8080',
+      email: 'a@example.test',
+      code: '483920',
+      newPassword: ' chosen password ',
+      handle: 'alice',
+    );
+    await repository.verifyEmail(
+      serverUrl: 'http://127.0.0.1:8080',
+      email: 'a@example.test',
+      code: '483920',
+      newPassword: ' chosen password ',
+    );
+
+    expect(sent, [
+      ('a@example.test', '483920', ' chosen password ', 'alice'),
+      ('a@example.test', '483920', ' chosen password ', null),
+    ]);
+  });
+
+  test('verifyEmail maps handle_taken', () async {
+    api.onVerifyEmail =
+        ({required email, required code, required newPassword, handle}) async =>
+            throw const bridge.BridgeError(
+              code: 'handle_taken',
+              message: 'handle taken',
+            );
+
+    await expectLater(
+      repository.verifyEmail(
+        serverUrl: 'http://127.0.0.1:8080',
+        email: 'a@example.test',
+        code: '483920',
+        newPassword: 'chosen password',
+        handle: 'alice',
+      ),
+      throwsA(
+        isA<RelayFailure>().having(
+          (f) => f.code,
+          'code',
+          RelayErrorCode.handleTaken,
+        ),
+      ),
+    );
+  });
 }

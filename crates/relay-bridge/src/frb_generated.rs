@@ -517,12 +517,19 @@ fn wire__crate__api__account__account_verify_email_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_email = <String>::sse_decode(&mut deserializer);
             let api_code = <String>::sse_decode(&mut deserializer);
+            let api_new_password = <String>::sse_decode(&mut deserializer);
+            let api_handle = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::BridgeError>(
                     (move || async move {
-                        let output_ok =
-                            crate::api::account::account_verify_email(api_email, api_code).await?;
+                        let output_ok = crate::api::account::account_verify_email(
+                            api_email,
+                            api_code,
+                            api_new_password,
+                            api_handle,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,

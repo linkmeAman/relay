@@ -65,6 +65,12 @@ pub(crate) enum Error {
     SessionRequired,
     #[error("could not read a password line from stdin")]
     Password,
+    /// `relay verify` had a correct code but lost the handle; only there is a code left
+    /// to use again (ADR-050, ADR-051).
+    #[error(
+        "handle_taken: Choose another handle; the code remains usable until it expires. Retry relay verify with --handle <replacement> and enter the password again."
+    )]
+    VerifyHandleTaken,
     #[error("the server returned an invalid access expiry; log in again")]
     Expiry,
     #[error("could not start the client runtime")]
@@ -120,7 +126,10 @@ fn run() -> Result<(), Error> {
         return Ok(());
     }
     let stdin_input = match &command {
-        Command::Register(..) | Command::Login(..) | Command::ResetPassword { .. } => {
+        Command::Register(..)
+        | Command::Login(..)
+        | Command::ResetPassword { .. }
+        | Command::Verify { .. } => {
             eprint!("Password (stdin): ");
             io::stderr().flush().map_err(|_| Error::Password)?;
             Some(read_stdin_line().map_err(|_| Error::Password)?)
@@ -154,7 +163,17 @@ fn run() -> Result<(), Error> {
         .enable_all()
         .build()
         .map_err(|_| Error::Runtime)?;
-    runtime.block_on(commands::execute(command, stdin_input, &store, &mut state))
+    let verifying = matches!(command, Command::Verify { .. });
+    runtime
+        .block_on(commands::execute(command, stdin_input, &store, &mut state))
+        .map_err(|error| match error {
+            Error::Network(relay_network::Error::Api(api))
+                if verifying && api.code == relay_protocol::http::HttpErrorCode::HandleTaken =>
+            {
+                Error::VerifyHandleTaken
+            }
+            other => other,
+        })
 }
 
 enum StdinError {

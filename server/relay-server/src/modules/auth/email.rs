@@ -32,13 +32,13 @@ pub trait EmailSender: Send + Sync {
     fn send(&self, msg: OutgoingEmail) -> impl Future<Output = Result<(), EmailError>> + Send;
 }
 
-/// Builds verification mail for a six-digit code (ADR-031 "Emails").
+/// Builds verification mail for a six-digit code (ADR-031 "Emails", ADR-051).
 pub fn verification_email(to: &str, code: &str) -> OutgoingEmail {
     OutgoingEmail {
         to: to.to_owned(),
         subject: format!("{code} is your Relay code"),
         text_body: format!(
-            "{code}\n\nIt expires in 30 minutes.\n\nUsing the relay CLI? Run:\nrelay verify --email <your email> {code}"
+            "{code}\n\nIt expires in 30 minutes. Finish by choosing your password in Relay.\nIf you didn't start this signup, ignore this email. Never share this code.\n\nUsing the relay CLI? Run:\nrelay verify --email <your email> {code} [--handle <replacement>]"
         ),
     }
 }
@@ -104,7 +104,7 @@ pub(crate) mod tests {
         assert_eq!(msg.subject, "483920 is your Relay code");
         assert_eq!(
             msg.text_body,
-            "483920\n\nIt expires in 30 minutes.\n\nUsing the relay CLI? Run:\nrelay verify --email <your email> 483920"
+            "483920\n\nIt expires in 30 minutes. Finish by choosing your password in Relay.\nIf you didn't start this signup, ignore this email. Never share this code.\n\nUsing the relay CLI? Run:\nrelay verify --email <your email> 483920 [--handle <replacement>]"
         );
         assert!(!msg.text_body.contains("http"));
     }

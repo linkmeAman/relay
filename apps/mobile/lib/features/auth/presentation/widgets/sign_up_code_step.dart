@@ -8,9 +8,9 @@ import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_code_field.dart';
+import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/components/relay_step_header.dart';
-import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/auth_providers.dart';
@@ -19,9 +19,7 @@ import '../../application/mask_email.dart';
 import 'auth_failure_banner.dart';
 import 'code_focus.dart';
 import 'resend_countdown.dart';
-
-/// How many digits a code has (ADR-031).
-const int codeLength = 6;
+import 'verify_email_form.dart';
 
 /// The digits a clipboard text carries, or null when fewer than six.
 String? codeFromClipboard(String? text) {
@@ -29,80 +27,55 @@ String? codeFromClipboard(String? text) {
   return digits.length < codeLength ? null : digits.substring(0, codeLength);
 }
 
-/// Sign-up step 4 (`design/13` §4.4): the masked email, the code field that
-/// submits on its sixth digit, Paste, Open email app, the 60 s resend
-/// cooldown and "Start over". A wrong code shakes, buzzes, clears and
-/// refocuses the field. [onVerified] runs once the code is accepted.
+/// Sign-up step 4 (`design/13` §4.4): the masked email, the code field, the
+/// newly chosen password, Paste, Open email app, the 60 s resend cooldown
+/// and "Start over". A complete code moves on to the password; only the
+/// pinned button submits, always with the selected [handle] or, after
+/// `handle_taken`, the replacement (ADR-051). A wrong code shakes, buzzes,
+/// clears and refocuses the field. [onVerified] gets the handle and password
+/// that were accepted.
 class SignUpCodeStep extends ConsumerStatefulWidget {
   const SignUpCodeStep({
     super.key,
     required this.email,
+    required this.handle,
     required this.onVerified,
     required this.onStartOver,
     required this.releaseMode,
+    this.leading,
   });
 
   final String email;
-  final VoidCallback onVerified;
+
+  /// The handle picked in step 1.
+  final String handle;
+  final void Function(String handle, String password) onVerified;
   final VoidCallback onStartOver;
   final bool releaseMode;
+
+  /// The app bar's back button.
+  final Widget? leading;
 
   @override
   ConsumerState<SignUpCodeStep> createState() => _SignUpCodeStepState();
 }
 
 class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
-    with ResendCountdown {
-  static const _purpose = CodePurpose.verifyEmail;
-
-  final _code = TextEditingController();
-  final _codeFocus = FocusNode(debugLabel: 'sign-up code');
-
+    with ResendCountdown, VerifyEmailForm {
   @override
   void initState() {
     super.initState();
-    _code.addListener(_onCode);
-    startResendCountdown();
+    startResendCountdown(widget.email);
   }
 
-  @override
-  void dispose() {
-    _code
-      ..removeListener(_onCode)
-      ..dispose();
-    _codeFocus.dispose();
-    super.dispose();
-  }
+  Future<void> _submit() => submitVerification(
+    email: widget.email,
+    handle: widget.handle,
+    onVerified: (handle, password) =>
+        widget.onVerified(handle ?? widget.handle, password),
+  );
 
-  void _onCode() => setState(() {});
-
-  CodeEntryController get _controller =>
-      ref.read(codeEntryControllerProvider(_purpose).notifier);
-
-  Future<void> _verify(String code) async {
-    if (code.length < codeLength) return;
-    final ok = await _controller.verify(widget.email, code);
-    if (!mounted) return;
-    if (ok) {
-      widget.onVerified();
-      return;
-    }
-    final failure = ref.read(codeEntryControllerProvider(_purpose)).failure;
-    if (failure?.code == RelayErrorCode.invalidCode) {
-      // RelayCodeField shakes; the haptic is the screen's job (design/10 §11).
-      RelayHaptics.error();
-      _code.clear();
-    }
-    CodeFocus.refocus(_codeFocus);
-  }
-
-  Future<void> _resend() async {
-    final l10n = AppLocalizations.of(context);
-    final ok = await _controller.resend(widget.email);
-    if (!mounted || !ok) return;
-    startResendCountdown();
-    RelaySnackbar.show(context, message: l10n.codeResent);
-  }
+  Future<void> _resend() => resendCode(widget.email);
 
   /// Reads the clipboard only on tap (`design/13` §4.4).
   Future<void> _paste() async {
@@ -114,103 +87,125 @@ class _SignUpCodeStepState extends ConsumerState<SignUpCodeStep>
       RelaySnackbar.show(context, message: l10n.codePasteNone);
       return;
     }
-    // Filling the sixth digit submits through RelayCodeField.onCompleted.
-    _code.text = code;
+    codeText.text = code;
+    // Also when a complete code was replaced, which completes nothing.
+    focusPassword();
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final entry = ref.watch(codeEntryControllerProvider(_purpose));
+    final entry = ref.watch(
+      codeEntryControllerProvider(VerifyEmailForm.purpose),
+    );
     final failure = entry.failure;
     final wrongCode = failure?.code == RelayErrorCode.invalidCode;
     final mailApp = ref.watch(mailAppAvailableProvider).value ?? false;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Center(
-          child: RelayIllustration(
-            kind: RelayIllustrationKind.inbox,
-            size: RelaySize.illustrationCompact,
-          ),
-        ),
-        RelayStepHeader(
-          title: l10n.codeTitle,
-          body: l10n.codeBody(maskEmail(widget.email)),
-        ),
-        const SizedBox(height: RelaySpacing.xl),
-        if (failure != null && !wrongCode) ...[
-          AuthFailureBanner(
-            failure: failure,
-            errorContext: RelayErrorContext.code,
-            releaseMode: widget.releaseMode,
-          ),
-          const SizedBox(height: RelaySpacing.lg),
-        ],
-        CodeFocus(
-          node: _codeFocus,
-          child: RelayCodeField(
-            controller: _code,
-            onCompleted: _verify,
-            enabled: !entry.busy && !entry.resending,
-            error: wrongCode ? l10n.errorInvalidCode : null,
-            semanticsLabel: l10n.codeFieldLabel,
-          ),
-        ),
-        if (wrongCode)
-          ResendCodeButton(
-            secondsLeft: resendSecondsLeft,
-            label: l10n.actionSendNewCode,
-            loading: entry.resending,
-            onPressed: entry.busy ? null : _resend,
-          ),
-        const SizedBox(height: RelaySpacing.lg),
-        Wrap(
-          alignment: WrapAlignment.center,
-          spacing: RelaySpacing.sm,
-          runSpacing: RelaySpacing.sm,
+    final idle = !entry.busy && !entry.resending;
+    return RelayScaffold(
+      leading: widget.leading,
+      bottomBar: RelayButton(
+        label: l10n.actionVerifyEmailSetPassword,
+        size: RelayButtonSize.large,
+        expand: true,
+        loading: entry.busy,
+        onPressed: formReady && !entry.resending ? _submit : null,
+      ),
+      child: AutofillGroup(
+        // A password that was not accepted is never offered for saving.
+        onDisposeAction: AutofillContextAction.cancel,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            RelayButton(
-              label: l10n.actionPaste,
-              icon: Icons.content_paste_rounded,
-              variant: RelayButtonVariant.tonal,
-              onPressed: entry.busy || entry.resending ? null : _paste,
-            ),
-            if (mailApp)
-              RelayButton(
-                label: l10n.actionOpenEmail,
-                icon: Icons.mail_rounded,
-                variant: RelayButtonVariant.tonal,
-                onPressed: () => ref.read(openMailAppProvider)(),
+            const Center(
+              child: RelayIllustration(
+                kind: RelayIllustrationKind.inbox,
+                size: RelaySize.illustrationCompact,
               ),
+            ),
+            RelayStepHeader(
+              title: l10n.codeTitle,
+              body: l10n.codeBody(maskEmail(widget.email)),
+            ),
+            const SizedBox(height: RelaySpacing.xl),
+            if (failure != null && !wrongCode) ...[
+              AuthFailureBanner(
+                failure: failure,
+                errorContext: RelayErrorContext.code,
+                releaseMode: widget.releaseMode,
+              ),
+              const SizedBox(height: RelaySpacing.lg),
+            ],
+            if (asksHandle) ...[
+              ReplacementHandleField(
+                controller: handleText,
+                focusNode: handleFocus,
+                enabled: !entry.busy,
+              ),
+              const SizedBox(height: RelaySpacing.lg),
+            ],
+            CodeFocus(
+              node: codeFocus,
+              child: RelayCodeField(
+                controller: codeText,
+                onCompleted: (_) => focusPassword(),
+                enabled: idle,
+                error: wrongCode ? l10n.errorInvalidCode : null,
+                semanticsLabel: l10n.codeFieldLabel,
+              ),
+            ),
+            if (wrongCode)
+              ResendCodeButton(
+                secondsLeft: resendSecondsFor(widget.email),
+                label: l10n.actionSendNewCode,
+                loading: entry.resending,
+                onPressed: entry.busy ? null : _resend,
+              ),
+            const SizedBox(height: RelaySpacing.lg),
+            ChoosePasswordFields(
+              controller: passwordText,
+              focusNode: passwordFocus,
+              enabled: !entry.busy,
+            ),
+            const SizedBox(height: RelaySpacing.lg),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: RelaySpacing.sm,
+              runSpacing: RelaySpacing.sm,
+              children: [
+                RelayButton(
+                  label: l10n.actionPaste,
+                  icon: Icons.content_paste_rounded,
+                  variant: RelayButtonVariant.tonal,
+                  onPressed: idle ? _paste : null,
+                ),
+                if (mailApp)
+                  RelayButton(
+                    label: l10n.actionOpenEmail,
+                    icon: Icons.mail_rounded,
+                    variant: RelayButtonVariant.tonal,
+                    onPressed: () => ref.read(openMailAppProvider)(),
+                  ),
+              ],
+            ),
+            const SizedBox(height: RelaySpacing.lg),
+            if (!wrongCode)
+              ResendCodeButton(
+                secondsLeft: resendSecondsFor(widget.email),
+                label: l10n.actionResendCode,
+                loading: entry.resending,
+                onPressed: entry.busy ? null : _resend,
+              ),
+            Center(
+              child: RelayButton(
+                label: l10n.actionStartOver,
+                variant: RelayButtonVariant.text,
+                onPressed: entry.busy ? null : widget.onStartOver,
+              ),
+            ),
           ],
         ),
-        const SizedBox(height: RelaySpacing.lg),
-        if (!wrongCode)
-          ResendCodeButton(
-            secondsLeft: resendSecondsLeft,
-            label: l10n.actionResendCode,
-            loading: entry.resending,
-            onPressed: entry.busy ? null : _resend,
-          ),
-        Center(
-          child: RelayButton(
-            label: l10n.actionStartOver,
-            variant: RelayButtonVariant.text,
-            onPressed: entry.busy ? null : widget.onStartOver,
-          ),
-        ),
-        const SizedBox(height: RelaySpacing.xl),
-        RelayButton(
-          label: l10n.actionVerify,
-          size: RelayButtonSize.large,
-          expand: true,
-          loading: entry.busy,
-          onPressed: _code.text.length == codeLength && !entry.resending
-              ? () => _verify(_code.text)
-              : null,
-        ),
-      ],
+      ),
     );
   }
 }

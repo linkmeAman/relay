@@ -55,10 +55,17 @@ class BridgeAuthRepository implements AuthRepository {
     required String serverUrl,
     required String email,
     required String code,
+    required String newPassword,
+    String? handle,
   }) async {
     await _engineService.ensureStarted(serverUrl);
     await guardBridgeCall(
-      () => bridge_account.accountVerifyEmail(email: email, code: code),
+      () => bridge_account.accountVerifyEmail(
+        email: email,
+        code: code,
+        newPassword: newPassword,
+        handle: handle,
+      ),
       unwrapBridgeError: _unwrapBridgeError,
     );
   }

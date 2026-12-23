@@ -12,6 +12,7 @@ pub(crate) enum Command {
     Verify {
         email: String,
         code: String,
+        handle: Option<String>,
     },
     Resend(String),
     Login(String),
@@ -40,7 +41,8 @@ pub(crate) enum Command {
 const INVALID: &str = "invalid command; run relay help";
 const REGISTER_USAGE: &str = "usage: relay register <handle> <email>  (password on stdin)";
 const LOGIN_USAGE: &str = "usage: relay login <handle>  (password on stdin)";
-const VERIFY_USAGE: &str = "usage: relay verify --email <email> <code>";
+const VERIFY_USAGE: &str =
+    "usage: relay verify --email <email> <code> [--handle <replacement>]  (password on stdin)";
 const RESEND_USAGE: &str = "usage: relay resend --email <email>";
 const RESET_USAGE: &str = "usage: relay reset-password --email <email> <code>  (password on stdin)";
 pub(crate) const EMPTY_BODY_USAGE: &str = "message body cannot be empty";
@@ -57,6 +59,12 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, &
         ["verify", "--email", email, code] => Command::Verify {
             email: (*email).into(),
             code: (*code).into(),
+            handle: None,
+        },
+        ["verify", "--email", email, code, "--handle", handle] => Command::Verify {
+            email: (*email).into(),
+            code: (*code).into(),
+            handle: Some((*handle).into()),
         },
         ["verify", ..] => return Err(VERIFY_USAGE),
         ["resend", "--email", email] => Command::Resend((*email).into()),
@@ -139,6 +147,7 @@ mod tests {
             Command::Verify {
                 email: "alice@example.test".into(),
                 code: "483920".into(),
+                handle: None,
             }
         );
         assert_eq!(

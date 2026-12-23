@@ -133,8 +133,18 @@ pub async fn account_register(
     guard_async(async { Ok(service()?.register(handle, email, password).await?) }).await
 }
 /// Verify the email with the six-digit code from the email (ADR-031).
-pub async fn account_verify_email(email: String, code: String) -> Result<(), BridgeError> {
-    guard_async(async { Ok(service()?.verify_email(email, code).await?) }).await
+pub async fn account_verify_email(
+    email: String,
+    code: String,
+    new_password: String,
+    handle: Option<String>,
+) -> Result<(), BridgeError> {
+    guard_async(async {
+        Ok(service()?
+            .verify_email(email, code, new_password, handle)
+            .await?)
+    })
+    .await
 }
 /// Ask for a new verification code; the server never says whether the account exists.
 pub async fn account_resend_verification(email: String) -> Result<(), BridgeError> {

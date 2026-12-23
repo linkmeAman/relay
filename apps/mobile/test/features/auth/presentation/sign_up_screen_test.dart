@@ -11,6 +11,7 @@ import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_code_field.dart';
 import 'package:relay/core/ui/motion/relay_motion.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/features/auth/application/code_entry_controller.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/application/sign_up_controller.dart';
@@ -22,8 +23,20 @@ import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../support/fakes.dart';
 import '../../../support/pump.dart';
+import 'auth_test_app.dart'
+    show
+        authTap,
+        choosePasswordNote,
+        finishedAutofill,
+        handleNotSecuredNote,
+        verifyHandleTakenText;
 
+/// The registration password, which verification must never use (ADR-051).
 const String _password = 'correct horse battery';
+
+/// The password chosen next to the code.
+const String _chosen = 'a new passphrase';
+const String _submitLabel = 'Verify email and set password';
 
 class _MailApp implements MailAppLauncher {
   _MailApp({required this.available});
@@ -38,21 +51,6 @@ class _MailApp implements MailAppLauncher {
   Future<bool> open() async {
     opens += 1;
     return true;
-  }
-}
-
-/// Holds the resend call open so the resending state can be asserted
-/// (cubic P2, sign_up_code_step.dart:155).
-class _SlowResendRepository extends FakeAuthRepository {
-  final resendGate = Completer<void>();
-
-  @override
-  Future<void> resendVerification({
-    required String serverUrl,
-    required String email,
-  }) async {
-    await resendGate.future;
-    return super.resendVerification(serverUrl: serverUrl, email: email);
   }
 }
 
@@ -199,6 +197,24 @@ Future<void> _toCode(WidgetTester tester) async {
   await _toPassword(tester);
   await _type(tester, 'Password', _password);
   await _tapCta(tester, 'Create account');
+}
+
+TextEditingController _text(WidgetTester tester, Finder field) =>
+    tester.widget<TextField>(field).controller!;
+
+bool _focused(WidgetTester tester, Finder field) =>
+    tester.widget<TextField>(field).focusNode!.hasFocus;
+
+Future<void> _fillCode(WidgetTester tester, {String code = '483920'}) async {
+  await tester.enterText(_code, code);
+  await tester.pumpAndSettle();
+  await _type(tester, 'Choose your password', _chosen);
+}
+
+/// Fills the code step and submits it with its one button.
+Future<void> _verify(WidgetTester tester, {String code = '483920'}) async {
+  await _fillCode(tester, code: code);
+  await _tapCta(tester, _submitLabel);
 }
 
 void main() {
@@ -477,22 +493,158 @@ void main() {
       expect(app.auth.lastServerUrl, 'http://192.168.1.20:8080');
     });
 
-    testWidgets('the code auto-submits once', (tester) async {
+    testWidgets('the password starts blank after the registration one is '
+        'cleared', (tester) async {
+      final app = _App();
+      await app.pump(tester);
+      await _toPassword(tester);
+      await _type(tester, 'Password', _password);
+      final registration = _text(tester, _field('Password'));
+      await _tapCta(tester, 'Create account');
+
+      expect(app.auth.lastRegisterPassword, _password);
+      expect(registration.text, isEmpty);
+      final chosen = tester.widget<TextField>(_field('Choose your password'));
+      expect(chosen.controller?.text, isEmpty);
+      expect(chosen.autofillHints, [AutofillHints.newPassword]);
+      expect(chosen.obscureText, isTrue);
+      // The password manager is told to forget the provisional password.
+      expect(finishedAutofill(tester), isNot(contains(true)));
+      expect(find.text(choosePasswordNote), findsOneWidget);
+      expect(find.text(handleNotSecuredNote), findsOneWidget);
+      expect(find.text('At least 10 characters'), findsOneWidget);
+    });
+
+    // ADR-051 replaces the auto-submit: a complete code only moves on.
+    testWidgets('a complete code focuses the password and never submits', (
+      tester,
+    ) async {
+      final app = _App();
+      await app.pump(tester);
+      await _toCode(tester);
+
+      await tester.enterText(_code, '483920');
+      await tester.pumpAndSettle();
+      expect(_focused(tester, _field('Choose your password')), isTrue);
+      expect(_enabled(tester, _submitLabel), isFalse);
+
+      await _type(tester, 'Choose your password', _chosen);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(app.auth.verifyCalls, 0);
+      expect(_enabled(tester, _submitLabel), isTrue);
+    });
+
+    // A duplicate-email sign-up leaves another handle stored on the server,
+    // so the first request already names the selected one (ADR-051).
+    testWidgets('the first request sends the selected handle and the chosen '
+        'password', (tester) async {
       final app = _App(
         auth: FakeAuthRepository()
           ..failures['login'] = failure(RelayErrorCode.network),
       );
       await app.pump(tester);
       await _toCode(tester);
-
-      await tester.enterText(_code, '483920');
-      await tester.pump();
+      await _verify(tester);
       await tester.pump(SignUpScreen.verifiedHold);
       await tester.pumpAndSettle();
 
       expect(app.auth.verifyCalls, 1);
       expect(app.auth.lastVerifyEmail, 'alice@example.com');
       expect(app.auth.lastVerifyCode, '483920');
+      expect(app.auth.lastVerifyPassword, _chosen);
+      expect(app.auth.lastVerifyHandle, 'alice');
+    });
+
+    testWidgets('the show/hide control is labelled and reveals the password', (
+      tester,
+    ) async {
+      await _App().pump(tester);
+      await _toCode(tester);
+
+      await authTap(tester, find.byTooltip('Show password'));
+      expect(
+        tester.widget<TextField>(_field('Choose your password')).obscureText,
+        isFalse,
+      );
+      expect(find.byTooltip('Hide password'), findsOneWidget);
+    });
+
+    testWidgets('handle_taken keeps everything and retries with a new handle', (
+      tester,
+    ) async {
+      final app = _App(
+        auth: FakeAuthRepository()
+          ..failures['verify'] = failure(RelayErrorCode.handleTaken),
+      );
+      await app.pump(tester);
+      await _toCode(tester);
+      await _verify(tester);
+
+      expect(find.text(verifyHandleTakenText), findsOneWidget);
+      expect(app.state.phase, SignUpPhase.code);
+      expect(_text(tester, _field('Username')).text, isEmpty);
+      expect(_focused(tester, _field('Username')), isTrue);
+      expect(_text(tester, _code).text, '483920');
+      expect(_text(tester, _field('Choose your password')).text, _chosen);
+      expect(_enabled(tester, _submitLabel), isFalse);
+      expect(app.location, AppRoutes.signUp);
+      expect(app.auth.loginCalls, 0);
+
+      app.auth.failures.clear();
+      await _type(tester, 'Username', 'alice2');
+      await _tapCta(tester, _submitLabel);
+      await tester.pump(SignUpScreen.verifiedHold);
+      await tester.pumpAndSettle();
+
+      expect(app.auth.verifyCalls, 2);
+      expect(app.auth.lastVerifyEmail, 'alice@example.com');
+      expect(app.auth.lastVerifyCode, '483920');
+      expect(app.auth.lastVerifyPassword, _chosen);
+      expect(app.auth.lastVerifyHandle, 'alice2');
+      expect(app.auth.loginCalls, 1);
+      expect(app.auth.lastLoginHandle, 'alice2');
+      expect(app.auth.lastLoginPassword, _chosen);
+      expect(app.location, AppRoutes.chats);
+    });
+
+    testWidgets('an expired code after handle_taken keeps the new handle', (
+      tester,
+    ) async {
+      final app = _App(
+        auth: FakeAuthRepository()
+          ..failures['verify'] = failure(RelayErrorCode.handleTaken),
+      );
+      await app.pump(tester);
+      await _toCode(tester);
+      await _verify(tester);
+      app.auth.failures['verify'] = failure(RelayErrorCode.invalidCode);
+      await _type(tester, 'Username', 'alice2');
+      await _tapCta(tester, _submitLabel);
+
+      expect(
+        find.text("That code didn't work. Check it, or send a new one."),
+        findsOneWidget,
+      );
+      expect(_text(tester, _code).text, isEmpty);
+      expect(_text(tester, _field('Choose your password')).text, _chosen);
+
+      await tester.pump(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
+      await authTap(tester, find.text('Send a new code'));
+      expect(app.auth.resendCalls, 1);
+      expect(_text(tester, _field('Username')).text, 'alice2');
+
+      // The snackbar covers the pinned button for a few seconds.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      app.auth.failures['verify'] = failure(RelayErrorCode.network);
+      await tester.enterText(_code, '111111');
+      await tester.pumpAndSettle();
+      await _tapCta(tester, _submitLabel);
+      expect(app.auth.lastVerifyCode, '111111');
+      expect(app.auth.lastVerifyHandle, 'alice2');
+      expect(app.auth.lastVerifyPassword, _chosen);
     });
 
     testWidgets('invalid_code shows the error, buzzes, clears and refocuses', (
@@ -505,8 +657,7 @@ void main() {
       await app.pump(tester);
       await _toCode(tester);
 
-      await tester.enterText(_code, '000000');
-      await tester.pumpAndSettle();
+      await _verify(tester, code: '000000');
 
       expect(
         find.text("That code didn't work. Check it, or send a new one."),
@@ -526,8 +677,7 @@ void main() {
       );
       await app.pump(tester);
       await _toCode(tester);
-      await tester.enterText(_code, '000000');
-      await tester.pumpAndSettle();
+      await _verify(tester, code: '000000');
 
       expect(find.textContaining('Resend code in'), findsOneWidget);
       expect(find.text('Send a new code'), findsNothing);
@@ -536,8 +686,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Send a new code'), findsOneWidget);
 
-      await tester.tap(find.text('Send a new code'));
-      await tester.pumpAndSettle();
+      await authTap(tester, find.text('Send a new code'));
       expect(app.auth.resendCalls, 1);
       expect(find.text('Resend code in 1:00'), findsOneWidget);
     });
@@ -556,9 +705,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('Resend code in'), findsNothing);
 
-      await tester.tap(find.text('Resend code'));
-      await tester.pumpAndSettle();
+      await _fillCode(tester);
+      await authTap(tester, find.text('Resend code'));
       expect(app.auth.resendCalls, 1);
+      // The new code replaces the old one; the password stays (ADR-051).
+      expect(_text(tester, _code).text, isEmpty);
+      expect(_text(tester, _field('Choose your password')).text, _chosen);
       expect(app.auth.lastResendEmail, 'alice@example.com');
       expect(
         find.text('If that email needs a code, a new one is on its way.'),
@@ -573,13 +725,16 @@ void main() {
     testWidgets('code entry, Paste and Verify are disabled while resending', (
       tester,
     ) async {
-      final auth = _SlowResendRepository();
+      final auth = FakeAuthRepository()..resendGate = Completer<void>();
       final app = _App(auth: auth);
       await app.pump(tester);
       await _toCode(tester);
+      await _type(tester, 'Choose your password', _chosen);
       await tester.pump(const Duration(seconds: 60));
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(find.text('Resend code'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Resend code'));
       await tester.pump();
 
@@ -595,31 +750,39 @@ void main() {
             .onPressed,
         isNull,
       );
-      expect(
-        tester
-            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Verify'))
-            .onPressed,
-        isNull,
-      );
+      expect(_enabled(tester, _submitLabel), isFalse);
 
-      auth.resendGate.complete();
+      // The late answer must not clear what was entered meanwhile.
+      await tester.enterText(_field('Choose your password'), 'typed meanwhile');
+      await tester.pump();
+      auth.resendGate!.complete();
       await tester.pumpAndSettle();
+      expect(auth.resendCalls, 1);
+      expect(_text(tester, _code).text, '123456');
+      expect(
+        _text(tester, _field('Choose your password')).text,
+        'typed meanwhile',
+      );
     });
 
-    testWidgets('Paste fills and submits six digits', (tester) async {
-      final app = _App(
-        auth: FakeAuthRepository()
-          ..failures['verify'] = failure(RelayErrorCode.invalidCode),
-      );
+    // ADR-051 replaces "fills and submits": pasting only moves on.
+    testWidgets('Paste fills six digits and focuses the password', (
+      tester,
+    ) async {
+      final app = _App();
       await app.pump(tester);
       await _toCode(tester);
-      app.clipboard = 'Your Relay code: 482 913';
 
-      await tester.tap(find.text('Paste'));
-      await tester.pumpAndSettle();
+      // The second paste replaces a complete code.
+      for (final code in ['482 913', '111 222']) {
+        app.clipboard = 'Your Relay code: $code';
+        FocusManager.instance.primaryFocus?.unfocus();
+        await authTap(tester, find.text('Paste'));
 
-      expect(app.auth.verifyCalls, 1);
-      expect(app.auth.lastVerifyCode, '482913');
+        expect(_text(tester, _code).text, code.replaceAll(' ', ''));
+        expect(_focused(tester, _field('Choose your password')), isTrue);
+      }
+      expect(app.auth.verifyCalls, 0);
     });
 
     testWidgets('Paste without a code says so and submits nothing', (
@@ -630,8 +793,7 @@ void main() {
       await _toCode(tester);
       app.clipboard = 'hello 12';
 
-      await tester.tap(find.text('Paste'));
-      await tester.pumpAndSettle();
+      await authTap(tester, find.text('Paste'));
 
       expect(find.text('No code found on the clipboard.'), findsOneWidget);
       expect(app.auth.verifyCalls, 0);
@@ -651,8 +813,7 @@ void main() {
       await _App(mailApp: mail).pump(tester);
       await _toCode(tester);
 
-      await tester.tap(find.text('Open email app'));
-      await tester.pumpAndSettle();
+      await authTap(tester, find.text('Open email app'));
       expect(mail.opens, 1);
     });
 
@@ -674,7 +835,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.text(
-          'Your account is created. You can enter a code later from Sign in.',
+          'You can enter a code and choose your sign-in password later from '
+          'Sign in. Your handle is secured only after verification.',
         ),
         findsOneWidget,
       );
@@ -689,13 +851,17 @@ void main() {
       final app = _App();
       await app.pump(tester);
       await _toCode(tester);
+      await _fillCode(tester);
+      final secrets = [
+        _text(tester, _code),
+        _text(tester, _field('Choose your password')),
+      ];
 
-      await tester.tap(find.text('Wrong email? Start over'));
-      await tester.pumpAndSettle();
+      await authTap(tester, find.text('Wrong email? Start over'));
       expect(
-        find.text(
-          "@alice stays reserved for the email you entered, so you'll pick "
-          'a new username.',
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(handleNotSecuredNote),
         ),
         findsOneWidget,
       );
@@ -705,6 +871,35 @@ void main() {
       expect(app.state.step, 1);
       expect(app.state.phase, SignUpPhase.form);
       expect(tester.widget<TextField>(_field('Username')).controller?.text, '');
+      expect([for (final secret in secrets) secret.text], ['', '']);
+    });
+
+    testWidgets('leaving after handle_taken clears the code and passwords', (
+      tester,
+    ) async {
+      final app = _App(
+        auth: FakeAuthRepository()
+          ..failures['verify'] = failure(RelayErrorCode.handleTaken),
+      );
+      await app.pump(tester);
+      await _toCode(tester);
+      await _verify(tester);
+      final secrets = [
+        _text(tester, _code),
+        _text(tester, _field('Choose your password')),
+      ];
+      expect(secrets.last.text, _chosen);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Verify later'));
+      await tester.pumpAndSettle();
+
+      expect(app.location, AppRoutes.welcome);
+      expect([for (final secret in secrets) secret.text], ['', '']);
+      expect(finishedAutofill(tester), isNot(contains(true)));
+      expect(app.store.session, isNull);
+      expect(app.store.writeCalls, 0);
     });
   });
 
@@ -716,10 +911,17 @@ void main() {
       await app.pump(tester);
       await _toCode(tester);
 
-      await tester.enterText(_code, '483920');
+      await _fillCode(tester);
+      final secrets = [
+        _text(tester, _code),
+        _text(tester, _field('Choose your password')),
+      ];
+      await tester.tap(_cta(_submitLabel));
       await tester.pump();
       await tester.pump();
       expect(find.text("You're verified."), findsOneWidget);
+      expect([for (final secret in secrets) secret.text], ['', '']);
+      expect(finishedAutofill(tester), contains(true));
       expect(app.haptics, contains('HapticFeedbackType.mediumImpact'));
       expect(app.location, AppRoutes.signUp);
       expect(app.auth.loginCalls, 0);
@@ -727,6 +929,8 @@ void main() {
       await tester.pump(SignUpScreen.verifiedHold);
       await tester.pumpAndSettle();
       expect(app.auth.loginCalls, 1);
+      expect(app.auth.lastLoginHandle, 'alice');
+      expect(app.auth.lastLoginPassword, _chosen);
       expect(app.store.session, isNotNull);
       expect(app.location, AppRoutes.chats);
     });
@@ -741,38 +945,91 @@ void main() {
       await app.pump(tester);
       await _toCode(tester);
 
-      await tester.enterText(_code, '483920');
-      await tester.pump();
+      await _verify(tester);
       await tester.pump(SignUpScreen.verifiedHold);
       await tester.pumpAndSettle();
 
       expect(app.location, '/sign-in?handle=alice&verified=1');
       expect(app.location, isNot(contains(_password)));
+      expect(app.location, isNot(contains(_chosen)));
+    });
+
+    testWidgets('the fallback to sign in names the handle that was sent', (
+      tester,
+    ) async {
+      final app = _App(
+        auth: FakeAuthRepository()
+          ..failures['verify'] = failure(RelayErrorCode.handleTaken)
+          ..failures['login'] = failure(RelayErrorCode.network),
+      );
+      await app.pump(tester);
+      await _toCode(tester);
+      await _verify(tester);
+      app.auth.failures.remove('verify');
+      await _type(tester, 'Username', 'alice2');
+      await _tapCta(tester, _submitLabel);
+      await tester.pump(SignUpScreen.verifiedHold);
+      await tester.pumpAndSettle();
+
+      expect(app.location, '/sign-in?handle=alice2&verified=1');
     });
 
     testWidgets('the password never appears in provider state', (tester) async {
       final app = _App();
       await app.pump(tester);
       await _toCode(tester);
+      app.auth.failures['verify'] = failure(RelayErrorCode.handleTaken);
+      await _verify(tester);
 
       final state = app.state;
-      expect(state.toString(), isNot(contains(_password)));
-      expect(state.handle, isNot(contains(_password)));
-      expect(state.email, isNot(contains(_password)));
+      final entry = app.container.read(
+        codeEntryControllerProvider(CodePurpose.verifyEmail),
+      );
+      for (final secret in [_password, _chosen, '483920']) {
+        expect(state.toString(), isNot(contains(secret)));
+        expect(state.handle, isNot(contains(secret)));
+        expect(state.email, isNot(contains(secret)));
+        expect('$entry ${entry.failure}', isNot(contains(secret)));
+        expect(entry.failure?.message, isNot(contains(secret)));
+        expect(app.location, isNot(contains(secret)));
+      }
+    });
+
+    testWidgets('nothing secret is logged', (tester) async {
+      final lines = <String>[];
+      final original = debugPrint;
+      debugPrint = (message, {wrapWidth}) => lines.add(message ?? '');
+      try {
+        final app = _App(
+          auth: FakeAuthRepository()
+            ..failures['login'] = failure(RelayErrorCode.network),
+        );
+        await app.pump(tester);
+        await _toCode(tester);
+        await _verify(tester);
+        await tester.pump(SignUpScreen.verifiedHold);
+        await tester.pumpAndSettle();
+      } finally {
+        debugPrint = original;
+      }
+
+      for (final secret in [_password, _chosen, '483920']) {
+        expect(lines.join('\n'), isNot(contains(secret)));
+      }
     });
   });
 
   group('accessibility', () {
-    for (final step in [1, 2, 3, 4]) {
+    for (final step in [1, 2, 3, 4, 5]) {
       testWidgets('step $step fits at 200% text in dark mode', (tester) async {
         tester.view.physicalSize = const Size(1080, 2400);
         tester.view.devicePixelRatio = 3;
         addTearDown(tester.view.reset);
-        await _App().pump(
-          tester,
-          textScaler: doubleTextScaler,
-          themeMode: ThemeMode.dark,
-        );
+        // Step 5 is the code step asking for another handle.
+        await _App(
+          auth: FakeAuthRepository()
+            ..failures['verify'] = failure(RelayErrorCode.handleTaken),
+        ).pump(tester, textScaler: doubleTextScaler, themeMode: ThemeMode.dark);
         if (step >= 2) {
           await _type(tester, 'Username', 'alice');
           await _tapCta(tester, 'Next');
@@ -786,8 +1043,40 @@ void main() {
           await _tapCta(tester, 'Create account');
           expect(find.text('Check your inbox'), findsOneWidget);
         }
+        if (step >= 5) {
+          await _verify(tester);
+          expect(find.text(verifyHandleTakenText), findsOneWidget);
+        }
 
         expect(tester.takeException(), isNull);
+      });
+    }
+
+    for (final themeMode in [ThemeMode.light, ThemeMode.dark]) {
+      testWidgets('the code step meets the accessibility guidelines '
+          '(${themeMode.name})', (tester) async {
+        // Tall enough that nothing is cut off by the scroll view's edge.
+        tester.view.physicalSize = const Size(440, 1400);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final semantics = tester.ensureSemantics();
+        await _App(
+          auth: FakeAuthRepository()
+            ..failures['verify'] = failure(RelayErrorCode.handleTaken),
+        ).pump(tester, themeMode: themeMode);
+        await _toCode(tester);
+        await _verify(tester);
+
+        expect(find.text(verifyHandleTakenText).hitTestable(), findsOneWidget);
+        expect(
+          find.text('Wrong email? Start over').hitTestable(),
+          findsOneWidget,
+        );
+        await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+        await expectLater(tester, meetsGuideline(iOSTapTargetGuideline));
+        await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+        await expectLater(tester, meetsGuideline(textContrastGuideline));
+        semantics.dispose();
       });
     }
 

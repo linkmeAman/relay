@@ -45,6 +45,8 @@ pub struct Fake(Arc<Mutex<State>>);
 struct State {
     calls: Vec<String>,
     devices: VecDeque<CoreError>,
+    verify_errors: VecDeque<CoreError>,
+    last_verify: Option<VerifyEmailRequest>,
     revoke: Option<CoreError>,
     refresh: Option<CoreError>,
     refresh_response: Option<RefreshResponse>,
@@ -64,6 +66,12 @@ impl Fake {
     }
     pub fn device_errors(&self, errors: impl IntoIterator<Item = CoreError>) {
         self.0.lock().unwrap().devices.extend(errors);
+    }
+    pub fn verify_errors(&self, errors: impl IntoIterator<Item = CoreError>) {
+        self.0.lock().unwrap().verify_errors.extend(errors);
+    }
+    pub fn last_verify(&self) -> Option<VerifyEmailRequest> {
+        self.0.lock().unwrap().last_verify.clone()
     }
     pub fn revoke_error(&self, error: CoreError) {
         self.0.lock().unwrap().revoke = Some(error);
@@ -106,10 +114,12 @@ impl AccountApi for Fake {
         Ok(())
     }
     async fn verify_email(&self, body: VerifyEmailRequest) -> Result<(), CoreError> {
-        assert_eq!(body.email, "a@example.org");
-        assert_eq!(body.code, "483920");
+        self.0.lock().unwrap().last_verify = Some(body);
         self.record("verify");
-        Ok(())
+        match self.0.lock().unwrap().verify_errors.pop_front() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
     async fn resend_verification(&self, body: VerifyEmailResendRequest) -> Result<(), CoreError> {
         assert_eq!(body.email, "a@example.org");

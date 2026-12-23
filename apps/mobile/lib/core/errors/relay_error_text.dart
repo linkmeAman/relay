@@ -29,7 +29,8 @@ enum RelayErrorContext {
 /// `AppLocalizations` instead of a global (UID-014). A transport failure names
 /// the [serverAddress] the screen used, so the user can check the address and
 /// the Wi-Fi. [context] picks the auth screens' wording, and a sign-up
-/// `handle_taken` names the [handle] that was taken.
+/// `handle_taken` names the [handle] that was taken; on the code screens it
+/// asks for another one instead (ADR-051).
 String relayFailureText(
   AppLocalizations l10n,
   RelayFailure failure, {
@@ -42,6 +43,7 @@ String relayFailureText(
     return l10n.errorServerUnreachable(address);
   }
   if (failure.code == RelayErrorCode.handleTaken) {
+    if (context == RelayErrorContext.code) return l10n.errorVerifyHandleTaken;
     final taken = handle?.trim() ?? '';
     return taken.isEmpty
         ? l10n.errorUsernameTaken
@@ -54,8 +56,6 @@ String relayFailureText(
   switch (failure.code) {
     case RelayErrorCode.invalidCredentials:
       return l10n.errorInvalidCredentials;
-    case RelayErrorCode.emailNotVerified:
-      return l10n.errorEmailNotVerified;
     case RelayErrorCode.handleTaken:
       return l10n.errorUsernameTaken;
     case RelayErrorCode.invalidToken:
@@ -79,6 +79,8 @@ String relayFailureText(
       return l10n.errorInvalidInput;
     case RelayErrorCode.storage:
       return l10n.errorStorage;
+    // The server no longer sends this code (ADR-050).
+    case RelayErrorCode.emailNotVerified:
     case RelayErrorCode.chatNotConfigured:
     case RelayErrorCode.internal:
     case RelayErrorCode.unknown:
@@ -94,6 +96,7 @@ String? _authText(
   RelayErrorContext context,
 ) {
   switch (code) {
+    case RelayErrorCode.emailNotVerified:
     case RelayErrorCode.internal:
     case RelayErrorCode.unknown:
     case RelayErrorCode.chatNotConfigured:

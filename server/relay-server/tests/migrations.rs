@@ -800,3 +800,269 @@ async fn migrate_subcommand_applies_schema_and_rejects_unknown_subcommand() {
         .unwrap();
     assert!(!bad_cmd.status.success());
 }
+
+#[tokio::test]
+async fn migration_preserves_identity_and_codes() {
+    // 1. Fresh database: 0006 creates the partial unique index and drops users_handle_key.
+    let (_fresh, fresh_pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&fresh_pool).await.unwrap();
+
+    let applied_0006: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version = 6 AND success = true",
+    )
+    .fetch_one(&fresh_pool)
+    .await
+    .unwrap();
+    assert_eq!(applied_0006, 1, "migration 0006 must be applied");
+
+    let handle_constraints: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint
+          WHERE conrelid = 'users'::regclass AND conname = 'users_handle_key'",
+    )
+    .fetch_one(&fresh_pool)
+    .await
+    .unwrap();
+    assert_eq!(handle_constraints, 0, "users_handle_key must be dropped");
+
+    let partial_indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'users'
+            AND indexname = 'users_handle_verified_uidx'",
+    )
+    .fetch_all(&fresh_pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        partial_indexes.len(),
+        1,
+        "users_handle_verified_uidx must exist"
+    );
+    let idx_def = &partial_indexes[0];
+    assert!(
+        idx_def.contains("UNIQUE")
+            && idx_def.contains("(handle)")
+            && idx_def.contains("email_verified_at IS NOT NULL")
+            && idx_def.contains("deleted_at IS NULL"),
+        "unexpected partial index definition: {idx_def}"
+    );
+    fresh_pool.close().await;
+
+    // 2. N-1 upgrade (0005 -> 0006): preserves verified, pending, deleted rows,
+    // conversations/messages, and every email_codes row's attempts/expires_at/used_at.
+    let (_n_minus_1, pool) = start_postgres().await;
+    migrator_through(5).run(&pool).await.unwrap();
+
+    let verified_id = Uuid::now_v7();
+    let pending_id = Uuid::now_v7();
+    let deleted_id = Uuid::now_v7();
+    let v_hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdDE$aGFzaDE";
+    let p_hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdDI$aGFzaDI";
+    let d_hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdDM$aGFzaDM";
+
+    sqlx::query(
+        "INSERT INTO users (id, handle, email, email_verified_at, password_hash)
+         VALUES ($1, 'verified_bob', 'vbob@example.com', now(), $2)",
+    )
+    .bind(verified_id)
+    .bind(v_hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO users (id, handle, email, password_hash)
+         VALUES ($1, 'pending_alice', 'palice@example.com', $2)",
+    )
+    .bind(pending_id)
+    .bind(p_hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO users (id, handle, email, email_verified_at, deleted_at, password_hash)
+         VALUES ($1, 'reusable_h', 'deleted@example.com', now() - interval '2 days', now() - interval '1 day', $2)",
+    )
+    .bind(deleted_id)
+    .bind(d_hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let active_code_id = Uuid::now_v7();
+    let burned_code_id = Uuid::now_v7();
+    let used_code_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO email_codes (id, user_id, purpose, code_hash, attempts, expires_at, used_at)
+         VALUES
+           ($1, $4, 'verify_email', '$argon2id$active', 2, now() + interval '20 minutes', NULL),
+           ($2, $4, 'reset_password', '$argon2id$burned', 5, now() + interval '10 minutes', now() - interval '1 minute'),
+           ($3, $5, 'verify_email', '$argon2id$used', 1, now() + interval '25 minutes', now() - interval '2 minutes')",
+    )
+    .bind(active_code_id)
+    .bind(burned_code_id)
+    .bind(used_code_id)
+    .bind(pending_id)
+    .bind(verified_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let conv_id = Uuid::now_v7();
+    let msg_id = Uuid::now_v7();
+    let dev_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")
+        .bind(dev_id)
+        .bind(deleted_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO conversations (id, kind, direct_key) VALUES ($1, 'direct', 'k1')")
+        .bind(conv_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO conversation_counters (conversation_id, last_sequence) VALUES ($1, 1)",
+    )
+    .bind(conv_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2), ($1, $3)",
+    )
+    .bind(conv_id)
+    .bind(verified_id)
+    .bind(deleted_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO messages (id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body)
+         VALUES ($1, $2, 1, $3, $4, $5, 'text/plain', '\\x6869')",
+    )
+    .bind(msg_id)
+    .bind(conv_id)
+    .bind(deleted_id)
+    .bind(dev_id)
+    .bind(Uuid::now_v7())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let before_users: Vec<String> =
+        sqlx::query_scalar("SELECT row_to_json(t)::text FROM users t ORDER BY t.id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let before_codes: Vec<String> =
+        sqlx::query_scalar("SELECT row_to_json(t)::text FROM email_codes t ORDER BY t.id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+
+    // Run 0006 forward.
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+
+    let after_users: Vec<String> =
+        sqlx::query_scalar("SELECT row_to_json(t)::text FROM users t ORDER BY t.id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let after_codes: Vec<String> =
+        sqlx::query_scalar("SELECT row_to_json(t)::text FROM email_codes t ORDER BY t.id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(after_users, before_users, "users rows must stay untouched");
+    assert_eq!(
+        after_codes, before_codes,
+        "email_codes state must stay untouched"
+    );
+
+    // Historical deleted row does not occupy 'reusable_h'; new verified claim succeeds,
+    // while duplicate verified nondeleted claim fails on users_handle_verified_uidx,
+    // and multiple pending rows sharing 'reusable_h' are allowed.
+    let new_owner_id = Uuid::now_v7();
+    let pending_dup_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO users (id, handle, email, email_verified_at, password_hash)
+         VALUES ($1, 'reusable_h', 'newowner@example.com', now(), $2)",
+    )
+    .bind(new_owner_id)
+    .bind(p_hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, handle, email, password_hash)
+         VALUES ($1, 'reusable_h', 'pendingdup@example.com', $2)",
+    )
+    .bind(pending_dup_id)
+    .bind(p_hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let dup_verified_err = sqlx::query(
+        "INSERT INTO users (id, handle, email, email_verified_at, password_hash)
+         VALUES ($1, 'reusable_h', 'secondverified@example.com', now(), $2)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(p_hash)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        dup_verified_err.as_database_error().unwrap().constraint(),
+        Some("users_handle_verified_uidx")
+    );
+    let sender_id: Uuid = sqlx::query_scalar("SELECT sender_id FROM messages WHERE id = $1")
+        .bind(msg_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sender_id, deleted_id,
+        "message sender_id must remain deleted_id"
+    );
+    pool.close().await;
+
+    // 3. Incompatible data audit: duplicate verified nondeleted handles abort migration 0006.
+    let (_dup_pg, dup_pool) = start_postgres().await;
+    migrator_through(5).run(&dup_pool).await.unwrap();
+    sqlx::query("ALTER TABLE users DROP CONSTRAINT users_handle_key")
+        .execute(&dup_pool)
+        .await
+        .unwrap();
+    for idx in 0..2 {
+        sqlx::query(
+            "INSERT INTO users (id, handle, email, email_verified_at, password_hash)
+             VALUES ($1, 'dup_verified', $2, now(), $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(format!("dup{idx}@example.com"))
+        .bind(v_hash)
+        .execute(&dup_pool)
+        .await
+        .unwrap();
+    }
+    assert!(
+        postgres::MIGRATOR.run(&dup_pool).await.is_err(),
+        "0006 must abort when duplicate verified nondeleted handles exist"
+    );
+    dup_pool.close().await;
+
+    // 4. Incompatible schema audit: foreign key referencing users(handle) aborts migration 0006.
+    let (_fk_pg, fk_pool) = start_postgres().await;
+    migrator_through(5).run(&fk_pool).await.unwrap();
+    sqlx::query("CREATE TABLE handle_fk_ref (h text NOT NULL REFERENCES users(handle))")
+        .execute(&fk_pool)
+        .await
+        .unwrap();
+    assert!(
+        postgres::MIGRATOR.run(&fk_pool).await.is_err(),
+        "0006 must abort when a foreign key references non-id column on users"
+    );
+    fk_pool.close().await;
+}

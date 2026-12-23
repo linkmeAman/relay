@@ -28,8 +28,6 @@ pub enum AuthServiceError {
     Unauthorized,
     #[error("token reused")]
     TokenReused,
-    #[error("email not verified")]
-    EmailNotVerified,
     #[error("handle taken")]
     HandleTaken,
     #[error("device limit reached")]

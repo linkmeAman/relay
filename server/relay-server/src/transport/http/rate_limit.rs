@@ -187,7 +187,7 @@ pub(super) fn retry_after_secs(wait: Duration) -> u64 {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::{
         net::Ipv6Addr,
@@ -426,13 +426,17 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_util::sync::CancellationToken;
 
-    struct Reply {
-        status: u16,
+    pub(in crate::transport::http) struct Reply {
+        pub(in crate::transport::http) status: u16,
         retry_after: Option<u64>,
-        body: serde_json::Value,
+        pub(in crate::transport::http) body: serde_json::Value,
     }
 
-    async fn post(address: SocketAddr, path: &str, body: &str) -> Reply {
+    pub(in crate::transport::http) async fn post(
+        address: SocketAddr,
+        path: &str,
+        body: &str,
+    ) -> Reply {
         let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
         let wire = format!(
             "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
@@ -490,7 +494,11 @@ mod tests {
     }
 
     /// Serves `router` without connection info, so `MockConnectInfo` names the peer.
-    async fn serve_as(router: axum::Router, peer: [u8; 4], stop: &CancellationToken) -> SocketAddr {
+    pub(in crate::transport::http) async fn serve_as(
+        router: axum::Router,
+        peer: [u8; 4],
+        stop: &CancellationToken,
+    ) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let router = router.layer(MockConnectInfo(SocketAddr::from((peer, 5000))));

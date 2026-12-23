@@ -13,7 +13,7 @@ use crate::{
 pub(crate) const HELP: &str = "Relay development account client
   relay server <url>             Set server (default http://127.0.0.1:8080)
   relay register <handle> <email> Read password from stdin
-  relay verify --email <e> <code> Verify email with a 6-digit code
+  relay verify --email <e> <code> [--handle <replacement>]  Read chosen password from stdin
   relay resend --email <e>       Send a new verification code
   relay me                      Show your handle and email
   relay login <handle>           Read password from stdin (the handle, not the email)
@@ -43,7 +43,7 @@ The server keeps one WebSocket per device, so send refuses to run while listen
 profile instead (another RELAY_CONFIG_DIR, logged in there).
 If another connection of this device replaces this one (close 4012), listen
 prints replaced and exits with status 3, keeping the saved session; run it again.
-If the server rejects 3 connection attempts in a row after refreshing the session,
+After 3 authentication rejections after refreshing the session,
 listen prints connection failed and exits with status 4, keeping the saved session;
 run it again to retry.
 Plain HTTP is for local development on a trusted LAN; use HTTPS when deployed.";
@@ -74,9 +74,18 @@ pub(crate) async fn execute(
             .await?;
             println!("Registration accepted. Check your verification email.");
         }
-        Command::Verify { email, code } => {
+        Command::Verify {
+            email,
+            code,
+            handle,
+        } => {
             ApiClient::new(state.server_url.clone())?
-                .verify_email(&VerifyEmailRequest { email, code })
+                .verify_email(&VerifyEmailRequest {
+                    email,
+                    code,
+                    new_password: stdin_input.ok_or(Error::Password)?,
+                    handle,
+                })
                 .await?;
             println!("Email verified.");
         }

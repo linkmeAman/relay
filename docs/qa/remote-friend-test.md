@@ -25,7 +25,7 @@ Two Android phones in different cities can test through the owner's temporary HT
 
 1. Download the APK and `SHA256SUMS.txt` from the public GitHub Releases page at `https://github.com/<owner>/<repo>/releases` ([ADR-038](../adr/ADR-038-public-repository-and-release-distribution.md), Accepted). Verify the checksum and signer as in the [release procedure](../release.md) before installing. Obtain the expected signer fingerprint from the owner over a separate trusted channel.
 2. Open the APK, allow **Install unknown apps** for the app opening it when Android prompts, and install. Open Relay, tap the **Server** chip on Welcome, enter the shared `https://<server address>` and tap **Save**.
-3. Each person selects **Create account**, chooses a unique username, enters their email and a password of at least 10 characters, then enters the latest six-digit verification code. Never send passwords or codes in feedback. Exchange usernames verbally.
+3. Each person selects **Create account**, chooses a unique username, enters their email and a sign-up password of at least 10 characters, then enters the latest six-digit verification code and chooses the password they will sign in with (ADR-051). Never send passwords or codes in feedback. Exchange usernames verbally.
 4. In Chats, tap **New chat**, enter the other person's exact username, tap the result and open the conversation.
 
 ## On the call

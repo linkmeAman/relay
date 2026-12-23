@@ -10,10 +10,10 @@ use super::{
     model::{Email, Handle},
 };
 
-/// Lookup key for querying a user record by handle or ASCII-normalized email.
+/// Lookup key for querying a user record by verified handle or ASCII-normalized email.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserLookup<'a> {
-    Handle(&'a Handle),
+    VerifiedHandle(&'a Handle),
     NormalizedEmail(&'a str),
 }
 
@@ -83,6 +83,7 @@ impl fmt::Debug for UserProfile {
 /// Active user data read while holding its row lock.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LockedUser {
+    pub handle: Handle,
     pub password_hash: String,
     pub email_verified: bool,
 }
@@ -90,18 +91,25 @@ pub struct LockedUser {
 impl fmt::Debug for LockedUser {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LockedUser")
+            .field("handle", &self.handle)
             .field("password_hash", &"<redacted>")
             .field("email_verified", &self.email_verified)
             .finish()
     }
 }
 
-/// Outcome of inserting a new user row against unique handle/email constraints.
+/// Outcome of inserting a new pending user row against unique email constraints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateUserOutcome {
     Created,
-    HandleTaken,
     EmailTaken,
+}
+
+/// Outcome of atomically claiming a handle and promoting a pending user (ADR-050, ADR-051).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimHandleOutcome {
+    Claimed,
+    HandleTaken,
 }
 
 /// Persistence port for the `users` table (ARC-022).
@@ -144,13 +152,16 @@ pub trait UserRepository<Tx: Send>: Send + Sync {
         user_id: UserId,
     ) -> impl Future<Output = Result<Option<LockedUser>, UsersError>> + Send;
 
-    /// Marks the user's email verified at `at` if active; returns whether a row matched.
-    fn mark_email_verified(
+    /// Atomically claims `handle`, updates `password_hash`, and sets `email_verified_at`
+    /// under the verified-handle partial unique index inside a savepoint on `tx`.
+    fn claim_and_verify(
         &self,
         tx: &mut Tx,
         user_id: UserId,
-        at: OffsetDateTime,
-    ) -> impl Future<Output = Result<bool, UsersError>> + Send;
+        handle: &Handle,
+        password_hash: String,
+        verified_at: OffsetDateTime,
+    ) -> impl Future<Output = Result<ClaimHandleOutcome, UsersError>> + Send;
 
     /// Updates the user's password hash if active; returns whether a row matched.
     fn update_password_hash(

@@ -1,4 +1,6 @@
 {
   "email": "alice@example.com",
-  "code": "483920"
+  "code": "483920",
+  "new_password": "new-correct-horse-battery-staple",
+  "handle": "alice_1"
 }

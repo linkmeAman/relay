@@ -17,22 +17,22 @@ Accounts exist only in the database they were registered in. A fresh database me
 
 1. Register: on the phone, use **Create account** ([phone-test section 3](phone-test.md#3-sign-up-with-an-email-code-account-a)). On the CLI, run `relay register <handle> <email>` with the password on stdin.
 2. Read the 6-digit code from the local test mail service for `<email>`. It should arrive within a second of the register response.
-3. Verify: on the phone, enter the code on the code step. On the CLI, run `relay verify --email <email> <code>`.
-4. Sign in with the handle (not the email) and the password. The CLI reads the password from stdin and never takes it as an argument.
+3. Verify and choose the password (ADR-051): on the phone, enter the code and the account password on the code step, then tap **Verify email and set password**. On the CLI, run `relay verify --email <email> <code>` with that password on stdin. If it answers `handle_taken`, run it again with `--handle <replacement>`.
+4. Sign in with the handle (not the email) and the password chosen at verification. The password given at registration never signs in. The CLI reads passwords from stdin and never takes one as an argument.
 
 Passwords must be at least 10 characters. Use random alphanumeric passwords, so `adb shell input text` needs no escaping.
 
 ## Codes and limits
 
 - Codes expire. A resend inside the 60-second cooldown returns the generic "a new one is on its way" message and sends nothing. At most 5 codes per hour per account (ADR-031).
-- Never try more than two codes, and never try the same code twice. Request a new code instead.
+- Never try more than two codes, and never try the same code twice. Request a new code instead. The one exception is a retry after `handle_taken`: the code was right and stays usable, so send it again with another handle.
 
 ## Expected error codes
 
 | Code | App text | Meaning |
 |---|---|---|
-| `invalid_credentials` | "Wrong username or password." | Wrong handle or password, or the account is not in this database |
-| `email_not_verified` | — | Verify with a fresh code first |
+| `invalid_credentials` | "Wrong username or password." | Wrong handle or password, the account is not verified yet, or it is not in this database |
+| `handle_taken` | "@<handle> is taken. Try another." at registration; "That handle is taken. Choose another; your password will be set when verification succeeds." at verification | Another verified account holds the handle; the code stays usable until it expires |
 | `invalid_code` | "That code didn't work. Check it, or send a new one." | Wrong or expired code |
 | `rate_limited` (`retry_after_ms`) | — | Wait the given time, then retry once |
 | WebSocket close `4002` | "This device was signed out. Sign in again to keep chatting." | The device or session was revoked |

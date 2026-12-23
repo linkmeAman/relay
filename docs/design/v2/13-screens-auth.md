@@ -150,14 +150,14 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 |---|---|
 | Title / body | `codeTitle` "Check your inbox" / `codeBody` "Enter the 6-digit code we sent to {maskedEmail}." Mask: first character of the local part, `•••`, then `@domain` (`a•••@gmail.com`). Implement it in `auth/application/mask_email.dart` with unit tests. |
 | Code field | `RelayCodeField(semanticsLabel: codeFieldLabel "6-digit code")`. `onCompleted` moves focus to the password; completion never submits. The field is disabled while busy and the CTA shows loading. |
-| Password | Blank “Choose your password” field, 10–128 Unicode-scalar length hints, accessible show/hide control; no trimming, normalization, registration-password prefill or transmitted confirmation. Keep it only in screen memory (UID-034). |
-| Explanation | “Choose the password you will use to sign in. This replaces any password entered before email verification.” / “Your handle is secured only after verification.” |
-| CTA (bottom) | “Verify email and set password”, enabled with valid code/password; explicit submission sends `{email,code,new_password,handle}`. Always send the selected handle, including on the first signup attempt (`ADR-051`). |
+| Password | Blank `fieldChoosePassword` “Choose your password” field, 10–128 Unicode-scalar length hints, accessible show/hide control; no trimming, normalization, registration-password prefill or transmitted confirmation. Keep it only in screen memory (UID-034). |
+| Explanation | `verifyPasswordNote` “Choose the password you will use to sign in. This replaces any password entered before email verification.” / `verifyHandleNote` “Your handle is secured only after verification.” |
+| CTA (bottom) | `actionVerifyEmailSetPassword` “Verify email and set password”, enabled with valid code/password; explicit submission sends `{email,code,new_password,handle}`. Always send the selected handle, including on the first signup attempt (`ADR-051`). |
 | Paste | `actionPaste` "Paste". Reads the clipboard **only on tap**. If it has 6 or more digits, fill and focus the password without submitting; otherwise snackbar `codePasteNone` "No code found on the clipboard." |
 | Open email app | `actionOpenEmail` "Open email app". Calls `services/mail_app/mail_app_launcher.dart` (method channel `relay/mail_app`, `open()` returns bool; Android: `Intent.makeMainSelectorActivity(ACTION_MAIN, CATEGORY_APP_EMAIL)` with `FLAG_ACTIVITY_NEW_TASK`). Hidden when `isAvailable()` is false. iOS returns false in v2. |
 | Resend | A countdown starts at **60 s** when step 4 begins and after each resend (matches the server cooldown, ADR-031). Text: `codeResendIn` "Resend code in {time}" (m:ss, tabular). Then `actionResendCode` "Resend code" → `resend(email)` → snackbar `codeResent` "If that email needs a code, a new one is on its way." The timer lives in the screen `State`, uses `Timer.periodic`, and is cancelled on dispose. |
 | Start over | `actionStartOver` "Wrong email? Start over" → `RelayDialog.confirm(title: startOverTitle "Start over?", body: startOverBody "Your handle is secured only after verification.", confirm "Start over", cancel "Cancel")` → clear code/password and reset the controller to step 1 with empty fields. |
-| Errors | `handle_taken` (`409`, after valid proof) → “That handle is taken. Choose another; your password will be set when verification succeeds.” Keep email/code/new password only in screen memory and ask for another handle; retry submits all four values without renewing expiry/attempts. `invalid_request` → local policy/details guidance. `invalid_code` (the server uses this one code for wrong, expired, used-up or unknown; ADR-031) → `errorInvalidCode` "That code didn't work. Check it, or send a new one." Then shake, heavy haptic, clear the field and refocus. Discard old code after expiry/burn/resend; cancellation/disposal clears code/password. The "Send a new code" text button (`actionSendNewCode`) sits directly under the error and is enabled when the resend countdown is at 0; otherwise it shows the countdown. · `network` / `internal` as in step 3. |
+| Errors | `handle_taken` (`409`, after valid proof) → `errorVerifyHandleTaken` “That handle is taken. Choose another; your password will be set when verification succeeds.” Keep email/code/new password only in screen memory and ask for another handle; retry submits all four values without renewing expiry/attempts. `invalid_request` → local policy/details guidance. `invalid_code` (the server uses this one code for wrong, expired, used-up or unknown; ADR-031) → `errorInvalidCode` "That code didn't work. Check it, or send a new one." Then shake, heavy haptic, clear the field and refocus. Discard old code after expiry/burn/resend; cancellation/disposal clears code/password. The "Send a new code" text button (`actionSendNewCode`) sits directly under the error and is enabled when the resend countdown is at 0; otherwise it shows the countdown. · `network` / `internal` as in step 3. |
 | Back | `PopScope(canPop: false)` → `RelayDialog.confirm(title: verifyLaterTitle "Verify later?", body: verifyLaterBody "You can enter a code and choose your sign-in password later from Sign in. Your handle is secured only after verification.", confirm "Verify later", cancel "Stay")` → confirm: `goNamed(welcome)`. |
 
 ### 4.5 Verified (`phase: verified`)
@@ -212,11 +212,11 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 | Password | `RelayTextField(label: fieldPassword, obscure, toggle, autofill [password], action done → submit)` |
 | Forgot | `actionForgotPassword` "Forgot password?" → `pushNamed(forgotPassword)` |
 | Create account | `RelayButton.text` `signInCreateAccount` "New here? Create account" → `pushReplacementNamed(signUp)` |
-| Verify link | `RelayButton.text` “Enter email code” / “Send a new code” → `pushNamed(verifyEmail)`; always available independently of login outcome, asking for email locally and never probing account state |
+| Verify link | two `RelayButton.text`: `signInEnterCode` “Enter email code” / `actionSendNewCode` “Send a new code”, both → `pushNamed(verifyEmail)`; always available independently of login outcome, asking for email locally and never probing account state |
 | Server chip | the same chip and sheet as Welcome (§2–3) |
 | CTA | `actionSignIn` "Sign in" → `login`. Busy state on the button. |
 | Errors (banner above the fields) | `invalid_credentials` → `errorInvalidCredentials` "Wrong username or password." · `device_limit` → `errorDeviceLimit` "You're signed in on 5 devices, the most Relay allows. Remove one from another phone (You → Devices), or reset your password to sign out everywhere." plus action "Reset password" → `pushNamed(forgotPassword)` · `invalid_request` → field-level local validation (shouldn't reach the server) · `network` → `errorServerUnreachable` plus a "Server" action · `internal` → `errorGeneric` |
-| Banners on entry | `verified=1` → success banner `bannerVerifiedSignIn`. |
+| Banners on entry | `verified=1` with a handle (from sign-up) → success banner `bannerVerifiedSignIn`; without one (from Verify email) → `bannerVerifiedChosenPassword`. |
 | Tests | Each error mapping, the busy state, prefilled handle, the verified banner, navigation links, 200% text. |
 
 ## 6. VerifyEmailScreen (`/verify-email?email=`): the "verify later" path
@@ -226,9 +226,9 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 - **Email field:** prefilled from the query.
 - **Below it:** `RelayButton.text` "Send me a code" → `resend(email)`. Starts the 60 s countdown and shows the snackbar `codeResent`.
 - **Code field:** `RelayCodeField`; completion/paste moves focus to password without submitting.
-- **Password and explicit CTA:** same blank “Choose your password” field, policy, accessible toggle, explanation and “Verify email and set password” action as §4.4. Submit `{email,code,new_password,handle?}`; never prefill from registration/reset.
-- **Handle conflict:** use §4.4's exact `409` copy and screen-memory retry; ask for a replacement handle and resubmit all four values. Discard expired/burned/replaced codes; clear secrets on cancellation/disposal.
-- **Success:** clear code/password and return to sign-in with “Email verified. Sign in with the password you just chose.” Empty `204` returns no handle; standalone verification never guesses a handle or auto-logs in.
+- **Password and explicit CTA:** same blank `fieldChoosePassword` field, policy, accessible toggle, explanation and `actionVerifyEmailSetPassword` action as §4.4. Submit `{email,code,new_password,handle?}`; never prefill from registration/reset.
+- **Handle conflict:** use §4.4's exact `409` copy (`errorVerifyHandleTaken`) and screen-memory retry; ask for a replacement handle and resubmit all four values. Discard expired/burned/replaced codes; clear secrets on cancellation/disposal.
+- **Success:** clear code/password and return to sign-in (`verified=1`, no handle) with `bannerVerifiedChosenPassword` “Email verified. Sign in with the password you just chose.” Empty `204` returns no handle; standalone verification never guesses a handle or auto-logs in.
 - **Errors:** same as step 4. An empty email gives `validationEmailInvalid`.
 - **Tests required:** resend countdown, blank password/no auto-submit on completion or paste, explicit payload, conflict retry/cleanup, success copy and return to sign-in without auto-login, error mappings, accessible toggle and 200% text.
 
@@ -253,7 +253,7 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
   - `RelayIllustration.success`.
   - `resetDoneTitle` "Password updated".
   - `resetDoneBody` “Password updated. If you haven't verified your email, enter a verification code and choose your sign-in password to finish.”
-  - CTA "Sign in" → `goNamed(signIn)`; offer verification to everyone via `verifyEmail` without probing account state. Reset never verifies/claims a handle, auto-signs in a pending account or skips verification password entry.
+  - CTA "Sign in" → `goNamed(signIn)`; offer verification to everyone via `signInEnterCode` “Enter email code” → `verifyEmail` without probing account state. Reset never verifies/claims a handle, auto-signs in a pending account or skips verification password entry.
 - **Errors:** `invalid_code` → `errorInvalidCode` (shake, clear only the code, show "Send a new code"); `invalid_request` → `validationPasswordLength`; `network`; `internal`.
 
 ## 9. RestoreScreen (`/restore`)

@@ -10,7 +10,7 @@ import 'session_controller.dart';
 enum SignUpPhase { form, code, verified }
 
 /// Sign-up's screen state (UIA-019, UID-035). The password is deliberately
-/// absent: it lives only in the screen's `TextEditingController` and is
+/// absent: it lives only in the screens' `TextEditingController`s and is
 /// passed straight through to [SignUpController.register] and
 /// [SignUpController.signIn] (UID-034, UID-044).
 @immutable
@@ -108,8 +108,9 @@ class SignUpController extends Notifier<SignUpState> {
     );
   }
 
-  /// Creates the account with [password] (`design/13` §4.3). On `202` the
-  /// code step begins; `handle_taken` returns to step 1 with the failure.
+  /// Asks for the account with [password], which is provisional: verifying
+  /// the email replaces it (`design/13` §4.3, ADR-051). On `202` the code
+  /// step begins; `handle_taken` returns to step 1 with the failure.
   Future<bool> register(String password) async {
     if (state.busy || state.phase != SignUpPhase.form) return false;
     // Capture everything post-await paths need before the first await: this
@@ -158,10 +159,13 @@ class SignUpController extends Notifier<SignUpState> {
     state = state.copyWith(phase: SignUpPhase.verified, clearFailure: true);
   }
 
-  /// Signs in automatically after verification with the [password] the
-  /// screen still holds; true when the session is signed in.
-  Future<bool> signIn(String password) async {
-    final handle = state.handle;
+  /// Signs in automatically after verification, with exactly the [handle]
+  /// and [password] that request sent (ADR-051); true when the session is
+  /// signed in.
+  Future<bool> signIn({
+    required String handle,
+    required String password,
+  }) async {
     final session = ref.read(sessionControllerProvider.notifier);
     try {
       final serverUrl = await session.savedServerUrl();

@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[path = "../../../crates/relay-network/tests/support/mod.rs"]
 mod support;
@@ -57,12 +57,17 @@ impl Cli {
         );
         for secret in [
             PASSWORD,
+            "chosen-verify-pw-1",
+            "chosen-verify-pw-2",
+            "provisional-reg-pw",
+            "chosen-new-pw",
             "test-access",
             "test-refresh",
             "rotated-access",
             "rotated-refresh",
             "test-verification",
             "secret-server-message",
+            "secret-server-detail",
             "new-test-password",
             "reset-token",
             "483920",
@@ -138,7 +143,7 @@ fn account_commands_persist_rotate_and_clear_without_printing_secrets() {
         exchange(
             "POST",
             "/v1/auth/verify-email",
-            json!({"email":"alice@example.test","code":"483920"}),
+            json!({"email":"alice@example.test","code":"483920","new_password":"chosen-verify-pw-1"}),
             None,
             204,
             Value::Null,
@@ -214,7 +219,10 @@ fn account_commands_persist_rotate_and_clear_without_printing_secrets() {
         &["register", "alice", "alice@example.test"],
         Some(&format!("{PASSWORD}\r\n")),
     );
-    cli.ok(&["verify", "--email", "alice@example.test", "483920"], None);
+    cli.ok(
+        &["verify", "--email", "alice@example.test", "483920"],
+        Some("chosen-verify-pw-1\n"),
+    );
     cli.ok(&["resend", "--email", "alice@example.test"], None);
     cli.ok(&["login", "alice"], Some(&format!("{PASSWORD}\n")));
     let me = cli.ok(&["me"], None);
@@ -399,4 +407,315 @@ fn login_and_register_errors_name_that_command() {
     let stderr = String::from_utf8_lossy(&register.stderr);
     assert!(stderr.contains("usage: relay register <handle> <email>"));
     assert!(!stderr.contains("invalid command"));
+}
+
+/// ADR-051: only `relay verify` has a code that stays usable after `handle_taken`, so
+/// `relay register` must not send the user there.
+#[test]
+fn register_handle_taken_only_asks_for_another_handle() {
+    let (url, thread) = server(vec![exchange(
+        "POST",
+        "/v1/auth/register",
+        json!({"handle":"alice","email":"alice@example.test","password":PASSWORD}),
+        None,
+        409,
+        json!({"code":"handle_taken","message":"secret-server-detail"}),
+    )]);
+    let cli = Cli::new("register-handle-taken");
+    cli.ok(&["server", &url], None);
+    let taken = cli.run(
+        &["register", "alice", "alice@example.test"],
+        Some(&format!("{PASSWORD}\n")),
+    );
+    assert!(!taken.status.success());
+    let stderr = String::from_utf8_lossy(&taken.stderr);
+    assert!(
+        stderr.contains("handle_taken: Choose another handle."),
+        "{stderr}"
+    );
+    for wrong in ["code", "relay verify", "--handle"] {
+        assert!(
+            !stderr.replace("handle_taken", "").contains(wrong),
+            "{stderr}"
+        );
+    }
+    assert!(!stderr.contains("secret-server-detail"), "{stderr}");
+    thread.join().unwrap();
+}
+
+#[test]
+fn client_verify_contract() {
+    use std::net::TcpListener;
+
+    let (url, thread) = server(vec![
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!({"email":"alice@example.test","code":"483920","new_password":"chosen-verify-pw-1"}),
+            None,
+            204,
+            Value::Null,
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!({"email":"alice@example.test","code":"483920","new_password":"chosen-verify-pw-1"}),
+            None,
+            409,
+            json!({"code":"handle_taken","message":"secret-server-detail"}),
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!({"email":"alice@example.test","code":"483920","new_password":"chosen-verify-pw-2","handle":"alice_2"}),
+            None,
+            204,
+            Value::Null,
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!({"email":"alice@example.test","code":"483920","new_password":"chosen-verify-pw-1"}),
+            None,
+            400,
+            json!({"code":"invalid_code","message":"secret-server-detail"}),
+        ),
+        exchange(
+            "POST",
+            "/v1/auth/verify-email",
+            json!({"email":"alice@example.test","code":"483920","new_password":"short"}),
+            None,
+            400,
+            json!({"code":"invalid_request","message":"secret-server-detail"}),
+        ),
+    ]);
+
+    let cli = Cli::new("verify-contract");
+    // Help text and DOC-1 check.
+    let help = cli.ok(&["help"], None);
+    assert!(help.contains("relay verify --email <e> <code> [--handle <replacement>]"));
+    assert!(help.contains("3 authentication rejections after refreshing the session"));
+    assert!(!help.contains("3 connection attempts in a row"));
+
+    cli.ok(&["server", &url], None);
+
+    // 1. Success without --handle.
+    let ok_out = cli.ok(
+        &["verify", "--email", "alice@example.test", "483920"],
+        Some("chosen-verify-pw-1\n"),
+    );
+    assert!(ok_out.contains("Email verified."));
+    assert!(cli.state()["session"].is_null());
+
+    // 2. 409 handle_taken explains retry with --handle, code stays usable, and password is read again.
+    let conflict = cli.run(
+        &["verify", "--email", "alice@example.test", "483920"],
+        Some("chosen-verify-pw-1\r\n"),
+    );
+    assert!(!conflict.status.success());
+    let conflict_err = String::from_utf8_lossy(&conflict.stderr);
+    assert!(conflict_err.contains("handle_taken"), "{conflict_err}");
+    assert!(conflict_err.contains("--handle"), "{conflict_err}");
+    assert!(
+        conflict_err.contains("usable") || conflict_err.contains("valid"),
+        "{conflict_err}"
+    );
+    assert!(conflict_err.contains("password"), "{conflict_err}");
+    assert!(
+        !conflict_err.contains("secret-server-detail"),
+        "{conflict_err}"
+    );
+    assert!(cli.state()["session"].is_null());
+
+    // 3. Retry with --handle and a different password succeeds.
+    let retry_out = cli.ok(
+        &[
+            "verify",
+            "--email",
+            "alice@example.test",
+            "483920",
+            "--handle",
+            "alice_2",
+        ],
+        Some("chosen-verify-pw-2\n"),
+    );
+    assert!(retry_out.contains("Email verified."));
+    assert!(cli.state()["session"].is_null());
+
+    // 4. Distinct 400 invalid_code vs 400 invalid_request.
+    let bad_code = cli.run(
+        &["verify", "--email", "alice@example.test", "483920"],
+        Some("chosen-verify-pw-1\n"),
+    );
+    assert!(!bad_code.status.success());
+    assert!(String::from_utf8_lossy(&bad_code.stderr).contains("invalid_code"));
+
+    let bad_req = cli.run(
+        &["verify", "--email", "alice@example.test", "483920"],
+        Some("short\n"),
+    );
+    assert!(!bad_req.status.success());
+    assert!(String::from_utf8_lossy(&bad_req.stderr).contains("invalid_request"));
+
+    // 5. Missing stdin fails before making any HTTP request.
+    let unused = TcpListener::bind("127.0.0.1:0").unwrap();
+    unused.set_nonblocking(true).unwrap();
+    let unused_url = format!("http://{}", unused.local_addr().unwrap());
+    let offline_cli = Cli::new("verify-missing-stdin");
+    offline_cli.ok(&["server", &unused_url], None);
+    let missing_stdin =
+        offline_cli.run(&["verify", "--email", "alice@example.test", "483920"], None);
+    assert!(!missing_stdin.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_stdin.stderr)
+            .contains("could not read a password line from stdin")
+    );
+    assert_eq!(
+        unused.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    // 6. Rejects extra/secret positional password argument without echoing it.
+    let secret_arg = cli.run(
+        &[
+            "verify",
+            "--email",
+            "alice@example.test",
+            "483920",
+            "chosen-verify-pw-1",
+        ],
+        None,
+    );
+    assert!(!secret_arg.status.success());
+    let secret_arg_err = String::from_utf8_lossy(&secret_arg.stderr);
+    assert!(secret_arg_err.contains("usage: relay verify"));
+    assert!(!secret_arg_err.contains("chosen-verify-pw-1"));
+
+    thread.join().unwrap();
+}
+
+#[test]
+fn new_client_against_old_server_shows_ignored_new_password_and_old_client_gets_invalid_request() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+        thread,
+    };
+
+    // Part 1: New client (C) against an old server that ignores unknown `new_password`
+    // (PRO-014) and activates the provisional registration password P instead of Q.
+    #[derive(serde::Deserialize)]
+    struct OldVerifyBody {
+        email: String,
+        code: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct RegBody {
+        handle: String,
+        email: String,
+        password: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct LoginBody {
+        handle: String,
+        password: String,
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let old_url = format!("http://{}", listener.local_addr().unwrap());
+    let stored_pw = Arc::new(Mutex::new(None::<(String, String, bool)>));
+    let state_bg = stored_pw.clone();
+    let old_server = thread::spawn(move || {
+        // 4 requests: register(P), verify(Q -> ignored, 204), login(Q -> 401), login(P -> 200).
+        for _ in 0..4 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut req_line = String::new();
+            reader.read_line(&mut req_line).unwrap();
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.trim_end().split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let mut buf = vec![0u8; len];
+            reader.read_exact(&mut buf).unwrap();
+            let path = req_line.split_whitespace().nth(1).unwrap();
+            let (status, body) = match path {
+                "/v1/auth/register" => {
+                    let reg: RegBody = serde_json::from_slice(&buf).unwrap();
+                    *state_bg.lock().unwrap() = Some((reg.handle, reg.email, false));
+                    // Old server keeps provisional registration password P.
+                    let _ = reg.password;
+                    (202, String::new())
+                }
+                "/v1/auth/verify-email" => {
+                    // Old server ignores `new_password` and verifies using old schema `{email, code}`.
+                    let v: OldVerifyBody = serde_json::from_slice(&buf).unwrap();
+                    assert_eq!(v.code, "483920");
+                    let mut guard = state_bg.lock().unwrap();
+                    let row = guard.as_mut().unwrap();
+                    assert_eq!(row.1, v.email);
+                    row.2 = true;
+                    (204, String::new())
+                }
+                "/v1/auth/login" => {
+                    let l: LoginBody = serde_json::from_slice(&buf).unwrap();
+                    let guard = state_bg.lock().unwrap();
+                    let row = guard.as_ref().unwrap();
+                    if row.0 == l.handle && row.2 && l.password == "provisional-reg-pw" {
+                        (200, login("2099-12-08T00:00:00Z").to_string())
+                    } else {
+                        (
+                            401,
+                            json!({"code":"invalid_credentials","message":"invalid credentials"})
+                                .to_string(),
+                        )
+                    }
+                }
+                other => panic!("unexpected path {other}"),
+            };
+            write!(
+                socket,
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+
+    let cli = Cli::new("old-server-danger");
+    cli.ok(&["server", &old_url], None);
+    cli.ok(
+        &["register", "alice", "alice@example.test"],
+        Some("provisional-reg-pw\n"),
+    );
+    // New client sends `new_password = chosen-new-pw`, receives 204, and thinks Q was set!
+    let verify_out = cli.ok(
+        &["verify", "--email", "alice@example.test", "483920"],
+        Some("chosen-new-pw\n"),
+    );
+    assert!(verify_out.contains("Email verified."));
+    // Danger demonstrated: logging in with chosen Q fails, while provisional P still succeeds!
+    let login_q = cli.run(&["login", "alice"], Some("chosen-new-pw\n"));
+    assert!(!login_q.status.success());
+    assert!(String::from_utf8_lossy(&login_q.stderr).contains("invalid_credentials"));
+    let login_p = cli.ok(&["login", "alice"], Some("provisional-reg-pw\n"));
+    assert!(login_p.contains("Logged in."));
+    old_server.join().unwrap();
+
+    // Part 2: Old client omitting `new_password` against the new server contract gets invalid_request.
+    let old_client_payload = br#"{"email":"alice@example.test","code":"483920"}"#;
+    let err =
+        serde_json::from_slice::<relay_protocol::http::VerifyEmailRequest>(old_client_payload)
+            .unwrap_err();
+    assert!(err.to_string().contains("new_password"));
 }

@@ -287,24 +287,44 @@ void main() {
     expect(find.byType(RelayBanner), findsOneWidget);
   });
 
-  testWidgets('email_not_verified offers Enter code', (tester) async {
-    final app = _App(
-      auth: FakeAuthRepository()
-        ..failures['login'] = failure(RelayErrorCode.emailNotVerified),
-    );
-    await app.pump(tester);
-    await _fill(tester);
-    await _submit(tester);
+  // ADR-050: recovery is offered before any login and after every outcome,
+  // so it says nothing about the account.
+  for (final code in [
+    null,
+    RelayErrorCode.invalidCredentials,
+    RelayErrorCode.emailNotVerified,
+    RelayErrorCode.rateLimited,
+    RelayErrorCode.internal,
+  ]) {
+    testWidgets('code entry and resend are offered after ${code?.wire}', (
+      tester,
+    ) async {
+      final app = _App(
+        auth: FakeAuthRepository()
+          ..failures.addAll({if (code != null) 'login': failure(code)}),
+      );
+      await app.pump(tester);
+      if (code != null) {
+        await _fill(tester);
+        await _submit(tester);
+        expect(
+          tester.widget<RelayBanner>(find.byType(RelayBanner)).actionLabel,
+          isNull,
+        );
+      }
 
-    expect(
-      find.text('Verify your email to finish signing up.'),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Enter code'));
-    await tester.pumpAndSettle();
-    expect(app.location, AppRoutes.verifyEmail);
-    expect(app.router.canPop(), isTrue);
-  });
+      for (final label in ['Enter email code', 'Send a new code']) {
+        await tester.ensureVisible(find.text(label));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        expect(app.location, AppRoutes.verifyEmail);
+        expect(app.router.canPop(), isTrue);
+        app.router.pop();
+        await tester.pumpAndSettle();
+      }
+    });
+  }
 
   testWidgets('device_limit offers Reset password', (tester) async {
     final app = _App(
@@ -516,10 +536,26 @@ void main() {
     expect(find.text('Email verified. Sign in to continue.'), findsOneWidget);
   });
 
+  // ADR-051: Verify email knows no handle, so it passes none.
+  testWidgets('a verified handoff without a handle names the new password', (
+    tester,
+  ) async {
+    final app = _App();
+    await app.pump(tester, location: '/sign-in?verified=1');
+
+    expect(tester.widget<TextField>(_username()).controller?.text, isEmpty);
+    expect(tester.widget<TextField>(_password()).controller?.text, isEmpty);
+    expect(
+      find.text('Email verified. Sign in with the password you just chose.'),
+      findsOneWidget,
+    );
+    expect(app.auth.loginCalls, 0);
+  });
+
   testWidgets('no verified banner without the flag', (tester) async {
     await _App().pump(tester);
 
-    expect(find.text('Email verified. Sign in to continue.'), findsNothing);
+    expect(find.textContaining('Email verified.'), findsNothing);
   });
 
   testWidgets('the links navigate by name', (tester) async {
@@ -532,7 +568,9 @@ void main() {
     app.router.pop();
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Have a code? Verify email'));
+    await tester.ensureVisible(find.text('Enter email code'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enter email code'));
     await tester.pumpAndSettle();
     expect(app.location, AppRoutes.verifyEmail);
     app.router.pop();

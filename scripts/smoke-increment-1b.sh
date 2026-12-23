@@ -302,7 +302,7 @@ setup_user() {
   [ -n "$code" ] || fail "fetch verification code for $label"
   pass "fetch verification code for $label"
 
-  out="$(run_cli_as "$cfg_dir" "" verify --email "$email" "$code" 2>&1)" || fail "verify $label"
+  out="$(run_cli_as "$cfg_dir" "$pw" verify --email "$email" "$code" 2>&1)" || fail "verify $label"
   expect_output "verify $label" "Email verified." "$out"
 
   out="$(run_cli_as "$cfg_dir" "$pw" login "$handle" 2>&1)" || fail "login $label"

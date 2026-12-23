@@ -9,6 +9,8 @@ import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../support/fakes.dart';
 
+const String _password = 'chosen password';
+
 ProviderContainer _container(FakeAuthRepository auth, CodePurpose purpose) {
   final container = ProviderContainer(
     overrides: [
@@ -33,7 +35,7 @@ void main() {
 
       final ok = await container
           .read(codeEntryControllerProvider(purpose).notifier)
-          .verify('a@example.test', '000000');
+          .verify('a@example.test', '000000', newPassword: _password);
 
       expect(ok, isFalse);
       expect(
@@ -49,11 +51,71 @@ void main() {
 
       await container
           .read(codeEntryControllerProvider(purpose).notifier)
-          .verify('a@example.test', '483920');
+          .verify('a@example.test', '483920', newPassword: _password);
 
       expect(container.read(codeEntryControllerProvider(purpose)).done, isTrue);
       expect(auth.lastVerifyEmail, 'a@example.test');
       expect(auth.lastVerifyCode, '483920');
+      expect(auth.lastVerifyPassword, _password);
+      expect(auth.lastVerifyHandle, isNull);
+    });
+
+    test('verify sends the handle it is given', () async {
+      final auth = FakeAuthRepository();
+      final container = _container(auth, purpose);
+
+      await container
+          .read(codeEntryControllerProvider(purpose).notifier)
+          .verify(
+            'a@example.test',
+            '483920',
+            newPassword: _password,
+            handle: 'alice',
+          );
+
+      expect(auth.lastVerifyHandle, 'alice');
+      expect(auth.lastVerifyPassword, _password);
+    });
+
+    // ADR-051: the retry sends everything again, so state keeps nothing.
+    test('handle_taken surfaces and a retry sends all four values', () async {
+      final auth = FakeAuthRepository()
+        ..failures['verify'] = failure(RelayErrorCode.handleTaken);
+      final container = _container(auth, purpose);
+      final controller = container.read(
+        codeEntryControllerProvider(purpose).notifier,
+      );
+
+      expect(
+        await controller.verify(
+          'a@example.test',
+          '483920',
+          newPassword: _password,
+          handle: 'alice',
+        ),
+        isFalse,
+      );
+      final state = container.read(codeEntryControllerProvider(purpose));
+      expect(state.failure?.code, RelayErrorCode.handleTaken);
+      expect(state.done, isFalse);
+      expect('$state ${state.failure}', isNot(contains(_password)));
+      expect('$state ${state.failure}', isNot(contains('483920')));
+
+      auth.failures.clear();
+      expect(
+        await controller.verify(
+          'a@example.test',
+          '483920',
+          newPassword: _password,
+          handle: 'alice2',
+        ),
+        isTrue,
+      );
+      expect(auth.verifyCalls, 2);
+      expect(auth.lastVerifyEmail, 'a@example.test');
+      expect(auth.lastVerifyCode, '483920');
+      expect(auth.lastVerifyPassword, _password);
+      expect(auth.lastVerifyHandle, 'alice2');
     });
 
     test('a new try clears the last failure while busy', () async {
@@ -63,9 +125,17 @@ void main() {
       final controller = container.read(
         codeEntryControllerProvider(purpose).notifier,
       );
-      await controller.verify('a@example.test', '000000');
+      await controller.verify(
+        'a@example.test',
+        '000000',
+        newPassword: _password,
+      );
 
-      final pending = controller.verify('a@example.test', '111111');
+      final pending = controller.verify(
+        'a@example.test',
+        '111111',
+        newPassword: _password,
+      );
       final busy = container.read(codeEntryControllerProvider(purpose));
       expect(busy.busy, isTrue);
       expect(busy.failure, isNull);
@@ -81,7 +151,11 @@ void main() {
         final controller = container.read(
           codeEntryControllerProvider(purpose).notifier,
         );
-        final first = controller.verify('a@example.test', '123456');
+        final first = controller.verify(
+          'a@example.test',
+          '123456',
+          newPassword: _password,
+        );
         await Future<void>.delayed(Duration.zero);
         expect(auth.verifyCalls, 1);
         expect(await controller.resend('a@example.test'), isFalse);
@@ -90,7 +164,14 @@ void main() {
           container.read(codeEntryControllerProvider(purpose)).busy,
           isTrue,
         );
-        expect(await controller.verify('a@example.test', '123456'), isFalse);
+        expect(
+          await controller.verify(
+            'a@example.test',
+            '123456',
+            newPassword: _password,
+          ),
+          isFalse,
+        );
         expect(auth.verifyCalls, 1);
         expect(auth.resendCalls, 0);
         auth.verifyGate!.complete();
@@ -131,7 +212,7 @@ void main() {
       container.listen(codeEntryControllerProvider(purpose), (_, _) {});
       final pending = container
           .read(codeEntryControllerProvider(purpose).notifier)
-          .verify('a@example.test', '123456');
+          .verify('a@example.test', '123456', newPassword: _password);
       await Future<void>.delayed(Duration.zero);
       expect(auth.verifyCalls, 1);
 
@@ -156,7 +237,7 @@ void main() {
         container.listen(codeEntryControllerProvider(purpose), (_, _) {});
         final pending = container
             .read(codeEntryControllerProvider(purpose).notifier)
-            .verify('a@example.test', '000000');
+            .verify('a@example.test', '000000', newPassword: _password);
         await Future<void>.delayed(Duration.zero);
         expect(auth.verifyCalls, 1);
 

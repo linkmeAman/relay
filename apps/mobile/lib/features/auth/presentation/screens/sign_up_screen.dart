@@ -26,9 +26,11 @@ import '../widgets/sign_up_code_step.dart';
 import '../widgets/step_switcher.dart';
 
 /// Sign-up (`design/13` §4): username, email and password steps, then the
-/// code, then verified with an automatic sign-in, all on one route. The
-/// password lives only in this `State` (UID-034, UID-044) and is cleared on
-/// leaving. Field errors appear on blur or submit, then follow each edit.
+/// code with the password to sign in with, then verified with an automatic
+/// sign-in, all on one route. The password of step 3 is provisional: it lives
+/// only in this `State` (UID-034, UID-044), is cleared as soon as the server
+/// took the registration, and is never used again (ADR-051). Field errors
+/// appear on blur or submit, then follow each edit.
 class SignUpScreen extends ConsumerStatefulWidget {
   const SignUpScreen({super.key, this.releaseMode = kReleaseMode});
 
@@ -120,7 +122,8 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
       case 2:
         _controller.submitEmail(_email.text.trim());
       default:
-        await _controller.register(_password.text);
+        final registered = await _controller.register(_password.text);
+        if (registered && mounted) _password.clear();
     }
   }
 
@@ -149,17 +152,15 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
       cancelLabel: l10n.verifyLaterCancel,
     );
     if (!leave || !mounted) return;
-    _password.clear();
     context.goNamed(AppRoutes.welcomeName);
   }
 
   Future<void> _startOver() async {
     final l10n = AppLocalizations.of(context);
-    final handle = ref.read(signUpControllerProvider).handle;
     final confirmed = await RelayDialog.confirm(
       context,
       title: l10n.startOverTitle,
-      body: l10n.startOverBody(handle),
+      body: l10n.startOverBody,
       confirmLabel: l10n.startOverConfirm,
       cancelLabel: l10n.actionCancel,
     );
@@ -171,20 +172,22 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
     _controller.startOver();
   }
 
-  /// Verified: hold the success state for at least 800 ms, then sign in.
-  /// Success leaves through the guard; failure goes to Sign in with the
-  /// handle and the verified banner, never the password (`design/13` §4.5).
-  Future<void> _onVerified() async {
+  /// Verified: hold the success state for at least 800 ms, then sign in with
+  /// the [handle] and [password] the server just accepted (ADR-051). Success
+  /// leaves through the guard; failure goes to Sign in with that handle and
+  /// the verified banner, never the password (`design/13` §4.5).
+  Future<void> _onVerified(String handle, String password) async {
     _controller.markVerified();
     RelayHaptics.success();
     // A successful sign-in leaves at once through the guard, so the hold
     // comes first.
     await Future<void>.delayed(SignUpScreen.verifiedHold);
     if (!mounted) return;
-    final signedIn = await _controller.signIn(_password.text);
-    _password.clear();
+    final signedIn = await _controller.signIn(
+      handle: handle,
+      password: password,
+    );
     if (!mounted || signedIn) return;
-    final handle = ref.read(signUpControllerProvider).handle;
     context.goNamed(
       AppRoutes.signInName,
       queryParameters: {
@@ -281,6 +284,9 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
       stepKey: ValueKey<int>(step),
       forward: state.forward,
       child: AutofillGroup(
+        // The password of step 3 is provisional, so the password manager must
+        // not offer to save it or fill it in later (ADR-051).
+        onDisposeAction: AutofillContextAction.cancel,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -336,41 +342,42 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
     final phase = state.phase;
     final inForm = phase == SignUpPhase.form;
     final valid = inForm && _localError(l10n, state.step) == null;
+    final leading = phase == SignUpPhase.verified
+        ? null
+        : RelayIconButton(
+            icon: Icons.arrow_back_rounded,
+            tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+            onPressed: _back,
+          );
     return PopScope(
       canPop: inForm && state.step == 1,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _back();
       },
-      child: RelayScaffold(
-        leading: phase == SignUpPhase.verified
-            ? null
-            : RelayIconButton(
-                icon: Icons.arrow_back_rounded,
-                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-                onPressed: _back,
-              ),
-        bottomBar: inForm
-            ? RelayButton(
-                label: state.step == SignUpState.formSteps
-                    ? l10n.actionCreateAccount
-                    : l10n.actionNext,
-                size: RelayButtonSize.large,
-                expand: true,
-                loading: state.busy,
-                onPressed: valid ? _next : null,
-              )
-            : null,
-        child: switch (phase) {
-          SignUpPhase.form => _form(l10n, state),
-          SignUpPhase.code => SignUpCodeStep(
-            email: state.email,
-            onVerified: _onVerified,
-            onStartOver: _startOver,
-            releaseMode: widget.releaseMode,
+      child: switch (phase) {
+        SignUpPhase.form => RelayScaffold(
+          leading: leading,
+          bottomBar: RelayButton(
+            label: state.step == SignUpState.formSteps
+                ? l10n.actionCreateAccount
+                : l10n.actionNext,
+            size: RelayButtonSize.large,
+            expand: true,
+            loading: state.busy,
+            onPressed: valid ? _next : null,
           ),
-          SignUpPhase.verified => _verified(l10n),
-        },
-      ),
+          child: _form(l10n, state),
+        ),
+        SignUpPhase.code => SignUpCodeStep(
+          email: state.email,
+          handle: state.handle,
+          leading: leading,
+          onVerified: _onVerified,
+          onStartOver: _startOver,
+          releaseMode: widget.releaseMode,
+        ),
+        SignUpPhase.verified => RelayScaffold(child: _verified(l10n)),
+      },
     );
   }
 }

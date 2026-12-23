@@ -127,6 +127,24 @@ abstract class AppLocalizations {
   /// **'New password'**
   String get fieldNewPassword;
 
+  /// Label of the password field next to the email code (design/13 §4.4, §6; ADR-051).
+  ///
+  /// In en, this message translates to:
+  /// **'Choose your password'**
+  String get fieldChoosePassword;
+
+  /// Explains the password field next to the email code (design/13 §4.4, ADR-051).
+  ///
+  /// In en, this message translates to:
+  /// **'Choose the password you will use to sign in. This replaces any password entered before email verification.'**
+  String get verifyPasswordNote;
+
+  /// Shown with the email code: signing up does not reserve the handle (design/13 §4.4, ADR-050).
+  ///
+  /// In en, this message translates to:
+  /// **'Your handle is secured only after verification.'**
+  String get verifyHandleNote;
+
   /// Button that signs in with handle and password.
   ///
   /// In en, this message translates to:
@@ -139,11 +157,11 @@ abstract class AppLocalizations {
   /// **'Create account'**
   String get actionCreateAccount;
 
-  /// Button that submits the email verification token.
+  /// The one button that submits the email code with the chosen password (design/13 §4.4, §6; ADR-051).
   ///
   /// In en, this message translates to:
-  /// **'Verify'**
-  String get actionVerify;
+  /// **'Verify email and set password'**
+  String get actionVerifyEmailSetPassword;
 
   /// Button that sets the new password.
   ///
@@ -264,12 +282,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Wrong username or password.'**
   String get errorInvalidCredentials;
-
-  /// The account exists but its email is not verified.
-  ///
-  /// In en, this message translates to:
-  /// **'Verify your email to finish signing up.'**
-  String get errorEmailNotVerified;
 
   /// handle_taken on sign-up, naming the username (design/13 §4.1).
   ///
@@ -924,6 +936,12 @@ abstract class AppLocalizations {
   /// **'That username is taken. Try another.'**
   String get errorUsernameTaken;
 
+  /// handle_taken after a correct email code: nothing was changed and the code still works (design/13 §4.4, ADR-051).
+  ///
+  /// In en, this message translates to:
+  /// **'That handle is taken. Choose another; your password will be set when verification succeeds.'**
+  String get errorVerifyHandleTaken;
+
   /// Sign-up step 2 title (design/13 §4.2).
   ///
   /// In en, this message translates to:
@@ -1047,8 +1065,8 @@ abstract class AppLocalizations {
   /// Body of the start-over dialog (design/13 §4.4).
   ///
   /// In en, this message translates to:
-  /// **'@{handle} stays reserved for the email you entered, so you\'ll pick a new username.'**
-  String startOverBody(String handle);
+  /// **'Your handle is secured only after verification.'**
+  String get startOverBody;
 
   /// Confirms the start-over dialog (design/13 §4.4).
   ///
@@ -1065,7 +1083,7 @@ abstract class AppLocalizations {
   /// Body of the verify-later dialog (design/13 §4.4).
   ///
   /// In en, this message translates to:
-  /// **'Your account is created. You can enter a code later from Sign in.'**
+  /// **'You can enter a code and choose your sign-in password later from Sign in. Your handle is secured only after verification.'**
   String get verifyLaterBody;
 
   /// Confirms leaving the code step (design/13 §4.4).
@@ -1104,23 +1122,23 @@ abstract class AppLocalizations {
   /// **'New here? Create account'**
   String get signInCreateAccount;
 
-  /// Opens Verify email from Sign in (design/13 §5).
+  /// Opens Verify email from Sign in and from the reset success state; always offered (design/13 §5, §8).
   ///
   /// In en, this message translates to:
-  /// **'Have a code? Verify email'**
-  String get signInHaveCode;
+  /// **'Enter email code'**
+  String get signInEnterCode;
 
-  /// Success banner on Sign in after verifying (design/13 §4.5, §5).
+  /// Success banner on Sign in after sign-up verified the email but the automatic sign-in failed (design/13 §4.5, §5).
   ///
   /// In en, this message translates to:
   /// **'Email verified. Sign in to continue.'**
   String get bannerVerifiedSignIn;
 
-  /// Banner action after email_not_verified (design/13 §5).
+  /// Success banner on Sign in after Verify email, which knows no handle (design/13 §5, §6; ADR-051).
   ///
   /// In en, this message translates to:
-  /// **'Enter code'**
-  String get actionEnterCode;
+  /// **'Email verified. Sign in with the password you just chose.'**
+  String get bannerVerifiedChosenPassword;
 
   /// Banner action after device_limit (design/13 §5).
   ///
@@ -1182,10 +1200,10 @@ abstract class AppLocalizations {
   /// **'Password updated'**
   String get resetDoneTitle;
 
-  /// Reset password success body (design/13 §8).
+  /// Reset password success body; the same for every account (design/13 §8, ADR-051).
   ///
   /// In en, this message translates to:
-  /// **'You\'ve been signed out everywhere. Sign in with your new password.'**
+  /// **'Password updated. If you haven\'t verified your email, enter a verification code and choose your sign-in password to finish.'**
   String get resetDoneBody;
 
   /// Title of the Restore screen (design/13 §9).

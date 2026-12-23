@@ -500,7 +500,12 @@ mod tests {
         .unwrap();
         s.auth.flush_email().await;
         s.auth
-            .verify_email("alice@example.com", &code(&email).await)
+            .verify_email(
+                "alice@example.com",
+                &code(&email).await,
+                "valid password",
+                None,
+            )
             .await
             .unwrap();
         for (handle, password) in [("missing", "valid password"), ("alice", "wrong password")] {
@@ -561,16 +566,21 @@ mod tests {
                 .unwrap(),
             StatusCode::ACCEPTED
         );
-        assert!(matches!(
-            auth_routes::register(State(s.clone()), ApiJson(reg())).await,
-            Err(ApiError::HandleTaken)
-        ));
+        // ADR-050: pending handle is not reserved, so repeating before verification still returns 202.
+        assert_eq!(
+            auth_routes::register(State(s.clone()), ApiJson(reg()))
+                .await
+                .unwrap(),
+            StatusCode::ACCEPTED
+        );
         assert!(matches!(
             auth_routes::verify(
                 State(s.clone()),
                 ApiJson(VerifyEmailRequest {
                     email: "alice@example.com".into(),
-                    code: "000000".into()
+                    code: "000000".into(),
+                    new_password: "chosen verify password".into(),
+                    handle: None,
                 })
             )
             .await,
@@ -582,13 +592,20 @@ mod tests {
                 State(s.clone()),
                 ApiJson(VerifyEmailRequest {
                     email: "alice@example.com".into(),
-                    code: code(&email).await
+                    code: code(&email).await,
+                    new_password: "chosen verify password".into(),
+                    handle: None,
                 })
             )
             .await
             .unwrap(),
             StatusCode::NO_CONTENT
         );
+        // After verification claims the handle, registration returns 409 handle_taken (ADR-050).
+        assert!(matches!(
+            auth_routes::register(State(s.clone()), ApiJson(reg())).await,
+            Err(ApiError::HandleTaken)
+        ));
         let login = |password: &str| LoginRequest {
             handle: "alice".into(),
             password: password.into(),
@@ -611,7 +628,7 @@ mod tests {
         let login = auth_routes::login(
             State(s.clone()),
             PeerIp::UNKNOWN,
-            ApiJson(login("valid password")),
+            ApiJson(login("chosen verify password")),
         )
         .await
         .unwrap()
@@ -791,6 +808,487 @@ mod tests {
             Err(ApiError::NotFound)
         ));
         let _ = router(s);
+    }
+
+    #[tokio::test]
+    async fn verify_short_password_is_rejected_before_proof() {
+        let (auth, email, fake) = harness();
+        let s = state::AppState::new(Arc::new(auth));
+        assert_eq!(
+            auth_routes::register(
+                State(s.clone()),
+                ApiJson(RegisterRequest {
+                    handle: "alice".into(),
+                    email: "alice@example.com".into(),
+                    password: "provisional-password".into(),
+                })
+            )
+            .await
+            .unwrap(),
+            StatusCode::ACCEPTED
+        );
+        s.auth.flush_email().await;
+        let verify_code = code(&email).await;
+
+        // If verification reads an invalid password, it must reject without consuming the code.
+        assert!(matches!(
+            auth_routes::verify(
+                State(s.clone()),
+                ApiJson(VerifyEmailRequest {
+                    email: "alice@example.com".into(),
+                    code: verify_code.clone(),
+                    new_password: "short".into(),
+                    handle: None,
+                })
+            )
+            .await,
+            Err(ApiError::InvalidRequest)
+        ));
+        assert_eq!(fake.attempts(), 0);
+        // The code was neither consumed nor charged.
+        assert_eq!(
+            auth_routes::verify(
+                State(s.clone()),
+                ApiJson(VerifyEmailRequest {
+                    email: "alice@example.com".into(),
+                    code: verify_code,
+                    new_password: "chosen verify password".into(),
+                    handle: None,
+                })
+            )
+            .await
+            .unwrap(),
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    fn verify_body(email: &str, code: &str, password: &str) -> ApiJson<VerifyEmailRequest> {
+        ApiJson(VerifyEmailRequest {
+            email: email.into(),
+            code: code.into(),
+            new_password: password.into(),
+            handle: Some("wanted_h".into()),
+        })
+    }
+
+    fn reset_body(email: &str, code: &str, password: &str) -> ApiJson<PasswordResetConfirm> {
+        ApiJson(PasswordResetConfirm {
+            email: email.into(),
+            code: code.into(),
+            new_password: password.into(),
+        })
+    }
+
+    fn register_body(handle: &str, email: &str, password: &str) -> ApiJson<RegisterRequest> {
+        ApiJson(RegisterRequest {
+            handle: handle.into(),
+            email: email.into(),
+            password: password.into(),
+        })
+    }
+
+    fn wrong_for(code: &str) -> &'static str {
+        if code == "000000" { "000001" } else { "000000" }
+    }
+
+    /// ADR-051 error precedence on verify and reset: request shape and password
+    /// policy, then code proof, then the handle claim.
+    #[tokio::test]
+    async fn verify_and_reset_order_policy_then_proof_then_claim() {
+        let (auth, email, fake) = harness();
+        let s = state::AppState::new(Arc::new(auth));
+        const PW: &str = "chosen verify password";
+        for (handle, address) in [
+            ("owner_h", "owner@example.com"),
+            ("pending_h", "pending@example.com"),
+            ("gone_h", "gone@example.com"),
+            ("missing_h", "missing@example.com"),
+            ("expired_h", "expired@example.com"),
+            ("used_h", "used@example.com"),
+        ] {
+            auth_routes::register(State(s.clone()), register_body(handle, address, PW))
+                .await
+                .unwrap();
+        }
+        s.auth.flush_email().await;
+        let messages = email.messages().await;
+        let code_for = |address: &str| {
+            messages
+                .iter()
+                .find(|m| m.to == address)
+                .unwrap()
+                .subject
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        let pending = code_for("pending@example.com");
+        auth_routes::verify(
+            State(s.clone()),
+            verify_body("owner@example.com", &code_for("owner@example.com"), PW),
+        )
+        .await
+        .unwrap();
+        fake.delete_user("gone@example.com");
+        fake.retire_codes("missing@example.com", false);
+        fake.retire_codes("expired@example.com", true);
+        fake.retire_codes("used@example.com", false);
+        fake.take_trace();
+
+        // Syntax or policy failure: no account query, no attempt, no Argon2 job.
+        for (address, code, password) in [
+            ("not-an-email", pending.as_str(), PW),
+            ("pending@example.com", "12345", PW),
+            ("pending@example.com", pending.as_str(), "short"),
+            ("absent@example.com", "123456", "short"),
+        ] {
+            assert!(matches!(
+                auth_routes::verify(State(s.clone()), verify_body(address, code, password)).await,
+                Err(ApiError::InvalidRequest)
+            ));
+            assert!(matches!(
+                auth_routes::reset_confirm(State(s.clone()), reset_body(address, code, password))
+                    .await,
+                Err(ApiError::InvalidRequest)
+            ));
+            assert!(fake.take_trace().is_empty());
+        }
+        let mut bad_handle = verify_body("pending@example.com", &pending, PW);
+        bad_handle.0.handle = Some("Bad Handle".into());
+        assert!(matches!(
+            auth_routes::verify(State(s.clone()), bad_handle).await,
+            Err(ApiError::InvalidRequest)
+        ));
+        assert!(fake.take_trace().is_empty());
+        assert_eq!(fake.attempts(), 0);
+
+        // Valid request, failed proof: exactly one code check (real or dummy),
+        // no occupancy query, no claim and no password hash. The whole call
+        // sequence is compared, so nothing else can hide in it.
+        let unknown: &[&str] = &["find", "verify_code_dummy"];
+        let verified: &[&str] = &["find", "begin", "lock_user", "verify_code_dummy"];
+        let no_code: &[&str] = &[
+            "find",
+            "begin",
+            "lock_user",
+            "lock_code",
+            "verify_code_dummy",
+        ];
+        let wrong: &[&str] = &[
+            "find",
+            "begin",
+            "lock_user",
+            "lock_code",
+            "verify_code",
+            "record_failure",
+            "commit",
+        ];
+        for (address, code, expected) in [
+            ("absent@example.com", "123456", unknown),
+            ("gone@example.com", "123456", unknown),
+            ("owner@example.com", "123456", verified),
+            ("missing@example.com", "123456", no_code),
+            ("expired@example.com", "123456", no_code),
+            ("used@example.com", "123456", no_code),
+            ("pending@example.com", wrong_for(&pending), wrong),
+        ] {
+            assert!(matches!(
+                auth_routes::verify(State(s.clone()), verify_body(address, code, PW)).await,
+                Err(ApiError::InvalidCode)
+            ));
+            assert_eq!(fake.take_trace(), expected, "verify {address}");
+        }
+
+        auth_routes::reset_request(
+            State(s.clone()),
+            ApiJson(PasswordResetRequest {
+                email: "pending@example.com".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        s.auth.flush_email().await;
+        let reset_code = reset(&email).await;
+        fake.take_trace();
+        for (address, code, expected) in [
+            ("absent@example.com", "123456", unknown),
+            ("gone@example.com", "123456", unknown),
+            // Reset accepts verified users; this one has no reset code.
+            ("owner@example.com", "123456", no_code),
+            ("pending@example.com", wrong_for(&reset_code), wrong),
+        ] {
+            assert!(matches!(
+                auth_routes::reset_confirm(State(s.clone()), reset_body(address, code, PW)).await,
+                Err(ApiError::InvalidCode)
+            ));
+            assert_eq!(fake.take_trace(), expected, "reset {address}");
+        }
+
+        // Correct proof, to show the trace would have caught the later steps.
+        // Both paths end in the one user kick.
+        auth_routes::reset_confirm(
+            State(s.clone()),
+            reset_body("pending@example.com", &reset_code, PW),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fake.take_trace(),
+            [
+                "find",
+                "begin",
+                "lock_user",
+                "lock_code",
+                "verify_code",
+                "hash_password",
+                "consume",
+                "update_password",
+                "revoke_devices",
+                "revoke_sessions",
+                "commit",
+                "kick_user",
+            ]
+        );
+        // Every failed verify above asked for the handle the owner holds, so
+        // none of them could answer 409. Success needs a free one.
+        let mut free = verify_body("pending@example.com", &pending, PW);
+        free.0.handle = Some("free_h".into());
+        auth_routes::verify(State(s.clone()), free).await.unwrap();
+        assert_eq!(
+            fake.take_trace(),
+            [
+                "find",
+                "begin",
+                "lock_user",
+                "lock_code",
+                "verify_code",
+                "hash_password",
+                "claim",
+                "consume",
+                "invalidate",
+                "revoke_devices",
+                "revoke_sessions",
+                "commit",
+                "kick_user",
+            ]
+        );
+    }
+
+    /// Missing, null and wrong-typed fields fail in JSON extraction on the real
+    /// router: the fixed `invalid_request` body, no port call and no Argon2 job,
+    /// whether or not the account exists (ADR-051).
+    #[tokio::test]
+    async fn verify_and_reset_reject_bad_json_before_any_port_or_argon2_job() {
+        use rate_limit::tests::{post, serve_as};
+        use serde_json::{Value, json};
+        const PW: &str = "chosen verify password";
+        const KNOWN: &str = "pending@example.com";
+        let (auth, email, fake) = harness();
+        let auth = Arc::new(auth);
+        let s = state::AppState::new(auth.clone());
+        auth_routes::register(State(s.clone()), register_body("pending_h", KNOWN, PW))
+            .await
+            .unwrap();
+        auth.flush_email().await;
+        let verify_code = code(&email).await;
+        auth.request_password_reset(KNOWN).await.unwrap();
+        auth.flush_email().await;
+        let reset_code = reset(&email).await;
+        let stop = CancellationToken::new();
+        let address = serve_as(router(s), [192, 0, 2, 1], &stop).await;
+        let invalid_request = json!({"code": "invalid_request", "message": "invalid request"});
+        fake.take_trace();
+
+        for (path, live_code) in [
+            (paths::VERIFY_EMAIL, &verify_code),
+            (paths::PASSWORD_RESET_CONFIRM, &reset_code),
+        ] {
+            for address_in_body in [KNOWN, "absent@example.com"] {
+                // Every other field is valid and the code is live, so a lenient
+                // extractor would go on to the account lookup.
+                let valid = json!({
+                    "email": address_in_body,
+                    "code": live_code,
+                    "new_password": PW,
+                });
+                let number: u64 = live_code.parse().unwrap();
+                let mut bodies = Vec::new();
+                for field in ["email", "code", "new_password"] {
+                    let mut missing = valid.clone();
+                    missing.as_object_mut().unwrap().remove(field);
+                    bodies.push((format!("{field} missing"), missing));
+                    // A numeric code or password would be accepted if coerced.
+                    let numeric = if field == "new_password" {
+                        json!(123_456_789_012_u64)
+                    } else {
+                        json!(number)
+                    };
+                    for wrong in [
+                        Value::Null,
+                        numeric,
+                        json!(true),
+                        json!([valid[field]]),
+                        json!({ "value": valid[field] }),
+                    ] {
+                        let mut body = valid.clone();
+                        body[field] = wrong.clone();
+                        bodies.push((format!("{field}={wrong}"), body));
+                    }
+                }
+                if path == paths::VERIFY_EMAIL {
+                    for wrong in [
+                        json!(12_345),
+                        json!(true),
+                        json!(["free_h"]),
+                        json!({"value": "free_h"}),
+                    ] {
+                        let mut body = valid.clone();
+                        body["handle"] = wrong.clone();
+                        bodies.push((format!("handle={wrong}"), body));
+                    }
+                }
+                for (case, body) in bodies {
+                    let reply = post(address, path, &body.to_string()).await;
+                    let at = format!("{path} {address_in_body} {case}");
+                    assert_eq!(reply.status, 400, "{at}");
+                    assert_eq!(reply.body, invalid_request, "{at}");
+                    assert!(fake.take_trace().is_empty(), "{at}");
+                }
+            }
+        }
+        assert_eq!(fake.attempts(), 0);
+
+        // The optional handle may be omitted: the same request shape reaches
+        // proof, and succeeds for the account that holds the code. Reset goes
+        // first because verification invalidates reset codes.
+        for (path, live_code) in [
+            (paths::PASSWORD_RESET_CONFIRM, &reset_code),
+            (paths::VERIFY_EMAIL, &verify_code),
+        ] {
+            let mut body = json!({
+                "email": "absent@example.com",
+                "code": live_code,
+                "new_password": PW,
+            });
+            let reply = post(address, path, &body.to_string()).await;
+            assert_eq!(reply.status, 400, "{path}");
+            assert_eq!(reply.body["code"], "invalid_code", "{path}");
+            assert_eq!(fake.take_trace(), ["find", "verify_code_dummy"], "{path}");
+            body["email"] = json!(KNOWN);
+            let reply = post(address, path, &body.to_string()).await;
+            assert_eq!(reply.status, 204, "{path}");
+            assert!(fake.take_trace().contains(&"commit"), "{path}");
+        }
+        stop.cancel();
+    }
+
+    /// The Argon2 jobs of each step of ADR-050's probe sequence, for one state
+    /// of the target email E.
+    async fn argon2_jobs_in_world(world: &str) -> Vec<Vec<&'static str>> {
+        let (auth, email, fake) = harness();
+        let s = state::AppState::new(Arc::new(auth));
+        let (e, a) = ("target.e@example.com", "attacker.a@example.com");
+        if world != "absent" {
+            auth_routes::register(
+                State(s.clone()),
+                register_body("other_e_h", e, "e-initial-password"),
+            )
+            .await
+            .unwrap();
+            s.auth.flush_email().await;
+            if world == "verified" {
+                let code = code(&email).await;
+                auth_routes::verify(
+                    State(s.clone()),
+                    verify_body(e, &code, "e-verified-password"),
+                )
+                .await
+                .unwrap();
+            }
+            if world == "deleted" {
+                fake.delete_user(e);
+            }
+        }
+        fake.take_trace();
+        let mut steps = Vec::new();
+        let mut step = || {
+            let mut jobs = fake.take_trace();
+            jobs.retain(|c| c.starts_with("hash_") || c.starts_with("verify_"));
+            steps.push(jobs);
+        };
+        let login = || {
+            s.auth.login(
+                crate::modules::users::Handle::parse("probe_h").unwrap(),
+                crate::modules::users::Password::parse("probe-password-p").unwrap(),
+                crate::modules::devices::Platform::Ios,
+                None,
+            )
+        };
+
+        for (address, password) in [(e, "probe-password-p"), (a, "attacker-password-q")] {
+            auth_routes::register(
+                State(s.clone()),
+                register_body("probe_h", address, password),
+            )
+            .await
+            .unwrap();
+            step();
+            assert!(login().await.is_err());
+            step();
+        }
+        s.auth.flush_email().await;
+        for address in [a, e] {
+            s.auth.resend_verification(address).await.unwrap();
+            step();
+            s.auth.request_password_reset(address).await.unwrap();
+            step();
+        }
+        s.auth.flush_email().await;
+        let messages = email.messages().await;
+        let a_reset = messages
+            .iter()
+            .find(|m| m.to == a && m.subject == "Reset your Relay password")
+            .unwrap()
+            .text_body
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned();
+        let a_verify = messages
+            .iter()
+            .find(|m| m.to == a && m.subject.ends_with("is your Relay code"))
+            .unwrap()
+            .subject
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        auth_routes::reset_confirm(
+            State(s.clone()),
+            reset_body(a, &a_reset, "a-reset-password"),
+        )
+        .await
+        .unwrap();
+        step();
+        for _ in 0..2 {
+            // The first succeeds, the repeat is refused.
+            let mut body = verify_body(a, &a_verify, "a-chosen-password");
+            body.0.handle = Some("probe_h".into());
+            let _ = auth_routes::verify(State(s.clone()), body).await;
+            step();
+        }
+        steps
+    }
+
+    #[tokio::test]
+    async fn argon2_work_is_equal_in_every_email_world() {
+        let baseline = argon2_jobs_in_world("absent").await;
+        assert_eq!(baseline[0], ["hash_password", "hash_code"]);
+        assert_eq!(baseline[1], ["verify_password"]);
+        for world in ["pending", "verified", "deleted"] {
+            assert_eq!(argon2_jobs_in_world(world).await, baseline, "{world}");
+        }
     }
 }
 

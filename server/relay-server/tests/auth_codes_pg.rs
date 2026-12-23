@@ -244,7 +244,7 @@ async fn codes_over_http_verify_resend_me_and_one_public_failure() {
         "/v1/auth/verify-email",
         None,
         Some(&format!(
-            r#"{{"email":"alice@example.com","code":"{wrong}"}}"#
+            r#"{{"email":"alice@example.com","code":"{wrong}","new_password":"chosen verify password"}}"#
         )),
     )
     .await;
@@ -254,7 +254,7 @@ async fn codes_over_http_verify_resend_me_and_one_public_failure() {
         "POST",
         "/v1/auth/verify-email",
         None,
-        Some(r#"{"email":"nobody@example.com","code":"123456"}"#),
+        Some(r#"{"email":"nobody@example.com","code":"123456","new_password":"chosen verify password"}"#),
     )
     .await;
     assert_eq!(status, 400);
@@ -288,7 +288,7 @@ async fn codes_over_http_verify_resend_me_and_one_public_failure() {
         "/v1/auth/verify-email",
         None,
         Some(&format!(
-            r#"{{"email":"alice@example.com","code":"{code}"}}"#
+            r#"{{"email":"alice@example.com","code":"{code}","new_password":"chosen verify password"}}"#
         )),
     )
     .await;
@@ -299,7 +299,7 @@ async fn codes_over_http_verify_resend_me_and_one_public_failure() {
         "POST",
         "/v1/auth/login",
         None,
-        Some(r#"{"handle":"alice","password":"valid password","device":{"platform":"android","name":"Pixel"}}"#),
+        Some(r#"{"handle":"alice","password":"chosen verify password","device":{"platform":"android","name":"Pixel"}}"#),
     )
     .await;
     assert_eq!(status, 200);
@@ -393,7 +393,10 @@ async fn parallel_attempts_burn_one_code_and_resends_insert_one_code() {
     for _ in 0..10 {
         let auth = auth.clone();
         let wrong = wrong.to_owned();
-        tasks.spawn(async move { auth.verify_email("alice@example.com", &wrong).await });
+        tasks.spawn(async move {
+            auth.verify_email("alice@example.com", &wrong, "chosen verify password", None)
+                .await
+        });
     }
     while let Some(result) = tasks.join_next().await {
         assert_eq!(result.unwrap(), Err(AuthServiceError::InvalidCode));
@@ -410,7 +413,8 @@ async fn parallel_attempts_burn_one_code_and_resends_insert_one_code() {
     assert!(row.1, "five wrong guesses burn the code");
     assert!(row.0 <= 5, "at most five attempts are ever counted");
     assert_eq!(
-        auth.verify_email("alice@example.com", &code).await,
+        auth.verify_email("alice@example.com", &code, "chosen verify password", None)
+            .await,
         Err(AuthServiceError::InvalidCode),
         "a burned code can no longer succeed"
     );
@@ -450,7 +454,10 @@ async fn parallel_attempts_burn_one_code_and_resends_insert_one_code() {
     for _ in 0..2 {
         let auth = auth.clone();
         let fresh = fresh.clone();
-        tasks.spawn(async move { auth.verify_email("alice@example.com", &fresh).await });
+        tasks.spawn(async move {
+            auth.verify_email("alice@example.com", &fresh, "chosen verify password", None)
+                .await
+        });
     }
     let mut results = Vec::new();
     while let Some(result) = tasks.join_next().await {
@@ -485,9 +492,14 @@ async fn reset_password_frees_device_slots_and_revokes_every_session() {
     .await
     .unwrap();
     auth.flush_email().await;
-    auth.verify_email("alice@example.com", &sender.last_verify_code())
-        .await
-        .unwrap();
+    auth.verify_email(
+        "alice@example.com",
+        &sender.last_verify_code(),
+        "valid password",
+        None,
+    )
+    .await
+    .unwrap();
 
     let mut sessions = Vec::new();
     for _ in 0..5 {
@@ -575,7 +587,10 @@ async fn mixed_resend_verify_and_reset_finish_without_deadlock() {
     };
     let verify = {
         let auth = auth.clone();
-        tokio::spawn(async move { auth.verify_email("alice@example.com", &code).await })
+        tokio::spawn(async move {
+            auth.verify_email("alice@example.com", &code, "valid password", None)
+                .await
+        })
     };
     let reset = tokio::spawn(async move {
         auth.confirm_password_reset("alice@example.com", &reset, password("new valid password"))
@@ -616,9 +631,14 @@ async fn password_reset_succeeds_with_one_pool_connection() {
     .await
     .unwrap();
     auth.flush_email().await;
-    auth.verify_email("alice@example.com", &sender.last_verify_code())
-        .await
-        .unwrap();
+    auth.verify_email(
+        "alice@example.com",
+        &sender.last_verify_code(),
+        "valid password",
+        None,
+    )
+    .await
+    .unwrap();
     auth.login(
         handle("alice"),
         password("valid password"),
@@ -667,9 +687,14 @@ async fn concurrent_reset_and_http_device_revoke_follow_device_then_session_lock
     .await
     .unwrap();
     auth.flush_email().await;
-    auth.verify_email("alice@example.com", &sender.last_verify_code())
-        .await
-        .unwrap();
+    auth.verify_email(
+        "alice@example.com",
+        &sender.last_verify_code(),
+        "valid password",
+        None,
+    )
+    .await
+    .unwrap();
     // Pause reset after it locks a session, allowing DELETE to reach its own row lock.
     sqlx::raw_sql(
         "CREATE FUNCTION pause_session_update() RETURNS trigger LANGUAGE plpgsql AS $$

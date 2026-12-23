@@ -24,6 +24,18 @@
   "@fieldNewPassword": {
     "description": "Label of the new password field on the reset screen."
   },
+  "fieldChoosePassword": "Choose your password",
+  "@fieldChoosePassword": {
+    "description": "Label of the password field next to the email code (design/13 §4.4, §6; ADR-051)."
+  },
+  "verifyPasswordNote": "Choose the password you will use to sign in. This replaces any password entered before email verification.",
+  "@verifyPasswordNote": {
+    "description": "Explains the password field next to the email code (design/13 §4.4, ADR-051)."
+  },
+  "verifyHandleNote": "Your handle is secured only after verification.",
+  "@verifyHandleNote": {
+    "description": "Shown with the email code: signing up does not reserve the handle (design/13 §4.4, ADR-050)."
+  },
   "actionSignIn": "Sign in",
   "@actionSignIn": {
     "description": "Button that signs in with handle and password."
@@ -32,9 +44,9 @@
   "@actionCreateAccount": {
     "description": "Button that creates a new account."
   },
-  "actionVerify": "Verify",
-  "@actionVerify": {
-    "description": "Button that submits the email verification token."
+  "actionVerifyEmailSetPassword": "Verify email and set password",
+  "@actionVerifyEmailSetPassword": {
+    "description": "The one button that submits the email code with the chosen password (design/13 §4.4, §6; ADR-051)."
   },
   "actionSetNewPassword": "Set new password",
   "@actionSetNewPassword": {
@@ -121,10 +133,6 @@
   "errorInvalidCredentials": "Wrong username or password.",
   "@errorInvalidCredentials": {
     "description": "The server rejected the handle and password."
-  },
-  "errorEmailNotVerified": "Verify your email to finish signing up.",
-  "@errorEmailNotVerified": {
-    "description": "The account exists but its email is not verified."
   },
   "errorHandleTaken": "@{handle} is taken. Try another.",
   "@errorHandleTaken": {
@@ -662,6 +670,10 @@
   "@errorUsernameTaken": {
     "description": "handle_taken when the screen doesn't know which username was taken (design/13 §4.1)."
   },
+  "errorVerifyHandleTaken": "That handle is taken. Choose another; your password will be set when verification succeeds.",
+  "@errorVerifyHandleTaken": {
+    "description": "handle_taken after a correct email code: nothing was changed and the code still works (design/13 §4.4, ADR-051)."
+  },
   "signUpEmailTitle": "What's your email?",
   "@signUpEmailTitle": {
     "description": "Sign-up step 2 title (design/13 §4.2)."
@@ -754,15 +766,9 @@
   "@startOverTitle": {
     "description": "Title of the start-over dialog (design/13 §4.4)."
   },
-  "startOverBody": "@{handle} stays reserved for the email you entered, so you'll pick a new username.",
+  "startOverBody": "Your handle is secured only after verification.",
   "@startOverBody": {
-    "description": "Body of the start-over dialog (design/13 §4.4).",
-    "placeholders": {
-      "handle": {
-        "type": "String",
-        "example": "alice"
-      }
-    }
+    "description": "Body of the start-over dialog (design/13 §4.4)."
   },
   "startOverConfirm": "Start over",
   "@startOverConfirm": {
@@ -772,7 +778,7 @@
   "@verifyLaterTitle": {
     "description": "Title of the dialog when leaving the code step (design/13 §4.4)."
   },
-  "verifyLaterBody": "Your account is created. You can enter a code later from Sign in.",
+  "verifyLaterBody": "You can enter a code and choose your sign-in password later from Sign in. Your handle is secured only after verification.",
   "@verifyLaterBody": {
     "description": "Body of the verify-later dialog (design/13 §4.4)."
   },
@@ -800,17 +806,17 @@
   "@signInCreateAccount": {
     "description": "Moves from Sign in to sign-up (design/13 §5)."
   },
-  "signInHaveCode": "Have a code? Verify email",
-  "@signInHaveCode": {
-    "description": "Opens Verify email from Sign in (design/13 §5)."
+  "signInEnterCode": "Enter email code",
+  "@signInEnterCode": {
+    "description": "Opens Verify email from Sign in and from the reset success state; always offered (design/13 §5, §8)."
   },
   "bannerVerifiedSignIn": "Email verified. Sign in to continue.",
   "@bannerVerifiedSignIn": {
-    "description": "Success banner on Sign in after verifying (design/13 §4.5, §5)."
+    "description": "Success banner on Sign in after sign-up verified the email but the automatic sign-in failed (design/13 §4.5, §5)."
   },
-  "actionEnterCode": "Enter code",
-  "@actionEnterCode": {
-    "description": "Banner action after email_not_verified (design/13 §5)."
+  "bannerVerifiedChosenPassword": "Email verified. Sign in with the password you just chose.",
+  "@bannerVerifiedChosenPassword": {
+    "description": "Success banner on Sign in after Verify email, which knows no handle (design/13 §5, §6; ADR-051)."
   },
   "actionResetPassword": "Reset password",
   "@actionResetPassword": {
@@ -858,9 +864,9 @@
   "@resetDoneTitle": {
     "description": "Reset password success title (design/13 §8)."
   },
-  "resetDoneBody": "You've been signed out everywhere. Sign in with your new password.",
+  "resetDoneBody": "Password updated. If you haven't verified your email, enter a verification code and choose your sign-in password to finish.",
   "@resetDoneBody": {
-    "description": "Reset password success body (design/13 §8)."
+    "description": "Reset password success body; the same for every account (design/13 §8, ADR-051)."
   },
   "restoreTitle": "Couldn't reach your account",
   "@restoreTitle": {

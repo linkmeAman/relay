@@ -10,7 +10,6 @@ import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_code_field.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
-import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/components/relay_step_header.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
@@ -20,12 +19,15 @@ import '../../application/code_entry_controller.dart';
 import '../widgets/auth_failure_banner.dart';
 import '../widgets/code_focus.dart';
 import '../widgets/resend_countdown.dart';
-import '../widgets/sign_up_code_step.dart' show codeLength;
+import '../widgets/verify_email_form.dart';
 
 /// Verify email, the "verify later" path (`design/13` §6): the email
-/// (prefilled from `?email=`), "Send me a code" with the 60 s cooldown, and
-/// the code field that submits on its sixth digit. Success opens Sign in
-/// with the "Email verified" banner.
+/// (prefilled from `?email=`), "Send me a code" with the 60 s cooldown, the
+/// code field and the newly chosen password, which starts blank. A complete
+/// code moves on to the password; only the button submits (ADR-051). After
+/// `handle_taken` it also asks for another handle. Success opens Sign in
+/// with the "Email verified" banner; it knows no handle, so it never signs
+/// in by itself.
 class VerifyEmailScreen extends ConsumerStatefulWidget {
   const VerifyEmailScreen({
     super.key,
@@ -44,34 +46,22 @@ class VerifyEmailScreen extends ConsumerStatefulWidget {
 }
 
 class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
-    with ResendCountdown {
-  static const _purpose = CodePurpose.verifyEmail;
-
+    with ResendCountdown, VerifyEmailForm {
   late final _email = TextEditingController(text: widget.email ?? '');
-  final _code = TextEditingController();
-  final _codeFocus = FocusNode(debugLabel: 'verify code');
   bool _showEmailError = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _code.addListener(_rebuild);
-  }
+  /// The address the last code was requested for, which the "on its way"
+  /// message belongs to; null before the first request.
+  String? _codeAddress;
+
+  /// The cooldown of the typed address; another address may ask at once.
+  int get _secondsLeft => resendSecondsFor(_email.text);
 
   @override
   void dispose() {
-    _code
-      ..removeListener(_rebuild)
-      ..dispose();
     _email.dispose();
-    _codeFocus.dispose();
     super.dispose();
   }
-
-  void _rebuild() => setState(() {});
-
-  CodeEntryController get _controller =>
-      ref.read(codeEntryControllerProvider(_purpose).notifier);
 
   /// The trimmed email, or null after showing its error.
   String? _validEmail() {
@@ -84,39 +74,39 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
   Future<void> _sendCode() async {
     final email = _validEmail();
     if (email == null) return;
-    final l10n = AppLocalizations.of(context);
-    final ok = await _controller.resend(email);
-    if (!mounted || !ok) return;
-    startResendCountdown();
-    RelaySnackbar.show(context, message: l10n.codeResent);
+    if (!await resendCode(email) || !mounted) return;
+    setState(() => _codeAddress = emailKey(email));
   }
 
-  Future<void> _verify(String code) async {
-    if (code.length < codeLength) return;
+  void _onEmailChanged(String _) {
+    // The error, the countdown and the message follow the address.
+    if (_codeAddress != null && emailKey(_email.text) != _codeAddress) {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    }
+    setState(() {});
+  }
+
+  Future<void> _submit() async {
     final email = _validEmail();
     if (email == null) return;
-    final ok = await _controller.verify(email, code);
-    if (!mounted) return;
-    if (ok) {
-      RelayHaptics.success();
-      context.pushReplacementNamed(
-        AppRoutes.signInName,
-        queryParameters: {AppRoutes.verifiedParam: '1'},
-      );
-      return;
-    }
-    if (ref.read(codeEntryControllerProvider(_purpose)).failure?.code ==
-        RelayErrorCode.invalidCode) {
-      RelayHaptics.error();
-      _code.clear();
-    }
-    CodeFocus.refocus(_codeFocus);
+    await submitVerification(
+      email: email,
+      onVerified: (_, _) {
+        RelayHaptics.success();
+        context.pushReplacementNamed(
+          AppRoutes.signInName,
+          queryParameters: {AppRoutes.verifiedParam: '1'},
+        );
+      },
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final entry = ref.watch(codeEntryControllerProvider(_purpose));
+    final entry = ref.watch(
+      codeEntryControllerProvider(VerifyEmailForm.purpose),
+    );
     final failure = entry.failure;
     final wrongCode = failure?.code == RelayErrorCode.invalidCode;
     final emailError =
@@ -125,15 +115,15 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
         : null;
     return RelayScaffold(
       bottomBar: RelayButton(
-        label: l10n.actionVerify,
+        label: l10n.actionVerifyEmailSetPassword,
         size: RelayButtonSize.large,
         expand: true,
         loading: entry.busy,
-        onPressed: _code.text.length == codeLength
-            ? () => _verify(_code.text)
-            : null,
+        onPressed: formReady && !entry.resending ? _submit : null,
       ),
       child: AutofillGroup(
+        // A password that was not accepted is never offered for saving.
+        onDisposeAction: AutofillContextAction.cancel,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -150,46 +140,59 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
               ),
               const SizedBox(height: RelaySpacing.lg),
             ],
+            if (asksHandle) ...[
+              ReplacementHandleField(
+                controller: handleText,
+                focusNode: handleFocus,
+                enabled: !entry.busy,
+              ),
+              const SizedBox(height: RelaySpacing.lg),
+            ],
             RelayTextField(
               label: l10n.fieldEmail,
               controller: _email,
               error: emailError,
               autofocus: _email.text.isEmpty,
-              enabled: !entry.busy,
+              // Also while a code is requested: the answer is for this address.
+              enabled: !entry.busy && !entry.resending,
               keyboardType: TextInputType.emailAddress,
               autofillHints: const [AutofillHints.email],
               textInputAction: TextInputAction.next,
-              onChanged: (_) {
-                if (_showEmailError) setState(() {});
-              },
-              onSubmitted: (_) => CodeFocus.refocus(_codeFocus),
+              onChanged: _onEmailChanged,
+              onSubmitted: (_) => CodeFocus.refocus(codeFocus),
             ),
             if (!wrongCode)
               ResendCodeButton(
-                secondsLeft: resendSecondsLeft,
+                secondsLeft: _secondsLeft,
                 label: l10n.actionSendMeCode,
                 loading: entry.resending,
                 onPressed: entry.busy ? null : _sendCode,
               ),
             const SizedBox(height: RelaySpacing.lg),
             CodeFocus(
-              node: _codeFocus,
+              node: codeFocus,
               child: RelayCodeField(
-                controller: _code,
-                onCompleted: _verify,
+                controller: codeText,
+                onCompleted: (_) => focusPassword(),
                 autofocus: _email.text.isNotEmpty,
-                enabled: !entry.busy,
+                enabled: !entry.busy && !entry.resending,
                 error: wrongCode ? l10n.errorInvalidCode : null,
                 semanticsLabel: l10n.codeFieldLabel,
               ),
             ),
             if (wrongCode)
               ResendCodeButton(
-                secondsLeft: resendSecondsLeft,
+                secondsLeft: _secondsLeft,
                 label: l10n.actionSendNewCode,
                 loading: entry.resending,
                 onPressed: entry.busy ? null : _sendCode,
               ),
+            const SizedBox(height: RelaySpacing.lg),
+            ChoosePasswordFields(
+              controller: passwordText,
+              focusNode: passwordFocus,
+              enabled: !entry.busy,
+            ),
           ],
         ),
       ),

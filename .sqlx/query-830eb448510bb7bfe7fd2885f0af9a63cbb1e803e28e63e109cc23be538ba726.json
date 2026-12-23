@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                    SELECT id, email, password_hash, email_verified_at, deleted_at\n                    FROM users\n                    WHERE handle = $1\n                    ",
+  "query": "\n                    SELECT id, email, password_hash, email_verified_at, deleted_at\n                    FROM users\n                    WHERE handle = $1\n                      AND email_verified_at IS NOT NULL\n                      AND deleted_at IS NULL\n                    ",
   "describe": {
     "columns": [
       {
@@ -72,5 +72,5 @@
       true
     ]
   },
-  "hash": "4af1944f28bba6063699f74b86bf2f1bfaaf637ee3958d1848d9f1abab2fcf3d"
+  "hash": "830eb448510bb7bfe7fd2885f0af9a63cbb1e803e28e63e109cc23be538ba726"
 }

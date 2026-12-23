@@ -69,6 +69,7 @@ class FakeAuthRepository implements AuthRepository {
   Completer<void>? registerGate;
   Completer<void>? restoreGate;
   Completer<void>? verifyGate;
+  Completer<void>? resendGate;
   int loginCalls = 0;
   int restoreCalls = 0;
   int registerCalls = 0;
@@ -80,6 +81,11 @@ class FakeAuthRepository implements AuthRepository {
   String? lastDeviceName;
   String? lastVerifyCode;
   String? lastVerifyEmail;
+  String? lastVerifyPassword;
+  String? lastVerifyHandle;
+  String? lastRegisterPassword;
+  String? lastLoginHandle;
+  String? lastLoginPassword;
   String? lastResetCode;
   String? lastResetEmail;
   String? lastResendEmail;
@@ -95,6 +101,7 @@ class FakeAuthRepository implements AuthRepository {
   }) async {
     registerCalls += 1;
     lastServerUrl = serverUrl;
+    lastRegisterPassword = password;
     if (registerGate != null) await registerGate!.future;
     final failure = _failure('register');
     if (failure != null) throw failure;
@@ -105,11 +112,15 @@ class FakeAuthRepository implements AuthRepository {
     required String serverUrl,
     required String email,
     required String code,
+    required String newPassword,
+    String? handle,
   }) async {
     verifyCalls += 1;
     if (verifyGate != null) await verifyGate!.future;
     lastVerifyCode = code;
     lastVerifyEmail = email;
+    lastVerifyPassword = newPassword;
+    lastVerifyHandle = handle;
     final failure = _failure('verify');
     if (failure != null) throw failure;
   }
@@ -124,6 +135,8 @@ class FakeAuthRepository implements AuthRepository {
   }) async {
     loginCalls += 1;
     lastServerUrl = serverUrl;
+    lastLoginHandle = handle;
+    lastLoginPassword = password;
     lastPlatform = platform;
     lastDeviceName = deviceName;
     if (loginGate != null) await loginGate!.future;
@@ -160,6 +173,7 @@ class FakeAuthRepository implements AuthRepository {
   }) async {
     resendCalls += 1;
     lastResendEmail = email;
+    if (resendGate != null) await resendGate!.future;
     final failure = _failure('resend');
     if (failure != null) throw failure;
   }
