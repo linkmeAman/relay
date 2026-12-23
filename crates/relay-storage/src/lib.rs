@@ -656,7 +656,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         // The local read cursor is state the server can't resend (ADR-032 §1), and it may
         // leave out the confirmed cursors (ADR-053 §2).
-        let known: HashMap<String, StoredCursors> = {
+        let mut known: HashMap<String, StoredCursors> = {
             let mut s = tx.prepare("SELECT id, last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence FROM conversations")?;
             s.query_map([], |r| {
                 Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]))
@@ -667,8 +667,11 @@ impl Store {
         tx.execute("DELETE FROM conversations", [])?;
         for conversation in &snapshot.conversations {
             upsert_conversation(&tx, conversation)?;
-            let known = known.get(&conversation.id.to_string());
-            reset_cursors(&tx, conversation, known)?;
+            // A paged list can return a chat twice; the later entry then builds on the
+            // row written here, not on the state from before the reset.
+            let id = conversation.id.to_string();
+            let written = reset_cursors(&tx, conversation, known.get(&id))?;
+            known.insert(id, written);
         }
         for message in &snapshot.messages {
             if insert_message(&tx, message)? == 0 {
@@ -717,7 +720,8 @@ fn upsert_conversation(conn: &Connection, c: &ConversationRow) -> Result<(), Sto
     )?;
     Ok(())
 }
-/// Sets the cursors of a conversation that a snapshot reset has just inserted again.
+/// Sets the cursors of a conversation that a snapshot reset has just inserted again, and
+/// returns them as written.
 ///
 /// The snapshot is read after the events this device applied, so a reported cursor
 /// replaces the stored one even when it is lower: the server lost data. An absent one
@@ -731,16 +735,17 @@ fn reset_cursors(
     conn: &Connection,
     c: &ConversationRow,
     known: Option<&StoredCursors>,
-) -> Result<(), StorageError> {
+) -> Result<StoredCursors, StorageError> {
     let [local_read, synced_read, delivered, peer_read] =
         known.copied().unwrap_or([i64::MAX, 0, 0, 0]);
-    conn.execute(
+    Ok(conn.query_row(
         "UPDATE conversations SET \
          last_read_sequence = min(max(?2, coalesce(?3, 0)), last_sequence), \
          synced_read_sequence = coalesce(min(?3, last_sequence), ?4), \
          peer_delivered_sequence = coalesce(min(?5, last_sequence), ?6), \
          peer_read_sequence = coalesce(min(?7, last_sequence), ?8) \
-         WHERE id = ?1",
+         WHERE id = ?1 \
+         RETURNING last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence",
         params![
             c.id.to_string(),
             local_read,
@@ -751,8 +756,8 @@ fn reset_cursors(
             reported_cursor(c.reported.peer_read_sequence),
             peer_read,
         ],
-    )?;
-    Ok(())
+        |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]),
+    )?)
 }
 fn upsert_message(
     conn: &Connection,

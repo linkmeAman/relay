@@ -259,6 +259,89 @@ fn reset_takes_the_further_read_position_up_to_last_sequence() {
     }
 }
 
+/// A paged list can return a chat twice. The later entry builds on the row the first one
+/// wrote, not on the state from before the reset.
+#[test]
+fn reset_with_a_repeated_chat_builds_on_its_first_entry() {
+    // The local read position of a known chat is 2, with confirmed cursors 6, 8 and 5.
+    for (known, first, second, expected, expected_read) in [
+        // Reported, then absent: the reported values stay.
+        (true, (12, all(9)), (12, ABSENT), (9, 9, 9), 9),
+        (true, (12, all(1)), (12, ABSENT), (1, 1, 1), 2),
+        (false, (12, all(9)), (12, ABSENT), (9, 9, 9), 12),
+        // Each cursor on its own.
+        (
+            true,
+            (12, (Some(9), None, None)),
+            (12, ABSENT),
+            (9, 8, 5),
+            9,
+        ),
+        (
+            true,
+            (12, (None, Some(9), None)),
+            (12, ABSENT),
+            (6, 9, 5),
+            2,
+        ),
+        (
+            true,
+            (12, (None, None, Some(9))),
+            (12, ABSENT),
+            (6, 8, 9),
+            2,
+        ),
+        (
+            false,
+            (12, (Some(9), None, None)),
+            (12, ABSENT),
+            (9, 0, 0),
+            12,
+        ),
+        (
+            false,
+            (12, (None, Some(9), None)),
+            (12, ABSENT),
+            (0, 9, 0),
+            12,
+        ),
+        (
+            false,
+            (12, (None, None, Some(9))),
+            (12, ABSENT),
+            (0, 0, 9),
+            12,
+        ),
+        // Absent, then reported, and a later reported value replaces an earlier one.
+        (true, (12, ABSENT), (12, all(9)), (9, 9, 9), 9),
+        (true, (12, all(9)), (12, all(3)), (3, 3, 3), 9),
+        (false, (12, all(9)), (12, all(3)), (3, 3, 3), 12),
+        // last_sequence grew between the entries: the new messages are not read yet, and
+        // a value the first entry cut to its last_sequence stays cut.
+        (true, (12, all(14)), (14, ABSENT), (12, 12, 12), 12),
+        (false, (12, all(14)), (14, ABSENT), (12, 12, 12), 12),
+        (false, (12, all(9)), (14, all(13)), (13, 13, 13), 13),
+        // An older second entry does not lower last_sequence, so 12 stays the limit.
+        (true, (12, all(11)), (4, ABSENT), (11, 11, 11), 11),
+        (false, (12, all(11)), (4, all(14)), (12, 12, 12), 12),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = if known {
+            known_chat(&dir, 2)
+        } else {
+            new_store(&dir)
+        };
+        let snapshot = Snapshot {
+            conversations: vec![row(first.0, first.1), row(second.0, second.1)],
+            messages: vec![],
+        };
+        store.reset_snapshot(&snapshot, EventSeq(20)).unwrap();
+        let case = format!("known {known}: {first:?}, then {second:?}");
+        assert_eq!(confirmed(&store), expected, "{case}");
+        assert_eq!(local_read(&store), expected_read, "{case}");
+    }
+}
+
 #[test]
 fn failed_reset_rolls_back_every_cursor() {
     let dir = tempfile::tempdir().unwrap();
