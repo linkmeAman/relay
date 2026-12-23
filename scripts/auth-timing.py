@@ -9,10 +9,19 @@ admitted), and the order of the four states is shuffled so drift hits them all.
 
 Usage, from anywhere in the repository:
 
-    python3 scripts/auth-timing.py [--samples N] [--seed S]
+    python3 scripts/auth-timing.py [--samples N] [--seed S] [--runs N]
+        [--baseline REV] [--out DIR]
 
-Optional environment: RELAY_SERVER_BIN (measure this binary instead of building
-one), BUILD_WAIT (command run before the build and again before measuring).
+--baseline REV also builds the server of an older revision (git archive into a
+temporary folder that is removed afterwards) and alternates old and current
+runs with the same seed, load, accounts and statistics, then compares the gaps.
+Where the old API differs (verify took no `new_password`), the old server gets
+the request the old client sends. --out DIR writes each report to a file.
+
+Optional environment: RELAY_SERVER_BIN (current server binary, instead of
+building one), BUILD_WAIT (command run before each build and before measuring),
+BUILD_HOLD (the build queue's ticket directory: kept fresh while measuring so
+that no queued build starts, and removed afterwards).
 
 The output is a report, not a pass/fail test: equal wall-clock times are not
 asserted. A state is marked DIFFERS from `absent` when the median gap is at
@@ -22,25 +31,36 @@ status. No password, code or token is printed.
 """
 
 import argparse
+import contextlib
 import http.client
+import io
 import json
 import os
 import platform
 import random
+import re
 import secrets
+import shutil
+import signal
 import statistics
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from isolated_stack import (  # noqa: E402
+    RESET_SUBJECT,
+    VERIFY_SUBJECT,
     Failure,
     Stack,
+    cargo_build,
+    export_revision,
+    interrupted,
     main_guard,
     random_password,
-    require_free_disk,
 )
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -129,20 +149,45 @@ def schedule(samples, rng):
 
 OPERATIONS = (
     # name, path, expected status, request body
-    ("login", "/v1/auth/login", 401, lambda s, i, pw: {
+    ("login", "/v1/auth/login", 401, lambda s, i, pw, _: {
         "handle": handle(s, i), "password": pw, "device": {"platform": "ios"}}),
-    ("resend", "/v1/auth/verify-email/resend", 202, lambda s, i, pw: {"email": email(s, i)}),
+    ("resend", "/v1/auth/verify-email/resend", 202, lambda s, i, pw, _: {"email": email(s, i)}),
     # After resend, so a pending account has a live code to get wrong.
-    ("verify", "/v1/auth/verify-email", 400, lambda s, i, pw: {
-        "email": email(s, i), "code": f"{secrets.randbelow(10**6):06d}", "new_password": pw}),
+    ("verify", "/v1/auth/verify-email", 400, lambda s, i, pw, code: {
+        "email": email(s, i), "code": code, "new_password": pw}),
     ("reset-request", "/v1/auth/password-reset/request", 202,
-     lambda s, i, pw: {"email": email(s, i)}),
-    ("reset-confirm", "/v1/auth/password-reset/confirm", 400, lambda s, i, pw: {
-        "email": email(s, i), "code": f"{secrets.randbelow(10**6):06d}", "new_password": pw}),
+     lambda s, i, pw, _: {"email": email(s, i)}),
+    ("reset-confirm", "/v1/auth/password-reset/confirm", 400, lambda s, i, pw, code: {
+        "email": email(s, i), "code": code, "new_password": pw}),
 )
 
+# The accounts that hold a live code when a wrong one is sent.
+CODE_HOLDERS = {
+    "verify": (VERIFY_SUBJECT, ("pending",)),
+    "reset-confirm": (RESET_SUBJECT, ("pending", "verified")),
+}
 
-def measure(stack, binary, samples, rng):
+
+def wrong_codes(stack, name, samples):
+    """A code per account that cannot be right: offset from the captured one where
+    the account holds a code. All are prepared before timing starts, so no state
+    gets extra work between its requests."""
+    if name not in CODE_HOLDERS:
+        return {}
+    subject, holders = CODE_HOLDERS[name]
+    codes = {}
+    for state in STATES:
+        for index in range(samples):
+            if state in holders:
+                real = int(stack.next_code(email(state, index), subject, set()))
+                wrong = (real + 1 + secrets.randbelow(10**6 - 1)) % 10**6
+            else:
+                wrong = secrets.randbelow(10**6)
+            codes[state, index] = f"{wrong:06d}"
+    return codes
+
+
+def measure(stack, binary, samples, rng, takes_password):
     server = stack.start_server(binary)
     client = Client(server.url)
     seed_accounts(stack, client, samples)
@@ -155,8 +200,12 @@ def measure(stack, binary, samples, rng):
 
     for name, path, expected, body in OPERATIONS:
         times = {state: [] for state in STATES}
+        codes = wrong_codes(stack, name, samples)
         for state, index in schedule(samples, rng):
-            status, elapsed = client.request(path, body(state, index, password))
+            request = body(state, index, password, codes.get((state, index)))
+            if name == "verify" and not takes_password:
+                del request["new_password"]
+            status, elapsed = client.request(path, request)
             if status != expected:
                 raise Failure(f"{name} for {state}: expected {expected}, got {status}")
             times[state].append(elapsed)
@@ -234,23 +283,68 @@ def report(results, round_trips, rng):
     print("Stable differences of at least 1 ms from absent:", "; ".join(differing) or "none")
 
 
+BUILD_PROCESSES = (
+    ["-x", "cargo"],
+    ["-x", "rustc"],
+    ["-f", "engine/.*/flutter_tester"],
+    ["-f", "gradlew|GradleWrapperMain|gradle-launcher"],
+)
+
+
 def other_builds():
+    """The same processes the shared build queue counts as a running build."""
     return any(
-        subprocess.run(["pgrep", "-x", name], capture_output=True).returncode == 0
-        for name in ("cargo", "rustc")
+        subprocess.run(["pgrep", *pattern], capture_output=True).returncode == 0
+        for pattern in BUILD_PROCESSES
     )
 
 
-def environment():
+@contextlib.contextmanager
+def quiet_machine():
+    """Waits for the build queue, holds it, and records any build seen meanwhile."""
+    if wait := os.environ.get("BUILD_WAIT"):
+        subprocess.run([wait], check=True)
+    ticket = os.environ.get("BUILD_HOLD")
+    seen, done = threading.Event(), threading.Event()
+
+    def watch():
+        while True:
+            if ticket:
+                os.makedirs(ticket, exist_ok=True)
+                os.utime(ticket)
+            if other_builds():
+                seen.set()
+            if done.wait(5):
+                return
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield seen
+    finally:
+        done.set()
+        watcher.join()
+        if ticket:
+            with contextlib.suppress(OSError):
+                os.rmdir(ticket)
+
+
+def git_revision(revision):
+    done = subprocess.run(
+        ["git", "-C", ROOT, "rev-parse", "--short", revision], capture_output=True, text=True
+    )
+    if done.returncode:
+        raise Failure("unknown revision")
+    return done.stdout.strip()
+
+
+def environment(revision):
     def sysctl(key):
         done = subprocess.run(["sysctl", "-n", key], capture_output=True, text=True)
         return done.stdout.strip() or "unknown"
 
     memory = sysctl("hw.memsize")
     memory = f"{int(memory) // 2**30} GiB" if memory.isdigit() else memory
-    revision = subprocess.run(
-        ["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], capture_output=True, text=True
-    ).stdout.strip()
     return (
         f"{sysctl('machdep.cpu.brand_string')}, {os.cpu_count()} cores, {memory}, "
         f"{platform.system()} {platform.release()}; revision {revision}; release server; "
@@ -258,41 +352,135 @@ def environment():
     )
 
 
-def build():
-    require_free_disk(ROOT)
-    if wait := os.environ.get("BUILD_WAIT"):
-        subprocess.run([wait], check=True)
-    command = ["cargo", "build", "--release", "--locked", "--offline", "-p", "relay-server"]
-    env = {**os.environ, "CARGO_BUILD_JOBS": "2"}
-    if subprocess.run(command, cwd=ROOT, env=env, stdout=sys.stderr).returncode:
-        raise Failure("release build")
-    require_free_disk(ROOT)
-    target = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
-    return os.path.join(target, "release", "relay-server")
+def takes_password(source):
+    """Whether the revision's verify request has `new_password`."""
+    with open(os.path.join(source, "crates/relay-protocol/src/http.rs")) as protocol:
+        found = re.search(r"struct VerifyEmailRequest \{(.*?)\n\}", protocol.read(), re.S)
+    if not found:
+        raise Failure("no verify request in that revision")
+    return "new_password" in found.group(1)
+
+
+def one_run(target, seed, samples):
+    """One measurement on fresh containers; returns (report text, gaps, build seen)."""
+    rng = random.Random(seed)
+    output = io.StringIO()
+    with Stack("timing") as stack:
+        stack.migrate(target["binary"])
+        busy_before, load_before = other_builds(), os.getloadavg()[0]
+        started = time.monotonic()
+        results, round_trips = measure(
+            stack, target["binary"], samples, rng, target["takes_password"]
+        )
+        elapsed = time.monotonic() - started
+        busy = busy_before or other_builds()
+        with contextlib.redirect_stdout(output):
+            print(environment(target["revision"]))
+            print(
+                f"Samples per cell {samples}, seed {seed}, run {elapsed:.0f} s, "
+                f"load average {load_before:.1f} -> {os.getloadavg()[0]:.1f}, "
+                f"other build seen: {'YES' if busy else 'no'}"
+            )
+            if not target["takes_password"]:
+                print("Old API: wrong-code verify sends {email, code}, as the old client does.")
+            report(results, round_trips, rng)
+    gaps = {
+        (name, state): statistics.median(times[state]) - statistics.median(times["absent"])
+        for name, times in results.items()
+        for state in STATES[1:]
+    }
+    return output.getvalue(), gaps, busy
+
+
+def comparison(old, new, runs_old, runs_new):
+    """Old and new gaps side by side. "Beyond spread" means the smallest new gap
+    exceeds the largest old one by more than either revision varied between runs."""
+    lines = [
+        f"Median gap from the absent account, ms, per run: {old} (old) and {new} (new).",
+        "| operation | state | old | new | |new| - |old| (means) | spread old/new | |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for key in runs_new[0]:
+        before = [run[key] for run in runs_old]
+        after = [run[key] for run in runs_new]
+        spread_old, spread_new = max(before) - min(before), max(after) - min(after)
+        growth = statistics.mean(map(abs, after)) - statistics.mean(map(abs, before))
+        beyond = min(map(abs, after)) - max(map(abs, before)) > max(spread_old, spread_new)
+        mark = ""
+        if beyond and min(map(abs, after)) >= CLEAR_MS:
+            mark = "CLEARLY LARGER" if growth >= CLEAR_MS else "larger, under 1 ms"
+        elif beyond:
+            mark = "beyond spread, gap under 1 ms"
+        lines.append(
+            f"| {key[0]} | {key[1]} | "
+            f"{' / '.join(f'{gap:+.2f}' for gap in before)} | "
+            f"{' / '.join(f'{gap:+.2f}' for gap in after)} | "
+            f"{growth:+.2f} | {spread_old:.2f} / {spread_new:.2f} | {mark} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def emit(directory, name, text):
+    print(text, flush=True)
+    if directory:
+        with open(os.path.join(directory, name), "w") as out:
+            out.write(text)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--samples", type=int, default=100, help="per operation and state")
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--runs", type=int, default=1, help="runs per server")
+    parser.add_argument("--baseline", help="older revision to measure alongside")
+    parser.add_argument("--out", help="directory for the reports")
     options = parser.parse_args()
-    rng = random.Random(options.seed)
-    binary = os.environ.get("RELAY_SERVER_BIN") or build()
-    with Stack("timing") as stack:
-        stack.migrate(binary)
-        if wait := os.environ.get("BUILD_WAIT"):
-            subprocess.run([wait], check=True)
-        busy_before, load_before = other_builds(), os.getloadavg()[0]
-        started = time.monotonic()
-        results, round_trips = measure(stack, binary, options.samples, rng)
-        elapsed = time.monotonic() - started
-        print(environment())
-        print(
-            f"Samples per cell {options.samples}, seed {options.seed}, run {elapsed:.0f} s, "
-            f"load average {load_before:.1f} -> {os.getloadavg()[0]:.1f}, "
-            f"other build seen: {'YES' if busy_before or other_builds() else 'no'}"
-        )
-        report(results, round_trips, rng)
+    if options.out:
+        os.makedirs(options.out, exist_ok=True)
+    signal.signal(signal.SIGTERM, interrupted)
+    work = tempfile.mkdtemp(prefix="relay-cutover-build-")
+    try:
+        targets = []
+        if options.baseline:
+            revision = git_revision(options.baseline)
+            source = export_revision(ROOT, revision, work)
+            old_target = os.path.join(work, "target")
+            cargo_build(source, old_target, ["relay-server"], "old", work, release=True)
+            targets.append({
+                "label": "old",
+                "revision": revision,
+                "binary": os.path.join(old_target, "release", "relay-server"),
+                "takes_password": takes_password(source),
+            })
+        binary = os.environ.get("RELAY_SERVER_BIN")
+        if not binary:
+            new_target = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
+            cargo_build(ROOT, new_target, ["relay-server"], "new", work, release=True)
+            binary = os.path.join(new_target, "release", "relay-server")
+        targets.append({
+            "label": "new",
+            "revision": git_revision("HEAD"),
+            "binary": binary,
+            "takes_password": True,
+        })
+        gaps = {target["label"]: [] for target in targets}
+        with quiet_machine() as seen:
+            for run in range(options.runs):
+                for target in targets:
+                    text, run_gaps, busy = one_run(target, options.seed + run, options.samples)
+                    if busy:
+                        seen.set()
+                    gaps[target["label"]].append(run_gaps)
+                    emit(options.out, f"{target['label']}-run{run + 1}.txt", text)
+        if options.baseline:
+            text = comparison(
+                targets[0]["revision"], targets[1]["revision"], gaps["old"], gaps["new"]
+            )
+            if seen.is_set():
+                text += "A build ran during the measurement: repeat it.\n"
+            emit(options.out, "comparison.txt", text)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":
