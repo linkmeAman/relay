@@ -12,6 +12,7 @@ pub use types::{Action, Input, ReceiptState, ServerFrame};
 #[derive(Clone, Copy)]
 struct ConversationReadEntry {
     conversation_id: ConversationId,
+    peer_user_id: Option<UserId>,
     state: ReceiptState,
     sent_read: SequenceNumber,
     failed_read: SequenceNumber,
@@ -21,6 +22,7 @@ impl ConversationReadEntry {
     fn new(conversation_id: ConversationId) -> Self {
         Self {
             conversation_id,
+            peer_user_id: None,
             state: ReceiptState::default(),
             sent_read: SequenceNumber(0),
             failed_read: SequenceNumber(0),
@@ -231,12 +233,29 @@ impl SyncMachine {
                     entry.state.synced_read_sequence.max(last_read_sequence);
                 entry.state.target_read_sequence =
                     entry.state.target_read_sequence.max(last_read_sequence);
-                let key = conversation_id.0.into_bytes();
-                self.sent_reads_wave
-                    .retain(|r| !(r.key == key && r.seq <= last_read_sequence));
-                if self.sent_reads_wave.is_empty() {
-                    self.wave_start = None;
-                }
+                self.prune_sent_reads(conversation_id, last_read_sequence);
+                Vec::new()
+            }
+            Input::ConversationKnown {
+                conversation_id,
+                peer_user_id,
+                peer_delivered_sequence,
+                peer_read_sequence,
+                synced_read_sequence,
+            } => {
+                let entry = self.receipt_entry(conversation_id);
+                entry.peer_user_id = Some(peer_user_id);
+                entry.state.peer_delivered_sequence = entry
+                    .state
+                    .peer_delivered_sequence
+                    .max(peer_delivered_sequence);
+                entry.state.peer_read_sequence =
+                    entry.state.peer_read_sequence.max(peer_read_sequence);
+                entry.state.synced_read_sequence =
+                    entry.state.synced_read_sequence.max(synced_read_sequence);
+                entry.state.target_read_sequence =
+                    entry.state.target_read_sequence.max(synced_read_sequence);
+                self.prune_sent_reads(conversation_id, synced_read_sequence);
                 Vec::new()
             }
             Input::PacedSendTimedOut { client_message_id }
@@ -429,6 +448,15 @@ impl SyncMachine {
         actions
     }
 
+    fn prune_sent_reads(&mut self, conversation_id: ConversationId, up_to: SequenceNumber) {
+        let key = conversation_id.0.into_bytes();
+        self.sent_reads_wave
+            .retain(|r| !(r.key == key && r.seq <= up_to));
+        if self.sent_reads_wave.is_empty() {
+            self.wave_start = None;
+        }
+    }
+
     fn apply_delivered(&mut self, event: &Event) {
         let (Some(actor), Some(seq)) = (event.actor_id, event.sequence_number) else {
             return;
@@ -439,7 +467,12 @@ impl SyncMachine {
         if actor == own {
             return;
         }
-        let entry = self.receipt_entry(event.conversation_id);
+        let Some(entry) = self.receipts.get_mut(&event.conversation_id.0.into_bytes()) else {
+            return;
+        };
+        if entry.peer_user_id != Some(actor) {
+            return;
+        }
         entry.state.peer_delivered_sequence = entry.state.peer_delivered_sequence.max(seq);
     }
 
@@ -450,17 +483,14 @@ impl SyncMachine {
         let Some(own) = self.own_user_id else {
             return;
         };
-        let entry = self.receipt_entry(event.conversation_id);
+        let Some(entry) = self.receipts.get_mut(&event.conversation_id.0.into_bytes()) else {
+            return;
+        };
         if actor == own {
             entry.state.synced_read_sequence = entry.state.synced_read_sequence.max(seq);
             entry.state.target_read_sequence = entry.state.target_read_sequence.max(seq);
-            let key = event.conversation_id.0.into_bytes();
-            self.sent_reads_wave
-                .retain(|r| !(r.key == key && r.seq <= seq));
-            if self.sent_reads_wave.is_empty() {
-                self.wave_start = None;
-            }
-        } else {
+            self.prune_sent_reads(event.conversation_id, seq);
+        } else if entry.peer_user_id == Some(actor) {
             entry.state.peer_read_sequence = entry.state.peer_read_sequence.max(seq);
         }
     }

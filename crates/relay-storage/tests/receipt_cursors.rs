@@ -4,7 +4,8 @@
 
 use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
 use relay_storage::{
-    ConfirmedMessage, ConversationRow, ReceiptCursors, ReportedCursors, Snapshot, Store,
+    ConfirmedMessage, ConversationRow, ReceiptCursors, ReceiptEvent, ReceiptKind, ReportedCursors,
+    Snapshot, Store,
 };
 
 const CHAT: u64 = 0xc;
@@ -17,6 +18,20 @@ fn chat() -> ConversationId {
 }
 fn own() -> UserId {
     uuid(0xa).parse().unwrap()
+}
+fn peer() -> UserId {
+    uuid(0xb).parse().unwrap()
+}
+fn unknown_actor() -> UserId {
+    uuid(0xeee).parse().unwrap()
+}
+fn receipt(actor: Option<UserId>, kind: ReceiptKind, seq: Option<u64>) -> ReceiptEvent {
+    ReceiptEvent {
+        conversation_id: chat(),
+        actor_id: actor,
+        kind,
+        sequence_number: seq.map(SequenceNumber),
+    }
 }
 fn new_store(dir: &tempfile::TempDir) -> Store {
     Store::open(dir.path().join("store.db"), &[41; 32]).unwrap()
@@ -151,7 +166,7 @@ fn batch_stores_reported_cursors_with_the_same_rules() {
     let mut store = new_store(&dir);
     let mut apply = |conversation, cursor| {
         store
-            .apply_batch_with_conversations(&[conversation], &[], EventSeq(cursor), own())
+            .apply_batch_with_effects(&[conversation], &[], &[], EventSeq(cursor), own())
             .unwrap();
         confirmed(&store)
     };
@@ -180,16 +195,207 @@ fn failed_batch_rolls_back_cursors_with_the_event_cursor() {
     };
     assert!(
         store
-            .apply_batch_with_conversations(&[row(12, all(12))], &[orphan], EventSeq(9), own())
+            .apply_batch_with_effects(&[row(12, all(12))], &[orphan], &[], EventSeq(9), own())
             .is_err()
     );
     assert_eq!(confirmed(&store), (6, 8, 5));
     assert_eq!(store.cursor().unwrap(), EventSeq(0));
     store
-        .apply_batch_with_conversations(&[row(12, all(12))], &[], EventSeq(9), own())
+        .apply_batch_with_effects(&[row(12, all(12))], &[], &[], EventSeq(9), own())
         .unwrap();
     assert_eq!(confirmed(&store), (12, 12, 12));
     assert_eq!(store.cursor().unwrap(), EventSeq(9));
+}
+
+#[test]
+fn batch_receipt_events_attribute_monotonically_and_persist_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let mut store = Store::open(&path, &[41; 32]).unwrap();
+    store
+        .upsert_conversation(&row(10, (Some(2), Some(3), Some(1))))
+        .unwrap();
+    store.mark_read(chat(), SequenceNumber(2)).unwrap();
+
+    let receipts = [
+        // Peer delivery & read advance peer cursors.
+        receipt(Some(peer()), ReceiptKind::Delivered, Some(7)),
+        receipt(Some(peer()), ReceiptKind::Read, Some(5)),
+        // Own read advances both confirmed and local read (bounded by last_sequence = 10).
+        receipt(Some(own()), ReceiptKind::Read, Some(8)),
+        // Own delivery says nothing about the peer.
+        receipt(Some(own()), ReceiptKind::Delivered, Some(10)),
+        // Descending values never move any cursor back.
+        receipt(Some(peer()), ReceiptKind::Delivered, Some(4)),
+        receipt(Some(peer()), ReceiptKind::Read, Some(2)),
+        receipt(Some(own()), ReceiptKind::Read, Some(3)),
+        // Unknown or missing actor / missing sequence never counts for anybody.
+        receipt(Some(unknown_actor()), ReceiptKind::Delivered, Some(10)),
+        receipt(Some(unknown_actor()), ReceiptKind::Read, Some(10)),
+        receipt(None, ReceiptKind::Delivered, Some(10)),
+        receipt(None, ReceiptKind::Read, Some(10)),
+        receipt(Some(peer()), ReceiptKind::Delivered, None),
+        receipt(Some(own()), ReceiptKind::Read, None),
+        // Missing conversation: no receipt invented, cursor still advances.
+        ReceiptEvent {
+            conversation_id: uuid(0xdead).parse().unwrap(),
+            actor_id: Some(peer()),
+            kind: ReceiptKind::Delivered,
+            sequence_number: Some(SequenceNumber(9)),
+        },
+    ];
+    let effects = store
+        .apply_batch_with_effects(&[], &[], &receipts, EventSeq(14), own())
+        .unwrap();
+    assert_eq!(effects.affected_conversations, vec![chat()]);
+    assert_eq!(confirmed(&store), (8, 7, 5));
+    assert_eq!(local_read(&store), 8);
+    assert_eq!(store.cursor().unwrap(), EventSeq(14));
+
+    // Own read above last_sequence advances synced_read_sequence, bounds local read to last_sequence.
+    store
+        .apply_batch_with_effects(
+            &[],
+            &[],
+            &[receipt(Some(own()), ReceiptKind::Read, Some(15))],
+            EventSeq(15),
+            own(),
+        )
+        .unwrap();
+    assert_eq!(confirmed(&store), (15, 7, 5));
+    assert_eq!(local_read(&store), 10);
+    assert_eq!(store.cursor().unwrap(), EventSeq(15));
+
+    // Reopen from disk confirms durability of cursors and event_cursor.
+    drop(store);
+    let reopened = Store::open(&path, &[41; 32]).unwrap();
+    assert_eq!(confirmed(&reopened), (15, 7, 5));
+    assert_eq!(local_read(&reopened), 10);
+    assert_eq!(reopened.cursor().unwrap(), EventSeq(15));
+    assert_eq!(
+        reopened
+            .receipt_cursors(uuid(0xdead).parse().unwrap())
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn forced_failure_mid_batch_rolls_back_messages_receipts_and_cursor_on_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    {
+        let store = Store::open(&path, &[41; 32]).unwrap();
+        store
+            .upsert_conversation(&row(10, (Some(2), Some(3), Some(1))))
+            .unwrap();
+        store.mark_read(chat(), SequenceNumber(2)).unwrap();
+    }
+    let mut store = Store::open(&path, &[41; 32]).unwrap();
+    let msg = ConfirmedMessage {
+        id: uuid(0x101).parse().unwrap(),
+        conversation_id: chat(),
+        sender_id: peer(),
+        client_message_id: uuid(0x201).parse().unwrap(),
+        sequence_number: SequenceNumber(11),
+        body: b"hello".to_vec(),
+        created_at: "2026-12-01T00:00:01Z".into(),
+        parked: false,
+    };
+    let mut new_conv = row(1, all(1));
+    new_conv.id = uuid(0xd).parse().unwrap();
+    // Valid message + valid first receipt + failing second receipt (u64::MAX > i64::MAX).
+    let receipts = [
+        receipt(Some(peer()), ReceiptKind::Delivered, Some(9)),
+        receipt(Some(own()), ReceiptKind::Read, Some(9)),
+        receipt(Some(peer()), ReceiptKind::Read, Some(u64::MAX)),
+    ];
+    assert!(
+        store
+            .apply_batch_with_effects(&[new_conv], &[msg], &receipts, EventSeq(9), own())
+            .is_err()
+    );
+    assert_eq!(confirmed(&store), (2, 3, 1));
+    assert_eq!(local_read(&store), 2);
+    assert_eq!(store.cursor().unwrap(), EventSeq(0));
+    assert!(store.page(chat(), None, 10).unwrap().is_empty());
+    assert_eq!(
+        store.receipt_cursors(uuid(0xd).parse().unwrap()).unwrap(),
+        None
+    );
+
+    drop(store);
+    let reopened = Store::open(&path, &[41; 32]).unwrap();
+    assert_eq!(confirmed(&reopened), (2, 3, 1));
+    assert_eq!(local_read(&reopened), 2);
+    assert_eq!(reopened.cursor().unwrap(), EventSeq(0));
+    assert!(reopened.page(chat(), None, 10).unwrap().is_empty());
+    assert_eq!(
+        reopened
+            .receipt_cursors(uuid(0xd).parse().unwrap())
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn out_of_range_sequence_ignored_for_unattributable_receipts_but_errors_when_applicable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let mut store = Store::open(&path, &[41; 32]).unwrap();
+    store
+        .upsert_conversation(&row(10, (Some(2), Some(3), Some(1))))
+        .unwrap();
+    store.mark_read(chat(), SequenceNumber(2)).unwrap();
+
+    let missing_chat: ConversationId = uuid(0xdead).parse().unwrap();
+    let ignored = [
+        // Unknown actor on existing chat with sequence above i64::MAX.
+        receipt(Some(unknown_actor()), ReceiptKind::Read, Some(u64::MAX)),
+        receipt(
+            Some(unknown_actor()),
+            ReceiptKind::Delivered,
+            Some(u64::MAX),
+        ),
+        // Missing chat with sequence above i64::MAX.
+        ReceiptEvent {
+            conversation_id: missing_chat,
+            actor_id: Some(peer()),
+            kind: ReceiptKind::Read,
+            sequence_number: Some(SequenceNumber(u64::MAX)),
+        },
+        ReceiptEvent {
+            conversation_id: missing_chat,
+            actor_id: Some(own()),
+            kind: ReceiptKind::Read,
+            sequence_number: Some(SequenceNumber(u64::MAX)),
+        },
+        // Own delivery on existing chat with sequence above i64::MAX.
+        receipt(Some(own()), ReceiptKind::Delivered, Some(u64::MAX)),
+    ];
+    let effects = store
+        .apply_batch_with_effects(&[], &[], &ignored, EventSeq(20), own())
+        .unwrap();
+    assert!(effects.affected_conversations.is_empty());
+    assert_eq!(store.cursor().unwrap(), EventSeq(20));
+    assert_eq!(confirmed(&store), (2, 3, 1));
+    assert_eq!(local_read(&store), 2);
+    assert_eq!(store.receipt_cursors(missing_chat).unwrap(), None);
+
+    // Applicable receipts with sequence above i64::MAX still return an error.
+    for applicable in [
+        receipt(Some(own()), ReceiptKind::Read, Some(u64::MAX)),
+        receipt(Some(peer()), ReceiptKind::Delivered, Some(u64::MAX)),
+        receipt(Some(peer()), ReceiptKind::Read, Some(u64::MAX)),
+    ] {
+        assert!(
+            store
+                .apply_batch_with_effects(&[], &[], &[applicable], EventSeq(21), own())
+                .is_err()
+        );
+        assert_eq!(store.cursor().unwrap(), EventSeq(20));
+        assert_eq!(confirmed(&store), (2, 3, 1));
+    }
 }
 
 // Snapshot reset.

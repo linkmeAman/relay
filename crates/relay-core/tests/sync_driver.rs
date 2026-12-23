@@ -3221,12 +3221,19 @@ async fn empty_catchup_reacks_nonzero_cursor_and_receipt_events_advance_cursor()
     let (tx, incoming) = mpsc::channel(8);
     let (hello, mut sent) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
+    let chat = GatedChat::default();
+    for _ in 0..4 {
+        chat.push_list(Ok(ConversationListResponse {
+            conversations: Vec::new(),
+            next_cursor: None,
+        }));
+    }
     let mut handle = SyncDriver::spawn(
         FakeTransport {
             incoming: Mutex::new(Some(incoming)),
             hello,
         },
-        FakeChat,
+        chat,
         account,
         store,
         identity(),
@@ -3285,4 +3292,1541 @@ async fn empty_catchup_reacks_nonzero_cursor_and_receipt_events_advance_cursor()
     drop(handle);
     let stored = relay_storage::Store::open(path, &[3; 32]).unwrap();
     assert_eq!(stored.cursor().unwrap(), EventSeq(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn receipt_batch_commits_atomically_survives_crash_before_ack_and_gap_resyncs() {
+    use relay_core::chat::sync_driver::ChatChange;
+    use relay_domain::SequenceNumber;
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    type AckFailConn = (bool, mpsc::Receiver<Result<ServerFrame, WsError>>);
+
+    struct AckFailTransport {
+        connections: Mutex<std::collections::VecDeque<AckFailConn>>,
+        frames_tx: mpsc::UnboundedSender<(&'static str, EventSeq)>,
+    }
+    struct AckFailSender {
+        fail_ack: bool,
+        frames_tx: mpsc::UnboundedSender<(&'static str, EventSeq)>,
+    }
+    impl SyncTransport for AckFailTransport {
+        type Sender = AckFailSender;
+        type Receiver = ReconnectingReceiver;
+        async fn connect(&self, _: String) -> Result<(Self::Sender, Self::Receiver), WsError> {
+            let (fail_ack, rx) = self
+                .connections
+                .lock()
+                .await
+                .pop_front()
+                .ok_or(WsError::Transport)?;
+            Ok((
+                AckFailSender {
+                    fail_ack,
+                    frames_tx: self.frames_tx.clone(),
+                },
+                ReconnectingReceiver(rx),
+            ))
+        }
+    }
+    impl SyncSender for AckFailSender {
+        async fn send_message(&self, _: MessageSend) -> Result<String, WsError> {
+            unreachable!()
+        }
+        async fn send_hello(&self, hello: SyncHello) -> Result<(), WsError> {
+            self.frames_tx.send(("hello", hello.cursor)).unwrap();
+            Ok(())
+        }
+        async fn send_ack(&self, ack: SyncAck) -> Result<(), WsError> {
+            if self.fail_ack {
+                Err(WsError::ConnectionClosed)
+            } else {
+                self.frames_tx.send(("ack", ack.cursor)).unwrap();
+                Ok(())
+            }
+        }
+        async fn send_conversation_read(
+            &self,
+            _: relay_protocol::ConversationRead,
+        ) -> Result<String, WsError> {
+            unreachable!()
+        }
+        async fn send_auth_refresh(&self, _: relay_protocol::AuthRefresh) -> Result<(), WsError> {
+            unreachable!()
+        }
+        async fn close(&self) -> Result<(), WsError> {
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let own = identity().user_id;
+    let peer: relay_domain::UserId = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    let unknown: relay_domain::UserId = "00000000-0000-0000-0000-000000000777".parse().unwrap();
+    let conv_summary = test_conversation(10);
+    let conv = conv_summary.id;
+    {
+        let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        store
+            .upsert_conversation(&relay_storage::ConversationRow {
+                id: conv,
+                peer_user_id: peer,
+                peer_handle: "peer".into(),
+                last_sequence: SequenceNumber(0),
+                last_activity: "2026-12-09T00:00:00Z".into(),
+                reported: relay_storage::ReportedCursors::default(),
+            })
+            .unwrap();
+    }
+
+    let msg1 = test_message(1);
+    let msg2 = test_message(2);
+    let chat = GatedChat::default();
+    chat.push_history(Ok(ConversationMessagesResponse {
+        messages: vec![msg1.clone()],
+        next_before: None,
+    }));
+    chat.push_history(Ok(ConversationMessagesResponse {
+        messages: vec![msg2.clone()],
+        next_before: None,
+    }));
+    // Best-effort refresh for unknown/missing actor events in the batch.
+    chat.push_list(Ok(ConversationListResponse {
+        conversations: vec![conv_summary.clone()],
+        next_cursor: None,
+    }));
+
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+
+    // First run: connection 1 receives a gap (seq 2 at cursor 0), resyncs; connection 2
+    // commits a mixed message + receipt batch, announces changes, and crashes before ack.
+    let (tx1, rx1) = mpsc::channel(8);
+    let (tx2, rx2) = mpsc::channel(16);
+    let (frames_tx, mut frames) = mpsc::unbounded_channel();
+    let cancel1 = CancellationToken::new();
+    let mut handle1 = SyncDriver::spawn(
+        AckFailTransport {
+            connections: Mutex::new([(false, rx1), (true, rx2)].into()),
+            frames_tx: frames_tx.clone(),
+        },
+        chat.clone(),
+        account.clone(),
+        store.clone(),
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel1.clone(),
+    );
+
+    assert_eq!(
+        support::within("initial hello", frames.recv()).await,
+        Some(("hello", EventSeq(0)))
+    );
+    // Out-of-order receipt event (gap: expected 1, got 2): discarded, no receipt/cursor advance.
+    tx1.send(Ok(ServerFrame::Event(Event {
+        event_seq: EventSeq(2),
+        event_type: EventType::MessageDelivered,
+        conversation_id: conv,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(9)),
+        actor_id: Some(peer),
+    })))
+    .await
+    .unwrap();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert_eq!(
+        support::within("gap resync hello", frames.recv()).await,
+        Some(("hello", EventSeq(0)))
+    );
+    {
+        let s = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        assert_eq!(s.cursor().unwrap(), EventSeq(0));
+        let c = s.receipt_cursors(conv).unwrap().unwrap();
+        assert_eq!(
+            (
+                c.synced_read_sequence.0,
+                c.peer_delivered_sequence.0,
+                c.peer_read_sequence.0
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    // Batch on connection 2: msg1, msg2, peer delivered 2, peer read 1, own read 2, own delivered 2,
+    // unknown actor read 2, missing actor delivered 2.
+    for ev in [
+        Event {
+            event_seq: EventSeq(1),
+            event_type: EventType::MessageNew,
+            conversation_id: conv,
+            message_id: Some(msg1.id),
+            sequence_number: Some(msg1.sequence_number),
+            actor_id: None,
+        },
+        Event {
+            event_seq: EventSeq(2),
+            event_type: EventType::MessageNew,
+            conversation_id: conv,
+            message_id: Some(msg2.id),
+            sequence_number: Some(msg2.sequence_number),
+            actor_id: None,
+        },
+        Event {
+            event_seq: EventSeq(3),
+            event_type: EventType::MessageDelivered,
+            conversation_id: conv,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(2)),
+            actor_id: Some(peer),
+        },
+        Event {
+            event_seq: EventSeq(4),
+            event_type: EventType::MessageRead,
+            conversation_id: conv,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(1)),
+            actor_id: Some(peer),
+        },
+        Event {
+            event_seq: EventSeq(5),
+            event_type: EventType::MessageRead,
+            conversation_id: conv,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(2)),
+            actor_id: Some(own),
+        },
+        Event {
+            event_seq: EventSeq(6),
+            event_type: EventType::MessageDelivered,
+            conversation_id: conv,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(9)),
+            actor_id: Some(own),
+        },
+        Event {
+            event_seq: EventSeq(7),
+            event_type: EventType::MessageRead,
+            conversation_id: conv,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(9)),
+            actor_id: Some(unknown),
+        },
+        Event {
+            event_seq: EventSeq(8),
+            event_type: EventType::MessageDelivered,
+            conversation_id: conv,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(9)),
+            actor_id: None,
+        },
+    ] {
+        tx2.send(Ok(ServerFrame::Event(ev))).await.unwrap();
+    }
+    tx2.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(8) },
+    }))
+    .await
+    .unwrap();
+
+    // Changes are emitted right after the single transaction commits, before send_ack fails.
+    assert_eq!(
+        support::within("messages changed", handle1.changes.recv())
+            .await
+            .unwrap(),
+        ChatChange::MessagesChanged(conv)
+    );
+    assert_eq!(
+        support::within("conversations changed", handle1.changes.recv())
+            .await
+            .unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    // Simulate process crash right as send_ack fails (before any ack leaves).
+    tx2.send(Err(WsError::Closed(4010))).await.unwrap();
+    cancel1.cancel();
+    drop(handle1);
+    assert!(frames.try_recv().is_err());
+
+    // Verify durable SQLite state right after crash before ack.
+    {
+        let reopened = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        assert_eq!(reopened.cursor().unwrap(), EventSeq(8));
+        assert_eq!(reopened.page(conv, None, 10).unwrap().len(), 2);
+        let c = reopened.receipt_cursors(conv).unwrap().unwrap();
+        assert_eq!(
+            (
+                c.synced_read_sequence.0,
+                c.peer_delivered_sequence.0,
+                c.peer_read_sequence.0
+            ),
+            (2, 2, 1)
+        );
+        let ov = reopened.overview(own, conv).unwrap().unwrap();
+        assert_eq!(ov.last_read_sequence.0, 2);
+        assert_eq!(ov.unread_count, 0);
+    }
+
+    // Second run (restart): resumes from committed cursor 8, re-acks 8, ignores descending
+    // receipts, and advances on higher peer read while keeping unknown actors ignored.
+    let (tx3, rx3) = mpsc::channel(8);
+    let cancel2 = CancellationToken::new();
+    let mut handle2 = SyncDriver::spawn(
+        AckFailTransport {
+            connections: Mutex::new([(false, rx3)].into()),
+            frames_tx,
+        },
+        chat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel2.clone(),
+    );
+    assert_eq!(
+        support::within("restart hello", frames.recv()).await,
+        Some(("hello", EventSeq(8)))
+    );
+    tx3.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(8) },
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("restart re-ack", frames.recv()).await,
+        Some(("ack", EventSeq(8)))
+    );
+    // Live descending peer delivery (1 < 2) and higher peer read (2 > 1).
+    tx3.send(Ok(ServerFrame::Event(Event {
+        event_seq: EventSeq(9),
+        event_type: EventType::MessageDelivered,
+        conversation_id: conv,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(1)),
+        actor_id: Some(peer),
+    })))
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("ack 9", frames.recv()).await,
+        Some(("ack", EventSeq(9)))
+    );
+    assert_eq!(
+        support::within(
+            "descending receipt emits no MessagesChanged",
+            handle2.changes.recv()
+        )
+        .await
+        .unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    tx3.send(Ok(ServerFrame::Event(Event {
+        event_seq: EventSeq(10),
+        event_type: EventType::MessageRead,
+        conversation_id: conv,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(2)),
+        actor_id: Some(peer),
+    })))
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("ack 10", frames.recv()).await,
+        Some(("ack", EventSeq(10)))
+    );
+    assert_eq!(
+        support::within("peer read change", handle2.changes.recv())
+            .await
+            .unwrap(),
+        ChatChange::MessagesChanged(conv)
+    );
+    assert_eq!(
+        support::within("peer read conv change", handle2.changes.recv())
+            .await
+            .unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    cancel2.cancel();
+    drop(handle2);
+
+    let final_store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    assert_eq!(final_store.cursor().unwrap(), EventSeq(10));
+    let c = final_store.receipt_cursors(conv).unwrap().unwrap();
+    assert_eq!(
+        (
+            c.synced_read_sequence.0,
+            c.peer_delivered_sequence.0,
+            c.peer_read_sequence.0
+        ),
+        (2, 2, 2)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_receipt_batch_stores_nothing_acks_nothing_and_announces_no_change() {
+    use relay_domain::SequenceNumber;
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let own = identity().user_id;
+    let peer: relay_domain::UserId = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    let conv_summary = test_conversation(10);
+    let conv = conv_summary.id;
+    {
+        let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        store
+            .upsert_conversation(&relay_storage::ConversationRow {
+                id: conv,
+                peer_user_id: peer,
+                peer_handle: "peer".into(),
+                last_sequence: SequenceNumber(0),
+                last_activity: "2026-12-09T00:00:00Z".into(),
+                reported: relay_storage::ReportedCursors::default(),
+            })
+            .unwrap();
+    }
+
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+
+    let msg1 = test_message(1);
+    let chat = GatedChat::default();
+    chat.push_history(Ok(ConversationMessagesResponse {
+        messages: vec![msg1.clone()],
+        next_before: None,
+    }));
+
+    let (tx1, rx1) = mpsc::channel(8);
+    let (tx2, rx2) = mpsc::channel(8);
+    let (hello, mut sent) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut handle = SyncDriver::spawn(
+        ReconnectingTransport {
+            connections: Mutex::new([rx1, rx2].into()),
+            hello,
+        },
+        chat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+
+    assert_eq!(
+        support::within("hello 1", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    tx1.send(Ok(ServerFrame::Event(Event {
+        event_seq: EventSeq(1),
+        event_type: EventType::MessageNew,
+        conversation_id: conv,
+        message_id: Some(msg1.id),
+        sequence_number: Some(msg1.sequence_number),
+        actor_id: None,
+    })))
+    .await
+    .unwrap();
+    tx1.send(Ok(ServerFrame::Event(Event {
+        event_seq: EventSeq(2),
+        event_type: EventType::MessageDelivered,
+        conversation_id: conv,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(1)),
+        actor_id: Some(peer),
+    })))
+    .await
+    .unwrap();
+    tx1.send(Ok(ServerFrame::Event(Event {
+        event_seq: EventSeq(3),
+        event_type: EventType::MessageRead,
+        conversation_id: conv,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(1)),
+        actor_id: Some(own),
+    })))
+    .await
+    .unwrap();
+    // Unencodable sequence forces SQLite batch failure after the message and earlier receipts.
+    tx1.send(Ok(ServerFrame::Event(Event {
+        event_seq: EventSeq(4),
+        event_type: EventType::MessageRead,
+        conversation_id: conv,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(u64::MAX)),
+        actor_id: Some(peer),
+    })))
+    .await
+    .unwrap();
+    tx1.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(4) },
+    }))
+    .await
+    .unwrap();
+
+    // Must reconnect from 0 without sending ack or announcing any change.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert_eq!(
+        support::within("reconnect hello", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    assert!(handle.changes.try_recv().is_err());
+    let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(0));
+    assert!(stored.page(conv, None, 10).unwrap().is_empty());
+    let c = stored.receipt_cursors(conv).unwrap().unwrap();
+    assert_eq!(
+        (
+            c.synced_read_sequence.0,
+            c.peer_delivered_sequence.0,
+            c.peer_read_sequence.0
+        ),
+        (0, 0, 0)
+    );
+    drop(tx2);
+    cancel.cancel();
+}
+
+#[tokio::test]
+async fn missing_chat_receipt_resolves_conversation_and_unknown_actor_refreshes_summary() {
+    use relay_domain::SequenceNumber;
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let own = identity().user_id;
+    let peer: relay_domain::UserId = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    let unknown: relay_domain::UserId = "00000000-0000-0000-0000-000000000777".parse().unwrap();
+    let mut summary = test_conversation(10);
+    summary.last_sequence = SequenceNumber(6);
+    summary.peer.user_id = peer;
+    let conv = summary.id;
+
+    let mut refreshed = summary.clone();
+    refreshed.peer_delivered_sequence = Some(SequenceNumber(5));
+    refreshed.peer_read_sequence = Some(SequenceNumber(4));
+
+    let chat = GatedChat::default();
+    // 1) Missing conversation resolved before committing peer delivery (seq 3).
+    chat.push_list(Ok(ConversationListResponse {
+        conversations: vec![summary],
+        next_cursor: None,
+    }));
+    // 2) Unknown actor refreshes summary when possible (advances peer_delivered to 5, peer_read to 4).
+    chat.push_list(Ok(ConversationListResponse {
+        conversations: vec![refreshed],
+        next_cursor: None,
+    }));
+    // 3) Missing actor when summary refresh fails still advances event_cursor without inventing state.
+    chat.push_list(Err(CoreError::Network));
+
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (tx, incoming) = mpsc::channel(8);
+    let (hello, mut sent) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let _handle = SyncDriver::spawn(
+        FakeTransport {
+            incoming: Mutex::new(Some(incoming)),
+            hello,
+        },
+        chat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+
+    assert_eq!(
+        support::within("hello", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    tx.send(ServerFrame::Event(Event {
+        event_seq: EventSeq(1),
+        event_type: EventType::MessageDelivered,
+        conversation_id: conv,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(3)),
+        actor_id: Some(peer),
+    }))
+    .await
+    .unwrap();
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(1) },
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("ack 1", sent.recv()).await,
+        Some(EventSeq(1))
+    );
+
+    // Unknown actor: does not attribute 6 to peer, refreshes summary to (0, 5, 4).
+    tx.send(ServerFrame::Event(Event {
+        event_seq: EventSeq(2),
+        event_type: EventType::MessageRead,
+        conversation_id: conv,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(6)),
+        actor_id: Some(unknown),
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("ack 2", sent.recv()).await,
+        Some(EventSeq(2))
+    );
+
+    // Missing actor with failing summary refresh: does not attribute 6, still advances cursor to 3.
+    tx.send(ServerFrame::Event(Event {
+        event_seq: EventSeq(3),
+        event_type: EventType::MessageDelivered,
+        conversation_id: conv,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(6)),
+        actor_id: None,
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("ack 3", sent.recv()).await,
+        Some(EventSeq(3))
+    );
+
+    let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(3));
+    let c = stored.receipt_cursors(conv).unwrap().unwrap();
+    assert_eq!(
+        (
+            c.synced_read_sequence.0,
+            c.peer_delivered_sequence.0,
+            c.peer_read_sequence.0
+        ),
+        (0, 5, 4)
+    );
+    let ov = stored.overview(own, conv).unwrap().unwrap();
+    assert_eq!(ov.last_read_sequence.0, 0);
+    cancel.cancel();
+}
+
+#[tokio::test]
+async fn unknown_actor_refreshes_at_most_once_per_connection() {
+    use relay_domain::SequenceNumber;
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let peer: relay_domain::UserId = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    let unknown: relay_domain::UserId = "00000000-0000-0000-0000-000000000777".parse().unwrap();
+    let mut summary = test_conversation(10);
+    summary.last_sequence = SequenceNumber(8);
+    summary.peer.user_id = peer;
+    let conv = summary.id;
+    {
+        let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        store
+            .upsert_conversation(&relay_storage::ConversationRow {
+                id: conv,
+                peer_user_id: peer,
+                peer_handle: "peer".into(),
+                last_sequence: SequenceNumber(8),
+                last_activity: "2026-12-09T00:00:00Z".into(),
+                reported: relay_storage::ReportedCursors::default(),
+            })
+            .unwrap();
+    }
+
+    let mut refreshed = summary.clone();
+    refreshed.peer_delivered_sequence = Some(SequenceNumber(5));
+
+    let chat = GatedChat::default();
+    // Only one list response is pushed; any second list call panics.
+    chat.push_list(Ok(ConversationListResponse {
+        conversations: vec![refreshed],
+        next_cursor: None,
+    }));
+
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (tx, incoming) = mpsc::channel(8);
+    let (hello, mut sent) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let _handle = SyncDriver::spawn(
+        FakeTransport {
+            incoming: Mutex::new(Some(incoming)),
+            hello,
+        },
+        chat.clone(),
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+
+    assert_eq!(
+        support::within("hello", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(0) },
+    })
+    .await
+    .unwrap();
+
+    for (seq, kind) in [
+        (1, EventType::MessageRead),
+        (2, EventType::MessageDelivered),
+        (3, EventType::MessageRead),
+    ] {
+        tx.send(ServerFrame::Event(Event {
+            event_seq: EventSeq(seq),
+            event_type: kind,
+            conversation_id: conv,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(8)),
+            actor_id: Some(unknown),
+        }))
+        .await
+        .unwrap();
+        assert_eq!(
+            support::within("ack", sent.recv()).await,
+            Some(EventSeq(seq))
+        );
+    }
+
+    assert_eq!(chat.calls().len(), 1);
+    let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(3));
+    let c = stored.receipt_cursors(conv).unwrap().unwrap();
+    assert_eq!(
+        (
+            c.synced_read_sequence.0,
+            c.peer_delivered_sequence.0,
+            c.peer_read_sequence.0
+        ),
+        (0, 5, 0)
+    );
+    cancel.cancel();
+}
+
+#[tokio::test]
+async fn best_effort_refresh_does_not_hide_ended_session() {
+    use relay_domain::SequenceNumber;
+    use relay_protocol::{Event, EventType, SyncCaughtUp, http::HttpErrorCode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let peer: relay_domain::UserId = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    let unknown: relay_domain::UserId = "00000000-0000-0000-0000-000000000777".parse().unwrap();
+    let conv = test_conversation(10).id;
+    {
+        let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        store
+            .upsert_conversation(&relay_storage::ConversationRow {
+                id: conv,
+                peer_user_id: peer,
+                peer_handle: "peer".into(),
+                last_sequence: SequenceNumber(8),
+                last_activity: "2026-12-09T00:00:00Z".into(),
+                reported: relay_storage::ReportedCursors::default(),
+            })
+            .unwrap();
+    }
+
+    let chat = GatedChat::default();
+    let (mut started, release) = chat.gate_list();
+
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let fake_account = support::Fake::default();
+    let account = Arc::new(AccountService::new(fake_account.clone()));
+    account.restore(support::stored("saved")).await.unwrap();
+    fake_account.refresh_error(CoreError::Api(HttpErrorCode::Unauthorized));
+    let (tx, incoming) = mpsc::channel(8);
+    let (hello, mut sent) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut handle = SyncDriver::spawn(
+        FakeTransport {
+            incoming: Mutex::new(Some(incoming)),
+            hello,
+        },
+        chat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+
+    assert_eq!(
+        support::within("hello", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(0) },
+    })
+    .await
+    .unwrap();
+    tx.send(ServerFrame::Event(Event {
+        event_seq: EventSeq(1),
+        event_type: EventType::MessageRead,
+        conversation_id: conv,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(8)),
+        actor_id: Some(unknown),
+    }))
+    .await
+    .unwrap();
+
+    support::within("list started", started.recv())
+        .await
+        .unwrap();
+    let _ = release.send(Err(CoreError::Api(HttpErrorCode::Unauthorized)));
+
+    support::within("signed out", async {
+        while *handle.state.borrow_and_update() != SyncState::SignedOut {
+            handle.state.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(sent.try_recv().is_err());
+    let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(0));
+    cancel.cancel();
+}
+
+#[derive(Clone, Copy)]
+enum ListLoopMode {
+    Repeating,
+    Endless,
+}
+
+struct ScriptedListChat {
+    mode: ListLoopMode,
+    max_calls: usize,
+    pages_before_match: usize,
+    match_summary: Option<ConversationSummary>,
+    other_summary: ConversationSummary,
+    messages: Mutex<std::collections::VecDeque<MessageSummary>>,
+    list_calls: Mutex<Vec<Option<String>>>,
+}
+
+impl ScriptedListChat {
+    fn new(
+        mode: ListLoopMode,
+        max_calls: usize,
+        pages_before_match: usize,
+        match_summary: Option<ConversationSummary>,
+    ) -> Self {
+        Self {
+            mode,
+            max_calls,
+            pages_before_match,
+            match_summary,
+            other_summary: test_conversation(99),
+            messages: Mutex::new(Default::default()),
+            list_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    async fn push_message(&self, msg: MessageSummary) {
+        self.messages.lock().await.push_back(msg);
+    }
+
+    async fn list_calls(&self) -> Vec<Option<String>> {
+        self.list_calls.lock().await.clone()
+    }
+}
+
+impl ChatApi for ScriptedListChat {
+    async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
+        unreachable!()
+    }
+
+    async fn list_conversations(
+        &self,
+        _: String,
+        cursor: Option<String>,
+    ) -> Result<ConversationListResponse, CoreError> {
+        let mut calls = self.list_calls.lock().await;
+        let call_index = calls.len();
+        calls.push(cursor);
+        assert!(
+            call_index < self.max_calls,
+            "list_conversations exceeded {max} calls (looped on {mode})",
+            max = self.max_calls,
+            mode = match self.mode {
+                ListLoopMode::Repeating => "repeating cursor",
+                ListLoopMode::Endless => "endless list",
+            }
+        );
+        let conversations = if call_index + 1 == self.pages_before_match {
+            self.match_summary.iter().cloned().collect()
+        } else {
+            vec![self.other_summary.clone()]
+        };
+        let next_cursor = Some(match self.mode {
+            ListLoopMode::Repeating => "same-cursor".to_string(),
+            ListLoopMode::Endless => format!("page-{}", call_index + 1),
+        });
+        Ok(ConversationListResponse {
+            conversations,
+            next_cursor,
+        })
+    }
+
+    async fn history(
+        &self,
+        _: String,
+        _: ConversationId,
+        _: HistoryQuery,
+    ) -> Result<ConversationMessagesResponse, CoreError> {
+        let msg = self
+            .messages
+            .lock()
+            .await
+            .pop_front()
+            .expect("unexpected history call");
+        Ok(ConversationMessagesResponse {
+            messages: vec![msg],
+            next_before: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn optional_receipt_refresh_reads_one_page_for_repeating_or_endless_list() {
+    use relay_domain::SequenceNumber;
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    let peer: relay_domain::UserId = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    let missing_conv = test_conversation(10).id;
+
+    for mode in [ListLoopMode::Repeating, ListLoopMode::Endless] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+        let account = Arc::new(AccountService::new(support::Fake::default()));
+        account.restore(support::stored("saved")).await.unwrap();
+
+        let chat = Arc::new(ScriptedListChat::new(mode, 1, 0, None));
+        struct ArcChat(Arc<ScriptedListChat>);
+        impl ChatApi for ArcChat {
+            async fn open_direct(
+                &self,
+                a: String,
+                b: String,
+            ) -> Result<ConversationSummary, CoreError> {
+                self.0.open_direct(a, b).await
+            }
+            async fn list_conversations(
+                &self,
+                a: String,
+                c: Option<String>,
+            ) -> Result<ConversationListResponse, CoreError> {
+                self.0.list_conversations(a, c).await
+            }
+            async fn history(
+                &self,
+                a: String,
+                id: ConversationId,
+                q: HistoryQuery,
+            ) -> Result<ConversationMessagesResponse, CoreError> {
+                self.0.history(a, id, q).await
+            }
+        }
+
+        let (tx, incoming) = mpsc::channel(8);
+        let (hello, mut sent) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let _handle = SyncDriver::spawn(
+            FakeTransport {
+                incoming: Mutex::new(Some(incoming)),
+                hello,
+            },
+            ArcChat(chat.clone()),
+            account,
+            store,
+            identity(),
+            Arc::new(tokio::sync::Notify::new()),
+            cancel.clone(),
+        );
+
+        assert_eq!(
+            support::within("hello", sent.recv()).await,
+            Some(EventSeq(0))
+        );
+        tx.send(ServerFrame::Event(Event {
+            event_seq: EventSeq(1),
+            event_type: EventType::MessageDelivered,
+            conversation_id: missing_conv,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(4)),
+            actor_id: Some(peer),
+        }))
+        .await
+        .unwrap();
+        tx.send(ServerFrame::SyncCaughtUp {
+            request_id: None,
+            payload: SyncCaughtUp { head: EventSeq(1) },
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            support::within("ack 1", sent.recv()).await,
+            Some(EventSeq(1))
+        );
+        assert_eq!(chat.list_calls().await, vec![None]);
+        let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        assert_eq!(stored.cursor().unwrap(), EventSeq(1));
+        assert_eq!(stored.receipt_cursors(missing_conv).unwrap(), None);
+        cancel.cancel();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn required_message_lookup_fails_on_repeated_cursor_and_stops_when_found_on_endless_list() {
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    struct ArcChat(Arc<ScriptedListChat>);
+    impl ChatApi for ArcChat {
+        async fn open_direct(
+            &self,
+            a: String,
+            b: String,
+        ) -> Result<ConversationSummary, CoreError> {
+            self.0.open_direct(a, b).await
+        }
+        async fn list_conversations(
+            &self,
+            a: String,
+            c: Option<String>,
+        ) -> Result<ConversationListResponse, CoreError> {
+            self.0.list_conversations(a, c).await
+        }
+        async fn history(
+            &self,
+            a: String,
+            id: ConversationId,
+            q: HistoryQuery,
+        ) -> Result<ConversationMessagesResponse, CoreError> {
+            self.0.history(a, id, q).await
+        }
+    }
+
+    // 1. Required path + repeating cursor: fails batch via existing error path without looping.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+        let account = Arc::new(AccountService::new(support::Fake::default()));
+        account.restore(support::stored("saved")).await.unwrap();
+
+        let missing_conv = test_conversation(10);
+        let msg = test_message(1);
+        let chat = Arc::new(ScriptedListChat::new(ListLoopMode::Repeating, 2, 0, None));
+        chat.push_message(msg.clone()).await;
+
+        let (tx1, rx1) = mpsc::channel(8);
+        let (tx2, rx2) = mpsc::channel(8);
+        let (hello, mut sent) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let _handle = SyncDriver::spawn(
+            ReconnectingTransport {
+                connections: Mutex::new([rx1, rx2].into()),
+                hello,
+            },
+            ArcChat(chat.clone()),
+            account,
+            store,
+            identity(),
+            Arc::new(tokio::sync::Notify::new()),
+            cancel.clone(),
+        );
+
+        assert_eq!(
+            support::within("hello 1", sent.recv()).await,
+            Some(EventSeq(0))
+        );
+        tx1.send(Ok(ServerFrame::Event(Event {
+            event_seq: EventSeq(1),
+            event_type: EventType::MessageNew,
+            conversation_id: missing_conv.id,
+            message_id: Some(msg.id),
+            sequence_number: Some(msg.sequence_number),
+            actor_id: None,
+        })))
+        .await
+        .unwrap();
+        tx1.send(Ok(ServerFrame::SyncCaughtUp {
+            request_id: None,
+            payload: SyncCaughtUp { head: EventSeq(1) },
+        }))
+        .await
+        .unwrap();
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            support::within("reconnect hello after repeated cursor", sent.recv()).await,
+            Some(EventSeq(0))
+        );
+        assert_eq!(
+            chat.list_calls().await,
+            vec![None, Some("same-cursor".to_string())]
+        );
+        let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        assert_eq!(stored.cursor().unwrap(), EventSeq(0));
+        assert!(stored.page(missing_conv.id, None, 10).unwrap().is_empty());
+        drop(tx2);
+        cancel.cancel();
+    }
+
+    // 2. Required path + endless list: follows pages until missing conversation is found, then stops.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+        let account = Arc::new(AccountService::new(support::Fake::default()));
+        account.restore(support::stored("saved")).await.unwrap();
+
+        let missing_conv = test_conversation(10);
+        let msg = test_message(1);
+        let chat = Arc::new(ScriptedListChat::new(
+            ListLoopMode::Endless,
+            2,
+            2,
+            Some(missing_conv.clone()),
+        ));
+        chat.push_message(msg.clone()).await;
+
+        let (tx, incoming) = mpsc::channel(8);
+        let (hello, mut sent) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let _handle = SyncDriver::spawn(
+            FakeTransport {
+                incoming: Mutex::new(Some(incoming)),
+                hello,
+            },
+            ArcChat(chat.clone()),
+            account,
+            store,
+            identity(),
+            Arc::new(tokio::sync::Notify::new()),
+            cancel.clone(),
+        );
+
+        assert_eq!(
+            support::within("hello", sent.recv()).await,
+            Some(EventSeq(0))
+        );
+        tx.send(ServerFrame::Event(Event {
+            event_seq: EventSeq(1),
+            event_type: EventType::MessageNew,
+            conversation_id: missing_conv.id,
+            message_id: Some(msg.id),
+            sequence_number: Some(msg.sequence_number),
+            actor_id: None,
+        }))
+        .await
+        .unwrap();
+        tx.send(ServerFrame::SyncCaughtUp {
+            request_id: None,
+            payload: SyncCaughtUp { head: EventSeq(1) },
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            support::within("ack 1", sent.recv()).await,
+            Some(EventSeq(1))
+        );
+        assert_eq!(
+            chat.list_calls().await,
+            vec![None, Some("page-1".to_string())]
+        );
+        let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        assert_eq!(stored.cursor().unwrap(), EventSeq(1));
+        assert_eq!(stored.page(missing_conv.id, None, 10).unwrap().len(), 1);
+        cancel.cancel();
+    }
+}
+
+#[tokio::test]
+async fn transient_list_error_skips_receipt_only_chat_and_commits_later_events_then_applies_later_summary()
+ {
+    use relay_domain::SequenceNumber;
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let peer: relay_domain::UserId = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    let known_conv = test_conversation(10);
+    let mut receipt_conv = test_conversation(20);
+    receipt_conv.last_sequence = SequenceNumber(5);
+    receipt_conv.last_read_sequence = Some(SequenceNumber(3));
+    receipt_conv.peer_delivered_sequence = Some(SequenceNumber(5));
+    receipt_conv.peer_read_sequence = Some(SequenceNumber(2));
+
+    {
+        let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        store
+            .upsert_conversation(&relay_storage::ConversationRow {
+                id: known_conv.id,
+                peer_user_id: peer,
+                peer_handle: "peer10".into(),
+                last_sequence: SequenceNumber(0),
+                last_activity: "2026-12-09T00:00:00Z".into(),
+                reported: relay_storage::ReportedCursors::default(),
+            })
+            .unwrap();
+    }
+
+    let msg1 = test_message(1);
+    let msg2 = test_message(2);
+    let msg3 = test_message(1);
+    let chat = GatedChat::default();
+    // Batch 1: transient list error for receipt-only chat; message for known chat still commits.
+    chat.push_history(Ok(ConversationMessagesResponse {
+        messages: vec![msg1.clone()],
+        next_before: None,
+    }));
+    chat.push_list(Err(CoreError::Network));
+    // Batch 2 (next batch): later message for known chat commits cleanly.
+    chat.push_history(Ok(ConversationMessagesResponse {
+        messages: vec![msg2.clone()],
+        next_before: None,
+    }));
+    // Batch 3: later summary for receipt-only chat arrives with its own positions.
+    chat.push_history(Ok(ConversationMessagesResponse {
+        messages: vec![msg3.clone()],
+        next_before: None,
+    }));
+    chat.push_list(Ok(ConversationListResponse {
+        conversations: vec![receipt_conv.clone()],
+        next_cursor: None,
+    }));
+
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (tx, incoming) = mpsc::channel(16);
+    let (hello, mut sent) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let _handle = SyncDriver::spawn(
+        FakeTransport {
+            incoming: Mutex::new(Some(incoming)),
+            hello,
+        },
+        chat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+
+    assert_eq!(
+        support::within("hello", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    // Batch 1: receipt-only absent chat + later message in the same batch.
+    tx.send(ServerFrame::Event(Event {
+        event_seq: EventSeq(1),
+        event_type: EventType::MessageDelivered,
+        conversation_id: receipt_conv.id,
+        message_id: None,
+        sequence_number: Some(SequenceNumber(5)),
+        actor_id: Some(peer),
+    }))
+    .await
+    .unwrap();
+    tx.send(ServerFrame::Event(Event {
+        event_seq: EventSeq(2),
+        event_type: EventType::MessageNew,
+        conversation_id: known_conv.id,
+        message_id: Some(msg1.id),
+        sequence_number: Some(msg1.sequence_number),
+        actor_id: None,
+    }))
+    .await
+    .unwrap();
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(2) },
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("ack 2", sent.recv()).await,
+        Some(EventSeq(2))
+    );
+    {
+        let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        assert_eq!(stored.cursor().unwrap(), EventSeq(2));
+        assert_eq!(stored.page(known_conv.id, None, 10).unwrap().len(), 1);
+        assert_eq!(stored.receipt_cursors(receipt_conv.id).unwrap(), None);
+    }
+
+    // Batch 2: next batch continues committing without getting blocked.
+    tx.send(ServerFrame::Event(Event {
+        event_seq: EventSeq(3),
+        event_type: EventType::MessageNew,
+        conversation_id: known_conv.id,
+        message_id: Some(msg2.id),
+        sequence_number: Some(msg2.sequence_number),
+        actor_id: None,
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("ack 3", sent.recv()).await,
+        Some(EventSeq(3))
+    );
+    {
+        let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        assert_eq!(stored.cursor().unwrap(), EventSeq(3));
+        assert_eq!(stored.page(known_conv.id, None, 10).unwrap().len(), 2);
+    }
+
+    // Batch 3: later summary brings the receipt-only chat's positions.
+    tx.send(ServerFrame::Event(Event {
+        event_seq: EventSeq(4),
+        event_type: EventType::MessageNew,
+        conversation_id: receipt_conv.id,
+        message_id: Some(msg3.id),
+        sequence_number: Some(msg3.sequence_number),
+        actor_id: None,
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("ack 4", sent.recv()).await,
+        Some(EventSeq(4))
+    );
+    let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(4));
+    let c = stored.receipt_cursors(receipt_conv.id).unwrap().unwrap();
+    assert_eq!(
+        (
+            c.synced_read_sequence.0,
+            c.peer_delivered_sequence.0,
+            c.peer_read_sequence.0
+        ),
+        (3, 5, 2)
+    );
+    cancel.cancel();
+}
+
+#[tokio::test(start_paused = true)]
+async fn transient_list_error_fails_batch_when_message_needs_missing_conversation() {
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let missing_conv = test_conversation(10);
+    let msg = test_message(1);
+
+    let chat = GatedChat::default();
+    chat.push_history(Ok(ConversationMessagesResponse {
+        messages: vec![msg.clone()],
+        next_before: None,
+    }));
+    chat.push_list(Err(CoreError::Network));
+    chat.push_history(Ok(ConversationMessagesResponse {
+        messages: vec![msg.clone()],
+        next_before: None,
+    }));
+    chat.push_list(Ok(ConversationListResponse {
+        conversations: vec![missing_conv.clone()],
+        next_cursor: None,
+    }));
+
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (tx1, rx1) = mpsc::channel(8);
+    let (tx2, rx2) = mpsc::channel(8);
+    let (hello, mut sent) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let _handle = SyncDriver::spawn(
+        ReconnectingTransport {
+            connections: Mutex::new([rx1, rx2].into()),
+            hello,
+        },
+        chat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+
+    assert_eq!(
+        support::within("hello 1", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    let ev = Event {
+        event_seq: EventSeq(1),
+        event_type: EventType::MessageNew,
+        conversation_id: missing_conv.id,
+        message_id: Some(msg.id),
+        sequence_number: Some(msg.sequence_number),
+        actor_id: None,
+    };
+    tx1.send(Ok(ServerFrame::Event(ev.clone()))).await.unwrap();
+    tx1.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(1) },
+    }))
+    .await
+    .unwrap();
+
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert_eq!(
+        support::within("reconnect hello 2", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    {
+        let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        assert_eq!(stored.cursor().unwrap(), EventSeq(0));
+        assert!(stored.page(missing_conv.id, None, 10).unwrap().is_empty());
+    }
+
+    tx2.send(Ok(ServerFrame::Event(ev))).await.unwrap();
+    tx2.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(1) },
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("ack 1", sent.recv()).await,
+        Some(EventSeq(1))
+    );
+    let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(1));
+    assert_eq!(stored.page(missing_conv.id, None, 10).unwrap().len(), 1);
+    cancel.cancel();
+}
+
+#[tokio::test]
+async fn unattributable_receipts_above_i64_max_advance_cursor_in_driver() {
+    use relay_domain::SequenceNumber;
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let own = identity().user_id;
+    let peer: relay_domain::UserId = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    let unknown: relay_domain::UserId = "00000000-0000-0000-0000-000000000777".parse().unwrap();
+    let known = test_conversation(10);
+    let missing = test_conversation(20).id;
+    {
+        let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+        store
+            .upsert_conversation(&relay_storage::ConversationRow {
+                id: known.id,
+                peer_user_id: peer,
+                peer_handle: "peer".into(),
+                last_sequence: SequenceNumber(4),
+                last_activity: "2026-12-09T00:00:00Z".into(),
+                reported: relay_storage::ReportedCursors::default(),
+            })
+            .unwrap();
+    }
+
+    let chat = GatedChat::default();
+    chat.push_list(Ok(ConversationListResponse {
+        conversations: vec![known.clone()],
+        next_cursor: None,
+    }));
+
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (tx, incoming) = mpsc::channel(8);
+    let (hello, mut sent) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let _handle = SyncDriver::spawn(
+        FakeTransport {
+            incoming: Mutex::new(Some(incoming)),
+            hello,
+        },
+        chat,
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+
+    assert_eq!(
+        support::within("hello", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    for ev in [
+        Event {
+            event_seq: EventSeq(1),
+            event_type: EventType::MessageRead,
+            conversation_id: known.id,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(u64::MAX)),
+            actor_id: Some(unknown),
+        },
+        Event {
+            event_seq: EventSeq(2),
+            event_type: EventType::MessageRead,
+            conversation_id: missing,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(u64::MAX)),
+            actor_id: Some(peer),
+        },
+        Event {
+            event_seq: EventSeq(3),
+            event_type: EventType::MessageDelivered,
+            conversation_id: known.id,
+            message_id: None,
+            sequence_number: Some(SequenceNumber(u64::MAX)),
+            actor_id: Some(own),
+        },
+    ] {
+        tx.send(ServerFrame::Event(ev)).await.unwrap();
+    }
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(3) },
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("ack 3", sent.recv()).await,
+        Some(EventSeq(3))
+    );
+
+    let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(3));
+    let c = stored.receipt_cursors(known.id).unwrap().unwrap();
+    assert_eq!(
+        (
+            c.synced_read_sequence.0,
+            c.peer_delivered_sequence.0,
+            c.peer_read_sequence.0
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(stored.receipt_cursors(missing).unwrap(), None);
+    cancel.cancel();
 }

@@ -144,6 +144,13 @@ fn snapshot_reset_reacknowledges_head_after_empty_or_applied_catchup() {
 fn receipt_events_with_actor_id_update_cursors_monotonically_on_batch_commit() {
     let mut m = SyncMachine::for_user(EventSeq(0), own_user());
     let conv = chat(10);
+    m.handle(Input::ConversationKnown {
+        conversation_id: conv,
+        peer_user_id: peer_user(),
+        peer_delivered_sequence: SequenceNumber(0),
+        peer_read_sequence: SequenceNumber(0),
+        synced_read_sequence: SequenceNumber(0),
+    });
     m.handle(Input::Connected);
     m.handle(caught(0));
 
@@ -197,14 +204,30 @@ fn receipt_events_with_actor_id_update_cursors_monotonically_on_batch_commit() {
         Some(99),
         Some(own_user()),
     ));
+    // Unknown actor (neither own nor direct peer) is ignored.
+    let unknown = user(300);
+    m.handle(receipt_event(
+        5,
+        EventType::MessageDelivered,
+        conv,
+        Some(99),
+        Some(unknown),
+    ));
+    m.handle(receipt_event(
+        6,
+        EventType::MessageRead,
+        conv,
+        Some(99),
+        Some(unknown),
+    ));
     assert!(matches!(
-        m.handle(caught(4)).as_slice(),
-        [Action::ApplyBatch { events, new_cursor: EventSeq(4) }] if events.len() == 4
+        m.handle(caught(6)).as_slice(),
+        [Action::ApplyBatch { events, new_cursor: EventSeq(6) }] if events.len() == 6
     ));
     assert!(
-        m.handle(Input::BatchApplied { up_to: EventSeq(4) })
+        m.handle(Input::BatchApplied { up_to: EventSeq(6) })
             == vec![Action::SendAck {
-                cursor: EventSeq(4)
+                cursor: EventSeq(6)
             }]
     );
     assert_eq!(
@@ -219,29 +242,29 @@ fn receipt_events_with_actor_id_update_cursors_monotonically_on_batch_commit() {
 
     // Regressive events never move cursors backwards.
     m.handle(receipt_event(
-        5,
+        7,
         EventType::MessageDelivered,
         conv,
         Some(2),
         Some(peer_user()),
     ));
-    m.handle(Input::BatchApplied { up_to: EventSeq(5) });
+    m.handle(Input::BatchApplied { up_to: EventSeq(7) });
     m.handle(receipt_event(
-        6,
+        8,
         EventType::MessageRead,
         conv,
         Some(1),
         Some(peer_user()),
     ));
-    m.handle(Input::BatchApplied { up_to: EventSeq(6) });
+    m.handle(Input::BatchApplied { up_to: EventSeq(8) });
     m.handle(receipt_event(
-        7,
+        9,
         EventType::MessageRead,
         conv,
         Some(3),
         Some(own_user()),
     ));
-    m.handle(Input::BatchApplied { up_to: EventSeq(7) });
+    m.handle(Input::BatchApplied { up_to: EventSeq(9) });
     assert_eq!(
         m.receipt_state(conv),
         ReceiptState {
