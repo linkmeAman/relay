@@ -87,7 +87,7 @@ impl SyncRepository<PgTx> for PgSyncRepository {
 
         let rows = sqlx::query!(
             r#"
-            SELECT user_id, event_seq, event_type, conversation_id, message_id, sequence_number, created_at
+            SELECT user_id, event_seq, event_type, conversation_id, message_id, sequence_number, actor_id, created_at
             FROM user_events
             WHERE user_id = $1 AND event_seq > $2
             ORDER BY event_seq ASC
@@ -119,6 +119,7 @@ impl SyncRepository<PgTx> for PgSyncRepository {
                     conversation_id: row.conversation_id.map(ConversationId),
                     message_id: row.message_id.map(MessageId),
                     sequence_number,
+                    actor_id: row.actor_id.map(UserId),
                     created_at: row.created_at,
                 })
             })

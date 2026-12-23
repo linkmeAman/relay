@@ -312,12 +312,14 @@ where
                     event_seq: ev.event_seq,
                     event_type: match ev.event_type {
                         SyncEventType::MessageNew => WireEventType::MessageNew,
+                        SyncEventType::MessageDelivered => WireEventType::MessageDelivered,
+                        SyncEventType::MessageRead => WireEventType::MessageRead,
                         SyncEventType::ConversationCreated => WireEventType::ConversationCreated,
                     },
                     conversation_id,
                     message_id: ev.message_id,
                     sequence_number: ev.sequence_number,
-                    actor_id: None,
+                    actor_id: ev.actor_id,
                 };
                 let frame = encode_envelope(FrameType::Event, None, wire_event)?;
                 if !self.send_outbound(frame) {
@@ -891,6 +893,7 @@ mod tests {
             conversation_id: Some(ConversationId(Uuid::from_u128(conv))),
             message_id: Some(MessageId(Uuid::from_u128(msg))),
             sequence_number: Some(SequenceNumber(msg_seq)),
+            actor_id: None,
             created_at: OffsetDateTime::UNIX_EPOCH,
         }
     }
@@ -1130,6 +1133,7 @@ mod tests {
             conversation_id: Some(ConversationId(Uuid::from_u128(10))),
             message_id: None,
             sequence_number: None,
+            actor_id: None,
             created_at: OffsetDateTime::UNIX_EPOCH,
         });
         for seq in 2..=5 {
@@ -1268,6 +1272,7 @@ mod tests {
             conversation_id: None,
             message_id: Some(MessageId(Uuid::from_u128(999))),
             sequence_number: Some(SequenceNumber(13)),
+            actor_id: None,
             created_at: OffsetDateTime::UNIX_EPOCH,
         });
         let req_null = Uuid::now_v7();
@@ -1699,5 +1704,109 @@ mod tests {
         while let Some(res) = tasks.join_next().await {
             res.unwrap().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn sync_hello_streams_receipt_events_with_and_without_actor_id_and_rejects_unknown_event_type()
+     {
+        let mut h = Harness::start();
+        let actor_id = UserId(Uuid::from_u128(0xABCD));
+        let conv_id = ConversationId(Uuid::from_u128(10));
+        let msg_id = MessageId(Uuid::from_u128(20));
+
+        h.sync.push_event(UserEvent {
+            user_id: h.identity.user_id,
+            event_seq: EventSeq(1),
+            event_type: SyncEventType::MessageDelivered,
+            conversation_id: Some(conv_id),
+            message_id: Some(msg_id),
+            sequence_number: Some(SequenceNumber(42)),
+            actor_id: Some(actor_id),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        });
+        h.sync.push_event(UserEvent {
+            user_id: h.identity.user_id,
+            event_seq: EventSeq(2),
+            event_type: SyncEventType::MessageDelivered,
+            conversation_id: Some(conv_id),
+            message_id: Some(msg_id),
+            sequence_number: Some(SequenceNumber(43)),
+            actor_id: None,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        });
+        h.sync.push_event(UserEvent {
+            user_id: h.identity.user_id,
+            event_seq: EventSeq(3),
+            event_type: SyncEventType::MessageRead,
+            conversation_id: Some(conv_id),
+            message_id: None,
+            sequence_number: Some(SequenceNumber(42)),
+            actor_id: Some(actor_id),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        });
+        h.sync.push_event(UserEvent {
+            user_id: h.identity.user_id,
+            event_seq: EventSeq(4),
+            event_type: SyncEventType::MessageRead,
+            conversation_id: Some(conv_id),
+            message_id: None,
+            sequence_number: Some(SequenceNumber(43)),
+            actor_id: None,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        });
+
+        let req_id = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": req_id,
+            "payload": { "cursor": 0 }
+        }))
+        .await;
+
+        let ev1 = h.recv_json().await;
+        assert_eq!(ev1["payload"]["event_type"], "message.delivered");
+        assert_eq!(ev1["payload"]["message_id"], msg_id.0.to_string());
+        assert_eq!(ev1["payload"]["sequence_number"], 42);
+        assert_eq!(ev1["payload"]["actor_id"], actor_id.0.to_string());
+
+        let ev2 = h.recv_json().await;
+        assert_eq!(ev2["payload"]["event_type"], "message.delivered");
+        assert_eq!(ev2["payload"]["sequence_number"], 43);
+        assert!(ev2["payload"].get("actor_id").is_none());
+
+        let ev3 = h.recv_json().await;
+        assert_eq!(ev3["payload"]["event_type"], "message.read");
+        assert!(ev3["payload"].get("message_id").is_none());
+        assert_eq!(ev3["payload"]["sequence_number"], 42);
+        assert_eq!(ev3["payload"]["actor_id"], actor_id.0.to_string());
+
+        let ev4 = h.recv_json().await;
+        assert_eq!(ev4["payload"]["event_type"], "message.read");
+        assert!(ev4["payload"].get("message_id").is_none());
+        assert_eq!(ev4["payload"]["sequence_number"], 43);
+        assert!(ev4["payload"].get("actor_id").is_none());
+
+        let caught_up = h.recv_json().await;
+        assert_eq!(caught_up["type"], "sync.caught_up");
+        assert_eq!(caught_up["payload"]["head"], 4);
+
+        // Unknown event type from sync still surfaces retryable `internal` error.
+        h.sync.state.lock().unwrap().next_error = Some(SyncError::UnknownEventType);
+        let req_unknown = Uuid::now_v7();
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": req_unknown,
+            "payload": { "cursor": 4 }
+        }))
+        .await;
+        let err = h.recv_json().await;
+        assert_eq!(err["type"], "error");
+        assert_eq!(err["request_id"], req_unknown.to_string());
+        assert_eq!(err["payload"]["code"], "internal");
+        assert_eq!(err["payload"]["retryable"], true);
+
+        h.shutdown().await;
     }
 }

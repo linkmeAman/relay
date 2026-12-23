@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT user_id, event_seq, event_type, conversation_id, message_id, sequence_number, created_at\n            FROM user_events\n            WHERE user_id = $1 AND event_seq > $2\n            ORDER BY event_seq ASC\n            LIMIT $3\n            ",
+  "query": "\n            SELECT user_id, event_seq, event_type, conversation_id, message_id, sequence_number, actor_id, created_at\n            FROM user_events\n            WHERE user_id = $1 AND event_seq > $2\n            ORDER BY event_seq ASC\n            LIMIT $3\n            ",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,17 @@
       },
       {
         "ordinal": 6,
+        "name": "actor_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "user_events",
+            "name": "actor_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -95,8 +106,9 @@
       true,
       true,
       true,
+      true,
       false
     ]
   },
-  "hash": "6a2e2fa74ce515e902eafa8f37ded0ea962eac623504c3de70c868da20f33b79"
+  "hash": "f764222084a3556273616ecc5be4664391b4e57d78650893ad9b46247b62de95"
 }
