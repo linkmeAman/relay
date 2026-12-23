@@ -38,6 +38,9 @@ pub struct ConversationSummary {
     pub peer_handle: String,
     pub activity_at: OffsetDateTime,
     pub last_sequence: i64,
+    pub last_read_sequence: Option<i64>,
+    pub peer_delivered_sequence: Option<i64>,
+    pub peer_read_sequence: Option<i64>,
     pub created_at: OffsetDateTime,
 }
 

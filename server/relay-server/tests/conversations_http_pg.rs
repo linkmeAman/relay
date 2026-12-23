@@ -500,3 +500,353 @@ async fn request(
     .await
     .unwrap()
 }
+
+async fn setup_cursor_test_server(
+    pool: &PgPool,
+    users: &[UserId],
+) -> (
+    std::net::SocketAddr,
+    Vec<String>,
+    tokio_util::sync::CancellationToken,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+) {
+    use pasetors::{
+        keys::{AsymmetricKeyPair, Generate},
+        version4::V4,
+    };
+    use relay_server::{
+        infrastructure::postgres::ports::PgAuthPorts,
+        modules::auth::{AuthService, PasswordHasherPool, TokenKeyring},
+        transport::{
+            http::{self, state::AppState},
+            ws::{ConnectionRegistry, kicker::RegistryKicker},
+        },
+    };
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
+
+    struct UnusedEmail;
+    impl relay_server::modules::auth::email::EmailSender for UnusedEmail {
+        async fn send(
+            &self,
+            _: relay_server::modules::auth::email::OutgoingEmail,
+        ) -> Result<(), relay_server::modules::auth::email::EmailError> {
+            Err(relay_server::modules::auth::email::EmailError::Delivery)
+        }
+    }
+
+    let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+    let keys =
+        TokenKeyring::new("http-test".into(), vec![("http-test".into(), pair.secret)]).unwrap();
+    let mut tokens = Vec::with_capacity(users.len());
+    for &user_id in users {
+        tokens.push(mint_bearer(pool, &keys, user_id).await);
+    }
+    let auth = AuthService::new(
+        PgAuthPorts::new(
+            pool.clone(),
+            UnusedEmail,
+            RegistryKicker::new(ConnectionRegistry::default()),
+        ),
+        PasswordHasherPool::new(2),
+        keys,
+        "http://127.0.0.1".into(),
+    );
+    let router =
+        http::router_with_conversations(AppState::new(Arc::new(auth)), Arc::new(service(pool)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let cancel = CancellationToken::new();
+    let server = tokio::spawn(http::serve(listener, router, cancel.clone()));
+    (address, tokens, cancel, server)
+}
+
+async fn mint_bearer(
+    pool: &PgPool,
+    keys: &relay_server::modules::auth::TokenKeyring,
+    user_id: UserId,
+) -> String {
+    use relay_domain::SessionId;
+    use relay_server::modules::auth::{ACCESS_TOKEN_LIFETIME, AccessClaims, hash_token};
+    use time::OffsetDateTime;
+
+    let device_id = DeviceId(Uuid::now_v7());
+    let session_id = SessionId(Uuid::now_v7());
+    let now = OffsetDateTime::now_utc();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")
+        .bind(device_id.0)
+        .bind(user_id.0)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (id, device_id, family_id, refresh_token_hash, expires_at)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(session_id.0)
+    .bind(device_id.0)
+    .bind(Uuid::now_v7())
+    .bind(hash_token(&session_id.to_string()).as_slice())
+    .bind(now + time::Duration::days(1))
+    .execute(pool)
+    .await
+    .unwrap();
+    keys.issue(&AccessClaims {
+        user_id,
+        device_id,
+        session_id,
+        issued_at: now,
+        expires_at: now + ACCESS_TOKEN_LIFETIME,
+    })
+    .unwrap()
+}
+
+async fn set_member_cursors(
+    pool: &PgPool,
+    conv_id: &str,
+    user_id: UserId,
+    read_seq: i64,
+    delivered_seq: i64,
+) {
+    let conv_uuid: Uuid = conv_id.parse().unwrap();
+    sqlx::query(
+        "UPDATE conversation_members
+            SET last_read_sequence = $3, last_delivered_sequence = $4
+          WHERE conversation_id = $1 AND user_id = $2",
+    )
+    .bind(conv_uuid)
+    .bind(user_id.0)
+    .bind(read_seq)
+    .bind(delivered_seq)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn assert_summary_cursors(
+    summary: &serde_json::Value,
+    read_seq: u64,
+    peer_delivered_seq: u64,
+    peer_read_seq: u64,
+) {
+    assert_eq!(summary["last_read_sequence"], read_seq);
+    assert_eq!(summary["peer_delivered_sequence"], peer_delivered_seq);
+    assert_eq!(summary["peer_read_sequence"], peer_read_seq);
+}
+
+#[tokio::test]
+async fn summary_receipt_cursors_on_open_and_list() {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let config =
+        DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
+    let pool = postgres::connect_pool(&config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+
+    let alice = user(&pool, "cur_alice").await;
+    let bob = user(&pool, "cur_bob").await;
+    let carol = user(&pool, "cur_carol").await;
+    let dave = user(&pool, "cur_dave").await;
+    let outsider = user(&pool, "cur_outsider").await;
+
+    let (address, tokens, cancel, server) =
+        setup_cursor_test_server(&pool, &[alice, bob, outsider]).await;
+    let alice_tok = tokens[0].clone();
+    let bob_tok = tokens[1].clone();
+    let outsider_tok = tokens[2].clone();
+
+    // 1. Fresh chat reports zero cursors (not omitted) on open (201/200) and list.
+    let (status, open_ab) = request(
+        address,
+        Some(&alice_tok),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"cur_bob"}"#,
+    )
+    .await;
+    assert_eq!(status, 201);
+    assert_summary_cursors(&open_ab["conversation"], 0, 0, 0);
+    let conv_ab = open_ab["conversation"]["id"].as_str().unwrap().to_owned();
+
+    let (status, open_ba) = request(
+        address,
+        Some(&bob_tok),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"cur_alice"}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_summary_cursors(&open_ba["conversation"], 0, 0, 0);
+
+    let (status, list_a0) =
+        request(address, Some(&alice_tok), "GET", "/v1/conversations", "").await;
+    assert_eq!(status, 200);
+    assert_eq!(list_a0["conversations"].as_array().unwrap().len(), 1);
+    assert_summary_cursors(&list_a0["conversations"][0], 0, 0, 0);
+
+    // 2. Distinct caller and peer cursors are never swapped from either side.
+    set_member_cursors(&pool, &conv_ab, alice, 3, 5).await;
+    set_member_cursors(&pool, &conv_ab, bob, 2, 4).await;
+
+    let (status, reopen_ab) = request(
+        address,
+        Some(&alice_tok),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"cur_bob"}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_summary_cursors(&reopen_ab["conversation"], 3, 4, 2);
+
+    let (status, list_ab) =
+        request(address, Some(&alice_tok), "GET", "/v1/conversations", "").await;
+    assert_eq!(status, 200);
+    assert_summary_cursors(&list_ab["conversations"][0], 3, 4, 2);
+
+    let (status, reopen_ba) = request(
+        address,
+        Some(&bob_tok),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"cur_alice"}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_summary_cursors(&reopen_ba["conversation"], 2, 5, 3);
+
+    let (status, list_ba) = request(address, Some(&bob_tok), "GET", "/v1/conversations", "").await;
+    assert_eq!(status, 200);
+    assert_summary_cursors(&list_ba["conversations"][0], 2, 5, 3);
+
+    // 3. Several chats preserve paging/ordering and hide other users' chats.
+    let (_, open_ac) = request(
+        address,
+        Some(&alice_tok),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"cur_carol"}"#,
+    )
+    .await;
+    let conv_ac = open_ac["conversation"]["id"].as_str().unwrap().to_owned();
+    set_member_cursors(&pool, &conv_ac, alice, 0, 0).await;
+    set_member_cursors(&pool, &conv_ac, carol, 1, 7).await;
+
+    let (_, open_ad) = request(
+        address,
+        Some(&alice_tok),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"cur_dave"}"#,
+    )
+    .await;
+    let conv_ad = open_ad["conversation"]["id"].as_str().unwrap().to_owned();
+    set_member_cursors(&pool, &conv_ad, alice, 9, 0).await;
+    set_member_cursors(&pool, &conv_ad, dave, 0, 0).await;
+
+    let (_, open_oc) = request(
+        address,
+        Some(&outsider_tok),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"cur_carol"}"#,
+    )
+    .await;
+    let conv_oc = open_oc["conversation"]["id"].as_str().unwrap().to_owned();
+    set_member_cursors(&pool, &conv_oc, outsider, 11, 0).await;
+    set_member_cursors(&pool, &conv_oc, carol, 10, 12).await;
+
+    // Force deterministic activity timestamps so ordering is pinned across pages.
+    for (conv_id, ts) in [
+        (&conv_ad, "2026-12-08T12:03:00Z"),
+        (&conv_ac, "2026-12-08T12:02:00Z"),
+        (&conv_ab, "2026-12-08T12:01:00Z"),
+    ] {
+        let uuid: Uuid = conv_id.parse().unwrap();
+        sqlx::query("UPDATE conversations SET created_at = $2::timestamptz WHERE id = $1")
+            .bind(uuid)
+            .bind(ts)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let (status, page1) = request(
+        address,
+        Some(&alice_tok),
+        "GET",
+        "/v1/conversations?limit=2",
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(page1["conversations"].as_array().unwrap().len(), 2);
+    assert_eq!(page1["conversations"][0]["id"], conv_ad);
+    assert_summary_cursors(&page1["conversations"][0], 9, 0, 0);
+    assert_eq!(page1["conversations"][1]["id"], conv_ac);
+    assert_summary_cursors(&page1["conversations"][1], 0, 7, 1);
+    let next_cursor = page1["next_cursor"].as_str().unwrap();
+
+    let (status, page2) = request(
+        address,
+        Some(&alice_tok),
+        "GET",
+        &format!("/v1/conversations?limit=2&cursor={next_cursor}"),
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(page2["conversations"].as_array().unwrap().len(), 1);
+    assert!(page2.get("next_cursor").is_none());
+    assert_eq!(page2["conversations"][0]["id"], conv_ab);
+    assert_summary_cursors(&page2["conversations"][0], 3, 4, 2);
+
+    let (status, outsider_list) =
+        request(address, Some(&outsider_tok), "GET", "/v1/conversations", "").await;
+    assert_eq!(status, 200);
+    assert_eq!(outsider_list["conversations"].as_array().unwrap().len(), 1);
+    assert_eq!(outsider_list["conversations"][0]["id"], conv_oc);
+    assert_summary_cursors(&outsider_list["conversations"][0], 11, 12, 10);
+
+    // 4. Deleted peer: list retains the chat and reports stored cursors; open_direct returns 404.
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(carol.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, after_delete_list) =
+        request(address, Some(&alice_tok), "GET", "/v1/conversations", "").await;
+    assert_eq!(status, 200);
+    let carol_summary = after_delete_list["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == conv_ac)
+        .expect("chat with deleted peer remains listed");
+    assert_summary_cursors(carol_summary, 0, 7, 1);
+
+    let (status, open_deleted) = request(
+        address,
+        Some(&alice_tok),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"cur_carol"}"#,
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert_eq!(open_deleted["code"], "not_found");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+    pool.close().await;
+}

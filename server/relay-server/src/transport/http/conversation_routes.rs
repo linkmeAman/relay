@@ -12,37 +12,17 @@ use axum::{
     routing::{get, post},
 };
 use relay_domain::{ClientMessageId, ConversationId, DeviceId, MessageId, SequenceNumber, UserId};
+use relay_protocol::http::{
+    ConversationKind, ConversationListResponse, ConversationPeer,
+    ConversationSummary as WireConversationSummary, DirectConversationResponse,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-// Local wire DTOs match ADR-027 §6 until the captain integrates CH7.
 #[derive(Deserialize)]
 struct DirectRequest {
     handle: String,
-}
-#[derive(Serialize)]
-struct Peer {
-    user_id: UserId,
-    handle: String,
-}
-#[derive(Serialize)]
-struct Summary {
-    id: ConversationId,
-    kind: &'static str,
-    peer: Peer,
-    last_sequence: SequenceNumber,
-    created_at: String,
-}
-#[derive(Serialize)]
-struct DirectResponse {
-    conversation: Summary,
-}
-#[derive(Serialize)]
-struct ListResponse {
-    conversations: Vec<Summary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next_cursor: Option<String>,
 }
 #[derive(Serialize)]
 struct MessageSummary {
@@ -109,19 +89,27 @@ fn timestamp(at: OffsetDateTime) -> Result<String, ApiError> {
         .format(&Rfc3339)
         .map_err(|_| ApiError::Internal)
 }
-fn summary(row: ConversationSummary) -> Result<Summary, ApiError> {
-    Ok(Summary {
+fn sequence_number(value: i64) -> Result<SequenceNumber, ApiError> {
+    value
+        .try_into()
+        .map(SequenceNumber)
+        .map_err(|_| ApiError::Internal)
+}
+fn optional_sequence_number(value: Option<i64>) -> Result<Option<SequenceNumber>, ApiError> {
+    value.map(sequence_number).transpose()
+}
+fn summary(row: ConversationSummary) -> Result<WireConversationSummary, ApiError> {
+    Ok(WireConversationSummary {
         id: row.id,
-        kind: "direct",
-        peer: Peer {
+        kind: ConversationKind::Direct,
+        peer: ConversationPeer {
             user_id: row.peer_user_id,
             handle: row.peer_handle,
         },
-        last_sequence: SequenceNumber(
-            row.last_sequence
-                .try_into()
-                .map_err(|_| ApiError::Internal)?,
-        ),
+        last_sequence: sequence_number(row.last_sequence)?,
+        last_read_sequence: optional_sequence_number(row.last_read_sequence)?,
+        peer_delivered_sequence: optional_sequence_number(row.peer_delivered_sequence)?,
+        peer_read_sequence: optional_sequence_number(row.peer_read_sequence)?,
         created_at: timestamp(row.created_at)?,
     })
 }
@@ -142,7 +130,7 @@ async fn open<C: ConversationApi>(
     Extension(service): Extension<Arc<C>>,
     caller: AuthenticatedCaller,
     ApiJson(body): ApiJson<DirectRequest>,
-) -> Result<(StatusCode, Json<DirectResponse>), ApiError> {
+) -> Result<(StatusCode, Json<DirectConversationResponse>), ApiError> {
     let handle = Handle::parse(&body.handle).map_err(|_| ApiError::InvalidRequest)?;
     let (row, created) = service
         .open_direct_by_handle(caller.user_id, handle)
@@ -154,7 +142,7 @@ async fn open<C: ConversationApi>(
         } else {
             StatusCode::OK
         },
-        Json(DirectResponse {
+        Json(DirectConversationResponse {
             conversation: summary(row)?,
         }),
     ))
@@ -163,13 +151,13 @@ async fn list<C: ConversationApi>(
     Extension(service): Extension<Arc<C>>,
     caller: AuthenticatedCaller,
     query: Result<Query<PageQuery>, QueryRejection>,
-) -> Result<Json<ListResponse>, ApiError> {
+) -> Result<Json<ConversationListResponse>, ApiError> {
     let page = query.map_err(|_| ApiError::InvalidRequest)?.0.validate()?;
     let rows = service
         .page(caller.user_id, page.limit, page.cursor)
         .await
         .map_err(map_error)?;
-    Ok(Json(ListResponse {
+    Ok(Json(ConversationListResponse {
         conversations: rows
             .conversations
             .into_iter()
@@ -417,6 +405,9 @@ mod tests {
             peer_user_id: UserId(Uuid::from_u128(4)),
             peer_handle: "bob".into(),
             last_sequence: 2,
+            last_read_sequence: Some(1),
+            peer_delivered_sequence: Some(2),
+            peer_read_sequence: Some(0),
             created_at: OffsetDateTime::UNIX_EPOCH,
             activity_at: OffsetDateTime::UNIX_EPOCH,
         }
@@ -527,6 +518,9 @@ mod tests {
             let body = json(response).await;
             assert_eq!(body["conversation"]["peer"]["handle"], "bob");
             assert_eq!(body["conversation"]["kind"], "direct");
+            assert_eq!(body["conversation"]["last_read_sequence"], 1);
+            assert_eq!(body["conversation"]["peer_delivered_sequence"], 2);
+            assert_eq!(body["conversation"]["peer_read_sequence"], 0);
             assert_eq!(body["conversation"]["created_at"], "1970-01-01T00:00:00Z");
         }
         for (body, status, code) in [
@@ -557,7 +551,11 @@ mod tests {
             )
             .await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(json(response).await.get("next_cursor").is_none());
+        let list_body = json(response).await;
+        assert!(list_body.get("next_cursor").is_none());
+        assert_eq!(list_body["conversations"][0]["last_read_sequence"], 1);
+        assert_eq!(list_body["conversations"][0]["peer_delivered_sequence"], 2);
+        assert_eq!(list_body["conversations"][0]["peer_read_sequence"], 0);
         for query in [
             "limit=0",
             "limit=101",
@@ -668,6 +666,38 @@ mod tests {
                     serde_json::json!({"code":"unauthorized", "message":"unauthorized"})
                 );
             }
+        }
+    }
+
+    #[test]
+    fn summary_omits_absent_cursors_and_rejects_negative_values() {
+        let absent = summary(ConversationSummary {
+            last_read_sequence: None,
+            peer_delivered_sequence: None,
+            peer_read_sequence: None,
+            ..row()
+        })
+        .unwrap();
+        let value = serde_json::to_value(&absent).unwrap();
+        assert!(value.get("last_read_sequence").is_none());
+        assert!(value.get("peer_delivered_sequence").is_none());
+        assert!(value.get("peer_read_sequence").is_none());
+
+        for bad in [
+            ConversationSummary {
+                last_read_sequence: Some(-1),
+                ..row()
+            },
+            ConversationSummary {
+                peer_delivered_sequence: Some(-1),
+                ..row()
+            },
+            ConversationSummary {
+                peer_read_sequence: Some(-1),
+                ..row()
+            },
+        ] {
+            assert!(matches!(summary(bad), Err(ApiError::Internal)));
         }
     }
 }

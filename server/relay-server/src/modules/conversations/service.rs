@@ -486,6 +486,9 @@ mod http_service_tests {
                 peer_user_id: if caller == user(1) { user(2) } else { user(1) },
                 peer_handle: if caller == user(1) { "bob" } else { "alice" }.into(),
                 last_sequence: 0,
+                last_read_sequence: Some(0),
+                peer_delivered_sequence: Some(0),
+                peer_read_sequence: Some(0),
                 created_at: row.created_at,
                 activity_at: row.created_at,
             }))

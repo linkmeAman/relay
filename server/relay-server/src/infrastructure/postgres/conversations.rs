@@ -124,7 +124,11 @@ impl PgConversationRepository {
         let rows = sqlx::query!(
             r#"
             SELECT c.id, peer.user_id AS peer_user_id, u.handle AS peer_handle,
-                   cc.last_sequence, c.created_at,
+                   cc.last_sequence,
+                   own.last_read_sequence,
+                   peer.last_delivered_sequence AS peer_delivered_sequence,
+                   peer.last_read_sequence AS peer_read_sequence,
+                   c.created_at,
                    COALESCE(latest.created_at, c.created_at) AS "activity_at!"
             FROM conversations c
             JOIN conversation_members own ON own.conversation_id = c.id AND own.user_id = $1
@@ -157,6 +161,9 @@ impl PgConversationRepository {
                 peer_user_id: UserId(row.peer_user_id),
                 peer_handle: row.peer_handle,
                 last_sequence: row.last_sequence,
+                last_read_sequence: Some(row.last_read_sequence),
+                peer_delivered_sequence: Some(row.peer_delivered_sequence),
+                peer_read_sequence: Some(row.peer_read_sequence),
                 created_at: row.created_at,
                 activity_at: row.activity_at,
             })

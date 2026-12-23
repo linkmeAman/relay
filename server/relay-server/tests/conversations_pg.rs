@@ -80,6 +80,9 @@ async fn direct_conversation_is_unique_and_lists_members() {
     assert_eq!(rows[0].id, first.id);
     assert_eq!(rows[0].peer_user_id, b);
     assert_eq!(rows[0].last_sequence, 0);
+    assert_eq!(rows[0].last_read_sequence, Some(0));
+    assert_eq!(rows[0].peer_delivered_sequence, Some(0));
+    assert_eq!(rows[0].peer_read_sequence, Some(0));
     for n in 1..=3 {
         assert_eq!(
             repo.next_sequence(&mut tx, first.id).await.unwrap(),
