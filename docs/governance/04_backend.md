@@ -112,10 +112,10 @@
 
 ### BE-014 — Page catch-up by the user's event cursor
 - **Level:** MUST
-- **Rule:** Sync MUST stream the authenticated user's events with `event_seq > cursor` in increasing event order in pages of at most 500 events, send `sync.caught_up` when caught up, then continue live delivery.
+- **Rule:** Sync MUST stream the authenticated user's events with `event_seq > cursor` in increasing event order in pages of at most 500 events, send `sync.caught_up` when caught up, then continue live delivery, except when catch-up or live delivery encounters an unknown persisted `event_type` or a row missing its required `conversation_id`. The server MUST detect either before emitting the affected page and re-read the authenticated user's committed `user_event_counters.last_event_seq` as `H` in that page transaction. If `H < offending_seq`, it MUST return an error requiring repair; otherwise it MUST clear the connection's last-sent position and wake subscription and return `sync.reset_required` carrying exactly `H`, without skipping the row, fabricating `Unknown`, or emitting affected-page events or a `caught_up` frame for that reset decision. Streaming resumes only after a new hello.
 - **Why:** One bounded cursor covers changes across all conversations.
-- **Source:** doc 02 §3.2 (prj-docs/02_architecture_and_decisions.md:86); doc 03 §3 (prj-docs/03_technology_stack.md:128)
-- **Enforced by:** review:Does catch-up across more than 500 events preserve cursor order, page bounds and the caught_up/live transition?
+- **Source:** doc 02 §3.2 (prj-docs/02_architecture_and_decisions.md:86); doc 03 §3 (prj-docs/03_technology_stack.md:128); ADR-056
+- **Enforced by:** review:Does catch-up across more than 500 events preserve cursor order, page bounds and the caught_up/live transition, and handle unrepresentable rows via ADR-056 reset without skipping or fabricating events?
 - **Gate:** G3
 
 ### BE-015 — Reset cursors beyond the retained floor
