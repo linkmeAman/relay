@@ -9,7 +9,7 @@ use crate::{
     modules::{
         devices::{
             DeviceAckRepository, DeviceAckState, DeviceAuthorizationReader, DeviceName,
-            DeviceRepository, DeviceRow, DevicesError, NewDevice, Platform,
+            DeviceRepository, DeviceRow, DevicesError, InactiveCause, NewDevice, Platform,
         },
         uow::StorageError,
     },
@@ -225,30 +225,35 @@ impl DeviceAckRepository<PgTx> for PgDeviceRepository {
 }
 
 impl DeviceAuthorizationReader<PgTx> for PgDeviceRepository {
-    async fn is_authorized(
+    async fn inactive_cause(
         &self,
         tx: &mut PgTx,
         user_id: UserId,
         device_id: DeviceId,
-    ) -> Result<bool, DevicesError> {
-        let authorized = sqlx::query_scalar!(
+    ) -> Result<Option<InactiveCause>, DevicesError> {
+        // Starts at the user, so a deleted user is recognised even without a device row.
+        let caller = sqlx::query!(
             r#"
-            SELECT EXISTS(
-                SELECT 1
-                FROM devices d
-                JOIN users u ON u.id = d.user_id
-                WHERE d.id = $1
-                  AND d.user_id = $2
-                  AND d.revoked_at IS NULL
-                  AND u.deleted_at IS NULL
-            ) AS "authorized!"
+            SELECT u.deleted_at IS NOT NULL AS "user_deleted!",
+                   d.id IS NOT NULL AS "device_owned!",
+                   d.revoked_at IS NOT NULL AS "device_revoked!"
+            FROM users u
+            LEFT JOIN devices d ON d.id = $1 AND d.user_id = u.id
+            WHERE u.id = $2
             "#,
             device_id.0,
             user_id.0,
         )
-        .fetch_one(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await
-        .map_err(storage_error("devices.is_authorized"))?;
-        Ok(authorized)
+        .map_err(storage_error("devices.inactive_cause"))?;
+
+        Ok(match caller {
+            None => Some(InactiveCause::UnknownDevice),
+            Some(c) if c.user_deleted => Some(InactiveCause::UserDeleted),
+            Some(c) if !c.device_owned => Some(InactiveCause::UnknownDevice),
+            Some(c) if c.device_revoked => Some(InactiveCause::DeviceRevoked),
+            Some(_) => None,
+        })
     }
 }

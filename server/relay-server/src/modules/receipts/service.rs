@@ -10,7 +10,7 @@ use crate::{
         conversations::{
             ConversationDeliveryRepository, ConversationReadRepository, ConversationRepository,
         },
-        devices::{DeviceAckRepository, DeviceAuthorizationReader},
+        devices::{DeviceAckRepository, DeviceAuthorizationReader, InactiveCause},
         sync::{EventType, NewUserEvent, RESET_THRESHOLD, SyncReceiptRepository, SyncRepository},
         uow::{StorageError, UnitOfWork},
     },
@@ -38,13 +38,13 @@ use super::{
 /// | `revoke_device(D)` | `devices(D) UPDATE` -> `sessions` | `devices(D)` (`reset`/`verify`/`refresh`/`ack`), `sessions` (`reset`/`verify`/`refresh`) |
 /// | `open_direct(A, B)` | `conversations` -> `conversation_counters` + `conversation_members` -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users`) -> `outbox_events` | `user_event_counters` (`send`/`ack`/`read`) |
 /// | `send(conv)` | `conversation_counters(conv)` -> `messages` (`KEY SHARE` `conv,U,D`) -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users`) -> `outbox_events` | `conversation_counters` (`send`), `user_event_counters` (`send`/`ack`/`read`) |
-/// | `ack(R)` | `devices(R) FOR NO KEY UPDATE` (`id ASC`) -> `conversation_members(conv ASC, R) FOR UPDATE` -> `user_event_counters(sender_id ASC)` -> `user_events` (`KEY SHARE` `users(S)`) -> `outbox_events` | `devices(R)` (`reset`/`verify`/`refresh`/`revoke`/`ack(R)`), `conversation_members(conv, R)` (`read(R)`), `user_event_counters(S)` (`send`/`ack`/`read`) |
+/// | `ack(R)` | `devices(R) FOR NO KEY UPDATE` (`id ASC`) -> plain `SELECT` `users`/`devices`, `user_event_counters(R)` -> `conversation_members(conv ASC, R) FOR UPDATE` -> `user_event_counters(sender_id ASC)` -> `user_events` (`KEY SHARE` `users(S)`) -> `outbox_events` | `devices(R)` (`reset`/`verify`/`refresh`/`revoke`/`ack(R)`), `conversation_members(conv, R)` (`read(R)`), `user_event_counters(S)` (`send`/`ack`/`read`) |
 /// | `read(conv, U)` | `conversation_members(conv, U) FOR UPDATE` -> plain `SELECT` `devices`/`users`, `conversation_counters`, members -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users` of each member) -> `outbox_events` | `conversation_members(conv, U)` (`ack(U)`/`read(U)`), `user_event_counters` (`send`/`ack`/`read`) |
 ///
 /// `users.rs` uses `FOR NO KEY UPDATE` instead of `FOR UPDATE`: auth stays serialized with itself
 /// while `FOR KEY SHARE` from `messages` / `user_events` / `user_event_counters` never blocks on
-/// auth, eliminating the 3-way `ack` / `send` (or `read`) / `reset` cycle. `ack(R)` never touches
-/// `users(R)` and drops the FK on `user_events.actor_id` (`ADR-053`).
+/// auth, eliminating the 3-way `ack` / `send` (or `read`) / `reset` cycle. `ack(R)` never locks
+/// `users(R)`: it only reads that row, and `user_events.actor_id` has no FK (`ADR-053`).
 pub struct ReceiptsService<P: ReceiptsPorts> {
     ports: P,
 }
@@ -63,7 +63,25 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
     ) -> Result<AckOutcome, ReceiptsError> {
         let mut tx = self.ports.uow().begin().await?;
 
-        // 1. Plain read of head and pruned floor without locks.
+        // 1. Lock all devices of `caller` (active + revoked) ordered by id FOR NO KEY UPDATE.
+        let devices = self
+            .ports
+            .devices()
+            .lock_for_ack(&mut tx, caller)
+            .await
+            .map_err(|_| StorageError)?;
+
+        // 2. Refuse an inactive caller before the cursor is looked at, so every cursor value gets
+        // the same answer. The row lock serializes this with a device revocation. A user deletion
+        // is not serialized: this statement's snapshot decides, and a deletion committed later is
+        // ordered after the ack.
+        self.require_active(&mut tx, caller, caller_device).await?;
+        let caller_dev = devices
+            .iter()
+            .find(|d| d.id == caller_device)
+            .ok_or(ReceiptsError::Inactive(InactiveCause::UnknownDevice))?;
+
+        // 3. Plain read of head and pruned floor without further locks.
         let bounds = self
             .ports
             .sync()
@@ -83,19 +101,6 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
             return Err(ReceiptsError::ResetRequired { head: bounds.head });
         }
 
-        // 2. Lock all devices of `caller` (active + revoked) ordered by id FOR NO KEY UPDATE.
-        let devices = self
-            .ports
-            .devices()
-            .lock_for_ack(&mut tx, caller)
-            .await
-            .map_err(|_| StorageError)?;
-        let Some(caller_dev) = devices.iter().find(|d| d.id == caller_device) else {
-            return Err(ReceiptsError::DeviceInactive);
-        };
-        if caller_dev.revoked_at.is_some() {
-            return Err(ReceiptsError::DeviceInactive);
-        }
         let prev_max = devices
             .iter()
             .map(|d| d.acked_event_seq)
@@ -118,7 +123,7 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
             });
         }
 
-        // 3. One-snapshot candidate discovery + pruned floor check (recovery search if prev_max < floor).
+        // 4. One-snapshot candidate discovery + pruned floor check (recovery search if prev_max < floor).
         let candidates = self
             .ports
             .snapshots()
@@ -130,7 +135,7 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
             });
         }
 
-        // 4. Lock only advancing member rows ordered by conversation_id ASC, recompute, and run
+        // 5. Lock only advancing member rows ordered by conversation_id ASC, recompute, and run
         // the final pruning check even when there are zero candidates.
         let locked_members = if candidates.conversation_ids.is_empty() {
             Vec::new()
@@ -231,15 +236,7 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
         let stored = conversations
             .lock_read_cursor(&mut tx, conversation_id, caller)
             .await?;
-        let authorized = self
-            .ports
-            .devices()
-            .is_authorized(&mut tx, caller, caller_device)
-            .await
-            .map_err(|_| StorageError)?;
-        if !authorized {
-            return Err(ReceiptsError::DeviceInactive);
-        }
+        self.require_active(&mut tx, caller, caller_device).await?;
         let stored = stored.ok_or(ReceiptsError::NotFound)?;
         let head = conversations
             .committed_head(&mut tx, conversation_id)
@@ -282,6 +279,22 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
             last_read_sequence: requested,
             advanced: true,
         })
+    }
+
+    /// Refuses a caller whose device or user is not active; takes no lock of its own.
+    async fn require_active(
+        &self,
+        tx: &mut Tx<P>,
+        caller: UserId,
+        caller_device: DeviceId,
+    ) -> Result<(), ReceiptsError> {
+        let cause = self
+            .ports
+            .devices()
+            .inactive_cause(tx, caller, caller_device)
+            .await
+            .map_err(|_| StorageError)?;
+        cause.map_or(Ok(()), |cause| Err(ReceiptsError::Inactive(cause)))
     }
 
     /// Locks `user`'s event counter once, appends `events` in order, and returns the wake row
@@ -358,6 +371,10 @@ mod tests {
         read: BTreeMap<(Uuid, Uuid), SequenceNumber>,
         conversation_head: u64,
         fail_outbox: bool,
+        user_deleted: bool,
+        fail_authorization: bool,
+        /// A revocation that commits while the ack waits for this device's row lock.
+        revoked_while_waiting: Option<DeviceId>,
         commits: usize,
     }
 
@@ -430,6 +447,10 @@ mod tests {
             tx: &mut Tx,
             _: UserId,
         ) -> Result<Vec<DeviceAckState>, DevicesError> {
+            if let Some(id) = tx.0.revoked_while_waiting.take() {
+                let dev = tx.0.devices.iter_mut().find(|d| d.id == id).unwrap();
+                dev.revoked_at = Some(OffsetDateTime::UNIX_EPOCH);
+            }
             Ok(tx.0.devices.clone())
         }
         async fn advance_acked_cursor(
@@ -475,17 +496,23 @@ mod tests {
     }
 
     impl DeviceAuthorizationReader<Tx> for Fake {
-        async fn is_authorized(
+        async fn inactive_cause(
             &self,
             tx: &mut Tx,
             _: UserId,
             device_id: DeviceId,
-        ) -> Result<bool, DevicesError> {
-            Ok(tx
-                .0
-                .devices
-                .iter()
-                .any(|d| d.id == device_id && d.revoked_at.is_none()))
+        ) -> Result<Option<InactiveCause>, DevicesError> {
+            if tx.0.fail_authorization {
+                return Err(DevicesError::Storage(StorageError));
+            }
+            if tx.0.user_deleted {
+                return Ok(Some(InactiveCause::UserDeleted));
+            }
+            Ok(match tx.0.devices.iter().find(|d| d.id == device_id) {
+                None => Some(InactiveCause::UnknownDevice),
+                Some(d) if d.revoked_at.is_some() => Some(InactiveCause::DeviceRevoked),
+                Some(_) => None,
+            })
         }
     }
 
@@ -732,7 +759,7 @@ mod tests {
         let svc = ReceiptsService::new(fake.clone());
         assert_eq!(
             svc.ack_cursor(uid(1), did(2), EventSeq(10)).await,
-            Err(ReceiptsError::DeviceInactive)
+            Err(ReceiptsError::Inactive(InactiveCause::DeviceRevoked))
         );
         let outcome = svc.ack_cursor(uid(1), did(1), EventSeq(10)).await.unwrap();
         assert_eq!(outcome.prev_max, EventSeq(5));
@@ -743,6 +770,123 @@ mod tests {
         assert_eq!(s.events.len(), 3);
         assert!(s.events.iter().all(|(_, _, e)| e.actor_id == Some(uid(1))));
         assert_eq!(s.outbox.len(), 2);
+    }
+
+    /// Device 1 is active, device 2 is revoked, device 3 does not exist. The log is long enough
+    /// for a stale cursor, and device 1 has acknowledged up to 1,500.
+    fn ack_fake() -> Fake {
+        let fake = Fake::default();
+        {
+            let mut s = fake.0.lock().unwrap();
+            s.head = RESET_THRESHOLD + 1_000;
+            for (n, revoked_at) in [(1, None), (2, Some(OffsetDateTime::UNIX_EPOCH))] {
+                s.devices.push(DeviceAckState {
+                    id: did(n),
+                    acked_event_seq: EventSeq(RESET_THRESHOLD + 500),
+                    revoked_at,
+                });
+            }
+        }
+        fake
+    }
+
+    const ADVANCING: EventSeq = EventSeq(RESET_THRESHOLD + 600);
+    const EQUAL: EventSeq = EventSeq(RESET_THRESHOLD + 500);
+    const STALE: EventSeq = EventSeq(5);
+    const ABOVE_HEAD: EventSeq = EventSeq(RESET_THRESHOLD + 1_001);
+
+    fn assert_no_ack_effect(fake: &Fake) {
+        let s = fake.0.lock().unwrap();
+        assert_eq!(s.commits, 0);
+        assert!(s.devices.iter().all(|d| d.acked_event_seq == EQUAL));
+        assert!(s.events.is_empty() && s.outbox.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ack_names_the_refusal_cause_for_every_cursor() {
+        for (device, user_deleted, cause) in [
+            (did(2), false, InactiveCause::DeviceRevoked),
+            (did(1), true, InactiveCause::UserDeleted),
+            (did(3), false, InactiveCause::UnknownDevice),
+        ] {
+            let fake = ack_fake();
+            fake.0.lock().unwrap().user_deleted = user_deleted;
+            let svc = ReceiptsService::new(fake.clone());
+            for cursor in [ADVANCING, EQUAL, STALE, ABOVE_HEAD] {
+                assert_eq!(
+                    svc.ack_cursor(uid(1), device, cursor).await,
+                    Err(ReceiptsError::Inactive(cause)),
+                    "{cause:?} at {cursor:?}"
+                );
+            }
+            assert_no_ack_effect(&fake);
+        }
+    }
+
+    #[tokio::test]
+    async fn active_caller_keeps_the_cursor_answers() {
+        let fake = ack_fake();
+        let svc = ReceiptsService::new(fake.clone());
+        assert_eq!(
+            svc.ack_cursor(uid(1), did(1), STALE).await,
+            Err(ReceiptsError::ResetRequired {
+                head: EventSeq(RESET_THRESHOLD + 1_000)
+            })
+        );
+        assert_eq!(
+            svc.ack_cursor(uid(1), did(1), ABOVE_HEAD).await,
+            Err(ReceiptsError::InvalidCursor)
+        );
+        assert_no_ack_effect(&fake);
+        for cursor in [EQUAL, ADVANCING] {
+            let outcome = svc.ack_cursor(uid(1), did(1), cursor).await.unwrap();
+            assert_eq!(outcome.prev_max, EQUAL);
+            assert_eq!(
+                fake.0.lock().unwrap().devices[0].acked_event_seq,
+                cursor,
+                "an accepted ack stores its cursor"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ack_checks_the_caller_after_the_device_lock() {
+        for cursor in [ADVANCING, EQUAL, STALE, ABOVE_HEAD] {
+            let fake = ack_fake();
+            fake.0.lock().unwrap().revoked_while_waiting = Some(did(1));
+            assert_eq!(
+                ReceiptsService::new(fake.clone())
+                    .ack_cursor(uid(1), did(1), cursor)
+                    .await,
+                Err(ReceiptsError::Inactive(InactiveCause::DeviceRevoked)),
+                "revoked while waiting, at {cursor:?}"
+            );
+            assert_no_ack_effect(&fake);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_authorization_read_is_a_storage_error_and_not_a_refusal() {
+        let fake = ack_fake();
+        fake.0.lock().unwrap().fail_authorization = true;
+        let svc = ReceiptsService::new(fake.clone());
+        for cursor in [ADVANCING, EQUAL, STALE, ABOVE_HEAD] {
+            assert_eq!(
+                svc.ack_cursor(uid(1), did(1), cursor).await,
+                Err(ReceiptsError::Storage(StorageError))
+            );
+        }
+        assert_no_ack_effect(&fake);
+
+        let fake = read_fake();
+        fake.0.lock().unwrap().fail_authorization = true;
+        assert_eq!(
+            ReceiptsService::new(fake.clone())
+                .mark_read(uid(1), did(1), cid(1), SequenceNumber(3))
+                .await,
+            Err(ReceiptsError::Storage(StorageError))
+        );
+        assert_eq!(fake.0.lock().unwrap().commits, 0);
     }
 
     /// User 1 and user 2 share chat 1 with five messages; device 1 is active, device 2 is revoked.
@@ -818,8 +962,20 @@ mod tests {
         for (user, device, conv, seq, expected) in [
             (1, 1, 1, 6, ReceiptsError::InvalidReadSequence),
             (1, 1, 1, u64::MAX, ReceiptsError::InvalidReadSequence),
-            (1, 2, 1, 3, ReceiptsError::DeviceInactive),
-            (1, 2, 1, 0, ReceiptsError::DeviceInactive),
+            (
+                1,
+                2,
+                1,
+                3,
+                ReceiptsError::Inactive(InactiveCause::DeviceRevoked),
+            ),
+            (
+                1,
+                2,
+                1,
+                0,
+                ReceiptsError::Inactive(InactiveCause::DeviceRevoked),
+            ),
             (3, 1, 1, 3, ReceiptsError::NotFound),
             (1, 1, 9, 3, ReceiptsError::NotFound),
         ] {

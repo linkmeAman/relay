@@ -5,6 +5,16 @@ use std::{fmt, str::FromStr};
 
 use super::error::DevicesError;
 
+/// Why a caller may not act, as seen by one authorization statement (`SEC-014`, `SEC-037`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InactiveCause {
+    DeviceRevoked,
+    /// Also given when the deleted user's device row is revoked or gone.
+    UserDeleted,
+    /// No such user, or the device does not exist or belongs to someone else.
+    UnknownDevice,
+}
+
 /// Supported client device platforms matching `devices.platform` CHECK (`'android'`, `'ios'`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
