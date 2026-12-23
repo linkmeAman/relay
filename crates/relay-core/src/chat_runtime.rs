@@ -2344,8 +2344,9 @@ mod tests {
 
     #[test]
     fn stale_snapshot_reset_queued_before_a_new_sign_in_writes_nothing() {
-        let mut payload = relay_protocol::SyncResetRequired::default();
-        payload.head = Some(relay_domain::EventSeq(1));
+        let payload = relay_protocol::SyncResetRequired {
+            head: Some(relay_domain::EventSeq(1)),
+        };
         old_write_after_new_sign_in(
             vec![ServerFrame::SyncResetRequired {
                 request_id: None,
