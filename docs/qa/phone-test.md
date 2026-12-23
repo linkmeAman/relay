@@ -15,7 +15,9 @@ and the version shown in Settings.
   `<account B>` on phone 2.
 - Two accounts: `<account A>` (handle `<handle A>`, email `<email A>`) and
   `<account B>` (handle `<handle B>`, email `<email B>`). Give each a password
-  of at least 10 characters.
+  of at least 10 characters. That password is the one chosen at verification.
+  For registration use a different throwaway `<sign-up password A>` /
+  `<sign-up password B>`, which must never sign in (ADR-051).
 - Every section opens with a **State** line: which phone, which account, and
   whether it is signed in or out. Put both phones into that state before the
   first step. Where a section needs a different state, its text says which
@@ -114,13 +116,15 @@ fake the failure by wiping app data.
      characters. A short sentence works great.", rule "At least 10
      characters" ticks once the password is long enough.
    - **Result:** [ ] Pass [ ] Fail
-5. **Create the account:** enter `<account A>`'s password and tap **Create
+5. **Create the account:** enter `<sign-up password A>` and tap **Create
    account**.
    - **Expected:** the code step "Check your inbox", body "Enter the 6-digit
-     code we sent to `<masked email>`.", and a 60 s countdown "Resend code in
-     0:59" counting down.
+     code we sent to `<masked email>`.", a blank **Choose your password**
+     field with a show/hide control, the button **Verify email and set
+     password**, and a 60 s countdown "Resend code in 0:59" counting down.
    - **Result:** [ ] Pass [ ] Fail
-6. **Wrong code:** type a wrong 6-digit code and tap **Verify**.
+6. **Wrong code:** type a wrong 6-digit code, enter `<account A>`'s password
+   and tap **Verify email and set password**.
    - **Expected:** the code field shakes and clears, and the banner says
      "That code didn't work. Check it, or send a new one."
    - **Result:** [ ] Pass [ ] Fail
@@ -129,10 +133,13 @@ fake the failure by wiping app data.
      way." and the 60 s countdown restarts.
    - **Result:** [ ] Pass [ ] Fail
 8. **Paste:** copy the code from `<email A>`, then tap **Paste**.
-   - **Expected:** the 6 digits fill the field. With no code on the
-     clipboard, the snackbar says "No code found on the clipboard."
+   - **Expected:** the 6 digits fill the field, focus moves to **Choose your
+     password** and nothing is submitted. With no code on the clipboard, the
+     snackbar says "No code found on the clipboard."
    - **Result:** [ ] Pass [ ] Fail
-9. **Verify:** enter the correct code and tap **Verify**.
+9. **Verify:** enter the correct code, check that typing its last digit does
+   not submit, enter `<account A>`'s password and tap **Verify email and set
+   password**.
    - **Expected:** "You're verified.", then an automatic sign-in to Chats.
      With no chats yet, the empty state reads "Welcome, @`<handle A>`!" over
      "Start a chat with a friend's username. Your messages reach them even
@@ -150,11 +157,11 @@ no account yet.
 
 1. **Open sign-in:** from Welcome, tap **I already have an account**.
    - **Expected:** "Welcome back" over "Sign in with your username.", with
-     **Sign in**, "Forgot password?", "New here? Create account" and "Have a
-     code? Verify email".
+     **Sign in**, "Forgot password?", "New here? Create account", "Enter email
+     code" and "Send a new code".
    - **Result:** [ ] Pass [ ] Fail
-2. **Wrong password:** enter `<handle A>` and a wrong password, tap **Sign
-   in**.
+2. **Wrong password:** enter `<handle A>` and `<sign-up password A>`, tap
+   **Sign in**.
    - **Expected:** banner "Wrong username or password." The form stays usable.
    - **Result:** [ ] Pass [ ] Fail
 3. **Correct password:** enter the right password and tap **Sign in**.
@@ -192,8 +199,9 @@ seen on a device holding an A session; step 6 puts it back into B.
    - **Result:** [ ] Pass [ ] Fail
 4. **Set the password:** enter the code from `<email A>` and a new password
    of at least 10 characters, then tap **Set new password**.
-   - **Expected:** "Password updated" over "You've been signed out
-     everywhere. Sign in with your new password.", with a **Sign in** button.
+   - **Expected:** "Password updated" over "Password updated. If you haven't
+     verified your email, enter a verification code and choose your sign-in
+     password to finish.", with **Sign in** and **Enter email code** buttons.
    - **Result:** [ ] Pass [ ] Fail
 5. **Old and new password:** on phone 1, sign in with the old password, then
    the new one.

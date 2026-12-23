@@ -1,6 +1,7 @@
 # G2 Auth Threat Model
 
-> Target: ADR-050/051 and ADR-054/055; code follows in implementation PRs. Redis is not used by code yet; cross-instance revocation and timing evidence remain outstanding.
+> ADR-050/051 are implemented. A server built before them stays exposed until the [cutover](../runbooks/auth-cutover-adr-050-051.md) is done.
+> ADR-054/055 are the target for Redis revocation. Redis is not used by code yet; cross-instance revocation and timing evidence remain outstanding.
 
 Lane H · task T2 (`IDEA/DOC`) · branch `g2/t2` · `≤ 200` lines.
 Sources: `g2/CONTEXT.md` (§2, §5, §6, §8), `ADR-017`, `ADR-022`, `ADR-023`/`ADR-031` (partially superseded by `ADR-050`/`ADR-051`), `ADR-024`, `ADR-047` (login delays), `ADR-050`/`ADR-051` (target authentication), `ADR-052` (closure), `ADR-054` (revocation bounds), `ADR-055` (Redis client/image), `09_security_privacy.md` (`SEC-*`), `04_backend.md` (`BE-030/035/036`), `11_operations.md` (`OPS-024/031/038`), `12_release_gates.md` (`REL-014..017/023..025`), `02_architecture.md` (`ARC-*`).
@@ -54,7 +55,15 @@ Scope: HTTP auth, identity, sessions, devices, email flows, and observability in
 | **D** | Email bombing / SMTP quota exhaustion | **Decided:** 60 s spacing and five codes/rolling hour/user/purpose; new issuance burns older unused codes of that purpose. Resend is pending/nondeleted only; reset is eligible for pending and verified nondeleted users. These limits are independent of G4 IP limits; admitted registration counts duplicates/conflicts before branching (`ADR-031/050/051`, `SEC-019`). |
 | **E** | Activating an attacker's provisional password | **Decided:** Every pending promotion requires the mailbox holder's explicitly entered `new_password`, never registration/reset/storage fallback. Both mobile code screens start blank; completion/paste moves focus without submitting. Signup clears its registration password after `202`, always sends its selected handle and may auto-login only with that handle and the successfully submitted password; standalone verify returns to sign-in. On `409`, keep email/code/new password only in screen memory for retry; cancellation/disposal clears secrets. CLI rereads stdin each invocation (`ADR-051`). |
 
-### 2.4.1 Cutover boundary (`ADR-050/051`)
+### 2.4.1 Closed: account takeover through a provisional password (PH-1)
+
+**Threat:** someone registers another person's unused email with a password of their own; the mailbox holder enters the emailed code; the stranger then signs in.
+
+**Status: closed in code (`ADR-051`); open on any server built before it.** Verification requires `new_password` from the mailbox holder and replaces the stored hash in the same transaction that claims the handle, so the registration password never signs in. A reset of a pending account changes only the provisional hash. Evidence: `scripts/cutover-rehearsal.py` (old server: chosen password rejected and provisional accepted; new server: the reverse, and a request without a password gets `invalid_request`) and the server tests of `verify_email`. Not covered: a stolen mailbox or code, phishing, and accounts already verified before the cutover.
+
+**Residual:** response times are not equal across account states; `scripts/auth-timing.py` measures them (`SEC-003`).
+
+### 2.4.2 Cutover boundary (`ADR-050/051`)
 
 Close live auth admission and drain auth/email tasks before installing client C; keep auth unavailable until the combined server/schema cutover and both installed clients are smoke-tested. Record installed builds/revisions and confirm only the owner's phone and used Mac executables exist. Old-server `204` can silently retain the provisional password: test that only in isolation, never use a production fallback or retry without `new_password`. Missing evidence/additional installations postpones reopening; repair forward with auth unavailable, never roll back to the old server or restore global handle uniqueness. Preserve pending IDs, hashes and code state during migration; replace the hash only on successful promotion, with no grandfathering or proof renewal.
 

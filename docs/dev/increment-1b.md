@@ -27,17 +27,17 @@ When both users run on the same Mac, give each terminal its own `RELAY_CONFIG_DI
 
 ### 1. Register, verify, and log in both users
 
-In Terminal 1 (`alice`) and Terminal 2 (`bob`), register and verify each account using the verification token from Mailpit (`http://127.0.0.1:8025`), then log in:
+In Terminal 1 (`alice`) and Terminal 2 (`bob`), register and verify each account using the six-digit verification code from Mailpit (`http://127.0.0.1:8025`), then log in:
 
 ```sh
 # Terminal 1 (alice)
-printf '<alice-password>\n' | ./target/debug/relay register alice alice@example.test
-./target/debug/relay verify <alice-token-from-Mailpit>
+printf '<alice-sign-up-password>\n' | ./target/debug/relay register alice alice@example.test
+printf '<alice-password>\n' | ./target/debug/relay verify --email alice@example.test <alice-code-from-Mailpit>
 printf '<alice-password>\n' | ./target/debug/relay login alice
 
 # Terminal 2 (bob)
-printf '<bob-password>\n' | ./target/debug/relay register bob bob@example.test
-./target/debug/relay verify <bob-token-from-Mailpit>
+printf '<bob-sign-up-password>\n' | ./target/debug/relay register bob bob@example.test
+printf '<bob-password>\n' | ./target/debug/relay verify --email bob@example.test <bob-code-from-Mailpit>
 printf '<bob-password>\n' | ./target/debug/relay login bob
 ```
 
