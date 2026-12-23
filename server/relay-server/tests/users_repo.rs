@@ -347,6 +347,62 @@ async fn verify_password_update_public_lookup_and_lock_active() {
     );
     drop(tx);
 
+    // A deleted pending account cannot be promoted, and stays as it was.
+    let pending_id = UserId(Uuid::now_v7());
+    let pending_handle = Handle::parse("gina_01").unwrap();
+    let mut tx = uow.begin().await.unwrap();
+    assert_eq!(
+        service
+            .create_user(
+                &mut tx,
+                NewUser {
+                    id: pending_id,
+                    handle: pending_handle.clone(),
+                    email: Email::parse("gina@example.com").unwrap(),
+                    password_hash: "$argon2id$pending".to_owned(),
+                },
+            )
+            .await
+            .unwrap(),
+        CreateUserOutcome::Created
+    );
+    uow.commit(tx).await.unwrap();
+    sqlx::query("UPDATE users SET deleted_at = $2 WHERE id = $1")
+        .bind(pending_id.0)
+        .bind(verified_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = uow.begin().await.unwrap();
+    assert!(
+        service
+            .claim_and_verify(
+                &mut tx,
+                pending_id,
+                &Handle::parse("gina_02").unwrap(),
+                "$argon2id$chosen".to_owned(),
+                verified_at,
+            )
+            .await
+            .is_err()
+    );
+    // Commit, so that a claim that wrongly wrote would show below.
+    uow.commit(tx).await.unwrap();
+    let row: (String, String, Option<OffsetDateTime>) =
+        sqlx::query_as("SELECT handle, password_hash, email_verified_at FROM users WHERE id = $1")
+            .bind(pending_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        row,
+        (
+            pending_handle.as_str().to_owned(),
+            "$argon2id$pending".to_owned(),
+            None
+        )
+    );
+
     // Verify lock_active acquires a FOR UPDATE row lock blocking concurrent lock_active until commit.
     let mut tx1 = uow.begin().await.unwrap();
     assert!(
