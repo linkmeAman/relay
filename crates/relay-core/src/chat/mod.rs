@@ -206,14 +206,22 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         let own = self.self_user_id;
         self.store.run(move |s| s.overview(own, id)).await
     }
-    /// Local-only read cursor; emits `ConversationsChanged` only when it moved (ADR-032 §3).
+    /// Records that the user read up to `up_to`. Only a move of the local read cursor emits
+    /// `ConversationsChanged` (ADR-032). A new position that the server has not confirmed
+    /// wakes the sender, which reports it until it is confirmed, also after a restart
+    /// (ADR-053 §3). An upgrade or a reset can have set the local cursor before the user
+    /// opened the chat, so the two do not depend on each other.
     pub async fn mark_read(
         &self,
         id: ConversationId,
         up_to: SequenceNumber,
     ) -> Result<(), CoreError> {
-        if self.store.run(move |s| s.mark_read(id, up_to)).await? {
+        let read = self.store.run(move |s| s.record_read(id, up_to)).await?;
+        if read.cursor_moved {
             let _ = self.changes.send(ChatChange::ConversationsChanged);
+        }
+        if read.to_report {
+            self.outbound.notify_one();
         }
         Ok(())
     }

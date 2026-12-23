@@ -97,6 +97,35 @@ fn v2_upgrade_preserves_pending_and_starts_receipts_unconfirmed() {
     assert_eq!(cursors(&path), vec![(2, 0, 0, 0), (0, 0, 0, 0)]);
 }
 
+/// The first upgrade marked history read that nobody opened, so an upgrade may load the
+/// server's cursors but must not report the local position as read (ADR-056 §6).
+#[test]
+fn upgrade_needs_a_receipt_repair_and_reports_no_read() {
+    for (sql, version) in [
+        (include_str!("fixtures/v1.sql"), 1),
+        (include_str!("fixtures/v2.sql"), 2),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        fixture(&path, sql, version);
+        let store = Store::open(&path, &KEY).unwrap();
+        assert!(store.receipts_need_repair().unwrap(), "v{version}");
+        assert!(store.unconfirmed_reads().unwrap().is_empty(), "v{version}");
+        // Opening the chat afterwards is a read, although the local position is there.
+        let bob = BOB.parse().unwrap();
+        for to_report in [true, false] {
+            let read = store.record_read(bob, SequenceNumber(2)).unwrap();
+            assert!(!read.cursor_moved, "v{version}");
+            assert_eq!(read.to_report, to_report, "v{version}");
+        }
+        assert_eq!(
+            store.unconfirmed_reads().unwrap(),
+            vec![(bob, SequenceNumber(2))],
+            "v{version}"
+        );
+    }
+}
+
 #[test]
 fn v2_upgrade_reconciles_read_state_from_summaries_without_a_reset() {
     let dir = tempfile::tempdir().unwrap();

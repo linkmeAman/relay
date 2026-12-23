@@ -407,9 +407,16 @@ async fn overview_and_mark_read_emit_only_on_a_real_change() {
         changes.try_recv().unwrap(),
         ChatChange::ConversationsChanged
     );
+    let signal = service.outbound_signal();
+    support::within("the sender's wake-up", signal.notified()).await;
     service.mark_read(id, SequenceNumber(1)).await.unwrap();
     service.mark_read(id, SequenceNumber(0)).await.unwrap();
     assert!(changes.try_recv().is_err());
+    tokio::select! {
+        biased;
+        _ = signal.notified() => panic!("a read that moved nothing woke the sender"),
+        _ = std::future::ready(()) => {}
+    }
     let row = service.overview(id).await.unwrap().unwrap();
     assert_eq!(
         (row.unread_count, row.last_read_sequence),
@@ -740,6 +747,51 @@ async fn opened_and_refreshed_chats_store_reported_receipt_cursors() {
         service.refresh_conversations().await.unwrap();
         assert_eq!(stored(), (5, 7, 6));
     }
+    // The highest own read the server reported is read here too.
     let overview = service.overview(id).await.unwrap().unwrap();
-    assert_eq!(overview.last_read_sequence, SequenceNumber(0));
+    assert_eq!(overview.last_read_sequence, SequenceNumber(5));
+}
+
+/// ADR-032 §1, ADR-053 §3: a reset sets the local cursor of a chat nobody opened here.
+/// Opening it changes nothing in the list, but it is a read the server has to hear of.
+#[tokio::test]
+async fn first_read_of_a_chat_from_a_reset_wakes_the_sender_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let id = conversation().id;
+    let snapshot = relay_storage::Snapshot {
+        conversations: vec![relay_storage::ConversationRow {
+            id,
+            peer_user_id: "00000000-0000-0000-0000-0000000000bb".parse().unwrap(),
+            peer_handle: "bob".into(),
+            last_sequence: SequenceNumber(8),
+            last_activity: "2026-12-09T00:00:00Z".into(),
+            reported: relay_storage::ReportedCursors {
+                last_read_sequence: Some(SequenceNumber(2)),
+                peer_delivered_sequence: Some(SequenceNumber(2)),
+                peer_read_sequence: Some(SequenceNumber(2)),
+            },
+        }],
+        messages: vec![],
+    };
+    relay_storage::Store::open(&path, &[3; 32])
+        .unwrap()
+        .reset_snapshot(&snapshot, relay_domain::EventSeq(5))
+        .unwrap();
+    let store = StoreHandle::open(path, [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    let own = support::stored("").user_id;
+    let service = ChatService::new(FakeChat::default(), account, own, store);
+    let mut changes = service.subscribe_changes();
+    let signal = service.outbound_signal();
+
+    service.mark_read(id, SequenceNumber(8)).await.unwrap();
+    support::within("the sender's wake-up", signal.notified()).await;
+    service.mark_read(id, SequenceNumber(8)).await.unwrap();
+    tokio::select! {
+        biased;
+        _ = signal.notified() => panic!("the same read woke the sender again"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(changes.try_recv().is_err(), "the list did not change");
 }

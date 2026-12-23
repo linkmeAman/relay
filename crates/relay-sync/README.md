@@ -44,8 +44,10 @@ The caller owns I/O and executes `handle(Input) -> Vec<Action>` effects in order
 7. Retryable errors keep messages queued and emit `Reconnect`. The caller must
    close the old transport, honor `retry_after_ms` for rate limiting, and feed
    `Connected` only for the replacement. There are no same-connection internal
-   retries. Only the three CE-037 terminal message errors emit `MarkFailed`;
-   auth/version errors suspend sends until caller intervention. Uncorrelated
+   retries. Only the three CE-037 terminal message errors emit `MarkFailed`.
+   Permanent read errors emit `MarkReadFailed` for the rejected position, which
+   the caller must remove from durable intent without removing a newer read.
+   Auth/version errors suspend sends until caller intervention. Uncorrelated
    errors never fail arbitrary pending rows. After the user explicitly requeues a
    failed row in storage, feed `UserRetry { client_message_id }` before its next
    `LocalSend`. This clears only the failed-ID guard; confirmed IDs remain final,
@@ -60,6 +62,9 @@ event head before fetching the snapshot, atomically replaces synced state while
 preserving `pending_sends`, and stores that head as the durable cursor. It then
 feeds `SnapshotApplied { head }`, which sets the machine cursor and emits
 `SendHello { cursor: head }` (or waits for `Connected` if disconnected).
+It also forgets every receipt position, since a snapshot can hold lower ones than the
+machine saw before; the caller registers the committed positions again with
+`ConversationKnown` and unconfirmed reads with `LocalRead`.
 Premature completion while a batch is outstanding and completion outside a reset
 are ignored. Pending sends resume in creation order only after the next
 `sync.caught_up` and any catch-up batch commits. Head acquisition and snapshot
@@ -96,5 +101,5 @@ covers the transaction barrier. The property test
 arbitrary snapshot heads and pending creation order across reset completion.
 
 The change exceeds WF-009's suggested 400 lines because this is one complete
-state machine with its required transition and property tests. All handwritten
-files remain below SOL-006's 400-line limit. No adapter or dependency is added.
+state machine with its required transition and property tests. `src/lib.rs` and
+`src/receipt_tests.rs` exceed SOL-006's 400-line limit. No adapter or dependency is added.

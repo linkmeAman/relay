@@ -115,6 +115,9 @@ pub enum Input {
         client_message_id: ClientMessageId,
     },
     /// Snapshot replacement committed with the pre-fetch head, preserving pending sends.
+    ///
+    /// Every receipt position is forgotten. Register the committed ones afterwards, with
+    /// [`Input::ConversationKnown`] and then [`Input::LocalRead`] for unconfirmed reads.
     SnapshotApplied {
         /// Event head captured before the snapshot was fetched.
         head: EventSeq,
@@ -202,6 +205,13 @@ pub enum Action {
         client_message_id: ClientMessageId,
         /// Stable machine-readable failure code.
         code: ErrorCode,
+    },
+    /// End a permanently rejected read intent through this position.
+    MarkReadFailed {
+        /// Conversation whose read was rejected.
+        conversation_id: ConversationId,
+        /// Rejected position; newer intent must survive.
+        last_read_sequence: SequenceNumber,
     },
     /// Replace local state from a snapshot after `sync.reset_required`.
     ResetSnapshot,

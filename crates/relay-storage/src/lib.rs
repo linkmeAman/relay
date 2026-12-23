@@ -8,7 +8,7 @@ pub use recovery::*;
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, types::Type};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::Write,
     path::Path,
     str::FromStr,
@@ -76,6 +76,28 @@ const MIGRATIONS: [&str; 3] = [
 /// The newest `user_version` this build can open (CE-024).
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
+/// Settings key of the event cursor up to which receipt events are part of the stored
+/// receipt cursors, see [`Store::receipts_need_repair`]. Without it that is event 0. No
+/// released build shares this schema version without this logic; a development build that
+/// does can leave a gap or an old read position behind when it resets the store.
+pub const RECEIPTS_APPLIED_KEY: &str = "receipts_applied";
+
+/// Value of [`RECEIPTS_APPLIED_KEY`] after a snapshot that omitted receipt cursors. It
+/// equals no event cursor, so only a complete repair or snapshot ends it.
+const RECEIPTS_INCOMPLETE: &str = "incomplete";
+
+/// Settings key prefix, before the conversation id, of the position the user marked read.
+const READ_INTENT_PREFIX: &str = "read_intent:";
+
+/// What [`Store::record_read`] changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordedRead {
+    /// The local read cursor moved, so unread counts changed.
+    pub cursor_moved: bool,
+    /// The position to report moved and the server has not confirmed it.
+    pub to_report: bool,
+}
+
 /// One SQLCipher connection; callers serialize access through a mutex.
 pub struct Store {
     conn: Connection,
@@ -110,6 +132,12 @@ pub struct ReportedCursors {
     pub peer_read_sequence: Option<SequenceNumber>,
 }
 impl ReportedCursors {
+    /// Whether the server reported every cursor.
+    fn complete(&self) -> bool {
+        self.last_read_sequence.is_some()
+            && self.peer_delivered_sequence.is_some()
+            && self.peer_read_sequence.is_some()
+    }
     /// These cursors, each taken from an `earlier` report where this one omits it.
     pub fn or(self, earlier: Self) -> Self {
         Self {
@@ -521,14 +549,123 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
     /// Move the read cursor forward to `min(up_to, last_sequence)`; it never moves
-    /// backwards. True only when the cursor changed (ADR-032 §3).
+    /// backwards. True only when the cursor changed (ADR-032 §3). See
+    /// [`Store::record_read`].
     pub fn mark_read(
         &self,
         id: ConversationId,
         up_to: SequenceNumber,
     ) -> Result<bool, StorageError> {
+        Ok(self.record_read(id, up_to)?.cursor_moved)
+    }
+    /// Records that the user read up to `min(up_to, last_sequence)`: moves the local read
+    /// cursor forward and keeps the position, in the same transaction, for
+    /// [`Store::unconfirmed_reads`]. An upgrade or a reset can have set the local cursor
+    /// already (ADR-032 §1), so the position is kept even when that cursor does not move.
+    pub fn record_read(
+        &self,
+        id: ConversationId,
+        up_to: SequenceNumber,
+    ) -> Result<RecordedRead, StorageError> {
+        let id = id.to_string();
         let up_to = i64::try_from(up_to.0).unwrap_or(i64::MAX);
-        Ok(self.conn.execute("UPDATE conversations SET last_read_sequence = min(?2, last_sequence) WHERE id = ?1 AND last_read_sequence < min(?2, last_sequence)", params![id.to_string(), up_to])? > 0)
+        let tx = self.conn.unchecked_transaction()?;
+        let cursor_moved = tx.execute("UPDATE conversations SET last_read_sequence = min(?2, last_sequence) WHERE id = ?1 AND last_read_sequence < min(?2, last_sequence)", params![id, up_to])? > 0;
+        let advanced = tx.execute(
+            "INSERT INTO settings (key, value) SELECT ?3 || id, min(?2, last_sequence) FROM conversations WHERE id = ?1 AND min(?2, last_sequence) > 0 \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER)",
+            params![id, up_to, READ_INTENT_PREFIX],
+        )? > 0;
+        let to_report = advanced
+            && tx.query_row(
+                "SELECT synced_read_sequence < min(?2, last_sequence) FROM conversations WHERE id = ?1",
+                params![id, up_to],
+                |r| r.get(0),
+            )?;
+        tx.commit()?;
+        Ok(RecordedRead {
+            cursor_moved,
+            to_report,
+        })
+    }
+    /// Ends a rejected read intent unless a newer position has been recorded.
+    /// The local read cursor is unchanged.
+    pub fn end_rejected_read(
+        &self,
+        id: ConversationId,
+        rejected: SequenceNumber,
+    ) -> Result<(), StorageError> {
+        let rejected = i64::try_from(rejected.0).unwrap_or(i64::MAX);
+        self.conn.execute(
+            "DELETE FROM settings WHERE key = ?1 || ?2 AND CAST(value AS INTEGER) <= ?3",
+            params![READ_INTENT_PREFIX, id.to_string(), rejected],
+        )?;
+        Ok(())
+    }
+    /// Positions the user marked read on this device that the server has not confirmed.
+    ///
+    /// The local read cursor alone is no evidence of that: an upgrade and a reset also set
+    /// it for chats nobody opened (ADR-032 §1), and neither may create a read receipt
+    /// (ADR-056 §6). A reset limits the position to the new `last_sequence`, and drops it
+    /// with a chat that the snapshot no longer has.
+    pub fn unconfirmed_reads(&self) -> Result<Vec<(ConversationId, SequenceNumber)>, StorageError> {
+        let mut s = self.conn.prepare(
+            "SELECT c.id, CAST(s.value AS INTEGER) \
+             FROM conversations c JOIN settings s ON s.key = ?1 || c.id \
+             WHERE CAST(s.value AS INTEGER) > c.synced_read_sequence ORDER BY c.last_activity DESC, c.id",
+        )?;
+        let rows = s.query_map([READ_INTENT_PREFIX], |r| {
+            Ok((decode_id(r, 0)?, SequenceNumber(decode_sequence(r, 1)?)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+    /// Whether stored receipt cursors may miss events: a build that does not apply receipts
+    /// moved the event cursor past them, so it differs from [`RECEIPTS_APPLIED_KEY`]. That
+    /// also finds such a build running again after a repair. A store without chats has
+    /// nothing to repair.
+    pub fn receipts_need_repair(&self) -> Result<bool, StorageError> {
+        let has_chats: bool =
+            self.conn
+                .query_row("SELECT EXISTS (SELECT 1 FROM conversations)", [], |r| {
+                    r.get(0)
+                })?;
+        Ok(has_chats && !receipts_applied(&self.conn)?)
+    }
+    /// Repairs the receipt cursors from `summaries`, the server's complete chat list,
+    /// and returns the chats that changed (ADR-053 §2).
+    ///
+    /// Summaries, the local read cursors and [`RECEIPTS_APPLIED_KEY`] commit together, and
+    /// no cursor moves backwards. A server that omits a cursor changes nothing. A stored
+    /// chat missing from the list (it can move to an earlier page while the list is read)
+    /// is not repaired yet, so the key stays as it is and the repair is still due.
+    pub fn repair_receipts(
+        &mut self,
+        summaries: &[ConversationRow],
+    ) -> Result<Vec<ConversationId>, StorageError> {
+        if summaries.is_empty() || !summaries.iter().all(|c| c.reported.complete()) {
+            return Ok(Vec::new());
+        }
+        let tx = self.conn.transaction()?;
+        let mut changed = Vec::new();
+        for summary in summaries {
+            let before = committed_conversation_tx(&tx, summary.id)?;
+            upsert_conversation(&tx, summary)?;
+            if committed_conversation_tx(&tx, summary.id)? != before
+                && !changed.contains(&summary.id)
+            {
+                changed.push(summary.id);
+            }
+        }
+        let listed: HashSet<String> = summaries.iter().map(|c| c.id.to_string()).collect();
+        let stored: Vec<String> = {
+            let mut s = tx.prepare("SELECT id FROM conversations")?;
+            s.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+        };
+        if stored.iter().all(|id| listed.contains(id)) {
+            set_receipts_applied(&tx)?;
+        }
+        tx.commit()?;
+        Ok(changed)
     }
     /// Inserts or updates one confirmed message in its own transaction.
     pub fn upsert_confirmed(
@@ -711,12 +848,9 @@ impl Store {
         };
         for conversation in conversations {
             track_ref(conversation.id);
-            let prev = receipt_cursors_tx(&tx, conversation.id)?;
+            let prev = committed_conversation_tx(&tx, conversation.id)?;
             upsert_conversation(&tx, conversation)?;
-            if let Some(prev) = prev
-                && let Some(next) = receipt_cursors_tx(&tx, conversation.id)?
-                && next != prev
-            {
+            if prev.is_some() && committed_conversation_tx(&tx, conversation.id)? != prev {
                 track_affected(conversation.id);
             }
         }
@@ -731,10 +865,15 @@ impl Store {
                 track_affected(receipt.conversation_id);
             }
         }
+        let receipts_current = receipts_applied(&tx)?;
         tx.execute(
             "UPDATE sync_state SET event_cursor = max(event_cursor, ?1) WHERE id = 1",
             [cursor],
         )?;
+        // A gap from before this batch stays visible until a repair closes it.
+        if receipts_current {
+            set_receipts_applied(&tx)?;
+        }
         let mut committed = Vec::with_capacity(referenced.len());
         for id in referenced {
             if let Some(state) = committed_conversation_tx(&tx, id)? {
@@ -780,10 +919,31 @@ impl Store {
             }
             update_activity(&tx, message)?;
         }
+        // A read of a chat that is gone must not come back with the chat, and one above the
+        // new last message must not count for the messages that follow (ADR-056 §6).
+        tx.execute(
+            "DELETE FROM settings WHERE substr(key, 1, length(?1)) = ?1 AND substr(key, length(?1) + 1) NOT IN (SELECT id FROM conversations)",
+            [READ_INTENT_PREFIX],
+        )?;
+        tx.execute(
+            "UPDATE settings SET value = min(CAST(value AS INTEGER), (SELECT last_sequence FROM conversations WHERE ?1 || id = key)) \
+             WHERE substr(key, 1, length(?1)) = ?1",
+            [READ_INTENT_PREFIX],
+        )?;
         tx.execute(
             "UPDATE sync_state SET event_cursor = ?1 WHERE id = 1",
             [cursor],
         )?;
+        if snapshot.conversations.iter().all(|c| c.reported.complete()) {
+            set_receipts_applied(&tx)?;
+        } else {
+            // The events up to the snapshot were skipped and the server did not report
+            // what they changed.
+            tx.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                [RECEIPTS_APPLIED_KEY, RECEIPTS_INCOMPLETE],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -796,15 +956,33 @@ type StoredCursors = [i64; 4];
 fn reported_cursor(value: Option<SequenceNumber>) -> Option<i64> {
     value.map(|value| i64::try_from(value.0).unwrap_or(i64::MAX))
 }
+/// Whether the stored receipt cursors contain every event up to the event cursor.
+fn receipts_applied(conn: &Connection) -> Result<bool, StorageError> {
+    Ok(conn.query_row(
+        "SELECT CAST(event_cursor AS TEXT) = coalesce((SELECT value FROM settings WHERE key = ?1), '0') FROM sync_state WHERE id = 1",
+        [RECEIPTS_APPLIED_KEY],
+        |r| r.get(0),
+    )?)
+}
+/// Records that the stored receipt cursors contain every event up to the event cursor.
+fn set_receipts_applied(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) SELECT ?1, event_cursor FROM sync_state WHERE id = 1",
+        [RECEIPTS_APPLIED_KEY],
+    )?;
+    Ok(())
+}
 /// Inserts or updates a summary. It can be older than events already applied, so neither
-/// `last_sequence` nor a confirmed cursor moves backwards. The local read cursor is not
-/// touched. `min` with an absent (NULL) report is NULL, which counts as 0 here.
+/// `last_sequence` nor a cursor moves backwards. What this user read on another device is
+/// read here too, so a reported own read also raises the local read cursor. `min` with an
+/// absent (NULL) report is NULL, which counts as 0 here.
 fn upsert_conversation(conn: &Connection, c: &ConversationRow) -> Result<(), StorageError> {
     conn.execute(
-        "INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity, synced_read_sequence, peer_delivered_sequence, peer_read_sequence) \
-         VALUES (?1, ?2, ?3, ?4, ?5, coalesce(min(?6, ?4), 0), coalesce(min(?7, ?4), 0), coalesce(min(?8, ?4), 0)) \
+        "INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity, last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence) \
+         VALUES (?1, ?2, ?3, ?4, ?5, coalesce(min(?6, ?4), 0), coalesce(min(?6, ?4), 0), coalesce(min(?7, ?4), 0), coalesce(min(?8, ?4), 0)) \
          ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, \
          last_sequence=max(last_sequence, excluded.last_sequence), last_activity=max(last_activity, excluded.last_activity), \
+         last_read_sequence=max(last_read_sequence, coalesce(min(?6, max(last_sequence, excluded.last_sequence)), 0)), \
          synced_read_sequence=max(synced_read_sequence, coalesce(min(?6, max(last_sequence, excluded.last_sequence)), 0)), \
          peer_delivered_sequence=max(peer_delivered_sequence, coalesce(min(?7, max(last_sequence, excluded.last_sequence)), 0)), \
          peer_read_sequence=max(peer_read_sequence, coalesce(min(?8, max(last_sequence, excluded.last_sequence)), 0))",
@@ -900,24 +1078,6 @@ fn decode_committed_conversation(r: &Row<'_>) -> rusqlite::Result<CommittedConve
         },
         last_read_sequence: SequenceNumber(decode_sequence(r, 5)?),
     })
-}
-fn receipt_cursors_tx(
-    conn: &Connection,
-    id: ConversationId,
-) -> Result<Option<ReceiptCursors>, StorageError> {
-    Ok(conn
-        .query_row(
-            "SELECT synced_read_sequence, peer_delivered_sequence, peer_read_sequence FROM conversations WHERE id = ?1",
-            [id.to_string()],
-            |r| {
-                Ok(ReceiptCursors {
-                    synced_read_sequence: SequenceNumber(decode_sequence(r, 0)?),
-                    peer_delivered_sequence: SequenceNumber(decode_sequence(r, 1)?),
-                    peer_read_sequence: SequenceNumber(decode_sequence(r, 2)?),
-                })
-            },
-        )
-        .optional()?)
 }
 fn committed_conversation_tx(
     conn: &Connection,

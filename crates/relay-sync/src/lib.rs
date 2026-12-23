@@ -279,9 +279,9 @@ impl SyncMachine {
                 self.resetting = false;
                 self.hello_sent = false;
                 self.acked_on_socket = false;
-                for entry in self.receipts.values_mut() {
-                    entry.sent_read = SequenceNumber(0);
-                }
+                // The snapshot can hold lower positions than those seen before it (the server
+                // lost data), so the maxima must not survive it.
+                self.receipts.clear();
                 self.read_cursor = None;
                 self.wave_start = None;
                 self.sent_reads_wave.clear();
@@ -827,6 +827,10 @@ impl SyncMachine {
             let entry = self.receipt_entry(conversation_id);
             if last_read_sequence >= entry.sent_read {
                 entry.failed_read = entry.failed_read.max(last_read_sequence);
+                return vec![Action::MarkReadFailed {
+                    conversation_id,
+                    last_read_sequence,
+                }];
             }
             return Vec::new();
         }

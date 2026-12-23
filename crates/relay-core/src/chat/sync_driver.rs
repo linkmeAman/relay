@@ -8,17 +8,22 @@ use crate::{
     AccountApi, AccountService, CoreError, SessionIdentity,
     account::session::{SessionSnapshot, SessionStamp},
 };
-use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber, UserId};
+use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use relay_network::ws::{DEAD_CONNECTION_TIMEOUT, Reconnector, ServerFrame as WireFrame, WsError};
 use relay_protocol::{
     ConversationRead, ErrorCode, ErrorFrame, EventType, MessageSend, SyncAck, SyncHello,
-    http::HistoryQuery,
+    http::{ConversationListResponse, HistoryQuery},
 };
-use relay_storage::{ConfirmedMessage, ConversationRow, PendingStatus, ReceiptEvent, ReceiptKind};
+use relay_storage::{
+    CommittedConversation, ConfirmedMessage, ConversationRow, PendingStatus, ReceiptEvent,
+    ReceiptKind,
+};
 use relay_sync::{Action, Input, ServerFrame, SyncMachine};
 use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::RandomState},
+    future::Future,
     hash::BuildHasher,
+    pin::Pin,
     sync::Arc,
     time::Duration,
 };
@@ -324,9 +329,9 @@ fn apply_drain_delay(
 }
 
 /// Drains inbound frames after a send reports `ConnectionClosed` until the
-/// terminal close reason arrives. Performs no store, account, API, or send work;
-/// preserves only `PauseSends` and `Reconnect` rate-limit delays while waiting.
-async fn drain_after_failed_send<R: SyncReceiver>(
+/// terminal close reason arrives, preserving rate limits and terminal read rejections.
+#[allow(clippy::too_many_arguments)]
+async fn drain_after_failed_send<R: SyncReceiver, F, Fut>(
     cancel: &CancellationToken,
     receiver: &mut R,
     machine: &mut SyncMachine,
@@ -334,13 +339,18 @@ async fn drain_after_failed_send<R: SyncReceiver>(
     requests: &mut HashMap<String, ClientMessageId>,
     read_requests: &mut ReadRequests,
     wakeups: &mut Wakeups<'_>,
-) -> Disconnect {
+    mut end_read: F,
+) -> Result<Disconnect, Disconnect>
+where
+    F: FnMut(ConversationId, SequenceNumber) -> Fut,
+    Fut: Future<Output = Result<Option<()>, CoreError>>,
+{
     let mut delay = None;
     apply_drain_delay(actions, wakeups, &mut delay);
 
     loop {
         let Some(result) = cancellable(cancel, receiver.recv()).await else {
-            return Disconnect::Stop;
+            return Ok(Disconnect::Stop);
         };
         match result {
             Ok(WireFrame::Error {
@@ -361,14 +371,43 @@ async fn drain_after_failed_send<R: SyncReceiver>(
                     apply_drain_delay(next, wakeups, &mut delay);
                 }
             }
-            Ok(_) => continue,
-            Err(WsError::Replaced) => return Disconnect::Socket(WsError::Replaced),
-            Err(WsError::SessionRevoked) => return Disconnect::Socket(WsError::SessionRevoked),
-            Err(WsError::UnsupportedVersion) => {
-                return Disconnect::Socket(WsError::UnsupportedVersion);
+            Ok(WireFrame::Error {
+                request_id,
+                payload,
+            }) if matches!(
+                payload.code,
+                ErrorCode::Forbidden | ErrorCode::InvalidFrame | ErrorCode::IdempotencyConflict
+            ) && request_id
+                .as_ref()
+                .is_some_and(|id| read_requests.by_req.contains_key(&id.to_string())) =>
+            {
+                let mapped = map_wire_error(
+                    request_id.map(|id| id.to_string()),
+                    payload,
+                    requests,
+                    read_requests,
+                );
+                for action in machine.handle(Input::Frame(mapped)) {
+                    if let Action::MarkReadFailed {
+                        conversation_id,
+                        last_read_sequence,
+                    } = action
+                        && end_read(conversation_id, last_read_sequence)
+                            .await?
+                            .is_none()
+                    {
+                        return Ok(Disconnect::Stop);
+                    }
+                }
             }
-            Err(WsError::Unauthorized) => return Disconnect::Unauthorized(delay),
-            Err(_) => return Disconnect::Retry(delay),
+            Ok(_) => continue,
+            Err(WsError::Replaced) => return Ok(Disconnect::Socket(WsError::Replaced)),
+            Err(WsError::SessionRevoked) => return Ok(Disconnect::Socket(WsError::SessionRevoked)),
+            Err(WsError::UnsupportedVersion) => {
+                return Ok(Disconnect::Socket(WsError::UnsupportedVersion));
+            }
+            Err(WsError::Unauthorized) => return Ok(Disconnect::Unauthorized(delay)),
+            Err(_) => return Ok(Disconnect::Retry(delay)),
         }
     }
 }
@@ -429,7 +468,7 @@ impl AuthFailures {
 
 /// Local wake-ups for a connected loop, besides inbound frames.
 struct Wakeups<'a> {
-    /// Signalled when a pending send is queued or requeued.
+    /// Signalled when a pending send is queued or requeued, or a chat is marked read.
     outbound: &'a Notify,
     /// End of the current `rate_limited` wait. It outlives the socket so a reconnect
     /// cannot cut it short (PRO-018).
@@ -440,6 +479,20 @@ struct Wakeups<'a> {
     /// The socket received `sync.caught_up`, which resets the ADR-042 count. An
     /// upgrade, a refresh, a send or a timer never does.
     caught_up: bool,
+    /// The receipt repair is due and has not been tried since this connection started or
+    /// last got a new access token.
+    repair_due: bool,
+}
+
+/// The machine input for a conversation as storage has committed it.
+fn conversation_known(conv: &CommittedConversation) -> Input {
+    Input::ConversationKnown {
+        conversation_id: conv.id,
+        peer_user_id: conv.peer_user_id,
+        peer_delivered_sequence: conv.cursors.peer_delivered_sequence,
+        peer_read_sequence: conv.cursors.peer_read_sequence,
+        synced_read_sequence: conv.cursors.synced_read_sequence,
+    }
 }
 
 struct Driver<A, B: AccountApi> {
@@ -477,6 +530,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             send_pause: None,
             paced: false,
             caught_up: false,
+            repair_due: false,
         };
         loop {
             self.state.send_replace(SyncState::Connecting);
@@ -484,20 +538,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 biased;
                 _ = self.cancel.cancelled() => return,
                 result = async {
-                    let (cursor, known) = self
+                    let (cursor, repair_due) = self
                         .store
-                        .run(|s| Ok((s.cursor()?, s.conversation_receipt_states()?)))
+                        .run(|s| Ok((s.cursor()?, s.receipts_need_repair()?)))
                         .await?;
+                    wakeups.repair_due = repair_due;
                     let mut machine = SyncMachine::for_user(cursor, self.session.identity.user_id);
-                    for conv in known {
-                        machine.handle(Input::ConversationKnown {
-                            conversation_id: conv.id,
-                            peer_user_id: conv.peer_user_id,
-                            peer_delivered_sequence: conv.cursors.peer_delivered_sequence,
-                            peer_read_sequence: conv.cursors.peer_read_sequence,
-                            synced_read_sequence: conv.cursors.synced_read_sequence,
-                        });
-                    }
                     let mut conversations = HashMap::new();
                     let Some(_) = self
                         .load_pending(&mut machine, &mut conversations)
@@ -727,7 +773,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             {
                 SendOutcome::Sent(()) => {}
                 SendOutcome::SocketEnded => {
-                    return Ok(drain_after_failed_send(
+                    return drain_after_failed_send(
                         &self.cancel,
                         receiver,
                         machine,
@@ -735,8 +781,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         &mut HashMap::new(),
                         &mut ReadRequests::default(),
                         wakeups,
+                        |conversation_id, last_read_sequence| {
+                            self.write(move |s| {
+                                s.end_rejected_read(conversation_id, last_read_sequence)
+                            })
+                        },
                     )
-                    .await);
+                    .await;
                 }
                 SendOutcome::Cancelled => return Ok(Disconnect::Stop),
             }
@@ -751,6 +802,14 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut requests = HashMap::new();
         let mut read_requests = ReadRequests::default();
         let mut refreshed_receipts: HashSet<(ConversationId, Option<UserId>)> = HashSet::new();
+        // Chats whose summary this connection already requested to confirm a read.
+        let mut summary_requested: HashSet<ConversationId> = HashSet::new();
+        // At most one chat-list load at a time. Its request is polled by the select below,
+        // so frames, wake-ups and deadlines never wait for it. It holds no session lock:
+        // other branches take that lock while the request is not polled. Both values end
+        // with this connection.
+        let mut list_load: Option<ListLoad> = None;
+        let mut list_request: Option<ListRequest<'_>> = None;
         if wakeups.send_pause.is_some() {
             // The previous socket failed mid-wait; this one still owes the rest of it.
             machine.handle(Input::SendsPaused);
@@ -779,7 +838,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         {
                             SendOutcome::Sent(()) => {}
                             SendOutcome::SocketEnded => {
-                                return Ok(drain_after_failed_send(
+                                return drain_after_failed_send(
                                     &self.cancel,
                                     receiver,
                                     machine,
@@ -787,8 +846,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     &mut requests,
                                     &mut read_requests,
                                     wakeups,
+                                    |conversation_id, last_read_sequence| {
+                                        self.write(move |s| {
+                                            s.end_rejected_read(conversation_id, last_read_sequence)
+                                        })
+                                    },
                                 )
-                                .await);
+                                .await;
                             }
                             SendOutcome::Cancelled => return Ok(Disconnect::Stop),
                         }
@@ -799,7 +863,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         {
                             SendOutcome::Sent(()) => {}
                             SendOutcome::SocketEnded => {
-                                return Ok(drain_after_failed_send(
+                                return drain_after_failed_send(
                                     &self.cancel,
                                     receiver,
                                     machine,
@@ -807,8 +871,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     &mut requests,
                                     &mut read_requests,
                                     wakeups,
+                                    |conversation_id, last_read_sequence| {
+                                        self.write(move |s| {
+                                            s.end_rejected_read(conversation_id, last_read_sequence)
+                                        })
+                                    },
                                 )
-                                .await);
+                                .await;
                             }
                             SendOutcome::Cancelled => return Ok(Disconnect::Stop),
                         }
@@ -829,7 +898,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             Ok(true) => {}
                             Ok(false) => return Ok(Disconnect::Stop),
                             Err(Disconnect::Socket(WsError::ConnectionClosed)) => {
-                                return Ok(drain_after_failed_send(
+                                return drain_after_failed_send(
                                     &self.cancel,
                                     receiver,
                                     machine,
@@ -837,8 +906,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     &mut requests,
                                     &mut read_requests,
                                     wakeups,
+                                    |conversation_id, last_read_sequence| {
+                                        self.write(move |s| {
+                                            s.end_rejected_read(conversation_id, last_read_sequence)
+                                        })
+                                    },
                                 )
-                                .await);
+                                .await;
                             }
                             Err(err) => return Err(err),
                         }
@@ -930,15 +1004,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     let _ = self.changes.send(ChatChange::MessagesChanged(id));
                                 }
                                 let _ = self.changes.send(ChatChange::ConversationsChanged);
-                                for conv in effects.conversations {
-                                    produced.extend(machine.handle(Input::ConversationKnown {
-                                        conversation_id: conv.id,
-                                        peer_user_id: conv.peer_user_id,
-                                        peer_delivered_sequence:
-                                            conv.cursors.peer_delivered_sequence,
-                                        peer_read_sequence: conv.cursors.peer_read_sequence,
-                                        synced_read_sequence: conv.cursors.synced_read_sequence,
-                                    }));
+                                for conv in &effects.conversations {
+                                    produced.extend(machine.handle(conversation_known(conv)));
                                 }
                                 Input::BatchApplied { up_to: new_cursor }
                             }
@@ -967,7 +1034,18 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             return Ok(Disconnect::Stop);
                         };
                         read_requests.clear();
+                        // Pages from before the snapshot must not be applied to it, and it
+                        // has just loaded the same list.
+                        list_load = None;
+                        list_request = None;
+                        wakeups.repair_due = false;
                         actions.extend(machine.handle(Input::SnapshotApplied { head }));
+                        // The machine forgot every receipt position; it takes the committed
+                        // ones, which the snapshot may have lowered.
+                        let Some(loaded) = self.load_pending(machine, conversations).await? else {
+                            return Ok(Disconnect::Stop);
+                        };
+                        actions.extend(loaded);
                     }
                     Action::SendMessage {
                         client_message_id,
@@ -989,7 +1067,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 requests.insert(request, client_message_id);
                             }
                             SendOutcome::SocketEnded => {
-                                return Ok(drain_after_failed_send(
+                                return drain_after_failed_send(
                                     &self.cancel,
                                     receiver,
                                     machine,
@@ -997,8 +1075,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     &mut requests,
                                     &mut read_requests,
                                     wakeups,
+                                    |conversation_id, last_read_sequence| {
+                                        self.write(move |s| {
+                                            s.end_rejected_read(conversation_id, last_read_sequence)
+                                        })
+                                    },
                                 )
-                                .await);
+                                .await;
                             }
                             SendOutcome::Cancelled => return Ok(Disconnect::Stop),
                         }
@@ -1061,6 +1144,20 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         let conversation = conversations.remove(&client_message_id);
                         let _ = self.changes.send(ChatChange::PendingChanged(conversation));
                     }
+                    Action::MarkReadFailed {
+                        conversation_id,
+                        last_read_sequence,
+                    } => {
+                        if self
+                            .write(move |s| {
+                                s.end_rejected_read(conversation_id, last_read_sequence)
+                            })
+                            .await?
+                            .is_none()
+                        {
+                            return Ok(Disconnect::Stop);
+                        }
+                    }
                     Action::PauseSends { retry_after_ms } => {
                         // Wait out the limit on this socket instead of reconnecting;
                         // overlapping limits keep the latest deadline (PRO-018).
@@ -1092,6 +1189,17 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     )
                 });
             }
+            read_requests.prune_confirmed(machine);
+            let unconfirmed: Vec<_> = read_requests
+                .by_conv
+                .keys()
+                .filter(|id| !summary_requested.contains(*id))
+                .copied()
+                .collect();
+            let next_page_due = list_request.is_none()
+                && (list_load.is_some()
+                    || *self.state.borrow() == SyncState::Live
+                        && (wakeups.repair_due || !unconfirmed.is_empty()));
             let frame = tokio::select! {
                 biased;
                 _ = self.cancel.cancelled() => return Ok(Disconnect::Stop),
@@ -1112,10 +1220,14 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     match self.forward_auth_refresh(sender).await? {
                         SendOutcome::Sent(next) => {
                             refresh_at = next;
+                            let Some(due) = self.repair_due_again(list_load.as_ref()).await? else {
+                                return Ok(Disconnect::Stop);
+                            };
+                            wakeups.repair_due |= due;
                             continue;
                         }
                         SendOutcome::SocketEnded => {
-                            return Ok(drain_after_failed_send(
+                            return drain_after_failed_send(
                                 &self.cancel,
                                 receiver,
                                 machine,
@@ -1123,8 +1235,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 &mut requests,
                                 &mut read_requests,
                                 wakeups,
+                                |conversation_id, last_read_sequence| {
+                                    self.write(move |s| {
+                                        s.end_rejected_read(conversation_id, last_read_sequence)
+                                    })
+                                },
                             )
-                            .await);
+                            .await;
                         }
                         SendOutcome::Cancelled => return Ok(Disconnect::Stop),
                     }
@@ -1138,10 +1255,14 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     match self.forward_auth_refresh(sender).await? {
                         SendOutcome::Sent(next) => {
                             refresh_at = next;
+                            let Some(due) = self.repair_due_again(list_load.as_ref()).await? else {
+                                return Ok(Disconnect::Stop);
+                            };
+                            wakeups.repair_due |= due;
                             continue;
                         }
                         SendOutcome::SocketEnded => {
-                            return Ok(drain_after_failed_send(
+                            return drain_after_failed_send(
                                 &self.cancel,
                                 receiver,
                                 machine,
@@ -1149,8 +1270,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 &mut requests,
                                 &mut read_requests,
                                 wakeups,
+                                |conversation_id, last_read_sequence| {
+                                    self.write(move |s| {
+                                        s.end_rejected_read(conversation_id, last_read_sequence)
+                                    })
+                                },
                             )
-                            .await);
+                            .await;
                         }
                         SendOutcome::Cancelled => return Ok(Disconnect::Stop),
                     }
@@ -1174,6 +1300,59 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         return Ok(Disconnect::Stop);
                     };
                     actions.extend(loaded);
+                    continue;
+                }
+                // The list branches are last, so that events and wake-ups that are already
+                // here go first.
+                page = list_response(&mut list_request) => {
+                    list_request = None;
+                    // Nothing is lost after an error. A repair is tried again after the next
+                    // token refresh or on a later connection, a confirmation on a later
+                    // connection. That includes a rejected token: a refresh here would stop
+                    // the loop, and the timer above or the reconnect after `4001` replaces an
+                    // expired one.
+                    let (Some(mut load), Ok(page)) = (list_load.take(), page) else {
+                        continue;
+                    };
+                    match load.add(page) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            list_load = Some(load);
+                            continue;
+                        }
+                        Err(_) => continue,
+                    }
+                    match self.store_list(load).await {
+                        Ok(Some(())) => {}
+                        Ok(None) => return Ok(Disconnect::Stop),
+                        Err(_) => continue,
+                    }
+                    let Some(loaded) = self.load_pending(machine, conversations).await? else {
+                        return Ok(Disconnect::Stop);
+                    };
+                    actions.extend(loaded);
+                    continue;
+                }
+                // Dropped when another branch is first, so it never keeps a place in the
+                // queue for the session lock.
+                access = self.account.access_token(self.session), if next_page_due => {
+                    let access = match access {
+                        Ok(access) => access,
+                        Err(error) if error.is_credential_rejection() => {
+                            return Ok(Disconnect::Revoked);
+                        }
+                        Err(_) => continue,
+                    };
+                    let load = list_load.get_or_insert_with(|| {
+                        if std::mem::take(&mut wakeups.repair_due) {
+                            ListLoad::new(ListPurpose::Repair)
+                        } else {
+                            summary_requested.extend(&unconfirmed);
+                            ListLoad::new(ListPurpose::ConfirmReads(unconfirmed))
+                        }
+                    });
+                    let page = self.api.list_conversations(access, load.cursor.clone());
+                    list_request = Some(Box::pin(page));
                     continue;
                 }
             };
@@ -1272,18 +1451,29 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         Ok(SendOutcome::Sent(next?))
     }
 
+    /// Feeds the machine what storage holds: receipt positions, then queued sends, then the
+    /// reads the server has not confirmed.
     async fn load_pending(
         &self,
         machine: &mut SyncMachine,
         conversations: &mut HashMap<ClientMessageId, ConversationId>,
     ) -> Result<Option<Vec<Action>>, CoreError> {
-        let Some(rows) =
-            cancellable(&self.cancel, self.store.run(|s| s.list_in_creation_order())).await
-        else {
+        let load = self.store.run(|s| {
+            Ok((
+                s.conversation_receipt_states()?,
+                s.list_in_creation_order()?,
+                s.unconfirmed_reads()?,
+            ))
+        });
+        let Some(loaded) = cancellable(&self.cancel, load).await else {
             return Ok(None);
         };
+        let (known, rows, reads) = loaded?;
         let mut actions = Vec::new();
-        for row in rows?
+        for conv in &known {
+            actions.extend(machine.handle(conversation_known(conv)));
+        }
+        for row in rows
             .into_iter()
             .filter(|row| row.status == PendingStatus::Pending)
         {
@@ -1299,7 +1489,52 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 body,
             }));
         }
+        for (conversation_id, last_read_sequence) in reads {
+            actions.extend(machine.handle(Input::LocalRead {
+                conversation_id,
+                last_read_sequence,
+            }));
+        }
         Ok(Some(actions))
+    }
+
+    /// Whether a live connection that got a new access token has to try the receipt repair
+    /// again, so that a failed attempt does not wait for the connection to end. One attempt
+    /// per refresh is the limit. `None` once cancelled.
+    async fn repair_due_again(&self, load: Option<&ListLoad>) -> Result<Option<bool>, CoreError> {
+        if load.is_some_and(|load| matches!(load.purpose, ListPurpose::Repair)) {
+            return Ok(Some(false));
+        }
+        let due = self.store.run(|s| s.receipts_need_repair());
+        cancellable(&self.cancel, due).await.transpose()
+    }
+
+    /// Announces chats whose stored receipt positions changed.
+    fn announce(&self, changed: Vec<ConversationId>) {
+        if changed.is_empty() {
+            return;
+        }
+        for id in changed {
+            let _ = self.changes.send(ChatChange::MessagesChanged(id));
+        }
+        let _ = self.changes.send(ChatChange::ConversationsChanged);
+    }
+
+    /// Stores a finished list load of this session; `None` once the session ended. The
+    /// pages can be older than events applied meanwhile, so no position moves back.
+    async fn store_list(&self, load: ListLoad) -> Result<Option<()>, CoreError> {
+        let ListLoad { purpose, rows, .. } = load;
+        let own = self.session.identity.user_id;
+        let changed = self
+            .write(move |s| match purpose {
+                ListPurpose::Repair => s.repair_receipts(&rows),
+                // No events: the stored event cursor stays, because it never moves back.
+                ListPurpose::ConfirmReads(_) => Ok(s
+                    .apply_batch_with_effects(&rows, &[], &[], EventSeq(0), own)?
+                    .affected_conversations),
+            })
+            .await?;
+        Ok(changed.map(|changed| self.announce(changed)))
     }
 
     async fn fetch_message(
@@ -1464,6 +1699,74 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 }
             }
         }
+    }
+}
+
+/// Why the connected loop loads the chat list.
+enum ListPurpose {
+    /// Restore receipt positions whose events an earlier build skipped. Needs every page.
+    Repair,
+    /// Ask once what the server has confirmed for these chats. A read at or below the
+    /// server's position gets no event and no reply, so only a summary can confirm it.
+    /// Like every optional refresh this reads one list page.
+    ConfirmReads(Vec<ConversationId>),
+}
+
+/// One chat-list request in flight.
+type ListRequest<'a> =
+    Pin<Box<dyn Future<Output = Result<ConversationListResponse, CoreError>> + Send + 'a>>;
+
+/// Waits for the request in flight, forever if there is none.
+async fn list_response(
+    request: &mut Option<ListRequest<'_>>,
+) -> Result<ConversationListResponse, CoreError> {
+    match request {
+        Some(request) => request.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The pages of one chat-list load so far. Nothing is written before it is complete.
+struct ListLoad {
+    purpose: ListPurpose,
+    rows: Vec<ConversationRow>,
+    listed: HashSet<ConversationId>,
+    seen_cursors: HashSet<String>,
+    /// The page to request next.
+    cursor: Option<String>,
+}
+
+impl ListLoad {
+    fn new(purpose: ListPurpose) -> Self {
+        Self {
+            purpose,
+            rows: Vec::new(),
+            listed: HashSet::new(),
+            seen_cursors: HashSet::new(),
+            cursor: None,
+        }
+    }
+    /// Adds one page; true when the load is complete. A repeated page cursor, or a further
+    /// page announced by one without a new chat, fails the load.
+    fn add(&mut self, page: ConversationListResponse) -> Result<bool, CoreError> {
+        let rows = page.conversations.into_iter().map(conversation_row);
+        if let ListPurpose::ConfirmReads(ids) = &self.purpose {
+            self.rows.extend(rows.filter(|row| ids.contains(&row.id)));
+            return Ok(true);
+        }
+        let known = self.listed.len();
+        for row in rows {
+            self.listed.insert(row.id);
+            self.rows.push(row);
+        }
+        let Some(next) = page.next_cursor else {
+            return Ok(true);
+        };
+        if self.listed.len() == known || !self.seen_cursors.insert(next.clone()) {
+            return Err(CoreError::Internal);
+        }
+        self.cursor = Some(next);
+        Ok(false)
     }
 }
 
@@ -1738,7 +2041,13 @@ mod tests {
             &mut requests,
             &mut read_requests,
         );
-        assert!(machine.handle(Input::Frame(forbidden)).is_empty());
+        assert!(
+            machine.handle(Input::Frame(forbidden))
+                == vec![Action::MarkReadFailed {
+                    conversation_id: conv,
+                    last_read_sequence: SequenceNumber(5),
+                }]
+        );
     }
 
     #[test]
@@ -2339,6 +2648,7 @@ mod tests {
             send_pause: None,
             paced: false,
             caught_up: false,
+            repair_due: false,
         };
         let mut requests = HashMap::from([("req-1".into(), m1)]);
         let mut read_requests = ReadRequests::default();
@@ -2424,9 +2734,10 @@ mod tests {
             &mut requests,
             &mut read_requests,
             &mut wakeups,
+            |_, _| async { Ok(Some(())) },
         )
         .await;
-        assert!(matches!(disconnect, Disconnect::Retry(Some(2_000))));
+        assert!(matches!(disconnect, Ok(Disconnect::Retry(Some(2_000)))));
         let expected_pause =
             PauseUntil::after(tokio::time::Instant::now(), Duration::from_millis(5_000));
         assert_eq!(wakeups.send_pause, Some(expected_pause));
@@ -2912,6 +3223,7 @@ mod tests {
                 send_pause: None,
                 paced: false,
                 caught_up: false,
+                repair_due: false,
             };
             let mut conversations = HashMap::new();
 
@@ -3083,6 +3395,7 @@ mod tests {
             send_pause: None,
             paced: false,
             caught_up: false,
+            repair_due: false,
         };
         let mut conversations = HashMap::new();
         let (tx1, rx1) = mpsc::channel(8);

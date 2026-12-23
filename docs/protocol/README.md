@@ -150,10 +150,9 @@ either bound; a new invocation is the explicit retry. No wire format changes.
   `peer_read_sequence` (the peer's cursors in a direct conversation), shown in
   `fixtures/http/conversation_list_response_with_cursors.json`. The server
   projects them on `POST /v1/conversations/direct` and `GET /v1/conversations`
-  from `conversation_members` (reporting `0` when unconfirmed), and clients
-  ignore them until PR6a/PR7. An absent cursor means the server did not report
-  it: once clients store cursors, `ADR-053` requires them to keep any previously
-  confirmed value, or use `0` if there is none.
+  from `conversation_members` (reporting `0` when unconfirmed). An absent cursor
+  means the server did not report it: the client engine then keeps the value it
+  confirmed before, or `0` if there is none.
 - **Receipt frame handling (`sync.ack`, `conversation.read`):**
   - Success sends **no** reply frame (`PRO-011`). An advancing `conversation.read`
     is confirmed to every conversation member (including the caller's own
@@ -173,6 +172,23 @@ either bound; a new invocation is the explicit retry. No wire format changes.
     an error and closes the WebSocket with `4001` (`PRO-019` catalog meaning:
     unauthorized).
   - Storage failure replies with retryable `internal` and keeps the socket open.
+- **`conversation.read`** has no success reply. The client engine keeps a read
+  position as unconfirmed, and sends it again after every catch-up, until an own
+  `message.read` event or a summary reports it, or the server rejects it for good.
+  A position the server already has creates no event, so after sending one the
+  engine requests one conversation-list
+  page, at most once per connection and conversation. A server that ignores the
+  frame leaves the position unconfirmed on the client.
+- **Receipt repair:** older builds move past receipt events without storing them.
+  When the engine finds that such a build moved its event cursor, it reads the
+  whole conversation list and takes over the reported cursors. The repair is done
+  when the server reported all three cursors for every conversation and the list
+  contained every stored conversation. Until then the engine tries again once on
+  every new connection and once after a refresh of the access token on a live
+  connection. A refresh during a repair brings no further attempt. A stored
+  conversation missing from the list therefore costs one full list load each time.
+- **Own reads from other devices:** a reported `last_read_sequence` above the
+  local read position raises that position too, and never lowers it.
 - **N/N-1 compatibility:** all four fields are additive. Older clients ignore
   them (`PRO-014`), newer clients read a missing or `null` field as `None`, and
   `None` is omitted on serialization, so existing wire bytes stay identical. See

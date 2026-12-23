@@ -527,8 +527,10 @@ fn read_error_honors_retryable_rate_limit_and_terminal_rules() {
                 conversation_id: conv,
                 last_read_sequence: SequenceNumber(5),
                 payload: ErrorFrame::new(code, "permanent"),
-            }))
-            .is_empty()
+            })) == vec![Action::MarkReadFailed {
+                conversation_id: conv,
+                last_read_sequence: SequenceNumber(5),
+            }]
         );
         m.handle(Input::Disconnected);
         m.handle(Input::Connected);
@@ -543,6 +545,37 @@ fn read_error_honors_retryable_rate_limit_and_terminal_rules() {
             }]
         );
     }
+}
+
+#[test]
+fn late_permanent_read_error_does_not_fail_a_newer_sent_read() {
+    let conv = chat(13);
+    let mut m = SyncMachine::for_user(EventSeq(0), own_user());
+    m.handle(Input::Connected);
+    m.handle(caught(0));
+    for seq in [5, 6] {
+        assert!(
+            m.handle(Input::LocalRead {
+                conversation_id: conv,
+                last_read_sequence: SequenceNumber(seq),
+            }) == vec![Action::SendRead {
+                conversation_id: conv,
+                last_read_sequence: SequenceNumber(seq),
+            }]
+        );
+    }
+    assert!(
+        m.handle(Input::Frame(ServerFrame::ReadError {
+            conversation_id: conv,
+            last_read_sequence: SequenceNumber(5),
+            payload: ErrorFrame::new(ErrorCode::Forbidden, "late"),
+        }))
+        .is_empty()
+    );
+    assert_eq!(
+        m.receipt_state(conv).target_read_sequence,
+        SequenceNumber(6)
+    );
 }
 
 #[test]
@@ -1579,4 +1612,50 @@ fn new_local_read_during_pacing_waits_and_sends_newest_value_once() {
             ]
     );
     assert!(!m.is_pacing());
+}
+
+/// ADR-053 §2, CE-033: a snapshot can report less than the machine saw before the reset,
+/// because the server lost data. The committed positions win over the older maxima.
+#[test]
+fn snapshot_replaces_receipt_maxima_and_resends_a_read_the_server_lost() {
+    let known = |delivered, peer_read, synced| Input::ConversationKnown {
+        conversation_id: chat(1),
+        peer_user_id: peer_user(),
+        peer_delivered_sequence: SequenceNumber(delivered),
+        peer_read_sequence: SequenceNumber(peer_read),
+        synced_read_sequence: SequenceNumber(synced),
+    };
+    let mut m = SyncMachine::for_user(EventSeq(5), own_user());
+    m.handle(known(12, 11, 9));
+    m.handle(Input::Connected);
+    m.handle(caught(5));
+    m.handle(Input::Frame(ServerFrame::SyncResetRequired));
+
+    assert!(m.handle(Input::SnapshotApplied { head: EventSeq(3) }) == hello(3));
+    assert!(m.receipt_state(chat(1)) == ReceiptState::default());
+    assert!(m.handle(known(7, 6, 4)).is_empty());
+    assert!(
+        m.handle(Input::LocalRead {
+            conversation_id: chat(1),
+            last_read_sequence: SequenceNumber(9),
+        })
+        .is_empty(),
+        "no read before the catch-up after the snapshot"
+    );
+    assert!(
+        m.handle(caught(3))
+            == vec![
+                Action::SendAck {
+                    cursor: EventSeq(3)
+                },
+                Action::SendRead {
+                    conversation_id: chat(1),
+                    last_read_sequence: SequenceNumber(9),
+                },
+            ]
+    );
+    let state = m.receipt_state(chat(1));
+    assert_eq!(state.peer_delivered_sequence, SequenceNumber(7));
+    assert_eq!(state.peer_read_sequence, SequenceNumber(6));
+    assert_eq!(state.synced_read_sequence, SequenceNumber(4));
 }
