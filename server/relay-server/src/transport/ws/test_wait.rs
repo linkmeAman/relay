@@ -1,6 +1,6 @@
 //! Upper bound for test waits, so a broken close path fails a test instead of hanging the suite.
 
-#![allow(clippy::panic)] // compiled for tests only
+#![allow(clippy::panic, clippy::unwrap_used, clippy::expect_used)] // compiled for tests only
 
 use std::{future::Future, panic::Location, time::Duration};
 
@@ -22,3 +22,36 @@ pub(super) trait Bounded: Future + Sized {
 }
 
 impl<F: Future> Bounded for F {}
+
+/// Runs a test on paused time, where a deadline only passes once every task is idle. A busy
+/// loop never gets there, so the whole test also has a wall-clock deadline on its own thread.
+pub(super) fn run_with_deadline(test: impl Future<Output = ()> + Send + 'static) {
+    run_with_paused_limit(Duration::from_secs(30), test);
+}
+
+/// [`run_with_deadline`] for a test whose subject takes longer than 30 s of paused time.
+pub(super) fn run_with_paused_limit(
+    limit: Duration,
+    test: impl Future<Output = ()> + Send + 'static,
+) {
+    let (done_tx, done) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let _done_tx = done_tx;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async { tokio::time::timeout(limit, test).await })
+            .expect("the test is blocked");
+    });
+    // The sender is dropped when the test ends, also by a panic.
+    assert_eq!(
+        done.recv_timeout(Duration::from_secs(30)),
+        Err::<(), _>(std::sync::mpsc::RecvTimeoutError::Disconnected),
+        "the test is stuck in a busy loop"
+    );
+    if let Err(panic) = thread.join() {
+        std::panic::resume_unwind(panic);
+    }
+}

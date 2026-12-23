@@ -222,6 +222,9 @@ async fn device_list_and_revoke() {
         async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
             Ok(None)
         }
+        async fn catch_up(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
     struct Sink(mpsc::Sender<WsFrame>);
     impl FrameSink for Sink {

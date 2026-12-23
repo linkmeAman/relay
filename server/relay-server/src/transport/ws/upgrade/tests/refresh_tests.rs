@@ -3,6 +3,7 @@ use crate::transport::ws::{
     InboundHandler,
     authentication::{AuthenticatedHandler, REFRESH_GRACE},
     spawn_with,
+    test_wait::run_with_deadline,
 };
 use relay_protocol::{AuthRefresh, Envelope, FrameType};
 use std::{sync::atomic::Ordering, time::Duration};
@@ -383,4 +384,70 @@ async fn ws_auth_refresh_new_deadline_also_expires() {
     assert_eq!(f.output.recv().await, Some(WsFrame::Ping(vec![])));
     advance(Duration::from_secs(16)).await;
     f.closed_4001().await;
+}
+
+/// The wrapper must pass on both halves of a wake, and the token deadline still ends a blocked page.
+#[test]
+fn authenticated_handler_forwards_wakes_and_expiry_drops_a_blocked_page() {
+    struct OwesPages {
+        owed: usize,
+        pages: mpsc::Sender<()>,
+    }
+    impl InboundHandler for OwesPages {
+        async fn handle(&mut self, _: String) -> io::Result<Option<WsFrame>> {
+            Ok(None)
+        }
+        async fn next_wake(&mut self) -> io::Result<()> {
+            if self.owed == 0 {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+        async fn catch_up(&mut self) -> io::Result<()> {
+            self.pages.try_send(()).unwrap();
+            self.owed -= 1;
+            if self.owed == 0 {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+    }
+
+    run_with_deadline(async {
+        let (state, _, claims, _) = refresh_state();
+        let identity = ConnectionIdentity {
+            user_id: claims.user_id,
+            device_id: claims.device_id,
+            session_id: claims.session_id,
+            family: Some(FAMILY),
+        };
+        let registry = ConnectionRegistry::default();
+        let mut tasks = JoinSet::new();
+        let (_input, source) = mpsc::channel(8);
+        let (sink, mut output) = mpsc::channel(16);
+        let (pages, mut read) = mpsc::channel(8);
+        let claims = near_expiry(&claims);
+        spawn_with(
+            &mut tasks,
+            registry.clone(),
+            identity,
+            Source(source),
+            Sink(sink),
+            |_| {
+                let inner = OwesPages { owed: 2, pages };
+                AuthenticatedHandler::new(inner, state.auth, claims, FAMILY, Duration::from_secs(5))
+            },
+            CancellationToken::new(),
+        );
+        for _ in 0..2 {
+            let page = tokio::time::timeout(Duration::from_secs(1), read.recv()).await;
+            assert!(page.unwrap().is_some(), "both owed pages must be read");
+        }
+        assert_eq!(
+            recv_skipping_heartbeats(&mut output).await,
+            WsFrame::Close(Some(4001))
+        );
+        tasks.join_next().await.unwrap().unwrap().unwrap();
+        assert!(registry.is_empty());
+    });
 }

@@ -92,4 +92,8 @@ impl<H: InboundHandler, P: AuthPorts> InboundHandler for AuthenticatedHandler<H,
     async fn next_wake(&mut self) -> io::Result<()> {
         self.inner.next_wake().await
     }
+
+    async fn catch_up(&mut self) -> io::Result<()> {
+        self.inner.catch_up().await
+    }
 }

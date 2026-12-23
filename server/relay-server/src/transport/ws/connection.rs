@@ -93,10 +93,16 @@ pub trait InboundHandler: Send + 'static {
         None
     }
 
-    /// Optional background wake hook; default pends forever.
+    /// Waits until a page is owed to this connection; default pends forever. It does no I/O and
+    /// loses nothing when dropped: an owed page stays owed until [`Self::catch_up`].
     fn next_wake(&mut self) -> impl Future<Output = io::Result<()>> + Send {
         std::future::pending()
     }
+
+    /// Reads and queues one owed page. Inbound frames wait for it instead of cancelling it; only
+    /// closing the connection drops it. No default body: a wrapper that forwards `next_wake` but
+    /// not this method would owe the same page forever.
+    fn catch_up(&mut self) -> impl Future<Output = io::Result<()>> + Send;
 }
 
 /// Registers a connection and tracks its actor in the caller's task set.
@@ -526,6 +532,36 @@ async fn run<S: FrameSource, T: FrameSink, H: InboundHandler>(
     result
 }
 
+/// One unit of work for [`read_frames`].
+enum Turn {
+    Frame(Option<WsFrame>),
+    Page,
+}
+
+/// Waits for a frame or an owed page. The first branch is the non-blocking look at the input that
+/// did not have the last turn, so the two strictly alternate while both are ready. `select!` does
+/// not poll with a spent task budget, so a ready frame cannot look absent. Both waits are
+/// cancellation safe.
+async fn next_turn<S: FrameSource, H: InboundHandler>(
+    source: &mut S,
+    handler: &mut H,
+    frame_first: bool,
+) -> io::Result<Turn> {
+    if frame_first {
+        tokio::select! {
+            biased;
+            frame = source.next() => frame.map(Turn::Frame),
+            wake = handler.next_wake() => wake.map(|()| Turn::Page),
+        }
+    } else {
+        tokio::select! {
+            biased;
+            wake = handler.next_wake() => wake.map(|()| Turn::Page),
+            frame = source.next() => frame.map(Turn::Frame),
+        }
+    }
+}
+
 async fn read_frames<S: FrameSource, H: InboundHandler>(
     source: &mut S,
     handler: &mut H,
@@ -534,12 +570,13 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
     expiry: watch::Sender<Option<Instant>>,
 ) -> io::Result<ReadExit> {
     let mut limiter = FrameLimiter::new(Instant::now());
+    let mut frame_first = true;
     loop {
-        tokio::select! {
-            frame = source.next() => {
-                let Some(frame) = frame? else {
-                    return Ok(ReadExit::Eof);
-                };
+        let turn = next_turn(source, handler, frame_first).await?;
+        frame_first = matches!(turn, Turn::Page);
+        match turn {
+            Turn::Frame(None) => return Ok(ReadExit::Eof),
+            Turn::Frame(Some(frame)) => {
                 let now = Instant::now();
                 activity.send_replace(now);
                 // SEC-022 / PRO-025: one token per reassembled WebSocket message. Text,
@@ -584,9 +621,8 @@ async fn read_frames<S: FrameSource, H: InboundHandler>(
                     })?;
                 }
             }
-            wake = handler.next_wake() => {
-                wake?;
-            }
+            // Awaited here and not in the select, so a frame cannot cancel the page read.
+            Turn::Page => handler.catch_up().await?,
         }
         if handle.overflow.is_cancelled() || handle.protocol_close_token.is_cancelled() {
             return Ok(ReadExit::Eof);
