@@ -850,269 +850,308 @@ proptest! {
         initial_seqs in prop::collection::vec(1u64..20, 30),
         burst_ops in prop::collection::vec((0u8..8, 0usize..30, any::<bool>(), 0u8..4), 0..40),
     ) {
-        let own: relay_domain::UserId = id(100).to_string().parse().unwrap();
-        let chats: Vec<ConversationId> = (1..=chat_count as u64)
-            .map(|c| id(c).to_string().parse().unwrap())
-            .collect();
-        let mut m = SyncMachine::for_user(EventSeq(0), own);
-        let mut expected: HashMap<ConversationId, SequenceNumber> = HashMap::new();
-        for (idx, &cid) in chats.iter().enumerate() {
-            let seq = SequenceNumber(initial_seqs[idx]);
-            expected.insert(cid, seq);
-            m.handle(Input::LocalRead {
-                conversation_id: cid,
-                last_read_sequence: seq,
-            });
-        }
-        m.handle(Input::Connected);
+        check_read_bursts(chat_count, bucket, refill, initial_seqs, burst_ops)?;
+    }
+}
 
-        let mut received: HashMap<ConversationId, SequenceNumber> = HashMap::new();
-        let mut server_event_seq = 0u64;
-        let mut next_req_id = 0u64;
-        // Mirrors ReadRequests in sync_driver: one active request_id per conversation.
-        let mut active_by_conv: HashMap<ConversationId, u64> = HashMap::new();
-        let mut active_by_req: HashMap<u64, (ConversationId, SequenceNumber)> = HashMap::new();
-        let mut stale_requests: Vec<(u64, ConversationId, SequenceNumber)> = Vec::new();
+fn check_read_bursts(
+    chat_count: usize,
+    bucket: usize,
+    refill: usize,
+    initial_seqs: Vec<u64>,
+    burst_ops: Vec<(u8, usize, bool, u8)>,
+) -> Result<(), TestCaseError> {
+    let own: relay_domain::UserId = id(100).to_string().parse().unwrap();
+    let chats: Vec<ConversationId> = (1..=chat_count as u64)
+        .map(|c| id(c).to_string().parse().unwrap())
+        .collect();
+    let mut m = SyncMachine::for_user(EventSeq(0), own);
+    let mut expected: HashMap<ConversationId, SequenceNumber> = HashMap::new();
+    for (idx, &cid) in chats.iter().enumerate() {
+        let seq = SequenceNumber(initial_seqs[idx]);
+        expected.insert(cid, seq);
+        m.handle(Input::LocalRead {
+            conversation_id: cid,
+            last_read_sequence: seq,
+        });
+    }
+    m.handle(Input::Connected);
 
-        let track_wave = |actions: &[Action],
-                          next_req_id: &mut u64,
-                          active_by_conv: &mut HashMap<ConversationId, u64>,
-                          active_by_req: &mut HashMap<u64, (ConversationId, SequenceNumber)>,
-                          stale: &mut Vec<(u64, ConversationId, SequenceNumber)>|
-         -> Vec<(u64, ConversationId, SequenceNumber)> {
-            let mut wave = Vec::new();
-            for a in actions {
-                if let Action::SendRead {
-                    conversation_id,
-                    last_read_sequence,
-                } = a
+    let mut received: HashMap<ConversationId, SequenceNumber> = HashMap::new();
+    let mut server_event_seq = 0u64;
+    let mut next_req_id = 0u64;
+    // Mirrors ReadRequests in sync_driver: one active request_id per conversation.
+    let mut active_by_conv: HashMap<ConversationId, u64> = HashMap::new();
+    let mut active_by_req: HashMap<u64, (ConversationId, SequenceNumber)> = HashMap::new();
+    let mut stale_requests: Vec<(u64, ConversationId, SequenceNumber)> = Vec::new();
+
+    let track_wave = |actions: &[Action],
+                      next_req_id: &mut u64,
+                      active_by_conv: &mut HashMap<ConversationId, u64>,
+                      active_by_req: &mut HashMap<u64, (ConversationId, SequenceNumber)>,
+                      stale: &mut Vec<(u64, ConversationId, SequenceNumber)>|
+     -> Vec<(u64, ConversationId, SequenceNumber)> {
+        let mut wave = Vec::new();
+        for a in actions {
+            if let Action::SendRead {
+                conversation_id,
+                last_read_sequence,
+            } = a
+            {
+                *next_req_id += 1;
+                let req = *next_req_id;
+                if let Some(old_req) = active_by_conv.insert(*conversation_id, req)
+                    && let Some((old_cid, old_seq)) = active_by_req.remove(&old_req)
                 {
-                    *next_req_id += 1;
-                    let req = *next_req_id;
-                    if let Some(old_req) = active_by_conv.insert(*conversation_id, req)
-                        && let Some((old_cid, old_seq)) = active_by_req.remove(&old_req)
-                    {
-                        stale.push((old_req, old_cid, old_seq));
-                    }
-                    active_by_req.insert(req, (*conversation_id, *last_read_sequence));
-                    wave.push((req, *conversation_id, *last_read_sequence));
+                    stale.push((old_req, old_cid, old_seq));
                 }
+                active_by_req.insert(req, (*conversation_id, *last_read_sequence));
+                wave.push((req, *conversation_id, *last_read_sequence));
             }
-            wave
-        };
+        }
+        wave
+    };
 
-        let mut actions = m.handle(caught(0));
-        let mut tokens = bucket;
-        let mut ops = burst_ops.into_iter();
-        let mut pauses_since_reset = 0usize;
-        let mut lost_error_reconnects = 0usize;
+    let mut actions = m.handle(caught(0));
+    let mut tokens = bucket;
+    let mut ops = burst_ops.into_iter();
+    let mut pauses_since_reset = 0usize;
+    let mut lost_error_reconnects = 0usize;
 
-        loop {
-            let wave = track_wave(
-                &actions,
-                &mut next_req_id,
-                &mut active_by_conv,
-                &mut active_by_req,
-                &mut stale_requests,
-            );
-            if wave.is_empty() {
-                break;
-            }
-            let admitted = tokens.min(wave.len());
-            for &(_, cid, seq) in &wave[..admitted] {
-                let entry = received.entry(cid).or_insert(SequenceNumber(0));
-                *entry = (*entry).max(seq);
-            }
+    loop {
+        let wave = track_wave(
+            &actions,
+            &mut next_req_id,
+            &mut active_by_conv,
+            &mut active_by_req,
+            &mut stale_requests,
+        );
+        if wave.is_empty() {
+            break;
+        }
+        let admitted = tokens.min(wave.len());
+        for &(_, cid, seq) in &wave[..admitted] {
+            let entry = received.entry(cid).or_insert(SequenceNumber(0));
+            *entry = (*entry).max(seq);
+        }
 
-            if received == expected && wave.len() <= tokens {
-                break;
-            }
+        if received == expected && wave.len() <= tokens {
+            break;
+        }
 
-            let op = ops.next();
-            if op.is_none() && received == expected {
-                break;
-            }
-            // Optionally confirm some admitted reads via own MessageRead events (others stay "lost" / delayed).
-            if let Some((confirm_mask, _, _, _)) = op {
-                for (i, &(_, cid, seq)) in wave[..admitted].iter().enumerate() {
-                    if (confirm_mask >> (i % 8)) & 1 == 1 {
-                        server_event_seq += 1;
-                        let ev = relay_protocol::Event {
-                            event_seq: EventSeq(server_event_seq),
-                            event_type: relay_protocol::EventType::MessageRead,
-                            conversation_id: cid,
-                            message_id: None,
-                            sequence_number: Some(seq),
-                            actor_id: Some(own),
-                        };
-                        for act in m.handle(Input::Frame(ServerFrame::Event {
-                            event: ev,
-                            own_client_message_id: None,
-                        })) {
-                            if let Action::ApplyBatch { new_cursor, .. } = act {
-                                m.handle(Input::BatchApplied { up_to: new_cursor });
-                            }
+        let op = ops.next();
+        if op.is_none() && received == expected {
+            break;
+        }
+        // Optionally confirm some admitted reads via own MessageRead events (others stay "lost" / delayed).
+        if let Some((confirm_mask, _, _, _)) = op {
+            for (i, &(_, cid, seq)) in wave[..admitted].iter().enumerate() {
+                if (confirm_mask >> (i % 8)) & 1 == 1 {
+                    server_event_seq += 1;
+                    let ev = relay_protocol::Event {
+                        event_seq: EventSeq(server_event_seq),
+                        event_type: relay_protocol::EventType::MessageRead,
+                        conversation_id: cid,
+                        message_id: None,
+                        sequence_number: Some(seq),
+                        actor_id: Some(own),
+                    };
+                    for act in m.handle(Input::Frame(ServerFrame::Event {
+                        event: ev,
+                        own_client_message_id: None,
+                    })) {
+                        if let Action::ApplyBatch { new_cursor, .. } = act {
+                            m.handle(Input::BatchApplied { up_to: new_cursor });
                         }
                     }
                 }
             }
-
-            if wave.len() <= tokens {
-                if received == expected {
-                    break;
-                }
-                // All wave items fit in tokens, yet expected still has unreceived updates from earlier.
-                if let Some((_, replace_idx, _, _)) = op {
-                    let cid = chats[replace_idx % chat_count];
-                    let seq = SequenceNumber(expected[&cid].0 + 1);
-                    expected.insert(cid, seq);
-                    pauses_since_reset = 0;
-                    actions = m.handle(Input::LocalRead {
-                        conversation_id: cid,
-                        last_read_sequence: seq,
-                    });
-                    tokens = refill.min(bucket);
-                    continue;
-                }
-                break;
-            }
-
-            // wave.len() > tokens: wave[tokens] is rejected (A1), wave[tokens+1..] dropped.
-            let (rej_req, rej_cid, rej_seq) = wave[tokens];
-            if let Some((mode, replace_idx, emit_late, late_kind)) = op {
-                // Mode 0..=2: replace rejected read A1 -> A2 before error arrives (reviewer sequence).
-                // Mode 3..=4: replace another chat before error arrives.
-                if mode <= 4 {
-                    let target_cid = if mode <= 2 {
-                        rej_cid
-                    } else {
-                        chats[replace_idx % chat_count]
-                    };
-                    let new_seq = SequenceNumber(expected[&target_cid].0 + 1);
-                    expected.insert(target_cid, new_seq);
-                    pauses_since_reset = 0;
-                    let a2_actions = m.handle(Input::LocalRead {
-                        conversation_id: target_cid,
-                        last_read_sequence: new_seq,
-                    });
-                    let _ = track_wave(
-                        &a2_actions,
-                        &mut next_req_id,
-                        &mut active_by_conv,
-                        &mut active_by_req,
-                        &mut stale_requests,
-                    );
-                }
-
-                // Mode 7 (bounded to 2 times): lost rate_limited answer -> dead connection reconnect.
-                if mode == 7 && lost_error_reconnects < 2 {
-                    lost_error_reconnects += 1;
-                    pauses_since_reset = 0;
-                    active_by_conv.clear();
-                    active_by_req.clear();
-                    stale_requests.clear();
-                    m.handle(Input::Disconnected);
-                    m.handle(Input::Connected);
-                    tokens = refill.min(bucket);
-                    actions = m.handle(caught(server_event_seq));
-                    continue;
-                }
-
-                // Deliver A1's rate_limited answer (resolved via active_by_req, or uncorrelated if replaced/untracked).
-                let err_frame = if mode == 6 {
-                    // Server sent an uncorrelated rate_limited frame (missing request_id).
-                    ServerFrame::Error {
-                        client_message_id: None,
-                        payload: ErrorFrame::rate_limited("frame limit", 50),
-                    }
-                } else if let Some((cid, seq)) = active_by_req.remove(&rej_req) {
-                    active_by_conv.remove(&cid);
-                    ServerFrame::ReadError {
-                        conversation_id: cid,
-                        last_read_sequence: seq,
-                        payload: ErrorFrame::rate_limited("frame limit", 50),
-                    }
-                } else if late_kind % 2 == 0 {
-                    // Replaced in ReadRequests -> map_wire_error yields Error { client_message_id: None }.
-                    ServerFrame::Error {
-                        client_message_id: None,
-                        payload: ErrorFrame::rate_limited("frame limit", 50),
-                    }
-                } else {
-                    // Stale ReadError carrying A1's superseded sequence.
-                    ServerFrame::ReadError {
-                        conversation_id: rej_cid,
-                        last_read_sequence: rej_seq,
-                        payload: ErrorFrame::rate_limited("frame limit", 50),
-                    }
-                };
-                let pause = m.handle(Input::Frame(err_frame));
-                let is_pause = pause == vec![Action::PauseSends { retry_after_ms: 50 }];
-                prop_assert!(is_pause);
-
-                // Inject late errors for stale/replaced requests during the pause.
-                if emit_late && let Some((_, stale_cid, stale_seq)) = stale_requests.pop() {
-                    let is_superseded = stale_seq < expected[&stale_cid];
-                    let late_frame = match (late_kind, is_superseded) {
-                        (1, true) => ServerFrame::ReadError {
-                            conversation_id: stale_cid,
-                            last_read_sequence: stale_seq,
-                            payload: ErrorFrame::new(ErrorCode::Forbidden, "late"),
-                        },
-                        (0 | 1, _) => ServerFrame::Error {
-                            client_message_id: None,
-                            payload: ErrorFrame::new(ErrorCode::Forbidden, "late"),
-                        },
-                        (3, true) => ServerFrame::ReadError {
-                            conversation_id: stale_cid,
-                            last_read_sequence: stale_seq,
-                            payload: ErrorFrame::rate_limited("late", 25),
-                        },
-                        _ => ServerFrame::Error {
-                            client_message_id: None,
-                            payload: ErrorFrame::rate_limited("late", 25),
-                        },
-                    };
-                    m.handle(Input::Frame(late_frame));
-                }
-            } else {
-                // Once ops are exhausted, finish remaining bursts cleanly with uncorrelated errors
-                // when replaced or correlated otherwise.
-                let err_frame = if let Some((cid, seq)) = active_by_req.remove(&rej_req) {
-                    active_by_conv.remove(&cid);
-                    ServerFrame::ReadError {
-                        conversation_id: cid,
-                        last_read_sequence: seq,
-                        payload: ErrorFrame::rate_limited("frame limit", 50),
-                    }
-                } else {
-                    ServerFrame::Error {
-                        client_message_id: None,
-                        payload: ErrorFrame::rate_limited("frame limit", 50),
-                    }
-                };
-                let pause = m.handle(Input::Frame(err_frame));
-                let is_pause = pause == vec![Action::PauseSends { retry_after_ms: 50 }];
-                prop_assert!(is_pause);
-            }
-
-            // Newer intent must never be lowered or lost by late errors.
-            for (&cid, &exp_seq) in &expected {
-                prop_assert_eq!(m.receipt_state(cid).target_read_sequence, exp_seq);
-            }
-
-            pauses_since_reset += 1;
-            prop_assert!(
-                pauses_since_reset <= chat_count,
-                "starved after {} pauses since last update/reconnect (chat_count={})",
-                pauses_since_reset,
-                chat_count
-            );
-
-            tokens = refill.min(bucket);
-            actions = m.handle(Input::SendsResumed);
         }
 
-        prop_assert_eq!(received, expected);
+        if wave.len() <= tokens {
+            if received == expected {
+                break;
+            }
+            // All wave items fit in tokens, yet expected still has unreceived updates from earlier.
+            if let Some((_, replace_idx, _, _)) = op {
+                let cid = chats[replace_idx % chat_count];
+                let seq = SequenceNumber(expected[&cid].0 + 1);
+                expected.insert(cid, seq);
+                pauses_since_reset = 0;
+                actions = m.handle(Input::LocalRead {
+                    conversation_id: cid,
+                    last_read_sequence: seq,
+                });
+                tokens = refill.min(bucket);
+                continue;
+            }
+            break;
+        }
+
+        // wave.len() > tokens: wave[tokens] is rejected (A1), wave[tokens+1..] dropped.
+        let (rej_req, rej_cid, rej_seq) = wave[tokens];
+        if let Some((mode, replace_idx, emit_late, late_kind)) = op {
+            // Mode 0..=2: replace rejected read A1 -> A2 before error arrives (reviewer sequence).
+            // Mode 3..=4: replace another chat before error arrives.
+            if mode <= 4 {
+                let target_cid = if mode <= 2 {
+                    rej_cid
+                } else {
+                    chats[replace_idx % chat_count]
+                };
+                let new_seq = SequenceNumber(expected[&target_cid].0 + 1);
+                expected.insert(target_cid, new_seq);
+                pauses_since_reset = 0;
+                let a2_actions = m.handle(Input::LocalRead {
+                    conversation_id: target_cid,
+                    last_read_sequence: new_seq,
+                });
+                let _ = track_wave(
+                    &a2_actions,
+                    &mut next_req_id,
+                    &mut active_by_conv,
+                    &mut active_by_req,
+                    &mut stale_requests,
+                );
+            }
+
+            // Mode 7 (bounded to 2 times): lost rate_limited answer -> dead connection reconnect.
+            if mode == 7 && lost_error_reconnects < 2 {
+                lost_error_reconnects += 1;
+                pauses_since_reset = 0;
+                active_by_conv.clear();
+                active_by_req.clear();
+                stale_requests.clear();
+                m.handle(Input::Disconnected);
+                m.handle(Input::Connected);
+                tokens = refill.min(bucket);
+                actions = m.handle(caught(server_event_seq));
+                continue;
+            }
+
+            // Deliver A1's rate_limited answer (resolved via active_by_req, or uncorrelated if replaced/untracked).
+            let err_frame = if mode == 6 {
+                // Server sent an uncorrelated rate_limited frame (missing request_id).
+                ServerFrame::Error {
+                    client_message_id: None,
+                    payload: ErrorFrame::rate_limited("frame limit", 50),
+                }
+            } else if let Some((cid, seq)) = active_by_req.remove(&rej_req) {
+                active_by_conv.remove(&cid);
+                ServerFrame::ReadError {
+                    conversation_id: cid,
+                    last_read_sequence: seq,
+                    payload: ErrorFrame::rate_limited("frame limit", 50),
+                }
+            } else if late_kind % 2 == 0 {
+                // Replaced in ReadRequests -> map_wire_error yields Error { client_message_id: None }.
+                ServerFrame::Error {
+                    client_message_id: None,
+                    payload: ErrorFrame::rate_limited("frame limit", 50),
+                }
+            } else {
+                // Stale ReadError carrying A1's superseded sequence.
+                ServerFrame::ReadError {
+                    conversation_id: rej_cid,
+                    last_read_sequence: rej_seq,
+                    payload: ErrorFrame::rate_limited("frame limit", 50),
+                }
+            };
+            let pause = m.handle(Input::Frame(err_frame));
+            let is_pause = pause == vec![Action::PauseSends { retry_after_ms: 50 }];
+            prop_assert!(is_pause);
+
+            // Inject late errors for stale/replaced requests during the pause.
+            if emit_late && let Some((_, stale_cid, stale_seq)) = stale_requests.pop() {
+                let is_superseded = stale_seq < expected[&stale_cid];
+                let late_frame = match (late_kind, is_superseded) {
+                    (1, true) => ServerFrame::ReadError {
+                        conversation_id: stale_cid,
+                        last_read_sequence: stale_seq,
+                        payload: ErrorFrame::new(ErrorCode::Forbidden, "late"),
+                    },
+                    (0 | 1, _) => ServerFrame::Error {
+                        client_message_id: None,
+                        payload: ErrorFrame::new(ErrorCode::Forbidden, "late"),
+                    },
+                    (3, true) => ServerFrame::ReadError {
+                        conversation_id: stale_cid,
+                        last_read_sequence: stale_seq,
+                        payload: ErrorFrame::rate_limited("late", 25),
+                    },
+                    _ => ServerFrame::Error {
+                        client_message_id: None,
+                        payload: ErrorFrame::rate_limited("late", 25),
+                    },
+                };
+                m.handle(Input::Frame(late_frame));
+            }
+        } else {
+            // Once ops are exhausted, finish remaining bursts cleanly with uncorrelated errors
+            // when replaced or correlated otherwise.
+            let err_frame = if let Some((cid, seq)) = active_by_req.remove(&rej_req) {
+                active_by_conv.remove(&cid);
+                ServerFrame::ReadError {
+                    conversation_id: cid,
+                    last_read_sequence: seq,
+                    payload: ErrorFrame::rate_limited("frame limit", 50),
+                }
+            } else {
+                ServerFrame::Error {
+                    client_message_id: None,
+                    payload: ErrorFrame::rate_limited("frame limit", 50),
+                }
+            };
+            let pause = m.handle(Input::Frame(err_frame));
+            let is_pause = pause == vec![Action::PauseSends { retry_after_ms: 50 }];
+            prop_assert!(is_pause);
+        }
+
+        // Newer intent must never be lowered or lost by late errors.
+        for (&cid, &exp_seq) in &expected {
+            prop_assert_eq!(m.receipt_state(cid).target_read_sequence, exp_seq);
+        }
+
+        if received != expected {
+            pauses_since_reset += 1;
+        } else {
+            pauses_since_reset = 0;
+        }
+        prop_assert!(
+            pauses_since_reset <= chat_count,
+            "starved after {} pauses since last update/reconnect (chat_count={})",
+            pauses_since_reset,
+            chat_count
+        );
+
+        tokens = refill.min(bucket);
+        actions = m.handle(Input::SendsResumed);
+    }
+
+    prop_assert_eq!(received, expected);
+    Ok(())
+}
+
+#[test]
+fn repeated_uncorrelated_rejections_do_not_starve_a_read() {
+    check_read_bursts(2, 1, 1, vec![1; 30], vec![(6, 0, false, 0); 3]).unwrap();
+}
+
+#[test]
+fn received_reads_are_not_counted_as_starved() {
+    // Two inputs that failed in CI: after the second pause both positions had arrived.
+    for first_mode in [0, 2] {
+        check_read_bursts(
+            2,
+            1,
+            1,
+            vec![1; 30],
+            vec![
+                (first_mode, 0, false, 0),
+                (6, 0, false, 0),
+                (5, 0, false, 0),
+            ],
+        )
+        .unwrap();
     }
 }
