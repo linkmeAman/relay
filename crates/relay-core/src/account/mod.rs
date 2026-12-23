@@ -10,10 +10,13 @@ pub mod session;
 
 use crate::CoreError;
 use ports::AccountApi;
-use relay_domain::{Clock, DeviceId, SystemClock};
+use relay_domain::{Clock, DeviceId, SystemClock, UserId};
 use relay_protocol::http::*;
-use session::{Session, SessionEvent, SessionIdentity, StoredSession};
-use std::{fmt, future::Future};
+use session::{
+    Session, SessionEvent, SessionGeneration, SessionIdentity, SessionSnapshot, SessionStamp,
+    StoredSession,
+};
+use std::{collections::HashMap, fmt, future::Future};
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -37,6 +40,12 @@ pub struct AccountService<A: AccountApi> {
     api: A,
     session: Mutex<Option<Session>>,
     events: watch::Sender<SessionEvent>,
+    identities: watch::Sender<SessionSnapshot>,
+    /// Signed-out accounts whose cached `/me` is not yet deleted. While this process lives, a wake
+    /// or an open retries, and `ChatRuntime::get` deletes it before returning that account's service.
+    /// Limit (ADR-031): memory-only, as on `main`. If the process exits first, the value stays in
+    /// that account's encrypted database, readable only with an active session of that account.
+    pending_me_clear: std::sync::Mutex<HashMap<UserId, SessionGeneration>>,
     clock: Box<dyn Clock + Send + Sync>,
 }
 
@@ -55,10 +64,15 @@ impl<A: AccountApi> AccountService<A> {
     /// Inject the wall clock used to translate server expiry into a monotonic deadline.
     pub fn with_clock(api: A, clock: impl Clock + Send + Sync + 'static) -> Self {
         let (events, _) = watch::channel(SessionEvent::SignedOut);
+        let (identities, _) = watch::channel(SessionSnapshot::SignedOut {
+            generation: SessionGeneration::next(),
+        });
         Self {
             api,
             session: Mutex::new(None),
             events,
+            identities,
+            pending_me_clear: std::sync::Mutex::new(HashMap::new()),
             clock: Box::new(clock),
         }
     }
@@ -66,6 +80,55 @@ impl<A: AccountApi> AccountService<A> {
     /// Subscribe to the latest session, including the current value on reattach.
     pub fn session_stream(&self) -> watch::Receiver<SessionEvent> {
         self.events.subscribe()
+    }
+
+    /// Internal identity stream updated on every session change (login, restore,
+    /// replacement, or sign-out), carrying the session generation while ignoring
+    /// token rotations.
+    pub(crate) fn identity_stream(&self) -> watch::Receiver<SessionSnapshot> {
+        self.identities.subscribe()
+    }
+
+    /// Current internal session snapshot without advancing any subscriber cursor.
+    pub(crate) fn session_snapshot(&self) -> SessionSnapshot {
+        *self.identities.borrow()
+    }
+
+    /// Signed-in identity and generation under the session lock.
+    pub(crate) async fn session_stamp(&self) -> Result<SessionStamp, CoreError> {
+        self.session
+            .lock()
+            .await
+            .as_ref()
+            .map(Session::stamp)
+            .ok_or(CoreError::NotSignedIn)
+    }
+
+    pub(crate) fn pending_me_clears(&self) -> Vec<(UserId, SessionGeneration)> {
+        self.pending_me_clear
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(&user_id, &generation)| (user_id, generation))
+            .collect()
+    }
+
+    pub(crate) fn pending_me_clear_for(&self, user_id: UserId) -> Option<SessionGeneration> {
+        self.pending_me_clear
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&user_id)
+            .copied()
+    }
+
+    pub(crate) fn complete_me_clear(&self, user_id: UserId, generation: SessionGeneration) {
+        let mut pending = self
+            .pending_me_clear
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if pending.get(&user_id) == Some(&generation) {
+            pending.remove(&user_id);
+        }
     }
 
     /// Request registration and verification email; server owns field policy.
@@ -125,27 +188,38 @@ impl<A: AccountApi> AccountService<A> {
             })
             .await?;
         let next = Session::new(response, self.clock.now().0);
+        let stamp = next.stamp();
         let stored = next.stored.clone();
         *session = Some(next);
+        self.identities.send_replace(SessionSnapshot::Active(stamp));
         self.events
             .send_replace(SessionEvent::Rotated(stored.clone()));
         Ok(stored)
     }
     /// Restore by rotating a secure-storage credential, never by trusting its IDs.
     /// Server validates the refresh token and ownership of device-revoke targets.
-    /// Transient failures retain the credential for a later authenticated retry.
+    /// Transient failures retain a provisional session and return `Ok(stored)` with
+    /// no `SessionEvent`, leaving rotation to the sync driver or next call.
     pub async fn restore(&self, stored: StoredSession) -> Result<StoredSession, CoreError> {
         if stored.refresh_token.is_empty() {
             return Err(CoreError::InvalidInput);
         }
         let mut session = self.session.lock().await;
-        *session = Some(Session {
+        let next = Session {
+            generation: SessionGeneration::next(),
             access_token: String::new(),
             access_expires_at: String::new(),
             refresh_at: None,
             stored,
-        });
-        self.refresh(&mut session).await?;
+        };
+        let stamp = next.stamp();
+        *session = Some(next);
+        self.identities.send_replace(SessionSnapshot::Active(stamp));
+        match self.refresh(&mut session).await {
+            Ok(()) => {}
+            Err(error) if error.is_transient() => {}
+            Err(error) => return Err(error),
+        }
         Ok(session.as_ref().ok_or(CoreError::Internal)?.stored.clone())
     }
     /// Read the signed-in identity without exporting tokens or making a request.
@@ -186,8 +260,7 @@ impl<A: AccountApi> AccountService<A> {
     /// Sign out locally before attempting remote revocation, even if it fails.
     pub async fn logout(&self) -> Result<(), CoreError> {
         let mut session = self.session.lock().await;
-        let current = session.take();
-        self.sign_out(&mut session);
+        let current = self.sign_out(&mut session);
         drop(session);
         let Some(current) = current else {
             return Ok(());
@@ -241,49 +314,43 @@ impl<A: AccountApi> AccountService<A> {
             .await
     }
 
-    pub(crate) async fn access_token(
-        &self,
-        identity: SessionIdentity,
-    ) -> Result<String, CoreError> {
+    pub(crate) async fn access_token(&self, expected: SessionStamp) -> Result<String, CoreError> {
         let session = self.session.lock().await;
         let current = session
             .as_ref()
-            .filter(|s| s.stored.identity() == identity)
+            .filter(|s| s.stamp() == expected)
             .ok_or(CoreError::NotSignedIn)?;
         Ok(current.access_token.clone())
     }
 
     pub(crate) async fn refresh_at(
         &self,
-        identity: SessionIdentity,
+        expected: SessionStamp,
     ) -> Result<Option<tokio::time::Instant>, CoreError> {
         let session = self.session.lock().await;
         Ok(session
             .as_ref()
-            .filter(|s| s.stored.identity() == identity)
+            .filter(|s| s.stamp() == expected)
             .ok_or(CoreError::NotSignedIn)?
             .refresh_at)
     }
 
-    pub(crate) async fn force_refresh(&self, identity: SessionIdentity) -> Result<(), CoreError> {
+    pub(crate) async fn force_refresh(&self, expected: SessionStamp) -> Result<(), CoreError> {
         let mut session = self.session.lock().await;
-        if !session
-            .as_ref()
-            .is_some_and(|s| s.stored.identity() == identity)
-        {
+        if !session.as_ref().is_some_and(|s| s.stamp() == expected) {
             return Err(CoreError::NotSignedIn);
         }
         self.refresh(&mut session).await
     }
 
-    /// Refreshes `identity` atomically under the session lock only if the current access token
+    /// Refreshes `expected` atomically under the session lock only if the current access token
     /// still matches `used_access` (or `used_access` is `None`). If another task rotated the
     /// session since `used_access` was read, returns that newer access token without spending
     /// another refresh. Once the HTTPS refresh starts, it finishes and publishes before
     /// cancellation exits (`CE-042`).
     pub(crate) async fn refresh_if_access_unchanged(
         &self,
-        identity: SessionIdentity,
+        expected: SessionStamp,
         used_access: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, CoreError> {
@@ -295,9 +362,11 @@ impl<A: AccountApi> AccountService<A> {
         };
         let current = session
             .as_ref()
-            .filter(|s| s.stored.identity() == identity)
+            .filter(|s| s.stamp() == expected)
             .ok_or(CoreError::NotSignedIn)?;
-        if used_access.is_some_and(|used| used != current.access_token) {
+        if !current.access_token.is_empty()
+            && used_access.is_some_and(|used| used != current.access_token)
+        {
             return Ok(Some(current.access_token.clone()));
         }
         if cancel.is_cancelled() {
@@ -307,19 +376,16 @@ impl<A: AccountApi> AccountService<A> {
         Ok(Some(
             session
                 .as_ref()
-                .filter(|s| s.stored.identity() == identity)
+                .filter(|s| s.stamp() == expected)
                 .ok_or(CoreError::NotSignedIn)?
                 .access_token
                 .clone(),
         ))
     }
 
-    pub(crate) async fn clear_if(&self, identity: SessionIdentity) {
+    pub(crate) async fn clear_if(&self, expected: SessionStamp) {
         let mut session = self.session.lock().await;
-        if session
-            .as_ref()
-            .is_some_and(|s| s.stored.identity() == identity)
-        {
+        if session.as_ref().is_some_and(|s| s.stamp() == expected) {
             self.sign_out(&mut session);
         }
     }
@@ -327,10 +393,10 @@ impl<A: AccountApi> AccountService<A> {
     #[cfg(test)]
     pub(crate) async fn with_session_access<T, F: Future<Output = Result<T, CoreError>>>(
         &self,
-        identity: SessionIdentity,
+        expected: SessionStamp,
         operation: impl Fn(String) -> F,
     ) -> Result<T, CoreError> {
-        self.with_session_access_cancellable(identity, None, operation)
+        self.with_session_access_cancellable(expected, None, operation)
             .await?
             .ok_or(CoreError::Internal)
     }
@@ -340,7 +406,7 @@ impl<A: AccountApi> AccountService<A> {
         F: Future<Output = Result<T, CoreError>>,
     >(
         &self,
-        identity: SessionIdentity,
+        expected: SessionStamp,
         cancel: Option<&CancellationToken>,
         operation: impl Fn(String) -> F,
     ) -> Result<Option<T>, CoreError> {
@@ -350,10 +416,7 @@ impl<A: AccountApi> AccountService<A> {
         let Some(mut session) = run_cancellable(cancel, self.session.lock()).await else {
             return Ok(None);
         };
-        if !session
-            .as_ref()
-            .is_some_and(|s| s.stored.identity() == identity)
-        {
+        if !session.as_ref().is_some_and(|s| s.stamp() == expected) {
             return Err(CoreError::NotSignedIn);
         }
         self.authenticated_inner(&mut session, cancel, operation)
@@ -466,8 +529,18 @@ impl<A: AccountApi> AccountService<A> {
         self.sign_out(&mut *self.session.lock().await);
     }
 
-    fn sign_out(&self, session: &mut Option<Session>) {
-        *session = None;
+    fn sign_out(&self, session: &mut Option<Session>) -> Option<Session> {
+        let prev = session.take();
+        if let Some(prev) = &prev {
+            self.pending_me_clear
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(prev.stored.user_id, prev.generation);
+        }
         self.events.send_replace(SessionEvent::SignedOut);
+        self.identities.send_replace(SessionSnapshot::SignedOut {
+            generation: SessionGeneration::next(),
+        });
+        prev
     }
 }

@@ -208,7 +208,7 @@ async fn refresh_rejection_signs_out_and_non_auth_errors_do_not_refresh() {
     api.refresh_error(CoreError::Network);
     assert_eq!(
         service.restore(stored("saved-refresh")).await,
-        Err(CoreError::Network)
+        Ok(stored("saved-refresh"))
     );
     let saved = stored("saved-refresh");
     assert_eq!(
@@ -251,7 +251,10 @@ async fn restore_network_failure_keeps_session_and_retries_after_recovery() {
         let mut events = service.session_stream();
         events.borrow_and_update();
         api.refresh_error(error);
-        assert_eq!(service.restore(stored("saved-refresh")).await, Err(error));
+        assert_eq!(
+            service.restore(stored("saved-refresh")).await,
+            Ok(stored("saved-refresh"))
+        );
         let identity = service.whoami().await.unwrap();
         let saved = stored("saved-refresh");
         assert_eq!(identity.user_id, saved.user_id);
@@ -378,4 +381,182 @@ async fn me_refreshes_once_after_unauthorized() {
             "me:rotated-access"
         ]
     );
+}
+
+#[tokio::test]
+async fn restore_transient_api_errors_keep_provisional_session_and_rotate_later() {
+    for error in [
+        CoreError::Api(HttpErrorCode::Internal),
+        CoreError::Api(HttpErrorCode::RateLimited),
+    ] {
+        let api = Fake::default();
+        let service = AccountService::new(api.clone());
+        let mut events = service.session_stream();
+        events.borrow_and_update();
+        api.refresh_error(error);
+        let saved = stored("saved-refresh");
+        assert_eq!(service.restore(saved.clone()).await, Ok(saved.clone()));
+        assert_eq!(
+            service.whoami().await,
+            Ok(relay_core::SessionIdentity {
+                user_id: saved.user_id,
+                device_id: saved.device_id,
+                session_id: saved.session_id,
+            })
+        );
+        assert!(!events.has_changed().unwrap());
+
+        api.device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+        assert!(service.list_devices().await.unwrap().devices.is_empty());
+        assert!(events.has_changed().unwrap());
+        assert!(
+            matches!(&*events.borrow_and_update(), SessionEvent::Rotated(s) if s == &stored("rotated-refresh"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn restore_invalid_input_and_non_transient_api_errors_fail() {
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    let mut events = service.session_stream();
+    events.borrow_and_update();
+    assert_eq!(
+        service.restore(stored("")).await,
+        Err(CoreError::InvalidInput)
+    );
+    assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
+    assert!(!events.has_changed().unwrap());
+    assert!(api.calls().is_empty());
+
+    for code in [
+        HttpErrorCode::InvalidRequest,
+        HttpErrorCode::NotFound,
+        HttpErrorCode::DeviceLimit,
+        HttpErrorCode::EmailNotVerified,
+        HttpErrorCode::InvalidCredentials,
+        HttpErrorCode::InvalidCode,
+        HttpErrorCode::HandleTaken,
+    ] {
+        api.refresh_error(CoreError::Api(code));
+        assert_eq!(
+            service.restore(stored("saved-refresh")).await,
+            Err(CoreError::Api(code))
+        );
+        assert!(!events.has_changed().unwrap());
+    }
+}
+
+#[tokio::test]
+async fn logout_after_offline_provisional_restore_signs_out_cleanly() {
+    // Online recovery during logout: revokes after private refresh and signs out.
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    api.refresh_error(CoreError::Network);
+    let saved = stored("saved-refresh");
+    assert_eq!(service.restore(saved.clone()).await, Ok(saved));
+    api.revoke_error(CoreError::Api(HttpErrorCode::Unauthorized));
+    service.logout().await.unwrap();
+    assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
+    assert_eq!(*service.session_stream().borrow(), SessionEvent::SignedOut);
+    assert_eq!(
+        api.calls(),
+        [
+            "refresh:saved-refresh",
+            "revoke::current",
+            "refresh:saved-refresh",
+            "revoke:rotated-access:current",
+        ]
+    );
+
+    // Offline logout: still clears local state and emits SignedOut.
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    api.refresh_error(CoreError::Network);
+    service.restore(stored("saved-refresh")).await.unwrap();
+    api.revoke_error(CoreError::Network);
+    assert_eq!(service.logout().await, Err(CoreError::Network));
+    assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
+    assert_eq!(*service.session_stream().borrow(), SessionEvent::SignedOut);
+}
+
+#[tokio::test]
+async fn interleaved_logout_and_login_during_gated_restore_serialize_cleanly() {
+    for fail_restore in [true, false] {
+        let api = Fake::default();
+        let service = std::sync::Arc::new(AccountService::new(api.clone()));
+        let (mut accepted, release) = api.gate_refresh();
+        if fail_restore {
+            api.refresh_error(CoreError::Network);
+        }
+
+        let restoring = {
+            let service = service.clone();
+            tokio::spawn(async move { service.restore(stored("gated-refresh")).await })
+        };
+        let started = support::within("the gated refresh", accepted.recv()).await;
+        assert_eq!(started.unwrap(), "gated-refresh");
+
+        let logging_out = {
+            let service = service.clone();
+            tokio::spawn(async move { service.logout().await })
+        };
+        let logging_in = {
+            let service = service.clone();
+            tokio::spawn(async move {
+                service
+                    .login(
+                        "alice".into(),
+                        "password123".into(),
+                        "android".into(),
+                        Some("Relay Android".into()),
+                    )
+                    .await
+            })
+        };
+        tokio::task::yield_now().await;
+        assert!(!logging_out.is_finished());
+        assert!(!logging_in.is_finished());
+
+        release.send(()).unwrap();
+        let restored = support::within("restore", restoring).await.unwrap();
+        assert!(restored.is_ok());
+        support::within("logout", logging_out)
+            .await
+            .unwrap()
+            .unwrap();
+        let logged_in = support::within("login", logging_in).await.unwrap().unwrap();
+        assert_eq!(logged_in, stored("refresh-secret"));
+        assert!(service.whoami().await.is_ok());
+        assert_eq!(
+            api.calls()
+                .iter()
+                .filter(|c| c.as_str() == "refresh:gated-refresh")
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn refresh_not_signed_in_does_not_sign_out() {
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    service.restore(stored("saved-refresh")).await.unwrap();
+    let mut events = service.session_stream();
+    events.borrow_and_update();
+
+    api.device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+    api.refresh_error(CoreError::NotSignedIn);
+    assert_eq!(service.list_devices().await, Err(CoreError::NotSignedIn));
+    assert!(service.whoami().await.is_ok());
+    assert!(!events.has_changed().unwrap());
+
+    // Restore returning NotSignedIn from refresh does not emit SignedOut either.
+    api.refresh_error(CoreError::NotSignedIn);
+    assert_eq!(
+        service.restore(stored("saved-refresh")).await,
+        Err(CoreError::NotSignedIn)
+    );
+    assert!(!events.has_changed().unwrap());
 }

@@ -52,7 +52,7 @@ impl fmt::Debug for Me {
 }
 
 impl Me {
-    fn encode(&self) -> String {
+    pub(crate) fn encode(&self) -> String {
         serde_json::json!({
             "user_id": self.user_id.to_string(),
             "handle": self.handle,
@@ -278,6 +278,8 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
                 .await
             {
                 Ok(page) => page,
+                // Differs from `CoreError::is_transient`: history backfill surfaces
+                // `RateLimited` instead of silently returning cached gaps.
                 Err(
                     CoreError::Network
                     | CoreError::Api(HttpErrorCode::Internal)

@@ -59,4 +59,27 @@ impl CoreError {
             Self::Internal => "internal",
         }
     }
+
+    /// Errors treated as transient when restoring or refreshing a session.
+    pub(crate) const fn is_transient(self) -> bool {
+        matches!(
+            self,
+            Self::Network
+                | Self::Internal
+                | Self::Api(HttpErrorCode::Internal | HttpErrorCode::RateLimited)
+        )
+    }
+
+    /// Errors proving the stored credentials are no longer accepted.
+    pub(crate) const fn is_credential_rejection(self) -> bool {
+        matches!(
+            self,
+            Self::NotSignedIn
+                | Self::Api(
+                    HttpErrorCode::Unauthorized
+                        | HttpErrorCode::InvalidToken
+                        | HttpErrorCode::TokenReused
+                )
+        )
+    }
 }

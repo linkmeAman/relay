@@ -83,7 +83,7 @@ impl DriverSupervisor {
     pub(crate) fn start(
         &self,
         token: CancellationToken,
-        spawn: impl FnOnce(CancellationToken) -> SyncHandle,
+        spawn: impl FnOnce(CancellationToken) -> Option<SyncHandle>,
         track: impl FnOnce(Forwarder) -> JoinHandle<()>,
     ) -> Option<Arc<DriverControl>> {
         self.start_with(token, spawn, track, false)
@@ -98,7 +98,7 @@ impl DriverSupervisor {
     pub(crate) fn start_explicit(
         &self,
         token: CancellationToken,
-        spawn: impl FnOnce(CancellationToken) -> SyncHandle,
+        spawn: impl FnOnce(CancellationToken) -> Option<SyncHandle>,
         track: impl FnOnce(Forwarder) -> JoinHandle<()>,
     ) -> Option<Arc<DriverControl>> {
         self.start_with(token, spawn, track, true)
@@ -117,7 +117,7 @@ impl DriverSupervisor {
     fn start_with(
         &self,
         token: CancellationToken,
-        spawn: impl FnOnce(CancellationToken) -> SyncHandle,
+        spawn: impl FnOnce(CancellationToken) -> Option<SyncHandle>,
         track: impl FnOnce(Forwarder) -> JoinHandle<()>,
         explicit: bool,
     ) -> Option<Arc<DriverControl>> {
@@ -141,8 +141,9 @@ impl DriverSupervisor {
             return None;
         }
         let control = Arc::new(DriverControl::new(token.clone()));
+        // `None`: the session it was asked for is gone, so nothing here changes.
+        let handle = spawn(token)?;
         self.state.send_replace(SyncState::Connecting);
-        let handle = spawn(token);
         let driver_state = handle.state.clone();
         let forwarder: Forwarder = Box::pin(forward(
             handle,
@@ -264,7 +265,7 @@ mod tests {
     struct Drivers(Arc<Mutex<Vec<FakeDriver>>>);
 
     impl Drivers {
-        fn spawner(&self) -> impl FnOnce(CancellationToken) -> SyncHandle {
+        fn spawner(&self) -> impl FnOnce(CancellationToken) -> Option<SyncHandle> {
             let drivers = self.clone();
             move |token| {
                 let changes = broadcast::channel(64).0;
@@ -275,7 +276,7 @@ mod tests {
                     state,
                     token,
                 });
-                handle
+                Some(handle)
             }
         }
         fn len(&self) -> usize {
