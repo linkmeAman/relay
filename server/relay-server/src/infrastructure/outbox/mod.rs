@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::sync::watch;
 
-/// Each receiver retains only the latest hint; durable events remain in PostgreSQL.
+/// Each receiver retains only the highest head; durable events remain in PostgreSQL.
 #[derive(Clone, Default)]
 pub struct InProcessWakeBus {
     users: Arc<Mutex<Subscribers>>,
@@ -34,7 +34,9 @@ impl WakeBus for InProcessWakeBus {
             if sender.receiver_count() == 0 {
                 users.remove(&user_id);
             } else {
-                sender.send_replace(Some(event_head));
+                // Hints can arrive out of order (`BE-018`): an older one must not hide a newer head,
+                // but it still notifies because it may be what restarts a failed catch-up.
+                sender.send_modify(|head| *head = (*head).max(Some(event_head)));
             }
         }
         Ok(())
@@ -100,7 +102,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wake_bus_is_latest_wins_and_isolates_users() {
+    async fn wake_bus_coalesces_wakes_and_isolates_users() {
         let bus = InProcessWakeBus::default();
         let alice = UserId("00000000-0000-0000-0000-000000000001".parse().unwrap());
         let bob = UserId("00000000-0000-0000-0000-000000000002".parse().unwrap());
@@ -122,6 +124,27 @@ mod tests {
         drop(second);
         bus.publish(alice, EventSeq(4)).await.unwrap();
         assert_eq!(*bus.subscribe(alice).await.unwrap().borrow(), None);
+    }
+
+    #[tokio::test]
+    async fn wake_bus_keeps_the_highest_head_and_always_notifies() {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let bus = InProcessWakeBus::default();
+            let user = UserId("00000000-0000-0000-0000-000000000001".parse().unwrap());
+            let mut rx = bus.subscribe(user).await.unwrap();
+            bus.publish(user, EventSeq(2)).await.unwrap();
+            bus.publish(user, EventSeq(1)).await.unwrap();
+            assert_eq!(*rx.borrow_and_update(), Some(EventSeq(2)));
+            for older_or_equal in [1, 2] {
+                bus.publish(user, EventSeq(older_or_equal)).await.unwrap();
+                assert!(rx.has_changed().unwrap());
+                assert_eq!(*rx.borrow_and_update(), Some(EventSeq(2)));
+            }
+            bus.publish(user, EventSeq(3)).await.unwrap();
+            assert_eq!(*rx.borrow_and_update(), Some(EventSeq(3)));
+        })
+        .await
+        .unwrap();
     }
 }
 
