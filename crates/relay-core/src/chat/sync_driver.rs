@@ -8,16 +8,16 @@ use crate::{
     AccountApi, AccountService, CoreError, SessionIdentity,
     account::session::{SessionSnapshot, SessionStamp},
 };
-use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber};
+use relay_domain::{ClientMessageId, ConversationId, MessageId, SequenceNumber, UserId};
 use relay_network::ws::{DEAD_CONNECTION_TIMEOUT, Reconnector, ServerFrame as WireFrame, WsError};
 use relay_protocol::{
     ConversationRead, ErrorCode, ErrorFrame, EventType, MessageSend, SyncAck, SyncHello,
     http::HistoryQuery,
 };
-use relay_storage::{ConfirmedMessage, ConversationRow, PendingStatus};
+use relay_storage::{ConfirmedMessage, ConversationRow, PendingStatus, ReceiptEvent, ReceiptKind};
 use relay_sync::{Action, Input, ServerFrame, SyncMachine};
 use std::{
-    collections::{HashMap, VecDeque, hash_map::RandomState},
+    collections::{HashMap, HashSet, VecDeque, hash_map::RandomState},
     hash::BuildHasher,
     sync::Arc,
     time::Duration,
@@ -484,8 +484,20 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 biased;
                 _ = self.cancel.cancelled() => return,
                 result = async {
-                    let cursor = self.store.run(|s| s.cursor()).await?;
+                    let (cursor, known) = self
+                        .store
+                        .run(|s| Ok((s.cursor()?, s.conversation_receipt_states()?)))
+                        .await?;
                     let mut machine = SyncMachine::for_user(cursor, self.session.identity.user_id);
+                    for conv in known {
+                        machine.handle(Input::ConversationKnown {
+                            conversation_id: conv.id,
+                            peer_user_id: conv.peer_user_id,
+                            peer_delivered_sequence: conv.cursors.peer_delivered_sequence,
+                            peer_read_sequence: conv.cursors.peer_read_sequence,
+                            synced_read_sequence: conv.cursors.synced_read_sequence,
+                        });
+                    }
                     let mut conversations = HashMap::new();
                     let Some(_) = self
                         .load_pending(&mut machine, &mut conversations)
@@ -738,6 +750,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut cache = HashMap::new();
         let mut requests = HashMap::new();
         let mut read_requests = ReadRequests::default();
+        let mut refreshed_receipts: HashSet<(ConversationId, Option<UserId>)> = HashSet::new();
         if wakeups.send_pause.is_some() {
             // The previous socket failed mid-wait; this one still owes the rest of it.
             machine.handle(Input::SendsPaused);
@@ -831,34 +844,61 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         }
                     }
                     Action::ApplyBatch { events, new_cursor } => {
-                        let required: Vec<_> = events
-                            .iter()
-                            .filter(|e| {
-                                matches!(
-                                    e.event_type,
-                                    EventType::MessageNew | EventType::ConversationCreated
-                                )
-                            })
-                            .map(|e| e.conversation_id)
-                            .collect();
+                        let mut required = Vec::new();
                         let mut messages = Vec::new();
+                        let mut receipts = Vec::new();
                         for event in events {
-                            if event.event_type == EventType::MessageNew {
-                                messages.push(
-                                    cache.remove(&event.event_seq).ok_or(CoreError::Internal)?,
-                                );
+                            match event.event_type {
+                                EventType::MessageNew => {
+                                    required.push(event.conversation_id);
+                                    messages.push(
+                                        cache
+                                            .remove(&event.event_seq)
+                                            .ok_or(CoreError::Internal)?,
+                                    );
+                                }
+                                EventType::ConversationCreated => {
+                                    required.push(event.conversation_id);
+                                }
+                                EventType::MessageDelivered => {
+                                    receipts.push(ReceiptEvent {
+                                        conversation_id: event.conversation_id,
+                                        actor_id: event.actor_id,
+                                        kind: ReceiptKind::Delivered,
+                                        sequence_number: event.sequence_number,
+                                    });
+                                }
+                                EventType::MessageRead => {
+                                    receipts.push(ReceiptEvent {
+                                        conversation_id: event.conversation_id,
+                                        actor_id: event.actor_id,
+                                        kind: ReceiptKind::Read,
+                                        sequence_number: event.sequence_number,
+                                    });
+                                }
+                                _ => {}
                             }
                         }
-                        let conversations: Vec<_> = messages
+                        let with_messages: Vec<_> = messages
                             .iter()
                             .map(|m: &ConfirmedMessage| m.conversation_id)
                             .collect();
-                        let rows = match self.ensure_conversations(&required, &conversations).await
+                        let rows = match self
+                            .ensure_conversations(
+                                &required,
+                                &with_messages,
+                                &receipts,
+                                &mut refreshed_receipts,
+                            )
+                            .await
                         {
                             Ok(Some(rows)) => Some(rows),
                             Ok(None) => return Ok(Disconnect::Stop),
                             Err(_) if self.cancel.is_cancelled() => {
                                 return Ok(Disconnect::Stop);
+                            }
+                            Err(error) if error.is_credential_rejection() => {
+                                return Ok(Disconnect::Revoked);
                             }
                             Err(_) => None,
                         };
@@ -870,29 +910,42 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 let own = self.session.identity.user_id;
                                 let written = self
                                     .write(move |s| {
-                                        s.apply_batch_with_conversations(
-                                            &rows, &messages, new_cursor, own,
+                                        s.apply_batch_with_effects(
+                                            &rows, &messages, &receipts, new_cursor, own,
                                         )
                                     })
                                     .await;
                                 match written {
                                     Ok(None) => return Ok(Disconnect::Stop),
-                                    written => written.map(|_| ()),
+                                    Ok(Some(effects)) => Ok(effects),
+                                    Err(err) => Err(err),
                                 }
                             }
                             None => Err(CoreError::Internal),
                         };
+                        let mut produced = Vec::new();
                         let follow = match applied {
-                            Ok(()) => {
-                                for id in conversations {
+                            Ok(effects) => {
+                                for id in effects.affected_conversations {
                                     let _ = self.changes.send(ChatChange::MessagesChanged(id));
                                 }
                                 let _ = self.changes.send(ChatChange::ConversationsChanged);
+                                for conv in effects.conversations {
+                                    produced.extend(machine.handle(Input::ConversationKnown {
+                                        conversation_id: conv.id,
+                                        peer_user_id: conv.peer_user_id,
+                                        peer_delivered_sequence:
+                                            conv.cursors.peer_delivered_sequence,
+                                        peer_read_sequence: conv.cursors.peer_read_sequence,
+                                        synced_read_sequence: conv.cursors.synced_read_sequence,
+                                    }));
+                                }
                                 Input::BatchApplied { up_to: new_cursor }
                             }
                             Err(_) => Input::BatchFailed,
                         };
-                        for next in machine.handle(follow).into_iter().rev() {
+                        produced.extend(machine.handle(follow));
+                        for next in produced.into_iter().rev() {
                             actions.push_front(next);
                         }
                         read_requests.prune_confirmed(machine);
@@ -1294,18 +1347,22 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         }))
     }
 
-    /// Fetches summaries missing locally for `ids`. Message conversations must
-    /// exist (messages reference them); a `conversation.created` ID absent from
-    /// the server list is skipped rather than stalling the event stream.
+    /// Fetches summaries missing locally for `ids`, and refreshes summaries on best effort
+    /// when a receipt event mentions an unknown conversation, an unknown/missing actor, or
+    /// a missing sequence (`ADR-053`). Optional receipt-only refreshes inspect at most one
+    /// list page and ignore transient list failures; required lookups follow `next_cursor`
+    /// until found (failing on repeated cursors or missing message conversations).
     async fn ensure_conversations(
         &self,
         ids: &[ConversationId],
         with_messages: &[ConversationId],
+        receipts: &[ReceiptEvent],
+        refreshed_receipts: &mut HashSet<(ConversationId, Option<UserId>)>,
     ) -> Result<Option<Vec<ConversationRow>>, CoreError> {
         if self.cancel.is_cancelled() {
             return Ok(None);
         }
-        if ids.is_empty() {
+        if ids.is_empty() && receipts.is_empty() {
             return Ok(Some(Vec::new()));
         }
         let Some(local) = cancellable(&self.cancel, self.store.run(|s| s.conversations())).await
@@ -1313,34 +1370,88 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             return Ok(None);
         };
         let local = local?;
-        let missing: Vec<_> = ids
-            .iter()
-            .filter(|id| !local.iter().any(|c| c.id == **id))
-            .copied()
-            .collect();
-        if missing.is_empty() {
+        let own = self.session.identity.user_id;
+        let mut missing: Vec<ConversationId> = Vec::new();
+        for id in ids {
+            if !local.iter().any(|c| c.id == *id) && !missing.contains(id) {
+                missing.push(*id);
+            }
+        }
+        let mut refresh: Vec<ConversationId> = Vec::new();
+        let mut new_receipt_keys: Vec<(ConversationId, Option<UserId>)> = Vec::new();
+        for r in receipts {
+            let key = (r.conversation_id, r.actor_id);
+            let local_conv = local.iter().find(|c| c.id == r.conversation_id);
+            let needs_refresh = match (local_conv, r.actor_id, r.sequence_number) {
+                (Some(c), Some(actor), Some(_)) => actor != own && actor != c.peer_user_id,
+                _ => true,
+            };
+            if needs_refresh && !refreshed_receipts.contains(&key) {
+                if !refresh.contains(&r.conversation_id) {
+                    refresh.push(r.conversation_id);
+                }
+                new_receipt_keys.push(key);
+            }
+        }
+        if missing.is_empty() && refresh.is_empty() {
             return Ok(Some(Vec::new()));
         }
         let mut rows: Vec<ConversationRow> = Vec::new();
         let mut cursor = None;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
         loop {
-            let Some(page) = self
+            let page = match self
                 .account
                 .with_session_access_cancellable(self.session, Some(&self.cancel), |access| {
                     self.api.list_conversations(access, cursor.clone())
                 })
-                .await?
-            else {
-                return Ok(None);
+                .await
+            {
+                Ok(Some(page)) => page,
+                Ok(None) => return Ok(None),
+                Err(error) => {
+                    if self.cancel.is_cancelled() {
+                        return Ok(None);
+                    }
+                    if error.is_credential_rejection() {
+                        return Err(error);
+                    }
+                    if missing.is_empty() {
+                        // Best-effort summary refresh failed; advance contiguous cursor
+                        // without inventing receipt state (ADR-053 / P4).
+                        refreshed_receipts.extend(new_receipt_keys);
+                        return Ok(Some(Vec::new()));
+                    }
+                    return Err(error);
+                }
             };
-            for summary in page.conversations {
-                let row = conversation_row(summary);
-                if missing.contains(&row.id) && !rows.iter().any(|r| r.id == row.id) {
-                    rows.push(row);
+            if self.cancel.is_cancelled() {
+                return Ok(None);
+            }
+            for mut row in page.conversations.into_iter().map(conversation_row) {
+                if missing.contains(&row.id) || refresh.contains(&row.id) {
+                    match rows.iter_mut().find(|r| r.id == row.id) {
+                        Some(earlier) => {
+                            row.reported = row.reported.or(earlier.reported);
+                            *earlier = row;
+                        }
+                        None => rows.push(row),
+                    }
                 }
             }
+            // Optional refresh reads a single page and never follows `next_cursor`;
+            // required lookups stop as soon as every missing row has been found.
+            if missing.iter().all(|id| rows.iter().any(|r| r.id == *id)) {
+                refreshed_receipts.extend(new_receipt_keys);
+                return Ok(Some(rows));
+            }
             match page.next_cursor {
-                Some(next) => cursor = Some(next),
+                Some(next) => {
+                    if !seen_cursors.insert(next.clone()) {
+                        return Err(CoreError::Internal);
+                    }
+                    cursor = Some(next);
+                }
                 None => {
                     let found = |id: &ConversationId| {
                         local.iter().any(|c| c.id == *id) || rows.iter().any(|r| r.id == *id)
@@ -1348,6 +1459,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     if !with_messages.iter().all(found) {
                         return Err(CoreError::Internal);
                     }
+                    refreshed_receipts.extend(new_receipt_keys);
                     return Ok(Some(rows));
                 }
             }
@@ -2922,5 +3034,259 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn driver_machine_and_store_receipt_positions_agree_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let (own, _, _, conv) = test_ids();
+        let peer: UserId = "00000000-0000-0000-0000-000000000011".parse().unwrap();
+        let unknown: UserId = "00000000-0000-0000-0000-000000000999".parse().unwrap();
+        let (store, account) = setup_store_and_account(&path, &[]).await;
+        let session = account.session_stamp().await.unwrap();
+        let cancel = CancellationToken::new();
+        let (changes, _) = broadcast::channel(super::CHAT_CHANGE_CAPACITY);
+        let (state_tx, _) = watch::channel(SyncState::CatchingUp);
+        let driver = super::Driver {
+            api: CountingChatApi::default(),
+            account: account.clone(),
+            store: store.clone(),
+            session,
+            changes,
+            state: state_tx,
+            cancel: cancel.clone(),
+        };
+
+        let init_machine = || async {
+            let (cursor, known) = store
+                .run(|s| Ok((s.cursor()?, s.conversation_receipt_states()?)))
+                .await
+                .unwrap();
+            let mut m = SyncMachine::for_user(cursor, own);
+            for c in known {
+                m.handle(Input::ConversationKnown {
+                    conversation_id: c.id,
+                    peer_user_id: c.peer_user_id,
+                    peer_delivered_sequence: c.cursors.peer_delivered_sequence,
+                    peer_read_sequence: c.cursors.peer_read_sequence,
+                    synced_read_sequence: c.cursors.synced_read_sequence,
+                });
+            }
+            m
+        };
+
+        let mut machine = init_machine().await;
+        let outbound = Notify::new();
+        let mut wakeups = Wakeups {
+            outbound: &outbound,
+            send_pause: None,
+            paced: false,
+            caught_up: false,
+        };
+        let mut conversations = HashMap::new();
+        let (tx1, rx1) = mpsc::channel(8);
+        for ev in [
+            Event {
+                event_seq: EventSeq(1),
+                event_type: EventType::MessageDelivered,
+                conversation_id: conv,
+                message_id: None,
+                sequence_number: Some(SequenceNumber(4)),
+                actor_id: Some(peer),
+            },
+            Event {
+                event_seq: EventSeq(2),
+                event_type: EventType::MessageRead,
+                conversation_id: conv,
+                message_id: None,
+                sequence_number: Some(SequenceNumber(3)),
+                actor_id: Some(own),
+            },
+            Event {
+                event_seq: EventSeq(3),
+                event_type: EventType::MessageRead,
+                conversation_id: conv,
+                message_id: None,
+                sequence_number: Some(SequenceNumber(9)),
+                actor_id: Some(unknown),
+            },
+        ] {
+            tx1.send(Ok(WireFrame::Event(ev))).await.unwrap();
+        }
+        tx1.send(Ok(WireFrame::SyncCaughtUp {
+            request_id: None,
+            payload: SyncCaughtUp { head: EventSeq(3) },
+        }))
+        .await
+        .unwrap();
+        tx1.send(Err(WsError::Closed(4010))).await.unwrap();
+
+        struct AckOkSender;
+        impl SyncSender for AckOkSender {
+            async fn send_message(&self, _: MessageSend) -> Result<String, WsError> {
+                unreachable!()
+            }
+            async fn send_hello(&self, _: SyncHello) -> Result<(), WsError> {
+                Ok(())
+            }
+            async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
+                Ok(())
+            }
+            async fn send_conversation_read(&self, _: ConversationRead) -> Result<String, WsError> {
+                unreachable!()
+            }
+            async fn send_auth_refresh(&self, _: AuthRefresh) -> Result<(), WsError> {
+                Ok(())
+            }
+            async fn close(&self) -> Result<(), WsError> {
+                Ok(())
+            }
+        }
+
+        let mut receiver1 = QueueReceiver {
+            rx: rx1,
+            recv_calls: 0,
+            on_recv: None,
+        };
+        let _ = driver
+            .connected(
+                &mut machine,
+                &mut conversations,
+                &AckOkSender,
+                &mut receiver1,
+                &mut wakeups,
+                "access-0",
+            )
+            .await;
+
+        let stored = store
+            .run(move |s| s.receipt_cursors(conv))
+            .await
+            .unwrap()
+            .unwrap();
+        let before_restart = machine.receipt_state(conv);
+        assert_eq!(
+            before_restart.peer_delivered_sequence,
+            stored.peer_delivered_sequence
+        );
+        assert_eq!(before_restart.peer_read_sequence, stored.peer_read_sequence);
+        assert_eq!(
+            before_restart.synced_read_sequence,
+            stored.synced_read_sequence
+        );
+        assert_eq!(
+            (
+                before_restart.peer_delivered_sequence.0,
+                before_restart.peer_read_sequence.0,
+                before_restart.synced_read_sequence.0,
+            ),
+            (4, 0, 3)
+        );
+
+        // Restart: fresh SyncMachine initialized from store agrees with pre-restart state and SQLite.
+        let restarted = init_machine().await;
+        assert_eq!(restarted.cursor(), EventSeq(3));
+        assert_eq!(restarted.receipt_state(conv), before_restart);
+    }
+
+    #[tokio::test]
+    async fn ensure_conversations_does_not_hide_cancellation_or_ended_session() {
+        use relay_storage::{ConversationRow, ReceiptEvent, ReceiptKind, ReportedCursors};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let (own, _, _, conv) = test_ids();
+        let peer: UserId = "00000000-0000-0000-0000-000000000011".parse().unwrap();
+        let unknown: UserId = "00000000-0000-0000-0000-000000000999".parse().unwrap();
+        let (store, account) = setup_store_and_account(&path, &[]).await;
+        let session = account.session_stamp().await.unwrap();
+        store
+            .run(move |s| {
+                s.upsert_conversation(&ConversationRow {
+                    id: conv,
+                    peer_user_id: peer,
+                    peer_handle: "peer".into(),
+                    last_sequence: SequenceNumber(8),
+                    last_activity: "2026-12-09T00:00:00Z".into(),
+                    reported: ReportedCursors::default(),
+                })
+            })
+            .await
+            .unwrap();
+        let receipt = [ReceiptEvent {
+            conversation_id: conv,
+            actor_id: Some(unknown),
+            kind: ReceiptKind::Read,
+            sequence_number: Some(SequenceNumber(8)),
+        }];
+
+        // Cancelled during best-effort list failure returns Ok(None), not Ok(Some(_)).
+        let cancel_on_list = CancellationToken::new();
+        struct CancelOnListApi(CancellationToken);
+        impl ChatApi for CancelOnListApi {
+            async fn open_direct(
+                &self,
+                _: String,
+                _: String,
+            ) -> Result<ConversationSummary, CoreError> {
+                unreachable!()
+            }
+            async fn list_conversations(
+                &self,
+                _: String,
+                _: Option<String>,
+            ) -> Result<ConversationListResponse, CoreError> {
+                self.0.cancel();
+                Err(CoreError::Network)
+            }
+            async fn history(
+                &self,
+                _: String,
+                _: ConversationId,
+                _: HistoryQuery,
+            ) -> Result<ConversationMessagesResponse, CoreError> {
+                unreachable!()
+            }
+        }
+        let (changes, _) = broadcast::channel(super::CHAT_CHANGE_CAPACITY);
+        let (state_tx, _) = watch::channel(SyncState::CatchingUp);
+        let driver1 = super::Driver {
+            api: CancelOnListApi(cancel_on_list.clone()),
+            account: account.clone(),
+            store: store.clone(),
+            session,
+            changes: changes.clone(),
+            state: state_tx.clone(),
+            cancel: cancel_on_list,
+        };
+        let mut seen = std::collections::HashSet::new();
+        assert!(matches!(
+            driver1
+                .ensure_conversations(&[], &[], &receipt, &mut seen)
+                .await,
+            Ok(None)
+        ));
+        assert!(seen.is_empty());
+
+        // Ended session / credential rejection propagates Err, not Ok(Some(_)).
+        account.clear().await;
+        let driver2 = super::Driver {
+            api: CancelOnListApi(CancellationToken::new()),
+            account,
+            store,
+            session,
+            changes,
+            state: state_tx,
+            cancel: CancellationToken::new(),
+        };
+        let mut seen2 = std::collections::HashSet::new();
+        let err = driver2
+            .ensure_conversations(&[], &[], &receipt, &mut seen2)
+            .await
+            .unwrap_err();
+        assert!(err.is_credential_rejection());
+        assert!(seen2.is_empty());
+        let _ = own;
     }
 }

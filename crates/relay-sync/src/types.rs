@@ -1,6 +1,6 @@
 //! Input and action ports for transport and atomic storage adapters.
 
-use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber};
+use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use relay_protocol::{ErrorCode, ErrorFrame, Event, MessageAccepted, SyncCaughtUp};
 
 /// Server-confirmed and locally requested receipt cursors for one conversation.
@@ -132,6 +132,22 @@ pub enum Input {
         conversation_id: ConversationId,
         /// Highest own read sequence confirmed by the server.
         last_read_sequence: SequenceNumber,
+    },
+    /// Register a direct conversation's peer user id and stored confirmed receipt cursors.
+    ///
+    /// Keeps in-memory receipt attribution and positions aligned with durable storage
+    /// without guessing unknown actors (`ADR-053`).
+    ConversationKnown {
+        /// Conversation identifier.
+        conversation_id: ConversationId,
+        /// Direct peer user id for receipt attribution.
+        peer_user_id: UserId,
+        /// Server-confirmed peer delivery cursor.
+        peer_delivered_sequence: SequenceNumber,
+        /// Server-confirmed peer read cursor.
+        peer_read_sequence: SequenceNumber,
+        /// Server-confirmed own read cursor.
+        synced_read_sequence: SequenceNumber,
     },
 }
 

@@ -132,6 +132,46 @@ pub struct ReceiptCursors {
     /// The peer's read cursor.
     pub peer_read_sequence: SequenceNumber,
 }
+/// Receipt kind carried in an event batch (`ADR-053`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiptKind {
+    /// A participant device acknowledged delivery up to `sequence_number`.
+    Delivered,
+    /// A participant read up to `sequence_number`.
+    Read,
+}
+/// One receipt event in an event batch, applied atomically with the event cursor (`CE-029`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceiptEvent {
+    /// Conversation the receipt refers to.
+    pub conversation_id: ConversationId,
+    /// Acting user, when supplied on the event (`ADR-053 §1`).
+    pub actor_id: Option<UserId>,
+    /// Delivery or read receipt.
+    pub kind: ReceiptKind,
+    /// Sequence number covered by the receipt, when supplied on the event.
+    pub sequence_number: Option<SequenceNumber>,
+}
+/// Committed direct-conversation peer identity and cursors (`ADR-053`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommittedConversation {
+    /// Conversation identifier.
+    pub id: ConversationId,
+    /// Direct peer user id for receipt attribution.
+    pub peer_user_id: UserId,
+    /// Server-confirmed receipt cursors.
+    pub cursors: ReceiptCursors,
+    /// Local read cursor.
+    pub last_read_sequence: SequenceNumber,
+}
+/// Outcome of [`Store::apply_batch_with_effects`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchEffects {
+    /// Conversations whose messages or receipt cursors changed in the batch.
+    pub affected_conversations: Vec<ConversationId>,
+    /// Committed state for known conversations referenced by the batch.
+    pub conversations: Vec<CommittedConversation>,
+}
 /// Who wrote the newest item of a conversation (ADR-032 §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
@@ -371,6 +411,15 @@ impl Store {
                 reported: ReportedCursors::default(),
             })
         })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+    /// Known direct conversations with their peer id and stored receipt cursors (ADR-053 §3).
+    pub fn conversation_receipt_states(&self) -> Result<Vec<CommittedConversation>, StorageError> {
+        let mut s = self.conn.prepare(
+            "SELECT id, peer_user_id, synced_read_sequence, peer_delivered_sequence, peer_read_sequence, last_read_sequence \
+             FROM conversations ORDER BY last_activity DESC, id",
+        )?;
+        let rows = s.query_map([], decode_committed_conversation)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
     /// The server-confirmed cursors of one conversation, if it is known (ADR-053 §3).
@@ -633,30 +682,70 @@ impl Store {
         new_cursor: EventSeq,
         self_user_id: UserId,
     ) -> Result<(), StorageError> {
-        self.apply_batch_with_conversations(&[], batch, new_cursor, self_user_id)
+        self.apply_batch_with_effects(&[], batch, &[], new_cursor, self_user_id)?;
+        Ok(())
     }
-    /// Atomically materializes conversation/message events and their cursor (CE-029).
-    pub fn apply_batch_with_conversations(
+    /// Atomically applies conversations, messages, receipt effects, and `event_cursor`,
+    /// returning committed conversation states and affected chats (`CE-029`, `ADR-053`).
+    pub fn apply_batch_with_effects(
         &mut self,
         conversations: &[ConversationRow],
         batch: &[ConfirmedMessage],
+        receipts: &[ReceiptEvent],
         new_cursor: EventSeq,
         self_user_id: UserId,
-    ) -> Result<(), StorageError> {
+    ) -> Result<BatchEffects, StorageError> {
         let cursor = encode_sequence(new_cursor.0)?;
         let tx = self.conn.transaction()?;
+        let mut affected_conversations = Vec::new();
+        let mut referenced = Vec::new();
+        let mut track_ref = |id: ConversationId| {
+            if !referenced.contains(&id) {
+                referenced.push(id);
+            }
+        };
+        let mut track_affected = |id: ConversationId| {
+            if !affected_conversations.contains(&id) {
+                affected_conversations.push(id);
+            }
+        };
         for conversation in conversations {
+            track_ref(conversation.id);
+            let prev = receipt_cursors_tx(&tx, conversation.id)?;
             upsert_conversation(&tx, conversation)?;
+            if let Some(prev) = prev
+                && let Some(next) = receipt_cursors_tx(&tx, conversation.id)?
+                && next != prev
+            {
+                track_affected(conversation.id);
+            }
         }
         for message in batch {
+            track_ref(message.conversation_id);
+            track_affected(message.conversation_id);
             upsert_message(&tx, message, self_user_id)?;
+        }
+        for receipt in receipts {
+            track_ref(receipt.conversation_id);
+            if apply_receipt(&tx, receipt, self_user_id)? {
+                track_affected(receipt.conversation_id);
+            }
         }
         tx.execute(
             "UPDATE sync_state SET event_cursor = max(event_cursor, ?1) WHERE id = 1",
             [cursor],
         )?;
+        let mut committed = Vec::with_capacity(referenced.len());
+        for id in referenced {
+            if let Some(state) = committed_conversation_tx(&tx, id)? {
+                committed.push(state);
+            }
+        }
         tx.commit()?;
-        Ok(())
+        Ok(BatchEffects {
+            affected_conversations,
+            conversations: committed,
+        })
     }
     /// Replaces conversations and messages with a snapshot, keeping pending sends.
     pub fn reset_snapshot(
@@ -799,6 +888,109 @@ fn update_activity(conn: &Connection, m: &ConfirmedMessage) -> Result<(), Storag
         params![m.conversation_id.to_string(), m.created_at],
     )?;
     Ok(())
+}
+fn decode_committed_conversation(r: &Row<'_>) -> rusqlite::Result<CommittedConversation> {
+    Ok(CommittedConversation {
+        id: decode_id(r, 0)?,
+        peer_user_id: decode_id(r, 1)?,
+        cursors: ReceiptCursors {
+            synced_read_sequence: SequenceNumber(decode_sequence(r, 2)?),
+            peer_delivered_sequence: SequenceNumber(decode_sequence(r, 3)?),
+            peer_read_sequence: SequenceNumber(decode_sequence(r, 4)?),
+        },
+        last_read_sequence: SequenceNumber(decode_sequence(r, 5)?),
+    })
+}
+fn receipt_cursors_tx(
+    conn: &Connection,
+    id: ConversationId,
+) -> Result<Option<ReceiptCursors>, StorageError> {
+    Ok(conn
+        .query_row(
+            "SELECT synced_read_sequence, peer_delivered_sequence, peer_read_sequence FROM conversations WHERE id = ?1",
+            [id.to_string()],
+            |r| {
+                Ok(ReceiptCursors {
+                    synced_read_sequence: SequenceNumber(decode_sequence(r, 0)?),
+                    peer_delivered_sequence: SequenceNumber(decode_sequence(r, 1)?),
+                    peer_read_sequence: SequenceNumber(decode_sequence(r, 2)?),
+                })
+            },
+        )
+        .optional()?)
+}
+fn committed_conversation_tx(
+    conn: &Connection,
+    id: ConversationId,
+) -> Result<Option<CommittedConversation>, StorageError> {
+    Ok(conn
+        .query_row(
+            "SELECT id, peer_user_id, synced_read_sequence, peer_delivered_sequence, peer_read_sequence, last_read_sequence \
+             FROM conversations WHERE id = ?1",
+            [id.to_string()],
+            decode_committed_conversation,
+        )
+        .optional()?)
+}
+/// Applies one receipt event monotonically inside the batch transaction (ADR-053 §3).
+///
+/// Only actors unambiguously matching `self_user_id` or the stored direct `peer_user_id`
+/// advance cursors; missing or unknown actors, missing sequences, and unknown chats leave
+/// receipt state unchanged so the event cursor still advances cleanly.
+fn apply_receipt(
+    conn: &Connection,
+    receipt: &ReceiptEvent,
+    self_user_id: UserId,
+) -> Result<bool, StorageError> {
+    let (Some(actor_id), Some(seq)) = (receipt.actor_id, receipt.sequence_number) else {
+        return Ok(false);
+    };
+    if actor_id == self_user_id && receipt.kind == ReceiptKind::Delivered {
+        return Ok(false);
+    }
+    let cid_str = receipt.conversation_id.to_string();
+    let Some(peer_user_id): Option<UserId> = conn
+        .query_row(
+            "SELECT peer_user_id FROM conversations WHERE id = ?1",
+            [&cid_str],
+            |r| decode_id(r, 0),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    if actor_id != self_user_id && actor_id != peer_user_id {
+        return Ok(false);
+    }
+    let seq_i64 = encode_sequence(seq.0)?;
+    if actor_id == self_user_id {
+        let changed = conn.execute(
+            "UPDATE conversations SET \
+             synced_read_sequence = max(synced_read_sequence, ?2), \
+             last_read_sequence = max(last_read_sequence, min(?2, last_sequence)) \
+             WHERE id = ?1 AND (synced_read_sequence < ?2 OR last_read_sequence < min(?2, last_sequence))",
+            params![cid_str, seq_i64],
+        )? > 0;
+        Ok(changed)
+    } else {
+        let changed = match receipt.kind {
+            ReceiptKind::Delivered => {
+                conn.execute(
+                    "UPDATE conversations SET peer_delivered_sequence = max(peer_delivered_sequence, ?2) \
+                     WHERE id = ?1 AND peer_delivered_sequence < ?2",
+                    params![cid_str, seq_i64],
+                )? > 0
+            }
+            ReceiptKind::Read => {
+                conn.execute(
+                    "UPDATE conversations SET peer_read_sequence = max(peer_read_sequence, ?2) \
+                     WHERE id = ?1 AND peer_read_sequence < ?2",
+                    params![cid_str, seq_i64],
+                )? > 0
+            }
+        };
+        Ok(changed)
+    }
 }
 fn insert_message(conn: &Connection, m: &ConfirmedMessage) -> Result<usize, StorageError> {
     Ok(conn.execute("INSERT INTO messages (id, conversation_id, sender_id, client_message_id, sequence_number, body, created_at, parked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING", params![m.id.to_string(), m.conversation_id.to_string(), m.sender_id.to_string(), m.client_message_id.to_string(), encode_sequence(m.sequence_number.0)?, m.body, m.created_at, m.parked])?)
