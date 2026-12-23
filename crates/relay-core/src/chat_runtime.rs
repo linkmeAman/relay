@@ -5,6 +5,7 @@ use crate::{
     account::session::{SessionSnapshot, SessionStamp},
     chat::{
         Me,
+        store::RetiredStore,
         sync_driver::{CHAT_CHANGE_CAPACITY, ChatChange},
     },
 };
@@ -66,6 +67,8 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
     config: Option<ChatConfig>,
     session: Option<SessionStamp>,
     service: Option<(SessionStamp, Arc<ChatService<NetworkChatApi, B>>)>,
+    /// One slot is enough: `get` waits for it and empties it before installing another service.
+    retired: Option<RetiredStore>,
     recovery: Arc<tokio::sync::Mutex<()>>,
     me_clear: Arc<tokio::sync::Mutex<()>>,
     driver: Option<Arc<DriverControl>>,
@@ -75,6 +78,9 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
     changes: tokio::sync::broadcast::Sender<ChatChange>,
     #[cfg(test)]
     me_delete_hook: Option<MeDeleteHook>,
+    /// Told when an open finds the retired store still busy.
+    #[cfg(test)]
+    barrier_blocked: Option<tokio::sync::mpsc::UnboundedSender<()>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +103,7 @@ impl<B: AccountApi> ChatRuntime<B> {
             config: None,
             session: None,
             service: None,
+            retired: None,
             recovery: Arc::new(tokio::sync::Mutex::new(())),
             me_clear: Arc::new(tokio::sync::Mutex::new(())),
             driver: None,
@@ -104,6 +111,8 @@ impl<B: AccountApi> ChatRuntime<B> {
             changes,
             #[cfg(test)]
             me_delete_hook: None,
+            #[cfg(test)]
+            barrier_blocked: None,
         }
     }
 
@@ -111,8 +120,15 @@ impl<B: AccountApi> ChatRuntime<B> {
         self.stop_driver();
         self.started_for = None;
         self.session = None;
-        self.service = None;
+        self.drop_service();
         self.config = None;
+    }
+
+    /// The only way a service is dropped: the next open must wait for its store.
+    fn drop_service(&mut self) {
+        if let Some((_, service)) = self.service.take() {
+            self.retired = Some(service.store.retire());
+        }
     }
 
     fn stop_driver(&mut self) {
@@ -186,7 +202,7 @@ impl<B: AccountApi> ChatRuntime<B> {
             .is_some_and(|(current, _)| Some(*current) != session)
         {
             self.stop_driver();
-            self.service = None;
+            self.drop_service();
         }
     }
 
@@ -208,7 +224,7 @@ impl<B: AccountApi> ChatRuntime<B> {
         let config = ChatConfig { data_dir, key };
         if self.config.as_ref() != Some(&config) {
             self.stop_driver();
-            self.service = None;
+            self.drop_service();
             self.config = Some(config);
         }
         Ok(())
@@ -225,7 +241,7 @@ impl<B: AccountApi> ChatRuntime<B> {
             Ok(stamp) => stamp,
             Err(error) => {
                 self.stop_driver();
-                self.service = None;
+                self.drop_service();
                 self.session = None;
                 return Err(error);
             }
@@ -248,12 +264,22 @@ impl<B: AccountApi> ChatRuntime<B> {
             return Ok(service.clone());
         }
         self.stop_driver();
+        self.drop_service();
         let config = self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
-        self.service = None;
         let recovery_path = config
             .data_dir
             .join(format!("relay-{}.db", stamp.identity.user_id));
         let key = config.key;
+        // An old write that already passed its session check finishes before the new open.
+        if let Some(retired) = &self.retired {
+            retired
+                .settle(
+                    #[cfg(test)]
+                    self.barrier_blocked.clone(),
+                )
+                .await?;
+            self.retired = None;
+        }
         let exclusive = self.recovery.clone().lock_owned().await;
         let (store, outcome) = tokio::task::spawn_blocking(move || {
             // Recovery cannot be aborted; retain serialization after caller cancellation.
@@ -2427,6 +2453,123 @@ mod tests {
             }
         })
         .await;
+    }
+
+    /// An old write that has passed its session check is inside its operation when the
+    /// same account signs in again; the next open must wait for it.
+    async fn open_waits_for_the_old_write(signed_out_between: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        account.restore(stored("first")).await.unwrap();
+        let session = account.session_stamp().await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let store = chat
+            .get(account.clone(), me_api())
+            .await
+            .unwrap()
+            .store
+            .clone();
+
+        let (inside_tx, inside_rx) = oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (acc, done) = (account.clone(), finished.clone());
+        let write = tokio::spawn(async move {
+            let current = move || acc.session_snapshot() == SessionSnapshot::Active(session);
+            store
+                .run_if(current, move |s| {
+                    let _ = inside_tx.send(());
+                    let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+                    let empty = relay_storage::Snapshot {
+                        conversations: Vec::new(),
+                        messages: Vec::new(),
+                    };
+                    let result = s.reset_snapshot(&empty, relay_domain::EventSeq(9));
+                    done.store(true, std::sync::atomic::Ordering::SeqCst);
+                    result
+                })
+                .await
+        });
+        within("the old write to start", inside_rx).await.unwrap();
+
+        if signed_out_between {
+            account.clear().await;
+            let signed_out = account.session_snapshot();
+            assert_eq!(chat.reconcile(signed_out), SessionReaction::SignedOut);
+        }
+        account.restore(stored("again")).await.unwrap();
+        let (blocked_tx, mut blocked_rx) = mpsc::unbounded_channel();
+        chat.barrier_blocked = Some(blocked_tx);
+        let (acc, done) = (account.clone(), finished.clone());
+        let open = tokio::spawn(async move {
+            let service = chat.get(acc, me_api()).await;
+            (service, done.load(std::sync::atomic::Ordering::SeqCst))
+        });
+        within("the open to block on the old write", blocked_rx.recv())
+            .await
+            .unwrap();
+        release_tx.send(()).unwrap();
+
+        let (service, old_write_had_finished) = within("the open", open).await.unwrap();
+        assert!(old_write_had_finished);
+        let service = service.unwrap();
+        assert_eq!(within("the old write", write).await.unwrap(), Ok(Some(())));
+        let conversation = relay_storage::ConversationRow {
+            id: "00000000-0000-0000-0000-000000000010".parse().unwrap(),
+            peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+            peer_handle: "peer".into(),
+            last_sequence: relay_domain::SequenceNumber(0),
+            last_activity: "2026-12-09T00:00:00Z".into(),
+        };
+        let row = conversation.clone();
+        service
+            .store
+            .run(move |s| {
+                s.upsert_conversation(&row)?;
+                s.apply_batch(&[], relay_domain::EventSeq(12), stored("").user_id)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            service.store.run(|s| s.cursor()).await.unwrap(),
+            relay_domain::EventSeq(12)
+        );
+        assert_eq!(service.conversations().await.unwrap(), vec![conversation]);
+    }
+
+    #[tokio::test]
+    async fn stale_write_in_flight_finishes_before_the_next_open() {
+        open_waits_for_the_old_write(false).await;
+    }
+
+    #[tokio::test]
+    async fn stale_write_in_flight_across_a_sign_out_finishes_before_the_next_open() {
+        open_waits_for_the_old_write(true).await;
+    }
+
+    #[tokio::test]
+    async fn stale_store_with_a_poisoned_lock_does_not_block_the_next_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        account.restore(stored("first")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let service = chat.get(account.clone(), me_api()).await.unwrap();
+        // An operation that panics leaves the lock poisoned.
+        let poisoned: Result<(), CoreError> = service
+            .store
+            .run(|_| std::panic::resume_unwind(Box::new("poison")))
+            .await;
+        assert_eq!(poisoned, Err(CoreError::Internal));
+        account.restore(stored("again")).await.unwrap();
+
+        let next = within("the open", chat.get(account.clone(), me_api())).await;
+
+        assert_eq!(next.unwrap().conversations().await.unwrap(), Vec::new());
+        drop(service);
     }
 
     #[derive(Clone)]
