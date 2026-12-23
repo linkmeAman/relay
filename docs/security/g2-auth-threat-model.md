@@ -61,9 +61,9 @@ Scope: HTTP auth, identity, sessions, devices, email flows, and observability in
 
 **Status: closed in code (`ADR-051`); open on any server built before it.** Verification requires `new_password` from the mailbox holder and replaces the stored hash in the same transaction that claims the handle, so the registration password never signs in. A reset of a pending account changes only the provisional hash. Evidence: `scripts/cutover-rehearsal.py` (old server: chosen password rejected and provisional accepted; new server: the reverse, and a request without a password gets `invalid_request`) and the server tests of `verify_email`. Not covered: a stolen mailbox or code, phishing, and accounts already verified before the cutover.
 
-**Open — account state is visible through response time (`SEC-003`).** Response time can show whether an address has an account and, on some operations, whether it is pending or verified. Measured with `scripts/auth-timing.py --baseline 13f7744 --runs 2` (release servers on the development Mac, sequential requests over loopback, 100 per cell, median gap from an unknown address, mean of two runs; old is `13f7744`, new is this change):
+**Open — account state is visible through response time (`SEC-003`).** Response time can show whether an address has an account and, on some operations, whether it is pending or verified. Measured with `scripts/auth-timing.py --baseline 13f7744 --runs 2` (release servers on the development Mac, sequential requests over loopback, 100 per cell, median gap from an unknown address, mean of two runs; revisions `13f7744` and `a4b154c`):
 
-| operation | account state | old ms | new ms |
+| operation | account state | `13f7744` ms | `a4b154c` ms |
 |---|---|---|---|
 | resend | pending | 7.0 | 8.0 |
 | wrong-code verify | pending | 5.7 | 6.6 |
@@ -72,7 +72,9 @@ Scope: HTTP auth, identity, sessions, devices, email flows, and observability in
 | wrong-code reset | pending / verified | 5.6 / 6.1 | 5.2 / 5.3 |
 | registration (registered address is faster) | pending / verified / deleted | -4.6 / -4.9 / -4.8 | -5.3 / -5.2 / -5.3 |
 
-Login showed no gap, and apart from registration a deleted account looked like an unknown one. The gaps exist without this change; resend and wrong-code verify for a pending account measured about 1 ms larger with it, which is close to the spread between runs. Equal Argon2 work does not cover the database writes. No delay was added to hide it. It must be fixed and re-measured before the server is opened to the public or external testers ([runbook](../runbooks/auth-cutover-adr-050-051.md#5-record-and-reopen)).
+Login showed no gap, and apart from registration a deleted account looked like an unknown one. The gaps exist at `13f7744`; resend and wrong-code verify for a pending account measured about 1 ms larger at `a4b154c`, which is close to the spread between runs. Equal Argon2 work does not cover the database writes. No delay was added to hide it. It must be fixed and re-measured before the server is opened to the public or external testers ([runbook](../runbooks/auth-cutover-adr-050-051.md#5-record-and-reopen)).
+
+After these measurements, the server was changed so that a wrong code for an already verified account does the same work as for an unknown address, and registration of a taken address commits its transaction like a new registration. Later runs with a different measuring setup observed a median difference of at most 0.07 ms for the verified account and about 4 ms for registration. That setup can itself introduce a bias between account states and was not equal to the one behind the table, so these runs do not show that a gap is gone; the other gaps remain and the runbook's prerequisite stays open.
 
 ### 2.4.2 Cutover boundary (`ADR-050/051`)
 

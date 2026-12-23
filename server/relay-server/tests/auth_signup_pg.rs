@@ -2099,6 +2099,15 @@ async fn oracle_interleavings_and_limits() {
     }
     auth.flush_email().await;
     assert_eq!(sender.verify_codes_for("dup.race@example.com").len(), 1);
+    let (user_count, code_count): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM users WHERE lower(email) = 'dup.race@example.com'),
+                (SELECT count(*) FROM email_codes c JOIN users u ON u.id = c.user_id
+                  WHERE lower(u.email) = 'dup.race@example.com')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((user_count, code_count), (1, 1));
 
     drain.cancel();
     server.await.unwrap().unwrap();

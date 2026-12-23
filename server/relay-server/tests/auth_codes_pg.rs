@@ -3,7 +3,10 @@
 use std::{
     io,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -11,17 +14,26 @@ use pasetors::{
     keys::{AsymmetricKeyPair, Generate},
     version4::V4,
 };
-use relay_domain::{DeviceId, SessionId, UserId};
+use relay_domain::{DeviceId, SessionId, SystemClock, UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
-    infrastructure::postgres::{self, ports::PgAuthPorts},
+    infrastructure::postgres::{
+        self, PgTx, PgUnitOfWork,
+        auth::{PgDeviceSessionRevoker, PgSessionRepository},
+        devices::PgDeviceRepository,
+        email_codes::PgEmailCodeRepository,
+        ports::PgAuthPorts,
+        users::PgUserRepository,
+    },
     modules::{
         auth::{
-            AuthService, AuthServiceError, PasswordHasherPool, SessionKicker, TokenKeyring,
+            AuthPorts, AuthService, AuthServiceError, PasswordHasherPool, SessionKicker,
+            TokenKeyring,
             email::{EmailError, EmailSender, OutgoingEmail},
         },
-        devices::Platform,
-        users::{Email, Handle, Password},
+        devices::{DeviceService, Platform},
+        uow::{StorageError, UnitOfWork},
+        users::{Email, Handle, Password, UserService},
     },
     transport::http::{self, state::AppState},
 };
@@ -187,8 +199,8 @@ async fn request(
     )
 }
 
-async fn start(
-    auth: Arc<AuthService<PgAuthPorts<RecordingEmailSender, RecordingKicker>>>,
+async fn start<P: AuthPorts>(
+    auth: Arc<AuthService<P>>,
 ) -> (
     SocketAddr,
     CancellationToken,
@@ -776,4 +788,518 @@ async fn wait_for_lock(pool: &PgPool, event: &str) {
             tokio::task::yield_now().await;
         }
     }).await.expect("request must reach the lock barrier");
+}
+
+#[tokio::test]
+async fn register_duplicate_email_verified_and_deleted_leaves_no_rows_or_mail_pg() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let auth = service(pool.clone(), &sender, &kicker);
+
+    // Seed pending, verified, and deleted accounts before starting the HTTP router
+    // so the three duplicate HTTP registrations stay within SEC-019's 5/h/IP budget.
+    for (h, addr) in [
+        ("pend_u", "pending.dup@example.com"),
+        ("veri_u", "verified.dup@example.com"),
+        ("dele_u", "deleted.dup@example.com"),
+    ] {
+        auth.register(handle(h), email(addr), password("valid password"))
+            .await
+            .unwrap();
+    }
+    auth.flush_email().await;
+    let verify_code = sender
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|m| m.to == "verified.dup@example.com")
+        .unwrap()
+        .subject
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    auth.verify_email(
+        "verified.dup@example.com",
+        &verify_code,
+        "chosen verify password",
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE users SET deleted_at = now() WHERE lower(email) = 'deleted.dup@example.com'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (address, drain, server) = start(auth.clone()).await;
+    let users_before = rows(&pool, "users").await;
+    let codes_before = rows(&pool, "email_codes").await;
+    let mail_before = sender.messages.lock().unwrap().len();
+
+    for (h, addr) in [
+        ("new_h1", "pending.dup@example.com"),
+        ("new_h2", "VERIFIED.dup@example.com"),
+        ("new_h3", "deleted.dup@example.com"),
+    ] {
+        let body = serde_json::json!({"handle": h, "email": addr, "password": "another password"})
+            .to_string();
+        assert_eq!(
+            request(address, "POST", "/v1/auth/register", None, Some(&body))
+                .await
+                .0,
+            202
+        );
+    }
+    auth.flush_email().await;
+    assert_eq!(rows(&pool, "users").await, users_before);
+    assert_eq!(rows(&pool, "email_codes").await, codes_before);
+    assert_eq!(sender.messages.lock().unwrap().len(), mail_before);
+
+    drain.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn register_concurrent_same_email_pg() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let auth = service(pool.clone(), &sender, &kicker);
+    let (address, drain, server) = start(auth.clone()).await;
+
+    // 1. Two concurrent HTTP registrations of one address behind a barrier.
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let mut tasks = JoinSet::new();
+    for idx in 0..2 {
+        let barrier = barrier.clone();
+        tasks.spawn(async move {
+            let body = serde_json::json!({
+                "handle": format!("pair_{idx}"),
+                "email": "pair.race@example.com",
+                "password": "valid password",
+            })
+            .to_string();
+            barrier.wait().await;
+            request(address, "POST", "/v1/auth/register", None, Some(&body))
+                .await
+                .0
+        });
+    }
+    while let Some(res) = tasks.join_next().await {
+        assert_eq!(res.unwrap(), 202);
+    }
+    auth.flush_email().await;
+    let (users_count, codes_count): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM users WHERE lower(email) = 'pair.race@example.com'),
+                (SELECT count(*) FROM email_codes c JOIN users u ON u.id = c.user_id
+                  WHERE lower(u.email) = 'pair.race@example.com')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((users_count, codes_count), (1, 1));
+    let pair_mails = sender
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.to == "pair.race@example.com")
+        .count();
+    assert_eq!(pair_mails, 1);
+
+    // 2. Deterministic unique-index collision: blocker holds an uncommitted insert
+    // on users, forcing the server's savepoint insert to wait on transactionid and
+    // observe EmailTaken on blocker commit, then commit its outer transaction cleanly.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, handle, email, password_hash)
+         VALUES (gen_random_uuid(), 'first_locked', 'locked.dup@example.com', 'hash')",
+    )
+    .execute(&mut *blocker)
+    .await
+    .unwrap();
+    let reg_task = tokio::spawn(async move {
+        let body = serde_json::json!({
+            "handle": "second_locked",
+            "email": "locked.dup@example.com",
+            "password": "valid password",
+        })
+        .to_string();
+        request(address, "POST", "/v1/auth/register", None, Some(&body)).await
+    });
+    wait_for_lock(&pool, "transactionid").await;
+    blocker.commit().await.unwrap();
+    let (status, _) = reg_task.await.unwrap();
+    assert_eq!(status, 202);
+    auth.flush_email().await;
+    let (locked_users, locked_codes): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM users WHERE lower(email) = 'locked.dup@example.com'),
+                (SELECT count(*) FROM email_codes c JOIN users u ON u.id = c.user_id
+                  WHERE lower(u.email) = 'locked.dup@example.com')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((locked_users, locked_codes), (1, 0));
+    let locked_handle: String = sqlx::query_scalar(
+        "SELECT handle FROM users WHERE lower(email) = 'locked.dup@example.com'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(locked_handle, "first_locked");
+    let locked_mails = sender
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.to == "locked.dup@example.com")
+        .count();
+    assert_eq!(locked_mails, 0);
+
+    drain.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[derive(Clone)]
+struct CommitTerminatingUow {
+    inner: PgUnitOfWork,
+    admin_pool: PgPool,
+    arm_terminate: Arc<AtomicBool>,
+}
+
+impl UnitOfWork for CommitTerminatingUow {
+    type Tx = PgTx;
+
+    async fn begin(&self) -> Result<PgTx, StorageError> {
+        self.inner.begin().await
+    }
+
+    async fn commit(&self, mut tx: PgTx) -> Result<(), StorageError> {
+        if self.arm_terminate.swap(false, Ordering::SeqCst) {
+            // TST-006: a rolled-back savepoint leaves no surviving row mutations for a
+            // PostgreSQL deferred constraint trigger, so we terminate the real backend
+            // right before PgUnitOfWork::commit executes COMMIT. Unmodified production
+            // paths are verified in register_concurrent_same_email_pg.
+            let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|_| StorageError)?;
+            let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+                .bind(pid)
+                .fetch_one(&self.admin_pool)
+                .await
+                .map_err(|_| StorageError)?;
+            assert!(terminated, "backend must terminate before commit");
+        }
+        self.inner.commit(tx).await
+    }
+}
+
+struct CommitTerminatingAuthPorts<E: EmailSender + 'static, K: SessionKicker + 'static> {
+    inner: PgAuthPorts<E, K>,
+    uow: CommitTerminatingUow,
+    devices: DeviceService<
+        CommitTerminatingUow,
+        PgDeviceRepository,
+        PgDeviceSessionRevoker,
+        SystemClock,
+        UuidV7Generator,
+    >,
+}
+
+impl<E: EmailSender + 'static, K: SessionKicker + 'static> CommitTerminatingAuthPorts<E, K> {
+    fn new(pool: PgPool, email: E, kicker: K, uow: CommitTerminatingUow) -> Self {
+        Self {
+            inner: PgAuthPorts::new(pool.clone(), email, kicker),
+            devices: DeviceService::new(
+                uow.clone(),
+                PgDeviceRepository::new(pool),
+                PgDeviceSessionRevoker,
+                SystemClock,
+                UuidV7Generator,
+            ),
+            uow,
+        }
+    }
+}
+
+impl<E: EmailSender + 'static, K: SessionKicker + 'static> AuthPorts
+    for CommitTerminatingAuthPorts<E, K>
+{
+    type Uow = CommitTerminatingUow;
+    type Users = PgUserRepository;
+    type Devices = PgDeviceRepository;
+    type Revoker = PgDeviceSessionRevoker;
+    type Sessions = PgSessionRepository;
+    type EmailCodes = PgEmailCodeRepository;
+    type Email = E;
+    type Clock = SystemClock;
+    type Ids = UuidV7Generator;
+    type Kicker = K;
+
+    fn uow(&self) -> &Self::Uow {
+        &self.uow
+    }
+    fn users(&self) -> &UserService<Self::Users, PgTx> {
+        self.inner.users()
+    }
+    fn devices(
+        &self,
+    ) -> &DeviceService<
+        CommitTerminatingUow,
+        PgDeviceRepository,
+        PgDeviceSessionRevoker,
+        SystemClock,
+        UuidV7Generator,
+    > {
+        &self.devices
+    }
+    fn sessions(&self) -> &Self::Sessions {
+        self.inner.sessions()
+    }
+    fn email_codes(&self) -> &Self::EmailCodes {
+        self.inner.email_codes()
+    }
+    fn email(&self) -> &Self::Email {
+        self.inner.email()
+    }
+    fn clock(&self) -> &Self::Clock {
+        self.inner.clock()
+    }
+    fn ids(&self) -> &Self::Ids {
+        self.inner.ids()
+    }
+    fn kicker(&self) -> &Self::Kicker {
+        self.inner.kicker()
+    }
+}
+
+#[tokio::test]
+async fn register_duplicate_email_commit_failure_is_reported_pg() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let arm_terminate = Arc::new(AtomicBool::new(false));
+    let ports = CommitTerminatingAuthPorts::new(
+        pool.clone(),
+        sender.clone(),
+        kicker,
+        CommitTerminatingUow {
+            inner: PgUnitOfWork::new(pool.clone()),
+            admin_pool: pool.clone(),
+            arm_terminate: arm_terminate.clone(),
+        },
+    );
+    let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+    let keys = TokenKeyring::new("k1".into(), vec![("k1".into(), pair.secret)]).unwrap();
+    let auth = Arc::new(AuthService::new(
+        ports,
+        PasswordHasherPool::new(2),
+        keys,
+        "https://relay.example".into(),
+    ));
+    let (address, drain, server) = start(auth.clone()).await;
+
+    let first = serde_json::json!({
+        "handle": "commit_u",
+        "email": "dup.commitfail@example.com",
+        "password": "valid password",
+    })
+    .to_string();
+    assert_eq!(
+        request(address, "POST", "/v1/auth/register", None, Some(&first))
+            .await
+            .0,
+        202
+    );
+    auth.flush_email().await;
+    let users_before = rows(&pool, "users").await;
+    let codes_before = rows(&pool, "email_codes").await;
+    let mail_before = sender.messages.lock().unwrap().len();
+
+    arm_terminate.store(true, Ordering::SeqCst);
+    let dup = serde_json::json!({
+        "handle": "commit_other",
+        "email": "DUP.COMMITFAIL@example.com",
+        "password": "another password",
+    })
+    .to_string();
+    let (status, _) = request(address, "POST", "/v1/auth/register", None, Some(&dup)).await;
+    assert_eq!(
+        status, 500,
+        "failing commit on EmailTaken must not return 202"
+    );
+    assert!(!arm_terminate.load(Ordering::SeqCst));
+    auth.flush_email().await;
+    assert_eq!(rows(&pool, "users").await, users_before);
+    assert_eq!(rows(&pool, "email_codes").await, codes_before);
+    assert_eq!(sender.messages.lock().unwrap().len(), mail_before);
+
+    drain.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn verify_email_states_and_concurrent_winner_pg() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let auth = service(pool.clone(), &sender, &kicker);
+    let (address, drain, server) = start(auth.clone()).await;
+
+    for (h, addr) in [
+        ("vp_u", "v.pending@example.com"),
+        ("vv_u", "v.verified@example.com"),
+        ("vd_u", "v.deleted@example.com"),
+    ] {
+        let body = serde_json::json!({"handle": h, "email": addr, "password": "valid password"})
+            .to_string();
+        assert_eq!(
+            request(address, "POST", "/v1/auth/register", None, Some(&body))
+                .await
+                .0,
+            202
+        );
+    }
+    auth.flush_email().await;
+    let code_for = |addr: &str| {
+        sender
+            .messages
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| m.to == addr)
+            .unwrap()
+            .subject
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let pending_code = code_for("v.pending@example.com");
+    let verified_code = code_for("v.verified@example.com");
+    let deleted_code = code_for("v.deleted@example.com");
+
+    // Verify vv_u and delete vd_u.
+    let verify_vv = serde_json::json!({
+        "email": "v.verified@example.com",
+        "code": verified_code,
+        "new_password": "chosen verify password",
+    })
+    .to_string();
+    assert_eq!(
+        request(
+            address,
+            "POST",
+            "/v1/auth/verify-email",
+            None,
+            Some(&verify_vv),
+        )
+        .await
+        .0,
+        204
+    );
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE lower(email) = 'v.deleted@example.com'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Verified, deleted, absent, and pending-wrong-code all return identical 400 invalid_code.
+    let wrong = if pending_code == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    let mut failure_bodies = Vec::new();
+    for (addr, code) in [
+        ("v.verified@example.com", verified_code.as_str()),
+        ("v.deleted@example.com", deleted_code.as_str()),
+        ("v.absent@example.com", "123456"),
+        ("v.pending@example.com", wrong),
+    ] {
+        let body = serde_json::json!({
+            "email": addr,
+            "code": code,
+            "new_password": "chosen verify password",
+        })
+        .to_string();
+        let (st, resp) = request(address, "POST", "/v1/auth/verify-email", None, Some(&body)).await;
+        assert_eq!(st, 400);
+        let parsed: serde_json::Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(parsed["code"], "invalid_code");
+        failure_bodies.push(resp);
+    }
+    assert!(failure_bodies.windows(2).all(|w| w[0] == w[1]));
+
+    // Two concurrent verify_email calls for v.pending@example.com behind user row lock -> 1 winner.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE lower(email) = 'v.pending@example.com' FOR UPDATE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let ok_body = serde_json::json!({
+        "email": "v.pending@example.com",
+        "code": pending_code,
+        "new_password": "chosen verify winner",
+    })
+    .to_string();
+    let t1 = tokio::spawn({
+        let b = ok_body.clone();
+        async move { request(address, "POST", "/v1/auth/verify-email", None, Some(&b)).await }
+    });
+    let t2 = tokio::spawn(async move {
+        request(
+            address,
+            "POST",
+            "/v1/auth/verify-email",
+            None,
+            Some(&ok_body),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                  WHERE wait_event_type = 'Lock' AND datname = current_database()",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting >= 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both verify requests must reach the user lock");
+    blocker.commit().await.unwrap();
+
+    let (r1, r2) = tokio::join!(t1, t2);
+    let mut results = [r1.unwrap(), r2.unwrap()];
+    results.sort_by_key(|(s, _)| *s);
+    assert_eq!(results[0].0, 204);
+    assert_eq!(results[1].0, 400);
+    let parsed: serde_json::Value = serde_json::from_str(&results[1].1).unwrap();
+    assert_eq!(parsed["code"], "invalid_code");
+
+    let (verified, used): (bool, bool) = sqlx::query_as(
+        "SELECT u.email_verified_at IS NOT NULL, c.used_at IS NOT NULL
+           FROM users u JOIN email_codes c ON c.user_id = u.id
+          WHERE lower(u.email) = 'v.pending@example.com' AND c.purpose = 'verify_email'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((verified, used), (true, true));
+
+    drain.cancel();
+    server.await.unwrap().unwrap();
 }

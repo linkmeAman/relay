@@ -206,8 +206,16 @@ impl<P: AuthPorts> AuthService<P> {
             .map_err(|_| Error::Internal)?
         {
             // The same 202 as a new account; the unused code is dropped, nothing is
-            // written and no email is sent (ADR-031, ADR-050).
-            CreateUserOutcome::EmailTaken => return Ok(()),
+            // written and no email is sent (ADR-031, ADR-050). Commit the outer
+            // transaction after the savepoint rolled back and pass commit errors on.
+            CreateUserOutcome::EmailTaken => {
+                self.ports
+                    .uow()
+                    .commit(tx)
+                    .await
+                    .map_err(|_| Error::Internal)?;
+                return Ok(());
+            }
             CreateUserOutcome::Created => {}
         }
         let code = self
@@ -388,7 +396,7 @@ impl<P: AuthPorts> AuthService<P> {
             .find(UserLookup::NormalizedEmail(&email.normalized()))
             .await
             .map_err(|_| Error::Internal)?
-            .filter(|u| u.deleted_at.is_none());
+            .filter(|u| u.deleted_at.is_none() && u.email_verified_at.is_none());
         let Some(user) = user else {
             return self.invalid_code(&code).await;
         };
@@ -3118,5 +3126,177 @@ mod service_tests {
             Err(Error::InvalidCredentials)
         ));
         assert!(s.ports.fake.0.lock().unwrap().sessions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn register_taken_email_commits_and_reports_commit_failure() {
+        use std::sync::atomic::AtomicUsize;
+
+        let mut s = harness();
+        let calls = Arc::new(AtomicUsize::new(0));
+        s.hasher.on_start = Some(Arc::new({
+            let calls = calls.clone();
+            move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("provisional-pw"),
+        )
+        .await
+        .unwrap();
+        s.flush_email().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let state_before = promotion_state(&s);
+        let mail_before = s.ports.email.messages().await.len();
+
+        // When committing the outer transaction fails after savepoint rollback,
+        // register must report the error rather than returning Ok(()).
+        s.ports.fake.0.lock().unwrap().fail_step = Some("commit");
+        let before = calls.load(Ordering::SeqCst);
+        let err = s
+            .register(
+                handle("mallory"),
+                Email::parse("A@example.com").unwrap(),
+                password("another-pw"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, Error::Internal);
+        assert_eq!(calls.load(Ordering::SeqCst) - before, 2);
+        assert!(
+            s.ports.fake.0.lock().unwrap().fail_step.is_none(),
+            "commit must have been invoked on EmailTaken"
+        );
+        assert_eq!(promotion_state(&s), state_before);
+        s.flush_email().await;
+        assert_eq!(s.ports.email.messages().await.len(), mail_before);
+
+        // When commit succeeds, EmailTaken returns Ok(()) without new rows or mail.
+        let before = calls.load(Ordering::SeqCst);
+        s.register(
+            handle("mallory"),
+            Email::parse("A@example.com").unwrap(),
+            password("another-pw"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst) - before, 2);
+        assert_eq!(promotion_state(&s), state_before);
+        s.flush_email().await;
+        assert_eq!(s.ports.email.messages().await.len(), mail_before);
+    }
+
+    #[tokio::test]
+    async fn verify_email_verified_prefilter_skips_locks_and_locked_recheck_guards_races() {
+        use std::sync::atomic::AtomicUsize;
+
+        let mut s = harness();
+        let calls = Arc::new(AtomicUsize::new(0));
+        s.hasher.on_start = Some(Arc::new({
+            let calls = calls.clone();
+            move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("provisional-pw"),
+        )
+        .await
+        .unwrap();
+        let code = last_verify_code(&s).await;
+        s.verify_email("a@example.com", &code, "chosen-verify-pw", None)
+            .await
+            .unwrap();
+
+        // Already-verified account: prefiltered before opening a transaction/lock,
+        // still executes 1 dummy Argon2 check and returns InvalidCode.
+        let begins_before = s.ports.fake.0.lock().unwrap().begins.load(Ordering::SeqCst);
+        let calls_before = calls.load(Ordering::SeqCst);
+        assert_eq!(
+            s.verify_email("a@example.com", &code, "chosen-verify-pw-2", None)
+                .await,
+            Err(Error::InvalidCode)
+        );
+        assert_eq!(
+            s.ports.fake.0.lock().unwrap().begins.load(Ordering::SeqCst),
+            begins_before,
+            "verified accounts must be filtered before opening a transaction/lock"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst) - calls_before, 1);
+
+        // Deleted account: also prefiltered before transaction/lock with 1 dummy check.
+        s.register(
+            handle("bob"),
+            Email::parse("b@example.com").unwrap(),
+            password("provisional-pw"),
+        )
+        .await
+        .unwrap();
+        let bob_code = last_verify_code(&s).await;
+        s.ports.fake.0.lock().unwrap().users[1].record.deleted_at = Some(s.now());
+        let begins_before = s.ports.fake.0.lock().unwrap().begins.load(Ordering::SeqCst);
+        let calls_before = calls.load(Ordering::SeqCst);
+        assert_eq!(
+            s.verify_email("b@example.com", &bob_code, "chosen-verify-pw-2", None)
+                .await,
+            Err(Error::InvalidCode)
+        );
+        assert_eq!(
+            s.ports.fake.0.lock().unwrap().begins.load(Ordering::SeqCst),
+            begins_before
+        );
+        assert_eq!(calls.load(Ordering::SeqCst) - calls_before, 1);
+
+        // Lookup-pending -> concurrent promotion -> lock acquisition: locked recheck
+        // catches the concurrent verification and returns InvalidCode with 1 dummy hash.
+        for concurrent in ["verify", "delete"] {
+            let s = Arc::new(harness());
+            s.register(
+                handle("race_u"),
+                Email::parse("race@example.com").unwrap(),
+                password("provisional-pw"),
+            )
+            .await
+            .unwrap();
+            let race_code = last_verify_code(&s).await;
+            let reached = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            s.ports.fake.0.lock().unwrap().pause_begin = Some((reached.clone(), resume.clone()));
+            let task = tokio::spawn({
+                let s = s.clone();
+                let race_code = race_code.clone();
+                async move {
+                    s.verify_email("race@example.com", &race_code, "loser-pw-123", None)
+                        .await
+                }
+            });
+            reached.notified().await;
+            if concurrent == "verify" {
+                s.verify_email("race@example.com", &race_code, "winner-pw-123", None)
+                    .await
+                    .unwrap();
+            } else {
+                s.ports.fake.0.lock().unwrap().users[0].record.deleted_at = Some(s.now());
+            }
+            let before_resume = promotion_state(&s);
+            resume.notify_one();
+            assert_eq!(
+                task.await.unwrap(),
+                Err(Error::InvalidCode),
+                "concurrent={concurrent}"
+            );
+            assert_eq!(
+                promotion_state(&s),
+                before_resume,
+                "concurrent={concurrent}"
+            );
+        }
     }
 }
