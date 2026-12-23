@@ -24,6 +24,7 @@ use relay_storage::{
 };
 use std::{
     fmt,
+    future::Future,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -89,6 +90,9 @@ pub struct ChatService<A: ChatApi, B: AccountApi> {
     pub(crate) store: StoreHandle,
     outbound: Arc<Notify>,
     changes: broadcast::Sender<ChatChange>,
+    /// Told when a conversation write has been queued and has to wait for the store.
+    #[cfg(test)]
+    pub(crate) write_waiting: Option<tokio::sync::mpsc::UnboundedSender<()>>,
 }
 
 impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
@@ -107,6 +111,8 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             store,
             outbound: Arc::new(Notify::new()),
             changes: broadcast::channel(sync_driver::CHAT_CHANGE_CAPACITY).0,
+            #[cfg(test)]
+            write_waiting: None,
         }
     }
     /// Opening/recovery result, including pending rows requiring salvage from `.corrupt`.
@@ -193,6 +199,22 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         }
         Ok(())
     }
+    /// Runs one request with this store user's token, under the session lock, so the answer
+    /// is always that user's. The check afterwards only drops it early once another user is
+    /// signed in; a later switch can still precede the write, into that user's own store.
+    async fn request<T, F: Future<Output = Result<T, CoreError>>>(
+        &self,
+        operation: impl Fn(String) -> F,
+    ) -> Result<T, CoreError> {
+        let value = self
+            .account
+            .with_user_access(self.self_user_id, operation)
+            .await?;
+        if self.account.whoami().await?.user_id != self.self_user_id {
+            return Err(CoreError::NotSignedIn);
+        }
+        Ok(value)
+    }
     async fn save_conversation(&self, summary: ConversationSummary) -> Result<(), CoreError> {
         let row = ConversationRow {
             id: summary.id,
@@ -201,7 +223,10 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             last_sequence: summary.last_sequence,
             last_activity: summary.created_at,
         };
-        self.store.run(move |s| s.upsert_conversation(&row)).await
+        let write = self.store.run(move |s| s.upsert_conversation(&row));
+        #[cfg(test)]
+        let write = crate::chat_runtime::report_if_pending(write, self.write_waiting.as_ref());
+        write.await
     }
     /// Refreshes and upserts local conversation summaries across every server page,
     /// following every cursor while retaining local rows absent from the response.
@@ -209,8 +234,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         let mut cursor = None;
         loop {
             let page = self
-                .account
-                .with_access(|access| self.api.list_conversations(access, cursor.clone()))
+                .request(|access| self.api.list_conversations(access, cursor.clone()))
                 .await?;
             let upserted = !page.conversations.is_empty();
             for summary in page.conversations {
@@ -229,8 +253,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
     /// Opens or reuses the direct conversation with a verified handle and caches it.
     pub async fn open_direct(&self, handle: String) -> Result<ConversationId, CoreError> {
         let summary = self
-            .account
-            .with_access(|access| self.api.open_direct(access, handle.clone()))
+            .request(|access| self.api.open_direct(access, handle.clone()))
             .await?;
         let id = summary.id;
         self.save_conversation(summary).await?;
@@ -273,8 +296,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
                 limit: Some(limit),
             };
             let page = match self
-                .account
-                .with_access(|access| self.api.history(access, id, query.clone()))
+                .request(|access| self.api.history(access, id, query.clone()))
                 .await
             {
                 Ok(page) => page,
