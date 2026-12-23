@@ -546,3 +546,63 @@ async fn sync_snapshot_reset_stores_reported_receipt_cursors_and_keeps_absent_on
     }
     h.script_consumed().await;
 }
+
+/// CE-033: a paged list can return a chat twice. The later page is the newer answer, so
+/// it replaces the earlier entry in place, and the history is fetched once.
+#[tokio::test]
+async fn sync_snapshot_reset_keeps_the_newer_entry_of_a_repeated_chat() {
+    let (a, b, c) = (conversation(10), conversation(20), conversation(30));
+    let summary = |last_sequence, read| {
+        let mut summary = a.clone();
+        summary.last_sequence = SequenceNumber(last_sequence);
+        summary.last_read_sequence = read;
+        summary.peer_delivered_sequence = read;
+        summary.peer_read_sequence = read;
+        summary
+    };
+    let newer = summary(12, Some(SequenceNumber(7)));
+    let mut script = Script::default();
+    // First reset: the chat has messages, and the later page changes every value.
+    let older = summary(4, Some(SequenceNumber(2)));
+    script.list(None, vec![older, b.clone()], Some("page2"));
+    script.list(Some("page2"), vec![newer, c.clone()], None);
+    // Second reset: the older entry is behind the saved read position of 7.
+    script.list(None, vec![summary(4, None), b.clone()], Some("page2"));
+    script.list(Some("page2"), vec![summary(12, None), c.clone()], None);
+    for _ in 0..2 {
+        script.history(a.id, None, Ok(vec![message(2)]));
+        script.history(b.id, None, Ok(vec![]));
+        script.history(c.id, None, Ok(vec![]));
+    }
+    let mut h = Harness::start(script).await;
+    for head in [5, 9] {
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head), "the reset must succeed");
+        let store = h.store();
+        assert_eq!(store.cursor().unwrap(), EventSeq(head));
+        assert_eq!(store.conversations().unwrap().len(), 3);
+        let own = support::stored("").user_id;
+        let overview = store.overview(own, a.id).unwrap().unwrap();
+        assert_eq!(overview.conversation.last_sequence, SequenceNumber(12));
+        assert_eq!(overview.last_read_sequence, SequenceNumber(7));
+        let cursors = store.receipt_cursors(a.id).unwrap().unwrap();
+        assert_eq!(cursors.synced_read_sequence, SequenceNumber(7));
+        assert_eq!(cursors.peer_delivered_sequence, SequenceNumber(7));
+        assert_eq!(cursors.peer_read_sequence, SequenceNumber(7));
+        assert_eq!(
+            store.page(a.id, None, 50).unwrap(),
+            vec![confirmed(a.id, &message(2))]
+        );
+        assert_eq!(store.list_in_creation_order().unwrap(), h.pending);
+        // One change per chat, in list order.
+        for expected in [
+            ChatChange::ConversationsChanged,
+            ChatChange::MessagesChanged(a.id),
+            ChatChange::MessagesChanged(b.id),
+            ChatChange::MessagesChanged(c.id),
+        ] {
+            assert_eq!(h.handle.changes.recv().await.unwrap(), expected);
+        }
+    }
+    h.script_consumed().await;
+}

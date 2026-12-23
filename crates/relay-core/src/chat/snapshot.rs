@@ -39,9 +39,14 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
         else {
             return Ok(None);
         };
-        snapshot
-            .conversations
-            .extend(page.conversations.into_iter().map(conversation_row));
+        for row in page.conversations.into_iter().map(conversation_row) {
+            // A chat can move between pages while they are read. The later page is the newer
+            // answer, and storage takes each chat and its history only once.
+            match snapshot.conversations.iter_mut().find(|c| c.id == row.id) {
+                Some(earlier) => *earlier = row,
+                None => snapshot.conversations.push(row),
+            }
+        }
         match page.next_cursor {
             Some(next) => cursor = Some(next),
             None => break,
