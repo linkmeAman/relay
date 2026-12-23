@@ -377,7 +377,10 @@ async fn overview_and_mark_read_emit_only_on_a_real_change() {
         .await
         .unwrap();
     let account = Arc::new(AccountService::new(support::Fake::default()));
-    account.restore(support::stored("saved")).await.unwrap();
+    // Signed in as the user the service reads as: not the author of the history messages.
+    let mut session = support::stored("saved");
+    session.user_id = "00000000-0000-0000-0000-0000000000aa".parse().unwrap();
+    account.restore(session).await.unwrap();
     let service = ChatService::new(
         FakeChat::default(),
         account,
@@ -478,7 +481,10 @@ async fn discard_never_touches_a_confirmed_message() {
         .await
         .unwrap();
     let account = Arc::new(AccountService::new(support::Fake::default()));
-    account.restore(support::stored("saved")).await.unwrap();
+    // Signed in as the user the service reads as: not the author of the history messages.
+    let mut session = support::stored("saved");
+    session.user_id = "00000000-0000-0000-0000-0000000000aa".parse().unwrap();
+    account.restore(session).await.unwrap();
     let service = ChatService::new(
         FakeChat::default(),
         account,

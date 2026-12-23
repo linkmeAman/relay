@@ -423,12 +423,17 @@ impl<A: AccountApi> AccountService<A> {
             .await
     }
 
-    pub(crate) async fn with_access<T, F: Future<Output = Result<T, CoreError>>>(
+    /// An authorized request for `user` only: with any other session nothing is sent.
+    pub(crate) async fn with_user_access<T, F: Future<Output = Result<T, CoreError>>>(
         &self,
+        user: UserId,
         operation: impl Fn(String) -> F,
     ) -> Result<T, CoreError> {
-        self.authenticated(&mut *self.session.lock().await, operation)
-            .await
+        let mut session = self.session.lock().await;
+        if session.as_ref().is_none_or(|s| s.stored.user_id != user) {
+            return Err(CoreError::NotSignedIn);
+        }
+        self.authenticated(&mut session, operation).await
     }
 
     async fn authenticated<T, F: Future<Output = Result<T, CoreError>>>(

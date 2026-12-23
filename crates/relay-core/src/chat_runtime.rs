@@ -326,7 +326,7 @@ struct MeCleanup {
 
 /// Reports on `waiting` whenever `future` is polled and has to wait.
 #[cfg(test)]
-async fn report_if_pending<F: std::future::Future>(
+pub(crate) async fn report_if_pending<F: std::future::Future>(
     future: F,
     waiting: Option<&tokio::sync::mpsc::UnboundedSender<()>>,
 ) -> F::Output {
@@ -2570,6 +2570,278 @@ mod tests {
 
         assert_eq!(next.unwrap().conversations().await.unwrap(), Vec::new());
         drop(service);
+    }
+
+    /// Told when the held request starts; releases it.
+    type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+    /// Records every request's access token; can hold one request or reject the first.
+    #[derive(Clone, Default)]
+    struct PagedChat {
+        tokens: Arc<std::sync::Mutex<Vec<String>>>,
+        hold: Arc<std::sync::Mutex<Option<Hold>>>,
+        reject_first: bool,
+    }
+
+    impl PagedChat {
+        async fn called(&self, access: String) -> Result<(), CoreError> {
+            let first = {
+                let mut tokens = self.tokens.lock().unwrap();
+                tokens.push(access);
+                tokens.len() == 1
+            };
+            let hold = self.hold.lock().unwrap().take();
+            if let Some((started, release)) = hold {
+                let _ = started.send(());
+                let _ = within("the release of a request", release).await;
+            }
+            if first && self.reject_first {
+                return Err(CoreError::Api(
+                    relay_protocol::http::HttpErrorCode::Unauthorized,
+                ));
+            }
+            Ok(())
+        }
+
+        fn calls(&self) -> usize {
+            self.tokens.lock().unwrap().len()
+        }
+    }
+
+    fn summary(n: u8) -> relay_protocol::http::ConversationSummary {
+        relay_protocol::http::ConversationSummary {
+            id: format!("00000000-0000-0000-0000-0000000000{n:02}")
+                .parse()
+                .unwrap(),
+            kind: relay_protocol::http::ConversationKind::Direct,
+            peer: relay_protocol::http::ConversationPeer {
+                user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+                handle: "peer".into(),
+            },
+            last_sequence: relay_domain::SequenceNumber(1),
+            last_read_sequence: None,
+            peer_delivered_sequence: None,
+            peer_read_sequence: None,
+            created_at: "2026-12-09T00:00:00Z".into(),
+        }
+    }
+
+    impl crate::ChatApi for PagedChat {
+        async fn open_direct(
+            &self,
+            access: String,
+            _: String,
+        ) -> Result<relay_protocol::http::ConversationSummary, CoreError> {
+            self.called(access).await?;
+            Ok(summary(10))
+        }
+        /// Two pages of one conversation each.
+        async fn list_conversations(
+            &self,
+            access: String,
+            cursor: Option<String>,
+        ) -> Result<relay_protocol::http::ConversationListResponse, CoreError> {
+            self.called(access).await?;
+            Ok(relay_protocol::http::ConversationListResponse {
+                conversations: vec![summary(if cursor.is_none() { 10 } else { 12 })],
+                next_cursor: cursor.is_none().then(|| "2".into()),
+            })
+        }
+        async fn history(
+            &self,
+            access: String,
+            _: relay_domain::ConversationId,
+            _: relay_protocol::http::HistoryQuery,
+        ) -> Result<relay_protocol::http::ConversationMessagesResponse, CoreError> {
+            self.called(access).await?;
+            Ok(relay_protocol::http::ConversationMessagesResponse {
+                messages: vec![relay_protocol::http::MessageSummary {
+                    id: "00000000-0000-0000-0000-000000000031".parse().unwrap(),
+                    sequence_number: relay_domain::SequenceNumber(1),
+                    sender_id: stored("").user_id,
+                    sender_device_id: stored("").device_id,
+                    client_message_id: "00000000-0000-0000-0000-000000000021".parse().unwrap(),
+                    content_type: "text/plain".into(),
+                    body: Some("hello".into()),
+                    created_at: "2026-12-09T00:00:00Z".into(),
+                    parked: false,
+                }],
+                next_before: None,
+            })
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Request {
+        Refresh,
+        OpenDirect,
+        Messages,
+    }
+    const REQUESTS: [Request; 3] = [Request::Refresh, Request::OpenDirect, Request::Messages];
+
+    async fn run_request(
+        service: &ChatService<PagedChat, Fake>,
+        request: Request,
+    ) -> Result<(), CoreError> {
+        match request {
+            Request::Refresh => service.refresh_conversations().await,
+            Request::OpenDirect => service.open_direct("peer".into()).await.map(|_| ()),
+            Request::Messages => service.messages(summary(10).id, None, 1).await.map(|_| ()),
+        }
+    }
+
+    /// User A's service. For history, A's store already knows the conversation.
+    async fn service_of_a(
+        dir: &tempfile::TempDir,
+        api: PagedChat,
+        request: Request,
+    ) -> (Arc<AccountService<Fake>>, ChatService<PagedChat, Fake>) {
+        let account = Arc::new(AccountService::new(Fake::default()));
+        account.restore(stored("refresh-a")).await.unwrap();
+        let path = dir.path().join("a.db");
+        if matches!(request, Request::Messages) {
+            relay_storage::Store::open(&path, &[7; 32])
+                .unwrap()
+                .upsert_conversation(&relay_storage::ConversationRow {
+                    id: summary(10).id,
+                    peer_user_id: summary(10).peer.user_id,
+                    peer_handle: "peer".into(),
+                    last_sequence: relay_domain::SequenceNumber(1),
+                    last_activity: "2026-12-09T00:00:00Z".into(),
+                })
+                .unwrap();
+        }
+        let store = StoreHandle::open(path, [7; 32]).await.unwrap();
+        let service = ChatService::new(api, account.clone(), stored("").user_id, store);
+        (account, service)
+    }
+
+    fn user_b() -> crate::StoredSession {
+        let mut b = stored("refresh-b");
+        b.user_id = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+        b
+    }
+
+    /// Nothing a request could have added is in the store.
+    async fn assert_nothing_written(service: &ChatService<PagedChat, Fake>, request: Request) {
+        let rows = service.conversations().await.unwrap();
+        match request {
+            Request::Messages => {
+                let id = summary(10).id;
+                let page = service.store.run(move |s| s.page(id, None, 10)).await;
+                assert_eq!(page.unwrap(), Vec::new(), "{request:?}");
+            }
+            _ => assert_eq!(rows, Vec::new(), "{request:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_service_of_another_user_sends_no_request() {
+        for request in REQUESTS {
+            let dir = tempfile::tempdir().unwrap();
+            let api = PagedChat::default();
+            let (account, service) = service_of_a(&dir, api.clone(), request).await;
+            account.restore(user_b()).await.unwrap();
+
+            let result = run_request(&service, request).await;
+
+            assert_eq!(result, Err(CoreError::NotSignedIn), "{request:?}");
+            assert_eq!(api.calls(), 0, "{request:?}");
+            assert_nothing_written(&service, request).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_service_writes_nothing_when_the_user_changes_during_a_request() {
+        for request in REQUESTS {
+            let dir = tempfile::tempdir().unwrap();
+            let api = PagedChat::default();
+            let (started_tx, started_rx) = oneshot::channel();
+            let (release_tx, release_rx) = oneshot::channel();
+            *api.hold.lock().unwrap() = Some((started_tx, release_rx));
+            let (account, service) = service_of_a(&dir, api.clone(), request).await;
+            let service = Arc::new(service);
+            let held = service.clone();
+            let task = tokio::spawn(async move { run_request(&held, request).await });
+            within("the request", started_rx).await.unwrap();
+            let acc = account.clone();
+            let switch = queued(async move { acc.restore(user_b()).await }).await;
+            release_tx.send(()).unwrap();
+
+            let result = within("the call", task).await.unwrap();
+            within("the switch", switch).await.unwrap().unwrap();
+
+            assert_eq!(result, Err(CoreError::NotSignedIn), "{request:?}");
+            assert_eq!(api.calls(), 1, "{request:?}");
+            assert_nothing_written(&service, request).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_service_stops_paging_when_the_user_changes_between_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = PagedChat::default();
+        let (started_tx, started_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        *api.hold.lock().unwrap() = Some((started_tx, release_rx));
+        let (account, mut service) = service_of_a(&dir, api.clone(), Request::Refresh).await;
+        let (writing_tx, mut writing_rx) = mpsc::unbounded_channel();
+        service.write_waiting = Some(writing_tx);
+        let service = Arc::new(service);
+        // Hold the store, so the first page's write waits after its request.
+        let (busy_tx, busy_rx) = oneshot::channel();
+        let (free_tx, free_rx) = std::sync::mpsc::channel::<()>();
+        let store = service.store.clone();
+        let holder = tokio::spawn(async move {
+            store
+                .run(move |_| {
+                    let _ = busy_tx.send(());
+                    let _ = free_rx.recv_timeout(std::time::Duration::from_secs(10));
+                    Ok(())
+                })
+                .await
+        });
+        within("the store to be busy", busy_rx).await.unwrap();
+        let held = service.clone();
+        let task = tokio::spawn(async move { held.refresh_conversations().await });
+        within("the first request", started_rx).await.unwrap();
+        release_tx.send(()).unwrap();
+        // The first page passed the check and its write is queued behind the held store.
+        within("the page write", writing_rx.recv()).await.unwrap();
+        account.restore(user_b()).await.unwrap();
+        free_tx.send(()).unwrap();
+
+        let result = within("the refresh", task).await.unwrap();
+        within("the store holder", holder).await.unwrap().unwrap();
+
+        // The first page passed the check and is A's own data, so its write still lands in
+        // A's store after the switch. The second page is never requested.
+        assert_eq!(result, Err(CoreError::NotSignedIn));
+        assert_eq!(api.calls(), 1);
+        let rows = service.conversations().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, summary(10).id);
+    }
+
+    #[tokio::test]
+    async fn chat_service_keeps_working_for_its_user_across_a_rotation() {
+        for request in REQUESTS {
+            let dir = tempfile::tempdir().unwrap();
+            let api = PagedChat {
+                reject_first: true,
+                ..PagedChat::default()
+            };
+            let (account, service) = service_of_a(&dir, api.clone(), request).await;
+            // A new session of the same user; the rejected first request rotates it.
+            account.restore(stored("again")).await.unwrap();
+            let before = account.session_stamp().await.unwrap();
+
+            run_request(&service, request).await.unwrap();
+
+            assert!(api.calls() >= 2, "{request:?}");
+            assert_eq!(account.session_stamp().await.unwrap(), before);
+            assert!(!service.conversations().await.unwrap().is_empty());
+        }
     }
 
     #[derive(Clone)]
