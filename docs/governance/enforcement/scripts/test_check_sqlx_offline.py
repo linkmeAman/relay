@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name('check_sqlx_offline.py')
@@ -98,6 +99,64 @@ class SqlxOfflineTests(unittest.TestCase):
             res = self.run_checker(root)
             self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
             self.assertIn('ghost_table', res.stdout)
+
+    def test_cte_forms_preserve_unknown_table_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root)
+            for materialization, recursive, join in product(
+                ('', ' MATERIALIZED', ' NOT MATERIALIZED'),
+                ('', ' RECURSIVE'),
+                ('', ' JOIN ghost_table ON true'),
+            ):
+                query = (
+                    f'WITH{recursive} touched AS{materialization} '
+                    '(SELECT id, handle FROM users), '
+                    f'next_above AS{materialization} (SELECT * FROM touched) '
+                    f'SELECT * FROM touched JOIN next_above ON true{join}'
+                )
+                for sql in (query, query.lower(), query.swapcase().replace(' ', '\n')):
+                    with self.subTest(sql=sql):
+                        (root / '.sqlx' / 'query-1111.json').write_text(
+                            json.dumps({'query': sql, 'describe': {'columns': []}}),
+                            encoding='utf-8',
+                        )
+                        res = self.run_checker(root)
+                        self.assertEqual(res.returncode, int(bool(join)), res.stdout + res.stderr)
+                        self.assertEqual(res.stdout.count('unknown table'), int(bool(join)), res.stdout)
+                        if join:
+                            self.assertIn('unknown table `ghost_table`', res.stdout)
+
+    def test_table_function_does_not_hide_unknown_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root)
+            (root / '.sqlx' / 'query-1111.json').write_text(
+                json.dumps({'query': 'SELECT count(*) FROM ghost_table, ghost_table(id) AS (value uuid)'}),
+                encoding='utf-8',
+            )
+            res = self.run_checker(root)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn('unknown table `ghost_table`', res.stdout)
+
+    def test_invalid_cte_headers_do_not_hide_unknown_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_repo(root)
+            for header in (
+                'AS NOT', 'AS NOTMATERIALIZED', 'AS IMMATERIALIZED',
+                'AS MATERIALIZED EXTRA', 'AS MATERIALIZED NOT',
+                '() AS', '(a,) AS', '(a + b) AS',
+            ):
+                with self.subTest(header=header):
+                    (root / '.sqlx' / 'query-1111.json').write_text(
+                        json.dumps({'query': f'WITH ghost_table {header} (SELECT id FROM users) '
+                                            'SELECT * FROM ghost_table'}),
+                        encoding='utf-8',
+                    )
+                    res = self.run_checker(root)
+                    self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                    self.assertIn('unknown table `ghost_table`', res.stdout)
 
     def test_unknown_table_in_describe_origin_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

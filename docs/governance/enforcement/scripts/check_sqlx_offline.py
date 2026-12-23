@@ -27,7 +27,11 @@ CREATE_TABLE_RE = re.compile(
     re.IGNORECASE,
 )
 SQL_COMMENT_OR_STR_RE = re.compile(r"--[^\n]*|/\*[\s\S]*?\*/|'(?:''|[^'])*'")
-CTE_NAME_RE = re.compile(r'(?:\bWITH\s+|,\s*)([a-z_][a-z0-9_]*)\s+AS\s*\(', re.IGNORECASE)
+CTE_NAME_RE = re.compile(
+    r'(?:\bWITH\s+(?:RECURSIVE\s+)?|,\s*)([a-z_][a-z0-9_]*)'
+    r'\s+AS(?:\s+(?:NOT\s+)?MATERIALIZED)?\s*\(',
+    re.IGNORECASE,
+)
 SQL_TABLE_PATTERNS = (
     re.compile(r'\bINSERT\s+INTO\s+(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\b', re.IGNORECASE),
     re.compile(r'\bDELETE\s+FROM\s+(?:ONLY\s+)?(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\b', re.IGNORECASE),
