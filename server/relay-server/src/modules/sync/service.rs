@@ -180,6 +180,7 @@ mod tests {
                 conversation_id: event.conversation_id,
                 message_id: event.message_id,
                 sequence_number: event.sequence_number,
+                actor_id: None,
                 created_at: self.now,
             });
             Ok(())

@@ -1066,3 +1066,290 @@ async fn migration_preserves_identity_and_codes() {
     );
     fk_pool.close().await;
 }
+
+async fn column_meta(
+    pool: &sqlx::PgPool,
+    table: &str,
+    col: &str,
+) -> (String, String, Option<String>) {
+    sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT data_type, is_nullable, column_default
+           FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2",
+    )
+    .bind(table)
+    .bind(col)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn seed_n_minus_1_chat_rows(
+    pool: &sqlx::PgPool,
+    handle: &str,
+    read_seq: Option<i64>,
+) -> (Uuid, Uuid) {
+    let user = Uuid::now_v7();
+    let conv = Uuid::now_v7();
+    let direct_key = format!("{user}:{}", Uuid::now_v7());
+    sqlx::query(
+        "INSERT INTO users (id, handle, email, password_hash)
+         VALUES ($1, $2, $3, '$argon2id$v=19$m=19456,t=2,p=1$salt$hash')",
+    )
+    .bind(user)
+    .bind(handle)
+    .bind(format!("{handle}@example.com"))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO conversations (id, kind, direct_key) VALUES ($1, 'direct', $2)")
+        .bind(conv)
+        .bind(&direct_key)
+        .execute(pool)
+        .await
+        .unwrap();
+    if let Some(seq) = read_seq {
+        sqlx::query(
+            "INSERT INTO conversation_members (conversation_id, user_id, last_read_sequence)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(conv)
+        .bind(user)
+        .bind(seq)
+        .execute(pool)
+        .await
+        .unwrap();
+    } else {
+        sqlx::query("INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2)")
+            .bind(conv)
+            .bind(user)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO user_event_counters (user_id, last_event_seq) VALUES ($1, 1)")
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+    (user, conv)
+}
+
+#[tokio::test]
+async fn receipts_migration_applies_fresh_with_expected_schema_and_no_actor_fk() {
+    let (_fresh, pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+
+    let (dt, nullable, default) =
+        column_meta(&pool, "conversation_members", "last_delivered_sequence").await;
+    assert_eq!(dt, "bigint");
+    assert_eq!(nullable, "NO");
+    assert!(
+        default.as_deref().is_some_and(|d| d.contains('0')),
+        "{default:?}"
+    );
+
+    let (dt, nullable, default) = column_meta(&pool, "user_events", "actor_id").await;
+    assert_eq!(dt, "uuid");
+    assert_eq!(nullable, "YES");
+    assert_eq!(default, None);
+
+    let (dt, nullable, default) =
+        column_meta(&pool, "user_event_counters", "pruned_before_seq").await;
+    assert_eq!(dt, "bigint");
+    assert_eq!(nullable, "NO");
+    assert!(
+        default.as_deref().is_some_and(|d| d.contains('0')),
+        "{default:?}"
+    );
+
+    let actor_fk_count: i64 = sqlx::query_scalar(
+        "SELECT count(*)
+           FROM information_schema.table_constraints tc
+           JOIN information_schema.key_column_usage kcu
+             ON tc.constraint_name = kcu.constraint_name
+            AND tc.table_schema = kcu.table_schema
+          WHERE tc.table_schema = 'public'
+            AND tc.table_name = 'user_events'
+            AND tc.constraint_type = 'FOREIGN KEY'
+            AND kcu.column_name = 'actor_id'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        actor_fk_count, 0,
+        "user_events.actor_id must not have a foreign key"
+    );
+
+    let (alice, conv) = seed_n_minus_1_chat_rows(&pool, "alice_rcpt_fresh", None).await;
+    let phantom_actor = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO user_events (user_id, event_seq, event_type, conversation_id, sequence_number, actor_id)
+         VALUES ($1, 1, 'message.read', $2, 1, $3)",
+    )
+    .bind(alice)
+    .bind(conv)
+    .bind(phantom_actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    pool.close().await;
+}
+
+async fn assert_n_minus_1_inserts_and_defaults(pool: &sqlx::PgPool, handle: &str) {
+    let (user, conv) = seed_n_minus_1_chat_rows(pool, handle, None).await;
+
+    let delivered_seq: i64 = sqlx::query_scalar(
+        "SELECT last_delivered_sequence FROM conversation_members WHERE conversation_id = $1 AND user_id = $2",
+    )
+    .bind(conv)
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(delivered_seq, 0);
+
+    let pruned_before: i64 =
+        sqlx::query_scalar("SELECT pruned_before_seq FROM user_event_counters WHERE user_id = $1")
+            .bind(user)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(pruned_before, 0);
+
+    sqlx::query(
+        "INSERT INTO user_events (user_id, event_seq, event_type, conversation_id)
+         VALUES ($1, 1, 'conversation.created', $2)",
+    )
+    .bind(user)
+    .bind(conv)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO user_events (user_id, event_seq, event_type, conversation_id, sequence_number)
+         VALUES ($1, 2, 'message.new', $2, 1)",
+    )
+    .bind(user)
+    .bind(conv)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let actors: Vec<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT actor_id FROM user_events WHERE user_id = $1 ORDER BY event_seq ASC",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(actors, vec![None, None]);
+}
+
+#[tokio::test]
+async fn receipts_migration_upgrades_from_previous_with_existing_rows() {
+    let (_upgrade, pool) = start_postgres().await;
+    migrator_through(6).run(&pool).await.unwrap();
+
+    let versions: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM _sqlx_migrations WHERE success = true ORDER BY version",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        versions,
+        vec![1, 2, 3, 4, 5, 6],
+        "the previous release must include 0006 and not 0007"
+    );
+
+    let (bob, bob_conv) = seed_n_minus_1_chat_rows(&pool, "bob_rcpt_upg", Some(7)).await;
+    sqlx::query("UPDATE user_event_counters SET last_event_seq = 3 WHERE user_id = $1")
+        .bind(bob)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO user_events (user_id, event_seq, event_type, conversation_id, sequence_number)
+         VALUES ($1, 3, 'message.new', $2, 7)",
+    )
+    .bind(bob)
+    .bind(bob_conv)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version = 7 AND success = true",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(applied, 1, "0007_receipts.sql must be recorded once");
+
+    let (read_seq, delivered_seq): (i64, i64) = sqlx::query_as(
+        "SELECT last_read_sequence, last_delivered_sequence FROM conversation_members WHERE conversation_id = $1 AND user_id = $2",
+    )
+    .bind(bob_conv)
+    .bind(bob)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(read_seq, 7);
+    assert_eq!(delivered_seq, 0);
+
+    let (last_seq, pruned_seq): (i64, i64) = sqlx::query_as(
+        "SELECT last_event_seq, pruned_before_seq FROM user_event_counters WHERE user_id = $1",
+    )
+    .bind(bob)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(last_seq, 3);
+    assert_eq!(pruned_seq, 0);
+
+    let existing_actor: Option<Uuid> =
+        sqlx::query_scalar("SELECT actor_id FROM user_events WHERE user_id = $1 AND event_seq = 3")
+            .bind(bob)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(existing_actor, None);
+
+    // N-1 inserts without new columns continue working after upgrade (existing and new rows).
+    sqlx::query(
+        "INSERT INTO user_events (user_id, event_seq, event_type, conversation_id, sequence_number)
+         VALUES ($1, 4, 'message.new', $2, 8)",
+    )
+    .bind(bob)
+    .bind(bob_conv)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let post_upgrade_actor: Option<Uuid> =
+        sqlx::query_scalar("SELECT actor_id FROM user_events WHERE user_id = $1 AND event_seq = 4")
+            .bind(bob)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(post_upgrade_actor, None);
+
+    assert_n_minus_1_inserts_and_defaults(&pool, "carol_rcpt_upg_n1").await;
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn receipts_migration_preserves_n_minus_1_inserts_without_new_columns() {
+    let (_compat, pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+
+    assert_n_minus_1_inserts_and_defaults(&pool, "alice_rcpt_n1").await;
+
+    pool.close().await;
+}

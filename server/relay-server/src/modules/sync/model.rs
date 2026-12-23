@@ -11,6 +11,8 @@ use super::error::SyncError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventType {
     MessageNew,
+    MessageDelivered,
+    MessageRead,
     ConversationCreated,
 }
 
@@ -19,6 +21,8 @@ impl EventType {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MessageNew => "message.new",
+            Self::MessageDelivered => "message.delivered",
+            Self::MessageRead => "message.read",
             Self::ConversationCreated => "conversation.created",
         }
     }
@@ -27,6 +31,8 @@ impl EventType {
     pub fn parse(raw: &str) -> Result<Self, SyncError> {
         match raw {
             "message.new" => Ok(Self::MessageNew),
+            "message.delivered" => Ok(Self::MessageDelivered),
+            "message.read" => Ok(Self::MessageRead),
             "conversation.created" => Ok(Self::ConversationCreated),
             _ => Err(SyncError::UnknownEventType),
         }
@@ -56,6 +62,7 @@ pub struct UserEvent {
     pub conversation_id: Option<ConversationId>,
     pub message_id: Option<MessageId>,
     pub sequence_number: Option<SequenceNumber>,
+    pub actor_id: Option<UserId>,
     pub created_at: OffsetDateTime,
 }
 
@@ -85,6 +92,8 @@ mod tests {
     fn event_type_round_trips_parse_and_as_str() {
         for (variant, wire) in [
             (EventType::MessageNew, "message.new"),
+            (EventType::MessageDelivered, "message.delivered"),
+            (EventType::MessageRead, "message.read"),
             (EventType::ConversationCreated, "conversation.created"),
         ] {
             assert_eq!(variant.as_str(), wire);

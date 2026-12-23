@@ -236,3 +236,85 @@ async fn page_after_n_and_head_and_reset_threshold() {
 
     pool.close().await;
 }
+
+#[tokio::test]
+async fn page_reads_receipt_events_with_and_without_actor_id_and_rejects_unknown_type() {
+    let (_container, pool) = setup_db().await;
+    let alice = insert_user(&pool, "alice_rcpt_pg", "alice.rcpt.pg@example.com").await;
+    let bob = insert_user(&pool, "bob_rcpt_pg", "bob.rcpt.pg@example.com").await;
+
+    let uow = PgUnitOfWork::new(pool.clone());
+    let service = SyncService::new(uow, PgSyncRepository);
+    let conv_id = ConversationId(Uuid::now_v7());
+    let msg_id = MessageId(Uuid::now_v7());
+
+    sqlx::query("INSERT INTO user_event_counters (user_id, last_event_seq) VALUES ($1, 4)")
+        .bind(alice.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Insert receipt rows directly (PR2a is readers-only; no production writer emits them yet).
+    sqlx::query(
+        "INSERT INTO user_events (user_id, event_seq, event_type, conversation_id, message_id, sequence_number, actor_id)
+         VALUES ($1, 1, 'message.delivered', $2, $3, 10, $4),
+                ($1, 2, 'message.delivered', $2, $3, 11, NULL),
+                ($1, 3, 'message.read', $2, NULL, 10, $4),
+                ($1, 4, 'message.read', $2, NULL, 11, NULL)",
+    )
+    .bind(alice.0)
+    .bind(conv_id.0)
+    .bind(msg_id.0)
+    .bind(bob.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let page = service.page(alice, EventSeq(0), 10).await.unwrap();
+    assert_eq!(page.head, EventSeq(4));
+    assert!(page.caught_up);
+    assert_eq!(page.events.len(), 4);
+
+    assert_eq!(page.events[0].event_type, EventType::MessageDelivered);
+    assert_eq!(page.events[0].message_id, Some(msg_id));
+    assert_eq!(page.events[0].sequence_number, Some(SequenceNumber(10)));
+    assert_eq!(page.events[0].actor_id, Some(bob));
+
+    assert_eq!(page.events[1].event_type, EventType::MessageDelivered);
+    assert_eq!(page.events[1].message_id, Some(msg_id));
+    assert_eq!(page.events[1].sequence_number, Some(SequenceNumber(11)));
+    assert_eq!(page.events[1].actor_id, None);
+
+    assert_eq!(page.events[2].event_type, EventType::MessageRead);
+    assert_eq!(page.events[2].message_id, None);
+    assert_eq!(page.events[2].sequence_number, Some(SequenceNumber(10)));
+    assert_eq!(page.events[2].actor_id, Some(bob));
+
+    assert_eq!(page.events[3].event_type, EventType::MessageRead);
+    assert_eq!(page.events[3].message_id, None);
+    assert_eq!(page.events[3].sequence_number, Some(SequenceNumber(11)));
+    assert_eq!(page.events[3].actor_id, None);
+
+    // An unknown event type still fails with UnknownEventType as today.
+    sqlx::query("UPDATE user_event_counters SET last_event_seq = 5 WHERE user_id = $1")
+        .bind(alice.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO user_events (user_id, event_seq, event_type, conversation_id)
+         VALUES ($1, 5, 'future.unknown.event', $2)",
+    )
+    .bind(alice.0)
+    .bind(conv_id.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        service.page(alice, EventSeq(4), 10).await,
+        Err(SyncError::UnknownEventType)
+    );
+
+    pool.close().await;
+}
