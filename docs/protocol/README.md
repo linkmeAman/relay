@@ -97,8 +97,10 @@ either bound; a new invocation is the explicit retry. No wire format changes.
 - **`ConversationSummary` receipt cursors** are optional HTTP response fields:
   `last_read_sequence` (the caller's read cursor), `peer_delivered_sequence` and
   `peer_read_sequence` (the peer's cursors in a direct conversation), shown in
-  `fixtures/http/conversation_list_response_with_cursors.json`. The server does
-  not populate them yet, and clients ignore them for now. An absent cursor means
+  `fixtures/http/conversation_list_response_with_cursors.json`. The server
+  projects them on `POST /v1/conversations/direct` and `GET /v1/conversations`
+  from `conversation_members` (reporting `0` when unconfirmed; receipt writers
+  are not wired yet), and clients ignore them for now. An absent cursor means
   the server did not report it: once clients store cursors, `ADR-053` requires
   them to keep any previously confirmed value, or use `0` if there is none.
 - **N/N-1 compatibility:** all four fields are additive. Older clients ignore
