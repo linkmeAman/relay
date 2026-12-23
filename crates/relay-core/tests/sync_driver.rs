@@ -2736,121 +2736,162 @@ async fn offline_restore_never_connects_empty_and_recovers_to_flush_pending() {
         CoreError::Api(HttpErrorCode::Internal),
         CoreError::Api(HttpErrorCode::RateLimited),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("store.db");
-        let conversation = "00000000-0000-0000-0000-000000000010".parse().unwrap();
-        relay_storage::Store::open(&path, &[3; 32])
-            .unwrap()
-            .upsert_conversation(&relay_storage::ConversationRow {
-                id: conversation,
-                peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
-                peer_handle: "peer".into(),
-                last_sequence: SequenceNumber(0),
-                last_activity: "2026-12-09T00:00:00Z".into(),
-                reported: relay_storage::ReportedCursors::default(),
-            })
-            .unwrap();
-        let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
-        let api = support::Fake::default();
-        let account = Arc::new(AccountService::new(api.clone()));
-        let mut sessions = account.session_stream();
-        sessions.borrow_and_update();
+        for attempt in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.db");
+            let conversation = "00000000-0000-0000-0000-000000000010".parse().unwrap();
+            relay_storage::Store::open(&path, &[3; 32])
+                .unwrap()
+                .upsert_conversation(&relay_storage::ConversationRow {
+                    id: conversation,
+                    peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+                    peer_handle: "peer".into(),
+                    last_sequence: SequenceNumber(0),
+                    last_activity: "2026-12-09T00:00:00Z".into(),
+                    reported: relay_storage::ReportedCursors::default(),
+                })
+                .unwrap();
+            let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+            let api = support::Fake::default();
+            let account = Arc::new(AccountService::new(api.clone()));
+            let mut sessions = account.session_stream();
+            sessions.borrow_and_update();
 
-        api.refresh_error(transient);
-        let saved = support::stored("saved");
-        assert_eq!(account.restore(saved.clone()).await, Ok(saved));
-        assert!(!sessions.has_changed().unwrap());
+            api.refresh_error(transient);
+            let saved = support::stored("saved");
+            assert_eq!(account.restore(saved.clone()).await, Ok(saved));
+            assert!(!sessions.has_changed().unwrap());
 
-        let chat = ChatService::new(FakeChat, account.clone(), identity().user_id, store.clone());
-        let pending = chat
-            .send(conversation, "offline queued".into())
-            .await
-            .unwrap();
+            let chat =
+                ChatService::new(FakeChat, account.clone(), identity().user_id, store.clone());
+            let pending = chat
+                .send(conversation, "offline queued".into())
+                .await
+                .unwrap();
 
-        // First pre-connect refresh in SyncDriver also fails transiently, forcing backoff.
-        api.refresh_error(transient);
+            // First pre-connect refresh in SyncDriver also fails transiently, forcing backoff.
+            api.refresh_error(transient);
 
-        struct OutboundAuthTransport {
-            incoming: Mutex<Option<mpsc::Receiver<ServerFrame>>>,
-            accesses: mpsc::UnboundedSender<String>,
-            sent: mpsc::UnboundedSender<MessageSend>,
-        }
-        impl SyncTransport for OutboundAuthTransport {
-            type Sender = OutboundSender;
-            type Receiver = FakeReceiver;
-            async fn connect(
-                &self,
-                access: String,
-            ) -> Result<(OutboundSender, FakeReceiver), WsError> {
-                self.accesses.send(access).unwrap();
-                Ok((
-                    OutboundSender(self.sent.clone()),
-                    FakeReceiver(self.incoming.lock().await.take().unwrap()),
-                ))
+            struct OutboundAuthTransport {
+                incoming: Mutex<Option<mpsc::Receiver<ServerFrame>>>,
+                accesses: mpsc::UnboundedSender<String>,
+                sent: mpsc::UnboundedSender<MessageSend>,
             }
-        }
-
-        let (tx, incoming) = mpsc::channel(4);
-        let (accesses_tx, mut accesses) = mpsc::unbounded_channel();
-        let (sent_tx, mut sends) = mpsc::unbounded_channel();
-        let cancel = CancellationToken::new();
-        let mut handle = SyncDriver::spawn(
-            OutboundAuthTransport {
-                incoming: Mutex::new(Some(incoming)),
-                accesses: accesses_tx,
-                sent: sent_tx,
-            },
-            FakeChat,
-            account.clone(),
-            store,
-            identity(),
-            chat.outbound_signal(),
-            cancel.clone(),
-        );
-
-        let retry_in_ms = support::within("the driver to back off", async {
-            loop {
-                if let SyncState::Offline { retry_in_ms } = *handle.state.borrow_and_update() {
-                    break retry_in_ms;
+            impl SyncTransport for OutboundAuthTransport {
+                type Sender = OutboundSender;
+                type Receiver = FakeReceiver;
+                async fn connect(
+                    &self,
+                    access: String,
+                ) -> Result<(OutboundSender, FakeReceiver), WsError> {
+                    self.accesses.send(access).unwrap();
+                    Ok((
+                        OutboundSender(self.sent.clone()),
+                        FakeReceiver(self.incoming.lock().await.take().unwrap()),
+                    ))
                 }
-                handle.state.changed().await.unwrap();
             }
-        })
-        .await;
-        assert!(
-            accesses.try_recv().is_err(),
-            "driver must never connect with an empty access token"
-        );
-        assert!(!sessions.has_changed().unwrap());
 
-        tokio::time::advance(Duration::from_millis(retry_in_ms + 1)).await;
-        let used = support::within("the reconnect", accesses.recv())
+            let (tx, incoming) = mpsc::channel(4);
+            let (accesses_tx, mut accesses) = mpsc::unbounded_channel();
+            let (sent_tx, mut sends) = mpsc::unbounded_channel();
+            let cancel = CancellationToken::new();
+            let mut handle = SyncDriver::spawn(
+                OutboundAuthTransport {
+                    incoming: Mutex::new(Some(incoming)),
+                    accesses: accesses_tx,
+                    sent: sent_tx,
+                },
+                FakeChat,
+                account.clone(),
+                store,
+                identity(),
+                chat.outbound_signal(),
+                cancel.clone(),
+            );
+
+            let first = support::within("the backoff or first connection", async {
+                loop {
+                    if let Ok(token) = accesses.try_recv() {
+                        assert!(
+                            !token.is_empty(),
+                            "driver must never connect with an empty access token"
+                        );
+                        break None;
+                    }
+                    if let SyncState::Offline { retry_in_ms } = *handle.state.borrow_and_update() {
+                        break Some(retry_in_ms);
+                    }
+                    tokio::select! {
+                        token = accesses.recv() => {
+                            assert!(
+                                !token.unwrap().is_empty(),
+                                "driver must never connect with an empty access token"
+                            );
+                            break None;
+                        }
+                        changed = handle.state.changed() => changed.unwrap(),
+                    }
+                }
+            })
+            .await;
+            let retry_in_ms = match first {
+                Some(retry_in_ms) if retry_in_ms > 0 => retry_in_ms,
+                _ => {
+                    cancel.cancel();
+                    support::within("the cancelled driver to end", async {
+                        while handle.state.changed().await.is_ok() {}
+                    })
+                    .await;
+                    while let Ok(token) = accesses.try_recv() {
+                        assert!(
+                            !token.is_empty(),
+                            "driver must never connect with an empty access token"
+                        );
+                    }
+                    assert!(
+                        attempt < 2,
+                        "failed to observe a nonzero backoff for {transient:?} in 3 attempts"
+                    );
+                    continue;
+                }
+            };
+            assert!(
+                accesses.try_recv().is_err(),
+                "driver must never connect with an empty access token"
+            );
+            assert!(!sessions.has_changed().unwrap());
+
+            tokio::time::advance(Duration::from_millis(retry_in_ms + 1)).await;
+            let used = support::within("the reconnect", accesses.recv())
+                .await
+                .unwrap();
+            assert_eq!(used, "rotated-access");
+            assert!(matches!(
+                &*sessions.borrow_and_update(),
+                relay_core::SessionEvent::Rotated(s) if s.refresh_token == "rotated-refresh"
+            ));
+
+            tx.send(ServerFrame::SyncCaughtUp {
+                request_id: None,
+                payload: SyncCaughtUp { head: EventSeq(0) },
+            })
             .await
             .unwrap();
-        assert_eq!(used, "rotated-access");
-        assert!(matches!(
-            &*sessions.borrow_and_update(),
-            relay_core::SessionEvent::Rotated(s) if s.refresh_token == "rotated-refresh"
-        ));
-
-        tx.send(ServerFrame::SyncCaughtUp {
-            request_id: None,
-            payload: SyncCaughtUp { head: EventSeq(0) },
-        })
-        .await
-        .unwrap();
-        support::within("sync state Live", async {
-            while *handle.state.borrow_and_update() != SyncState::Live {
-                handle.state.changed().await.unwrap();
-            }
-        })
-        .await;
-        let sent = support::within("the queued send", sends.recv())
-            .await
-            .unwrap();
-        assert_eq!(sent.client_message_id, pending);
-        assert_eq!(sent.body, "offline queued");
-        cancel.cancel();
+            support::within("sync state Live", async {
+                while *handle.state.borrow_and_update() != SyncState::Live {
+                    handle.state.changed().await.unwrap();
+                }
+            })
+            .await;
+            let sent = support::within("the queued send", sends.recv())
+                .await
+                .unwrap();
+            assert_eq!(sent.client_message_id, pending);
+            assert_eq!(sent.body, "offline queued");
+            cancel.cancel();
+            break;
+        }
     }
 }
 

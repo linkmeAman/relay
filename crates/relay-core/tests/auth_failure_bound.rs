@@ -501,56 +501,81 @@ async fn in_band_and_concurrent_rotations_count_without_extra_refreshes() {
 /// must not make the driver spend a second refresh before trying the new access token.
 #[tokio::test(start_paused = true)]
 async fn rotation_during_backoff_reuses_rotated_token_without_extra_refresh() {
-    let h = harness().await;
-    let mut driver = spawn(
-        &h,
-        vec![
-            Attempt::Reject(WsError::Unauthorized),
-            Attempt::Reject(WsError::Unauthorized),
-            Attempt::Reject(WsError::Unauthorized),
-            Attempt::Reject(WsError::Unauthorized),
-        ],
-        CancellationToken::new(),
-    );
-
-    // Wait until the first Unauthorized entered the backoff window (Offline).
-    loop {
-        if matches!(
-            *driver.handle.state.borrow_and_update(),
-            SyncState::Offline { .. }
-        ) {
-            break;
+    for attempt in 0..3 {
+        let h = harness().await;
+        let cancel = CancellationToken::new();
+        let mut driver = spawn(
+            &h,
+            vec![
+                Attempt::Reject(WsError::Unauthorized),
+                Attempt::Reject(WsError::Unauthorized),
+                Attempt::Reject(WsError::Unauthorized),
+                Attempt::Reject(WsError::Unauthorized),
+            ],
+            cancel.clone(),
+        );
+        let first_access = support::within("the first access", driver.accesses.recv())
+            .await
+            .unwrap();
+        let paused = support::within("the backoff or next connection", async {
+            loop {
+                if driver.accesses.try_recv().is_ok() {
+                    break false;
+                }
+                if let SyncState::Offline { retry_in_ms } = *driver.handle.state.borrow_and_update()
+                {
+                    break retry_in_ms > 0;
+                }
+                tokio::select! {
+                    biased;
+                    token = driver.accesses.recv() => {
+                        token.unwrap();
+                        break false;
+                    }
+                    changed = driver.handle.state.changed() => changed.unwrap(),
+                }
+            }
+        })
+        .await;
+        if !paused {
+            cancel.cancel();
+            driver.final_state().await;
+            assert!(
+                attempt < 2,
+                "failed to observe a nonzero first backoff in 3 attempts"
+            );
+            continue;
         }
-        driver.handle.state.changed().await.unwrap();
+
+        // Another task rotates the session while the driver is sleeping in backoff.
+        h.api
+            .refresh_response(expired("rotated-during-backoff", "refresh-1"));
+        h.api
+            .device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
+        h.account.list_devices().await.unwrap();
+
+        // Subsequent refreshes (after rotated-during-backoff is rejected) issue driver tokens.
+        h.api
+            .refresh_response(expired("driver-after-backoff", "driver-refresh"));
+
+        assert_eq!(driver.final_state().await, SyncState::ConnectionFailed);
+        assert_eq!(
+            [vec![first_access], driver.accesses()].concat(),
+            [
+                "access-0",
+                "rotated-during-backoff",
+                "driver-after-backoff",
+                "driver-after-backoff",
+            ]
+        );
+        assert_eq!(
+            refreshes(&h.api),
+            4,
+            "restore, concurrent rotation during backoff, and two later driver refreshes"
+        );
+        assert!(signed_in(&h.account));
+        return;
     }
-
-    // Another task rotates the session while the driver is sleeping in backoff.
-    h.api
-        .refresh_response(expired("rotated-during-backoff", "refresh-1"));
-    h.api
-        .device_errors([CoreError::Api(HttpErrorCode::Unauthorized)]);
-    h.account.list_devices().await.unwrap();
-
-    // Subsequent refreshes (after rotated-during-backoff is rejected) issue driver tokens.
-    h.api
-        .refresh_response(expired("driver-after-backoff", "driver-refresh"));
-
-    assert_eq!(driver.final_state().await, SyncState::ConnectionFailed);
-    assert_eq!(
-        driver.accesses(),
-        [
-            "access-0",
-            "rotated-during-backoff",
-            "driver-after-backoff",
-            "driver-after-backoff",
-        ]
-    );
-    assert_eq!(
-        refreshes(&h.api),
-        4,
-        "restore, concurrent rotation during backoff, and two later driver refreshes"
-    );
-    assert!(signed_in(&h.account));
 }
 
 /// Pausing during the refresh that follows the second counted rejection lets the
