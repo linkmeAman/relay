@@ -8,7 +8,7 @@ mod service;
 pub use error::ReceiptsError;
 pub use model::{
     AckOutcome, DeliveryCandidateSnapshot, DeliveryReceiptTarget, DeliveryRecomputeSnapshot,
-    PeerMessageRef,
+    PeerMessageRef, ReadOutcome,
 };
 pub use ports::{DeliverySnapshotRepository, ReceiptsPorts};
 pub use service::ReceiptsService;

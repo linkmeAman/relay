@@ -7,8 +7,11 @@ use relay_domain::{EventSeq, UserId};
 use crate::{
     infrastructure::outbox::OutboxWriter,
     modules::{
-        conversations::{AdvancingMember, ConversationDeliveryRepository},
-        devices::DeviceAckRepository,
+        conversations::{
+            AdvancingMember, ConversationDeliveryRepository, ConversationReadRepository,
+            ConversationRepository,
+        },
+        devices::{DeviceAckRepository, DeviceAuthorizationReader},
         sync::{SyncReceiptRepository, SyncRepository},
         uow::{StorageError, UnitOfWork},
     },
@@ -39,13 +42,15 @@ pub trait DeliverySnapshotRepository<Tx: Send>: Send + Sync {
     ) -> impl Future<Output = Result<DeliveryRecomputeSnapshot, StorageError>> + Send;
 }
 
-type Tx<P> = <<P as ReceiptsPorts>::Uow as UnitOfWork>::Tx;
+pub(super) type Tx<P> = <<P as ReceiptsPorts>::Uow as UnitOfWork>::Tx;
 
 /// Dependency bundle for [`super::ReceiptsService`] (ARC-022, ARC-024).
 pub trait ReceiptsPorts: Send + Sync {
     type Uow: UnitOfWork;
-    type Devices: DeviceAckRepository<Tx<Self>>;
-    type Conversations: ConversationDeliveryRepository<Tx<Self>>;
+    type Devices: DeviceAckRepository<Tx<Self>> + DeviceAuthorizationReader<Tx<Self>>;
+    type Conversations: ConversationRepository<Tx<Self>>
+        + ConversationDeliveryRepository<Tx<Self>>
+        + ConversationReadRepository<Tx<Self>>;
     type Sync: SyncRepository<Tx<Self>> + SyncReceiptRepository<Tx<Self>>;
     type Snapshots: DeliverySnapshotRepository<Tx<Self>>;
     type Outbox: OutboxWriter<Tx<Self>>;

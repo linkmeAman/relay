@@ -4,7 +4,8 @@ use crate::{
     modules::{
         conversations::{
             AdvancingMember, Conversation, ConversationDeliveryRepository, ConversationKind,
-            ConversationRepository, ConversationSummary, CreateDirectError, DirectKey,
+            ConversationReadRepository, ConversationRepository, ConversationSummary,
+            CreateDirectError, DirectKey,
         },
         uow::StorageError,
     },
@@ -275,6 +276,76 @@ impl ConversationDeliveryRepository<PgTx> for PgConversationRepository {
         .execute(&mut **tx)
         .await
         .map_err(storage_error("conversations.advance_delivered_sequences"))?;
+        Ok(())
+    }
+}
+
+impl ConversationReadRepository<PgTx> for PgConversationRepository {
+    async fn lock_read_cursor(
+        &self,
+        tx: &mut PgTx,
+        conversation_id: ConversationId,
+        user_id: UserId,
+    ) -> Result<Option<SequenceNumber>, StorageError> {
+        let seq = sqlx::query_scalar!(
+            r#"
+            SELECT last_read_sequence
+            FROM conversation_members
+            WHERE conversation_id = $1 AND user_id = $2
+            FOR UPDATE
+            "#,
+            conversation_id.0,
+            user_id.0,
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.lock_read_cursor"))?;
+        seq.map(|seq| u64::try_from(seq).map(SequenceNumber))
+            .transpose()
+            .map_err(|_| StorageError)
+    }
+
+    async fn committed_head(
+        &self,
+        tx: &mut PgTx,
+        conversation_id: ConversationId,
+    ) -> Result<SequenceNumber, StorageError> {
+        let head = sqlx::query_scalar!(
+            r#"SELECT last_sequence FROM conversation_counters WHERE conversation_id = $1"#,
+            conversation_id.0,
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.committed_head"))?;
+        u64::try_from(head)
+            .map(SequenceNumber)
+            .map_err(|_| StorageError)
+    }
+
+    async fn advance_read_cursor(
+        &self,
+        tx: &mut PgTx,
+        conversation_id: ConversationId,
+        user_id: UserId,
+        sequence: SequenceNumber,
+    ) -> Result<(), StorageError> {
+        let seq = i64::try_from(sequence.0).map_err(|_| StorageError)?;
+        let res = sqlx::query!(
+            r#"
+            UPDATE conversation_members
+            SET last_read_sequence = GREATEST(last_read_sequence, $3)
+            WHERE conversation_id = $1 AND user_id = $2
+            "#,
+            conversation_id.0,
+            user_id.0,
+            seq,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.advance_read_cursor"))?;
+        if res.rows_affected() != 1 {
+            return Err(StorageError);
+        }
         Ok(())
     }
 }

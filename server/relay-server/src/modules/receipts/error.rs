@@ -5,12 +5,17 @@ use thiserror::Error;
 
 use crate::modules::uow::StorageError;
 
-/// Errors returned by delivery acknowledgement processing (`BE-023`, `PRO-040`).
+/// Errors returned by delivery acknowledgement and read marker processing (`BE-023`, `BE-024`, `PRO-040`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ReceiptsError {
     #[error("invalid acknowledgement cursor")]
     InvalidCursor,
+    #[error("read position is above the conversation head")]
+    InvalidReadSequence,
+    /// Same answer for an unknown conversation and for a caller who is not a member (`SEC-014`).
+    #[error("conversation not found")]
+    NotFound,
     #[error("sync cursor expired; reset required")]
     ResetRequired { head: EventSeq },
     #[error("calling device is not active")]

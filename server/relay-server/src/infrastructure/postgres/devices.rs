@@ -8,8 +8,8 @@ use crate::{
     infrastructure::postgres::{PgTx, failure::storage_error},
     modules::{
         devices::{
-            DeviceAckRepository, DeviceAckState, DeviceName, DeviceRepository, DeviceRow,
-            DevicesError, NewDevice, Platform,
+            DeviceAckRepository, DeviceAckState, DeviceAuthorizationReader, DeviceName,
+            DeviceRepository, DeviceRow, DevicesError, NewDevice, Platform,
         },
         uow::StorageError,
     },
@@ -221,5 +221,34 @@ impl DeviceAckRepository<PgTx> for PgDeviceRepository {
             return Err(DevicesError::Storage(StorageError));
         }
         Ok(())
+    }
+}
+
+impl DeviceAuthorizationReader<PgTx> for PgDeviceRepository {
+    async fn is_authorized(
+        &self,
+        tx: &mut PgTx,
+        user_id: UserId,
+        device_id: DeviceId,
+    ) -> Result<bool, DevicesError> {
+        let authorized = sqlx::query_scalar!(
+            r#"
+            SELECT EXISTS(
+                SELECT 1
+                FROM devices d
+                JOIN users u ON u.id = d.user_id
+                WHERE d.id = $1
+                  AND d.user_id = $2
+                  AND d.revoked_at IS NULL
+                  AND u.deleted_at IS NULL
+            ) AS "authorized!"
+            "#,
+            device_id.0,
+            user_id.0,
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("devices.is_authorized"))?;
+        Ok(authorized)
     }
 }

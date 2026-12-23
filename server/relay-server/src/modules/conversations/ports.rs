@@ -109,3 +109,32 @@ pub trait ConversationDeliveryRepository<Tx: Send>: Send + Sync {
         updates: &[(ConversationId, SequenceNumber)],
     ) -> impl Future<Output = Result<(), StorageError>> + Send;
 }
+
+/// Conversations-owned port for moving `conversation_members.last_read_sequence` (`BE-024`, `ARC-023`, `ARC-024`).
+pub trait ConversationReadRepository<Tx: Send>: Send + Sync {
+    /// Locks the member row `FOR UPDATE` and returns its `last_read_sequence`, or `None` when
+    /// `user_id` is not a member or the conversation does not exist.
+    fn lock_read_cursor(
+        &self,
+        tx: &mut Tx,
+        conversation_id: ConversationId,
+        user_id: UserId,
+    ) -> impl Future<Output = Result<Option<SequenceNumber>, StorageError>> + Send;
+
+    /// Reads the committed `last_sequence` of a conversation without a row lock, so a paused
+    /// `send` never blocks it (`BE-006`).
+    fn committed_head(
+        &self,
+        tx: &mut Tx,
+        conversation_id: ConversationId,
+    ) -> impl Future<Output = Result<SequenceNumber, StorageError>> + Send;
+
+    /// Monotonically advances `last_read_sequence` for an already-locked member row.
+    fn advance_read_cursor(
+        &self,
+        tx: &mut Tx,
+        conversation_id: ConversationId,
+        user_id: UserId,
+        sequence: SequenceNumber,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
+}
