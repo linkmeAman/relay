@@ -124,7 +124,10 @@ async fn issue_token(
     keys: &TokenKeyring,
     user: UserId,
 ) -> (String, DeviceId, SessionId, String) {
-    let device = DeviceId(Uuid::now_v7());
+    // Give each device a 14-second first poll phase.
+    let device = DeviceId(Uuid::from_u128(
+        Uuid::now_v7().as_u128() / 15_000_000_000 * 15_000_000_000 + 14_000_000_000,
+    ));
     let session = SessionId(Uuid::now_v7());
     let refresh = format!("refresh-{}", Uuid::now_v7());
     let now = OffsetDateTime::now_utc();
@@ -1330,9 +1333,26 @@ async fn ack_reset_for_lag_and_pruned_floor_stops_stream_until_next_hello() {
     // 1. More than RESET_THRESHOLD (1,000) behind: head = 1005, ack(1) -> ResetRequired(1005).
     hello_and_drain(&mut ws, 0).await;
     let target_head = RESET_THRESHOLD + 5;
+    let uow = PgUnitOfWork::new(pool.clone());
+    let mut tx = uow.begin().await.unwrap();
+    let sync_service = SyncService::new(uow.clone(), PgSyncRepository);
     for _ in 0..target_head {
-        append_conv_event(&pool, alice, conv).await;
+        sync_service
+            .append(
+                &mut tx,
+                alice,
+                NewUserEvent {
+                    event_type: EventType::ConversationCreated,
+                    conversation_id: Some(conv),
+                    message_id: None,
+                    sequence_number: None,
+                    actor_id: None,
+                },
+            )
+            .await
+            .unwrap();
     }
+    uow.commit(tx).await.unwrap();
     let req_lag = send_ack(&mut ws, 1).await;
     let reset = recv_json(&mut ws).await;
     assert_eq!(reset["type"], "sync.reset_required");

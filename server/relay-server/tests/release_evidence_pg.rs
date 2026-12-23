@@ -304,7 +304,10 @@ async fn server_timestamps_assigns_utc_rfc3339_and_ignores_client_clock() {
         .await
         .unwrap();
     }
-    let alice_device = DeviceId(Uuid::now_v7());
+    // Give this device a 14-second first poll phase.
+    let alice_device = DeviceId(Uuid::from_u128(
+        Uuid::now_v7().as_u128() / 15_000_000_000 * 15_000_000_000 + 14_000_000_000,
+    ));
     let alice_session = SessionId(Uuid::now_v7());
     let now = OffsetDateTime::now_utc();
     sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")

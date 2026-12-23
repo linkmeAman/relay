@@ -37,7 +37,10 @@ use super::connection::{ReplaceHook, spawn_reserved_with_hook};
 use super::{
     ConnectionHandle, ConnectionIdentity, ConnectionRegistry, EventSyncer, FrameSink, FrameSource,
     MessageSender, ReceiptWriter, SendLimiter, WsFrame, WsHandler,
-    metrics::{CloseOutcome, CloseReason, InMemoryCloseMetrics, WsCloseMetrics},
+    metrics::{
+        CloseOutcome, CloseReason, InMemoryCloseMetrics, NoopSafetyPollMetrics, SafetyPollMetrics,
+        WsCloseMetrics,
+    },
     registry::PendingConnection,
 };
 
@@ -71,6 +74,7 @@ pub struct WsState<M, S, R, W> {
     drain: CancellationToken,
     tasks: Arc<Mutex<JoinSet<io::Result<()>>>>,
     close_metrics: Arc<dyn WsCloseMetrics>,
+    poll_metrics: Arc<dyn SafetyPollMetrics>,
     hook: Option<UpgradeHook>,
     #[cfg(test)]
     before_admit_hook: Option<BeforeAdmitHook>,
@@ -105,6 +109,7 @@ impl<M, S, R, W> Clone for WsState<M, S, R, W> {
             drain: self.drain.clone(),
             tasks: Arc::clone(&self.tasks),
             close_metrics: Arc::clone(&self.close_metrics),
+            poll_metrics: Arc::clone(&self.poll_metrics),
             hook: self.hook.clone(),
             #[cfg(test)]
             before_admit_hook: self.before_admit_hook.clone(),
@@ -142,6 +147,7 @@ where
             drain,
             tasks: Arc::new(Mutex::new(JoinSet::new())),
             close_metrics: Arc::new(InMemoryCloseMetrics::default()),
+            poll_metrics: Arc::new(NoopSafetyPollMetrics),
             hook: None,
             #[cfg(test)]
             before_admit_hook: None,
@@ -161,6 +167,12 @@ where
     /// Wires an internal [`WsCloseMetrics`] sink for WebSocket closure counts and durations (`ADR-052`).
     pub fn with_close_metrics(mut self, close_metrics: Arc<dyn WsCloseMetrics>) -> Self {
         self.close_metrics = close_metrics;
+        self
+    }
+
+    /// Wires the aggregate safety poll counter.
+    pub fn with_safety_poll_metrics(mut self, metrics: Arc<dyn SafetyPollMetrics>) -> Self {
+        self.poll_metrics = metrics;
         self
     }
 
@@ -366,6 +378,7 @@ where
         let receipts = Arc::clone(&self.receipts);
         let wake_bus = Arc::clone(&self.wake_bus);
         let send_limiter = self.send_limiter.clone();
+        let poll_metrics = Arc::clone(&self.poll_metrics);
         let sink = AxumSink {
             frames: out_tx,
             close_cmd: Some(close_cmd_tx),
@@ -382,7 +395,8 @@ where
                     wake_bus,
                     send_limiter,
                     handle,
-                ),
+                )
+                .with_poll_metrics(poll_metrics),
                 auth,
                 caller,
                 family,

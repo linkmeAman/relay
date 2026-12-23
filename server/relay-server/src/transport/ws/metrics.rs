@@ -6,6 +6,32 @@ use std::{
     time::Duration,
 };
 
+/// Result of one completed safety poll (`ADR-057`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SafetyPollOutcome {
+    /// The position matched the head.
+    Current,
+    /// Events were queued from the durable log.
+    Behind,
+    /// The connection must reset its cursor.
+    Reset,
+    /// No successful hello has established a position.
+    NoPosition,
+    /// The comparison or a subsequent page failed.
+    Error,
+}
+
+/// Records completed safety polls without connection identifiers.
+pub trait SafetyPollMetrics: Send + Sync {
+    fn record_poll(&self, outcome: SafetyPollOutcome);
+}
+
+pub(super) struct NoopSafetyPollMetrics;
+
+impl SafetyPollMetrics for NoopSafetyPollMetrics {
+    fn record_poll(&self, _: SafetyPollOutcome) {}
+}
+
 /// Documented WebSocket close reason used as a bounded metric label (`ADR-052`, `SEC-001`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]

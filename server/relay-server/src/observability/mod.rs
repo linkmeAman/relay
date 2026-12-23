@@ -17,7 +17,8 @@ use prometheus_client::{
 use crate::{
     infrastructure::outbox::publisher::OutboxMetrics,
     transport::ws::{
-        CloseOutcome, CloseReason, ReceiptMetrics, ReceiptOperation, ReceiptOutcome, WsCloseMetrics,
+        CloseOutcome, CloseReason, ReceiptMetrics, ReceiptOperation, ReceiptOutcome,
+        SafetyPollMetrics, SafetyPollOutcome, WsCloseMetrics,
     },
 };
 
@@ -57,6 +58,31 @@ const RECEIPT_OUTCOMES: [ReceiptOutcome; 6] = [
     ReceiptOutcome::Inactive,
     ReceiptOutcome::Error,
 ];
+
+const POLL_OUTCOMES: [SafetyPollOutcome; 5] = [
+    SafetyPollOutcome::Current,
+    SafetyPollOutcome::Behind,
+    SafetyPollOutcome::Reset,
+    SafetyPollOutcome::NoPosition,
+    SafetyPollOutcome::Error,
+];
+
+impl EncodeLabelValue for SafetyPollOutcome {
+    fn encode(&self, encoder: &mut LabelValueEncoder) -> Result<(), fmt::Error> {
+        encoder.write_str(match self {
+            Self::Current => "current",
+            Self::Behind => "behind",
+            Self::Reset => "reset",
+            Self::NoPosition => "no_position",
+            Self::Error => "error",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct SafetyPollLabels {
+    outcome: SafetyPollOutcome,
+}
 
 impl EncodeLabelValue for CloseReason {
     fn encode(&self, encoder: &mut LabelValueEncoder) -> Result<(), fmt::Error> {
@@ -200,6 +226,7 @@ pub struct ServerMetrics {
     ws_closes: Family<WsCloseLabels, Counter>,
     ws_close_duration: Family<WsCloseDurationLabels, Histogram, fn() -> Histogram>,
     receipt_requests: Family<ReceiptRequestLabels, Counter>,
+    safety_polls: Family<SafetyPollLabels, Counter>,
 }
 
 impl Default for ServerMetrics {
@@ -314,6 +341,16 @@ impl ServerMetrics {
             receipt_requests.clone(),
         );
 
+        let safety_polls = Family::<SafetyPollLabels, Counter>::default();
+        for outcome in POLL_OUTCOMES {
+            let _ = safety_polls.get_or_create(&SafetyPollLabels { outcome });
+        }
+        registry.register(
+            "relay_ws_safety_polls",
+            "Total completed WebSocket safety polls by outcome",
+            safety_polls.clone(),
+        );
+
         Self {
             registry,
             outbox_attempts,
@@ -326,6 +363,7 @@ impl ServerMetrics {
             ws_closes,
             ws_close_duration,
             receipt_requests,
+            safety_polls,
         }
     }
 
@@ -359,6 +397,13 @@ impl ServerMetrics {
     pub fn receipts(&self) -> PrometheusReceiptMetrics {
         PrometheusReceiptMetrics {
             requests: self.receipt_requests.clone(),
+        }
+    }
+
+    /// Returns the aggregate safety poll metrics adapter.
+    pub fn safety_polls(&self) -> PrometheusSafetyPollMetrics {
+        PrometheusSafetyPollMetrics {
+            polls: self.safety_polls.clone(),
         }
     }
 
@@ -476,6 +521,20 @@ impl ReceiptMetrics for PrometheusReceiptMetrics {
     fn record(&self, operation: ReceiptOperation, outcome: ReceiptOutcome) {
         self.requests
             .get_or_create(&ReceiptRequestLabels { operation, outcome })
+            .inc();
+    }
+}
+
+/// Prometheus adapter for completed safety polls.
+#[derive(Clone, Debug)]
+pub struct PrometheusSafetyPollMetrics {
+    polls: Family<SafetyPollLabels, Counter>,
+}
+
+impl SafetyPollMetrics for PrometheusSafetyPollMetrics {
+    fn record_poll(&self, outcome: SafetyPollOutcome) {
+        self.polls
+            .get_or_create(&SafetyPollLabels { outcome })
             .inc();
     }
 }

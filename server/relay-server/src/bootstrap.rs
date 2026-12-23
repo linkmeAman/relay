@@ -205,7 +205,8 @@ pub async fn run() -> anyhow::Result<()> {
         registry,
         ws_drain_token,
     )
-    .with_close_metrics(Arc::new(metrics.ws_close()));
+    .with_close_metrics(Arc::new(metrics.ws_close()))
+    .with_safety_poll_metrics(Arc::new(metrics.safety_polls()));
     let serve_result = serve_with_ordered_drain(
         listener,
         http::router_with_chat(state, conversations, ws_state.clone())
