@@ -13,5 +13,6 @@ pub use service::ConversationsService;
 pub use model::{ConversationCursor, ConversationPage};
 pub use ports::{
     AdvancingMember, ConversationApi, ConversationDeliveryRepository, ConversationListing,
+    ConversationReadRepository,
 };
 pub use service::ConversationHttpService;

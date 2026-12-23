@@ -7,8 +7,10 @@ use relay_domain::{ConversationId, DeviceId, EventSeq, SequenceNumber, UserId};
 use crate::{
     infrastructure::outbox::{OutboxRow, OutboxWriter, Topic, WakePayload},
     modules::{
-        conversations::ConversationDeliveryRepository,
-        devices::DeviceAckRepository,
+        conversations::{
+            ConversationDeliveryRepository, ConversationReadRepository, ConversationRepository,
+        },
+        devices::{DeviceAckRepository, DeviceAuthorizationReader},
         sync::{EventType, NewUserEvent, RESET_THRESHOLD, SyncReceiptRepository, SyncRepository},
         uow::{StorageError, UnitOfWork},
     },
@@ -16,11 +18,12 @@ use crate::{
 
 use super::{
     error::ReceiptsError,
-    model::{AckOutcome, PeerMessageRef},
-    ports::{DeliverySnapshotRepository, ReceiptsPorts},
+    model::{AckOutcome, ReadOutcome},
+    ports::{DeliverySnapshotRepository, ReceiptsPorts, Tx},
 };
 
-/// Application service turning device `sync.ack` cursors into cumulative `message.delivered` receipts.
+/// Application service turning device `sync.ack` cursors into cumulative `message.delivered` receipts
+/// and read markers into cumulative `message.read` receipts.
 ///
 /// # Global Lock Order (`BE-006`, `ADR-053`)
 ///
@@ -36,7 +39,7 @@ use super::{
 /// | `open_direct(A, B)` | `conversations` -> `conversation_counters` + `conversation_members` -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users`) -> `outbox_events` | `user_event_counters` (`send`/`ack`/`read`) |
 /// | `send(conv)` | `conversation_counters(conv)` -> `messages` (`KEY SHARE` `conv,U,D`) -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users`) -> `outbox_events` | `conversation_counters` (`send`), `user_event_counters` (`send`/`ack`/`read`) |
 /// | `ack(R)` | `devices(R) FOR NO KEY UPDATE` (`id ASC`) -> `conversation_members(conv ASC, R) FOR UPDATE` -> `user_event_counters(sender_id ASC)` -> `user_events` (`KEY SHARE` `users(S)`) -> `outbox_events` | `devices(R)` (`reset`/`verify`/`refresh`/`revoke`/`ack(R)`), `conversation_members(conv, R)` (`read(R)`), `user_event_counters(S)` (`send`/`ack`/`read`) |
-/// | `read(conv, U)` (PR2c) | `conversation_members(conv, U) FOR UPDATE` -> plain `SELECT cc` -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users(U)`) -> `outbox_events` | `conversation_members(conv, U)` (`ack(U)`/`read(U)`), `user_event_counters` (`send`/`ack`/`read`) |
+/// | `read(conv, U)` | `conversation_members(conv, U) FOR UPDATE` -> plain `SELECT` `devices`/`users`, `conversation_counters`, members -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users` of each member) -> `outbox_events` | `conversation_members(conv, U)` (`ack(U)`/`read(U)`), `user_event_counters` (`send`/`ack`/`read`) |
 ///
 /// `users.rs` uses `FOR NO KEY UPDATE` instead of `FOR UPDATE`: auth stays serialized with itself
 /// while `FOR KEY SHARE` from `messages` / `user_events` / `user_event_counters` never blocks on
@@ -170,59 +173,28 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
             .await?;
 
         // Lock each distinct affected sender's event counter once in ascending user_id order.
-        type SenderReceipts = (UserId, Vec<(ConversationId, PeerMessageRef)>);
-        let mut by_sender: BTreeMap<[u8; 16], SenderReceipts> = BTreeMap::new();
+        let mut by_sender: BTreeMap<[u8; 16], (UserId, Vec<NewUserEvent>)> = BTreeMap::new();
         for target in recomputed.targets {
             if let Some(msg) = target.peer_message {
                 by_sender
                     .entry(*msg.sender_id.0.as_bytes())
                     .or_insert_with(|| (msg.sender_id, Vec::new()))
                     .1
-                    .push((target.conversation_id, msg));
+                    .push(NewUserEvent {
+                        event_type: EventType::MessageDelivered,
+                        conversation_id: Some(target.conversation_id),
+                        message_id: Some(msg.message_id),
+                        sequence_number: Some(msg.sequence_number),
+                        actor_id: Some(caller),
+                    });
             }
         }
 
         let mut outbox_rows = Vec::with_capacity(by_sender.len());
         let mut receipts_emitted = 0usize;
-        for (_, (sender_id, receipts)) in by_sender {
-            let count = u64::try_from(receipts.len()).map_err(|_| StorageError)?;
-            let end_seq = self
-                .ports
-                .sync()
-                .reserve_event_seqs(&mut tx, sender_id, count)
-                .await
-                .map_err(|_| StorageError)?;
-            let start_seq = end_seq
-                .0
-                .checked_sub(count)
-                .and_then(|base| base.checked_add(1))
-                .ok_or(StorageError)?;
-            for (seq, (conversation_id, msg)) in (start_seq..).zip(receipts) {
-                self.ports
-                    .sync()
-                    .insert_event(
-                        &mut tx,
-                        sender_id,
-                        EventSeq(seq),
-                        &NewUserEvent {
-                            event_type: EventType::MessageDelivered,
-                            conversation_id: Some(conversation_id),
-                            message_id: Some(msg.message_id),
-                            sequence_number: Some(msg.sequence_number),
-                            actor_id: Some(caller),
-                        },
-                    )
-                    .await
-                    .map_err(|_| StorageError)?;
-                receipts_emitted += 1;
-            }
-            outbox_rows.push(OutboxRow {
-                topic: Topic::Wake,
-                user_id: sender_id,
-                payload: WakePayload {
-                    event_head: end_seq,
-                },
-            });
+        for (_, (sender_id, events)) in by_sender {
+            outbox_rows.push(self.append_events(&mut tx, sender_id, &events).await?);
+            receipts_emitted += events.len();
         }
         if !outbox_rows.is_empty() {
             self.ports
@@ -240,6 +212,111 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
             receipts_emitted,
         })
     }
+
+    /// Moves the caller's read position in one conversation forward and tells every member, the
+    /// caller's own devices included, in one transaction (`BE-024`, `BE-025`, `PRO-040`).
+    ///
+    /// Reading never moves a delivery position: only `sync.ack` does (`BE-023`).
+    pub async fn mark_read(
+        &self,
+        caller: UserId,
+        caller_device: DeviceId,
+        conversation_id: ConversationId,
+        requested: SequenceNumber,
+    ) -> Result<ReadOutcome, ReceiptsError> {
+        let conversations = self.ports.conversations();
+        let mut tx = self.ports.uow().begin().await?;
+
+        // The member lock comes first, so the checks below see everything committed while waiting.
+        let stored = conversations
+            .lock_read_cursor(&mut tx, conversation_id, caller)
+            .await?;
+        let authorized = self
+            .ports
+            .devices()
+            .is_authorized(&mut tx, caller, caller_device)
+            .await
+            .map_err(|_| StorageError)?;
+        if !authorized {
+            return Err(ReceiptsError::DeviceInactive);
+        }
+        let stored = stored.ok_or(ReceiptsError::NotFound)?;
+        let head = conversations
+            .committed_head(&mut tx, conversation_id)
+            .await?;
+        if requested > head {
+            return Err(ReceiptsError::InvalidReadSequence);
+        }
+        if requested <= stored {
+            self.ports.uow().commit(tx).await?;
+            return Ok(ReadOutcome {
+                last_read_sequence: stored,
+                advanced: false,
+            });
+        }
+
+        conversations
+            .advance_read_cursor(&mut tx, conversation_id, caller, requested)
+            .await?;
+        let mut members = conversations.members(&mut tx, conversation_id).await?;
+        members.sort_unstable_by_key(|user| user.0);
+        let event = [NewUserEvent {
+            event_type: EventType::MessageRead,
+            conversation_id: Some(conversation_id),
+            message_id: None,
+            sequence_number: Some(requested),
+            actor_id: Some(caller),
+        }];
+        let mut wakes = Vec::with_capacity(members.len());
+        for member in members {
+            wakes.push(self.append_events(&mut tx, member, &event).await?);
+        }
+        self.ports
+            .outbox()
+            .insert_rows(&mut tx, &wakes)
+            .await
+            .map_err(|_| StorageError)?;
+
+        self.ports.uow().commit(tx).await?;
+        Ok(ReadOutcome {
+            last_read_sequence: requested,
+            advanced: true,
+        })
+    }
+
+    /// Locks `user`'s event counter once, appends `events` in order, and returns the wake row
+    /// for the new head. Callers with several users must call it in ascending `user_id` order.
+    async fn append_events(
+        &self,
+        tx: &mut Tx<P>,
+        user: UserId,
+        events: &[NewUserEvent],
+    ) -> Result<OutboxRow, StorageError> {
+        let count = u64::try_from(events.len()).map_err(|_| StorageError)?;
+        let head = self
+            .ports
+            .sync()
+            .reserve_event_seqs(tx, user, count)
+            .await
+            .map_err(|_| StorageError)?;
+        let first = head
+            .0
+            .checked_sub(count)
+            .and_then(|base| base.checked_add(1))
+            .ok_or(StorageError)?;
+        for (seq, event) in (first..).zip(events) {
+            self.ports
+                .sync()
+                .insert_event(tx, user, EventSeq(seq), event)
+                .await
+                .map_err(|_| StorageError)?;
+        }
+        Ok(OutboxRow {
+            topic: Topic::Wake,
+            user_id: user,
+            payload: WakePayload { event_head: head },
+        })
+    }
 }
 
 #[cfg(test)]
@@ -249,10 +326,13 @@ mod tests {
     use crate::{
         infrastructure::outbox::OutboxError,
         modules::{
-            conversations::AdvancingMember,
+            conversations::{
+                AdvancingMember, Conversation, ConversationSummary, CreateDirectError, DirectKey,
+            },
             devices::{DeviceAckState, DevicesError},
             receipts::model::{
                 DeliveryCandidateSnapshot, DeliveryReceiptTarget, DeliveryRecomputeSnapshot,
+                PeerMessageRef,
             },
             sync::{CursorBounds, SyncError, UserEvent},
         },
@@ -275,6 +355,9 @@ mod tests {
         events: Vec<(UserId, EventSeq, NewUserEvent)>,
         outbox: Vec<OutboxRow>,
         delivered: BTreeMap<Uuid, SequenceNumber>,
+        read: BTreeMap<(Uuid, Uuid), SequenceNumber>,
+        conversation_head: u64,
+        fail_outbox: bool,
         commits: usize,
     }
 
@@ -391,6 +474,108 @@ mod tests {
         }
     }
 
+    impl DeviceAuthorizationReader<Tx> for Fake {
+        async fn is_authorized(
+            &self,
+            tx: &mut Tx,
+            _: UserId,
+            device_id: DeviceId,
+        ) -> Result<bool, DevicesError> {
+            Ok(tx
+                .0
+                .devices
+                .iter()
+                .any(|d| d.id == device_id && d.revoked_at.is_none()))
+        }
+    }
+
+    impl ConversationReadRepository<Tx> for Fake {
+        async fn lock_read_cursor(
+            &self,
+            tx: &mut Tx,
+            conversation_id: ConversationId,
+            user_id: UserId,
+        ) -> Result<Option<SequenceNumber>, StorageError> {
+            Ok(tx.0.read.get(&(conversation_id.0, user_id.0)).copied())
+        }
+        async fn committed_head(
+            &self,
+            tx: &mut Tx,
+            _: ConversationId,
+        ) -> Result<SequenceNumber, StorageError> {
+            Ok(SequenceNumber(tx.0.conversation_head))
+        }
+        async fn advance_read_cursor(
+            &self,
+            tx: &mut Tx,
+            conversation_id: ConversationId,
+            user_id: UserId,
+            sequence: SequenceNumber,
+        ) -> Result<(), StorageError> {
+            let cursor = tx.0.read.get_mut(&(conversation_id.0, user_id.0)).unwrap();
+            *cursor = (*cursor).max(sequence);
+            Ok(())
+        }
+    }
+
+    impl ConversationRepository<Tx> for Fake {
+        async fn next_sequence(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+        ) -> Result<SequenceNumber, StorageError> {
+            unreachable!()
+        }
+        async fn find_direct(
+            &self,
+            _: &mut Tx,
+            _: &DirectKey,
+        ) -> Result<Option<Conversation>, StorageError> {
+            unreachable!()
+        }
+        async fn create_direct(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+            _: &DirectKey,
+            _: UserId,
+            _: UserId,
+        ) -> Result<Conversation, CreateDirectError> {
+            unreachable!()
+        }
+        /// Returned highest first, so the service has to sort before it locks counters.
+        async fn members(
+            &self,
+            tx: &mut Tx,
+            id: ConversationId,
+        ) -> Result<Vec<UserId>, StorageError> {
+            Ok(tx
+                .0
+                .read
+                .keys()
+                .filter(|(conv, _)| *conv == id.0)
+                .map(|&(_, user)| UserId(user))
+                .rev()
+                .collect())
+        }
+        async fn is_member(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+            _: UserId,
+        ) -> Result<bool, StorageError> {
+            unreachable!()
+        }
+        async fn list_for_user(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: i64,
+        ) -> Result<Vec<ConversationSummary>, StorageError> {
+            unreachable!()
+        }
+    }
+
     impl DeliverySnapshotRepository<Tx> for Fake {
         async fn discover_candidates(
             &self,
@@ -424,6 +609,9 @@ mod tests {
 
     impl OutboxWriter<Tx> for Fake {
         async fn insert_rows(&self, tx: &mut Tx, rows: &[OutboxRow]) -> Result<(), OutboxError> {
+            if tx.0.fail_outbox {
+                return Err(StorageError.into());
+            }
             tx.0.outbox.extend_from_slice(rows);
             Ok(())
         }
@@ -555,5 +743,101 @@ mod tests {
         assert_eq!(s.events.len(), 3);
         assert!(s.events.iter().all(|(_, _, e)| e.actor_id == Some(uid(1))));
         assert_eq!(s.outbox.len(), 2);
+    }
+
+    /// User 1 and user 2 share chat 1 with five messages; device 1 is active, device 2 is revoked.
+    fn read_fake() -> Fake {
+        let fake = Fake::default();
+        {
+            let mut s = fake.0.lock().unwrap();
+            for (n, revoked_at) in [(1, None), (2, Some(OffsetDateTime::UNIX_EPOCH))] {
+                s.devices.push(DeviceAckState {
+                    id: did(n),
+                    acked_event_seq: EventSeq(0),
+                    revoked_at,
+                });
+            }
+            s.conversation_head = 5;
+            for user in [uid(1), uid(2)] {
+                s.read.insert((cid(1).0, user.0), SequenceNumber(0));
+            }
+        }
+        fake
+    }
+
+    #[tokio::test]
+    async fn mark_read_tells_members_in_sorted_order_and_repeats_write_nothing() {
+        let fake = read_fake();
+        let svc = ReceiptsService::new(fake.clone());
+        let read = |n| svc.mark_read(uid(2), did(1), cid(1), SequenceNumber(n));
+        assert_eq!(
+            read(3).await,
+            Ok(ReadOutcome {
+                last_read_sequence: SequenceNumber(3),
+                advanced: true
+            })
+        );
+        for repeated in [3, 1, 0] {
+            assert_eq!(
+                read(repeated).await,
+                Ok(ReadOutcome {
+                    last_read_sequence: SequenceNumber(3),
+                    advanced: false
+                })
+            );
+        }
+        let s = fake.0.lock().unwrap();
+        assert_eq!(s.reserved_order, vec![(uid(1), 1), (uid(2), 1)]);
+        let event = NewUserEvent {
+            event_type: EventType::MessageRead,
+            conversation_id: Some(cid(1)),
+            message_id: None,
+            sequence_number: Some(SequenceNumber(3)),
+            actor_id: Some(uid(2)),
+        };
+        assert_eq!(
+            s.events,
+            vec![
+                (uid(1), EventSeq(11), event.clone()),
+                (uid(2), EventSeq(11), event)
+            ]
+        );
+        assert_eq!(s.outbox.len(), 2);
+        assert!(
+            s.outbox
+                .iter()
+                .all(|row| row.topic == Topic::Wake && row.payload.event_head == EventSeq(11))
+        );
+        assert!(s.delivered.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mark_read_rejections_and_write_failure_commit_nothing() {
+        let fake = read_fake();
+        let svc = ReceiptsService::new(fake.clone());
+        for (user, device, conv, seq, expected) in [
+            (1, 1, 1, 6, ReceiptsError::InvalidReadSequence),
+            (1, 1, 1, u64::MAX, ReceiptsError::InvalidReadSequence),
+            (1, 2, 1, 3, ReceiptsError::DeviceInactive),
+            (1, 2, 1, 0, ReceiptsError::DeviceInactive),
+            (3, 1, 1, 3, ReceiptsError::NotFound),
+            (1, 1, 9, 3, ReceiptsError::NotFound),
+        ] {
+            assert_eq!(
+                svc.mark_read(uid(user), did(device), cid(conv), SequenceNumber(seq))
+                    .await,
+                Err(expected)
+            );
+        }
+        fake.0.lock().unwrap().fail_outbox = true;
+        assert_eq!(
+            svc.mark_read(uid(1), did(1), cid(1), SequenceNumber(3))
+                .await,
+            Err(ReceiptsError::Storage(StorageError))
+        );
+        let s = fake.0.lock().unwrap();
+        assert_eq!(s.commits, 0);
+        assert!(s.read.values().all(|seq| *seq == SequenceNumber(0)));
+        assert!(s.events.is_empty() && s.outbox.is_empty());
     }
 }

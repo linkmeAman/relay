@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT EXISTS(\n                SELECT 1\n                FROM devices d\n                JOIN users u ON u.id = d.user_id\n                WHERE d.id = $1\n                  AND d.user_id = $2\n                  AND d.revoked_at IS NULL\n                  AND u.deleted_at IS NULL\n            ) AS \"authorized!\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "authorized!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6c939226e298bb43025f3601455cf9da1373dbee5d47531d3f030c7cd7040cf0"
+}

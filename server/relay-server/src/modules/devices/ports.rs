@@ -114,3 +114,15 @@ pub trait DeviceAckRepository<Tx: Send>: Send + Sync {
         cursor: EventSeq,
     ) -> impl Future<Output = Result<(), DevicesError>> + Send;
 }
+
+/// Read-only authorization check of the calling device inside a use-case transaction (`BE-016`, `SEC-014`).
+pub trait DeviceAuthorizationReader<Tx: Send>: Send + Sync {
+    /// Returns whether `device_id` belongs to `user_id`, is not revoked, and its user is not deleted.
+    /// Takes no row locks: this statement's snapshot is the authorization boundary.
+    fn is_authorized(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+        device_id: DeviceId,
+    ) -> impl Future<Output = Result<bool, DevicesError>> + Send;
+}

@@ -11,6 +11,15 @@ pub struct AckOutcome {
     pub receipts_emitted: usize,
 }
 
+/// Result of an idempotent `ReceiptsService::mark_read` transaction (`BE-024`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadOutcome {
+    /// Stored read position after the call; never lower than before it.
+    pub last_read_sequence: SequenceNumber,
+    /// `false` when the request was equal to or below the stored position and nothing was written.
+    pub advanced: bool,
+}
+
 /// One-snapshot candidate discovery output (`user_event_counters` + candidate conversations).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryCandidateSnapshot {

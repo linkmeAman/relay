@@ -12,7 +12,7 @@ use pasetors::{
     keys::{AsymmetricKeyPair, Generate},
     version4::V4,
 };
-use relay_domain::{ClientMessageId, ConversationId, DeviceId, EventSeq, UserId};
+use relay_domain::{ClientMessageId, ConversationId, DeviceId, EventSeq, SequenceNumber, UserId};
 use relay_server::{
     config::DatabaseConfig,
     infrastructure::postgres::{
@@ -33,7 +33,7 @@ use relay_server::{
         messaging::{ContentType, MessageBody, MessagingService, SendCommand},
         receipts::{
             DeliveryCandidateSnapshot, DeliveryRecomputeSnapshot, DeliverySnapshotRepository,
-            ReceiptsError, ReceiptsPorts, ReceiptsService,
+            ReadOutcome, ReceiptsError, ReceiptsPorts, ReceiptsService,
         },
         sync::{RESET_THRESHOLD, SyncService},
         uow::StorageError,
@@ -1750,6 +1750,886 @@ async fn query_plans_use_user_indexes_without_seq_scans() {
             && recompute_plan.join("\n").contains("user_events"),
         "recompute_and_check_pruning must use index on user_events"
     );
+
+    pool.close().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// ReceiptsService::mark_read (BE-024, BE-025, PRO-040, SEC-014)
+// ---------------------------------------------------------------------------------------------
+
+/// Two fixed users with `first.0 < second.0`, so tests know who is served first.
+async fn insert_ordered_pair(pool: &PgPool) -> (UserId, UserId) {
+    let first = UserId(Uuid::from_u128(0x019b_0000_0000_7000_8000_0000_0000_0041));
+    let second = UserId(Uuid::from_u128(0x019b_0000_0000_7000_8000_0000_0000_0042));
+    insert_user_with_id(pool, first, "read_first").await;
+    insert_user_with_id(pool, second, "read_second").await;
+    (first, second)
+}
+
+async fn send_n(pool: &PgPool, from: UserId, device: DeviceId, conv: ConversationId, n: usize) {
+    let svc = messaging_service(pool.clone());
+    for _ in 0..n {
+        svc.send(from, device, send_cmd(conv)).await.unwrap();
+    }
+}
+
+fn advanced(seq: u64) -> Result<ReadOutcome, ReceiptsError> {
+    Ok(ReadOutcome {
+        last_read_sequence: SequenceNumber(seq),
+        advanced: true,
+    })
+}
+
+fn not_advanced(seq: u64) -> Result<ReadOutcome, ReceiptsError> {
+    Ok(ReadOutcome {
+        last_read_sequence: SequenceNumber(seq),
+        advanced: false,
+    })
+}
+
+async fn member_read_seq(pool: &PgPool, conv: ConversationId, user: UserId) -> i64 {
+    sqlx::query_scalar(
+        "SELECT last_read_sequence FROM conversation_members
+         WHERE conversation_id = $1 AND user_id = $2",
+    )
+    .bind(conv.0)
+    .bind(user.0)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// `(conversation_id, message_id, sequence_number, actor_id)` of one stored event.
+type StoredReceipt = (Uuid, Option<Uuid>, i64, Option<Uuid>);
+
+async fn read_events_for(pool: &PgPool, user: UserId) -> Vec<StoredReceipt> {
+    sqlx::query_as(
+        "SELECT conversation_id, message_id, sequence_number, actor_id
+         FROM user_events
+         WHERE user_id = $1 AND event_type = 'message.read'
+         ORDER BY event_seq ASC",
+    )
+    .bind(user.0)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn event_log(pool: &PgPool, user: UserId) -> Vec<(i64, String, i64)> {
+    sqlx::query_as(
+        "SELECT event_seq, event_type, sequence_number
+         FROM user_events WHERE user_id = $1 ORDER BY event_seq ASC",
+    )
+    .bind(user.0)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Every row a read could change; equal snapshots prove that nothing was written.
+async fn durable_state(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT line FROM (
+             SELECT 'member ' || t::text AS line FROM conversation_members t
+             UNION ALL SELECT 'head ' || t::text FROM conversation_counters t
+             UNION ALL SELECT 'counter ' || t::text FROM user_event_counters t
+             UNION ALL SELECT 'event ' || t::text FROM user_events t
+             UNION ALL SELECT 'outbox ' || t::text FROM outbox_events t
+             UNION ALL SELECT 'device ' || t::text FROM devices t
+         ) AS all_rows ORDER BY line",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Test-database trigger that waits on advisory lock `key` after a matching write.
+async fn pause_after(pool: &PgPool, name: &str, write: &str, table: &str, when: &str, key: i64) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             PERFORM pg_advisory_xact_lock({key});
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER {name} AFTER {write} ON {table}
+         FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION {name}();"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn hold_advisory(pool: &PgPool, key: i64) -> PgTx {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(key)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
+async fn hold_member_row(pool: &PgPool, conv: ConversationId, user: UserId) -> PgTx {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT 1 FROM conversation_members
+         WHERE conversation_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(conv.0)
+    .bind(user.0)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx
+}
+
+/// Waits until `count` transactions queue for a row of `table` (a row waiter owns or awaits the
+/// tuple lock), which names the contended table where a bare wait-event count cannot. An
+/// `INSERT .. ON CONFLICT` waits without a tuple lock, so it is not seen here.
+async fn wait_for_row_waiters(pool: &PgPool, table: &str, count: i64) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT COUNT(DISTINCT l.pid)
+                 FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid AND a.wait_event_type = 'Lock'
+                 WHERE l.locktype = 'tuple' AND l.relation = $1::text::regclass",
+            )
+            .bind(table)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting >= count {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| format!("a transaction must wait for a row of {table}"))
+    .unwrap();
+}
+
+/// Fails at once when any open transaction already holds an event counter of `users`.
+async fn assert_event_counters_unlocked(pool: &PgPool, users: [UserId; 2]) {
+    let mut tx = pool.begin().await.unwrap();
+    for user in users {
+        sqlx::query("SELECT 1 FROM user_event_counters WHERE user_id = $1 FOR UPDATE NOWAIT")
+            .bind(user.0)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("event counters must stay unlocked until the member row is held");
+    }
+    tx.rollback().await.unwrap();
+}
+
+async fn within_deadline<T>(what: &str, work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(60), work)
+        .await
+        .map_err(|_| format!("{what} must finish"))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn read_reaches_every_member_device_and_repeats_write_nothing() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b1 = insert_device(&pool, bob).await;
+    let dev_b2 = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    send_n(&pool, alice, dev_a, conv, 3).await;
+    let svc = receipts_service(pool.clone());
+
+    let outbox_before = max_outbox_id(&pool).await;
+    let read = svc.mark_read(bob, dev_b1, conv, SequenceNumber(2)).await;
+    assert_eq!(read, advanced(2));
+    assert_eq!(member_read_seq(&pool, conv, bob).await, 2);
+    assert_eq!(member_read_seq(&pool, conv, alice).await, 0);
+
+    // Alice's devices and Bob's other device follow their user's log, so both logs get the event.
+    let expected = vec![(conv.0, None, 2, Some(bob.0))];
+    for user in [alice, bob] {
+        assert_eq!(read_events_for(&pool, user).await, expected);
+        assert_eq!(event_log(&pool, user).await.last().unwrap().0, 4);
+        assert_eq!(
+            wake_heads_since(&pool, user, outbox_before).await,
+            vec![4],
+            "exactly one wake, at the read event itself"
+        );
+    }
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM outbox_events WHERE id > $1")
+        .bind(outbox_before)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 2, "a read must not push");
+
+    // The same and lower positions succeed from either device and leave every row as it was.
+    let before = durable_state(&pool).await;
+    for (device, seq) in [(dev_b1, 2), (dev_b2, 2), (dev_b2, 1), (dev_b1, 0)] {
+        let repeat = svc.mark_read(bob, device, conv, SequenceNumber(seq)).await;
+        assert_eq!(repeat, not_advanced(2));
+    }
+    assert_eq!(durable_state(&pool).await, before);
+
+    // The other device can move the shared position on.
+    let read = svc.mark_read(bob, dev_b2, conv, SequenceNumber(3)).await;
+    assert_eq!(read, advanced(3));
+    assert_eq!(read_events_for(&pool, alice).await.len(), 2);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn read_covers_own_and_parked_messages_and_a_deleted_peer() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    let svc = receipts_service(pool.clone());
+
+    // Only Alice's own messages are covered: the cursor still moves and is still announced.
+    send_n(&pool, alice, dev_a, conv, 2).await;
+    assert_eq!(
+        svc.mark_read(alice, dev_a, conv, SequenceNumber(2)).await,
+        advanced(2)
+    );
+    for user in [alice, bob] {
+        assert_eq!(
+            read_events_for(&pool, user).await,
+            vec![(conv.0, None, 2, Some(alice.0))]
+        );
+    }
+
+    // A parked message keeps its place in the sequence and stays stored (ADR-022).
+    sqlx::query("UPDATE messages SET parked_at = now(), parked_by = $2 WHERE conversation_id = $1")
+        .bind(conv.0)
+        .bind(alice.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        svc.mark_read(bob, dev_b, conv, SequenceNumber(1)).await,
+        advanced(1)
+    );
+    let parked: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE parked_at IS NOT NULL AND body IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(parked, 2);
+
+    // A deleted peer is a member like any other, exactly as `send` treats one.
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(alice.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let outbox_before = max_outbox_id(&pool).await;
+    send_n(&pool, bob, dev_b, conv, 1).await;
+    assert_eq!(wake_heads_since(&pool, alice, outbox_before).await.len(), 1);
+    let outbox_before = max_outbox_id(&pool).await;
+    assert_eq!(
+        svc.mark_read(bob, dev_b, conv, SequenceNumber(3)).await,
+        advanced(3)
+    );
+    assert_eq!(
+        read_events_for(&pool, alice).await.last().unwrap(),
+        &(conv.0, None, 3, Some(bob.0))
+    );
+    assert_eq!(wake_heads_since(&pool, alice, outbox_before).await.len(), 1);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn read_bounds_follow_the_head_seen_under_the_member_lock() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    let svc = receipts_service(pool.clone());
+    let too_big = u64::try_from(i64::MAX).unwrap() + 1;
+
+    // Empty chat: only position 0 exists.
+    let before = durable_state(&pool).await;
+    assert_eq!(
+        svc.mark_read(bob, dev_b, conv, SequenceNumber(0)).await,
+        not_advanced(0)
+    );
+    assert_eq!(
+        svc.mark_read(bob, dev_b, conv, SequenceNumber(1)).await,
+        Err(ReceiptsError::InvalidReadSequence)
+    );
+    assert_eq!(durable_state(&pool).await, before);
+
+    // Above the head, and above what PostgreSQL can store: refused, never clamped.
+    send_n(&pool, alice, dev_a, conv, 1).await;
+    let before = durable_state(&pool).await;
+    for seq in [2, too_big - 1, too_big, u64::MAX] {
+        assert_eq!(
+            svc.mark_read(bob, dev_b, conv, SequenceNumber(seq)).await,
+            Err(ReceiptsError::InvalidReadSequence)
+        );
+    }
+    assert_eq!(durable_state(&pool).await, before);
+
+    // A message committed while the read waits for its member row is inside the bounds.
+    let member_row = hold_member_row(&pool, conv, bob).await;
+    let r = Arc::clone(&svc);
+    let read = tokio::spawn(async move { r.mark_read(bob, dev_b, conv, SequenceNumber(2)).await });
+    wait_for_row_waiters(&pool, "conversation_members", 1).await;
+    send_n(&pool, alice, dev_a, conv, 1).await;
+    member_row.commit().await.unwrap();
+    assert_eq!(within_deadline("read", read).await.unwrap(), advanced(2));
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_reads_never_regress_and_announce_each_advance_once() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b1 = insert_device(&pool, bob).await;
+    let dev_b2 = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    send_n(&pool, alice, dev_a, conv, 8).await;
+    let svc = receipts_service(pool.clone());
+    pause_after(
+        &pool,
+        "pause_read_cursor",
+        "UPDATE OF last_read_sequence",
+        "conversation_members",
+        "true",
+        840,
+    )
+    .await;
+
+    // First the higher position wins the row, then the lower one does.
+    for (first, second, second_outcome, announced) in [
+        (5, 3, not_advanced(5), vec![5]),
+        (6, 8, advanced(8), vec![5, 6, 8]),
+    ] {
+        let barrier = hold_advisory(&pool, 840).await;
+        let r = Arc::clone(&svc);
+        let t1 =
+            tokio::spawn(
+                async move { r.mark_read(bob, dev_b1, conv, SequenceNumber(first)).await },
+            );
+        wait_for_wait_event_count(&pool, "advisory", 1).await;
+        let r = Arc::clone(&svc);
+        let t2 =
+            tokio::spawn(
+                async move { r.mark_read(bob, dev_b2, conv, SequenceNumber(second)).await },
+            );
+        wait_for_row_waiters(&pool, "conversation_members", 1).await;
+        barrier.commit().await.unwrap();
+        let (r1, r2) = within_deadline("both reads", async { tokio::join!(t1, t2) }).await;
+        assert_eq!(r1.unwrap(), advanced(first));
+        assert_eq!(r2.unwrap(), second_outcome);
+        for user in [alice, bob] {
+            let seqs: Vec<i64> = read_events_for(&pool, user)
+                .await
+                .iter()
+                .map(|event| event.2)
+                .collect();
+            assert_eq!(seqs, announced);
+        }
+    }
+    assert_eq!(member_read_seq(&pool, conv, bob).await, 8);
+    assert_eq!(deadlock_count(&pool).await, 0);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn read_rejects_non_members_and_inactive_callers_without_writing() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let mallory = insert_user(&pool, "mallory_read").await;
+    let gone = insert_user(&pool, "gone_read").await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b = insert_device(&pool, bob).await;
+    let dev_m = insert_device(&pool, mallory).await;
+    let dev_gone = insert_device(&pool, gone).await;
+    let dev_revoked = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    let conv_gone = create_direct_chat(&pool, alice, gone).await;
+    send_n(&pool, alice, dev_a, conv, 2).await;
+    send_n(&pool, alice, dev_a, conv_gone, 2).await;
+    sqlx::query("UPDATE devices SET revoked_at = now() WHERE id = $1")
+        .bind(dev_revoked.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(gone.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let svc = receipts_service(pool.clone());
+    let unknown_conv = ConversationId(Uuid::now_v7());
+    let unknown_dev = DeviceId(Uuid::now_v7());
+
+    let before = durable_state(&pool).await;
+    // Position 0 would be a no-op for a rightful caller; it must be refused just the same.
+    for seq in [0, 1, 2, 3] {
+        for (case, user, device, conversation, expected) in [
+            ("non-member", mallory, dev_m, conv, ReceiptsError::NotFound),
+            (
+                "unknown chat",
+                bob,
+                dev_b,
+                unknown_conv,
+                ReceiptsError::NotFound,
+            ),
+            (
+                "foreign device",
+                bob,
+                dev_a,
+                conv,
+                ReceiptsError::DeviceInactive,
+            ),
+            (
+                "missing device",
+                bob,
+                unknown_dev,
+                conv,
+                ReceiptsError::DeviceInactive,
+            ),
+            (
+                "revoked device",
+                bob,
+                dev_revoked,
+                conv,
+                ReceiptsError::DeviceInactive,
+            ),
+            (
+                "deleted user",
+                gone,
+                dev_gone,
+                conv_gone,
+                ReceiptsError::DeviceInactive,
+            ),
+        ] {
+            let res = svc
+                .mark_read(user, device, conversation, SequenceNumber(seq))
+                .await;
+            assert_eq!(res, Err(expected), "{case} at {seq}");
+        }
+    }
+    assert_eq!(durable_state(&pool).await, before);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the_read() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    send_n(&pool, alice, dev_a, conv, 4).await;
+    let svc = receipts_service(pool.clone());
+    pause_after(
+        &pool,
+        "pause_authorized_read",
+        "UPDATE OF last_read_sequence",
+        "conversation_members",
+        "true",
+        841,
+    )
+    .await;
+
+    let revoke = "UPDATE devices SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL";
+    let delete = "UPDATE users SET deleted_at = now() WHERE id = $1";
+    for (withdraw, after_check, denied_at) in [(revoke, 1, 2), (delete, 3, 4)] {
+        // After the check: the withdrawal commits while the read is still open. That it can do so
+        // shows that the check holds no row lock; the read is ordered first and completes.
+        let dev_b = insert_device(&pool, bob).await;
+        let barrier = hold_advisory(&pool, 841).await;
+        let r = Arc::clone(&svc);
+        let read = tokio::spawn(async move {
+            r.mark_read(bob, dev_b, conv, SequenceNumber(after_check))
+                .await
+        });
+        wait_for_wait_event_count(&pool, "advisory", 1).await;
+        within_deadline(
+            "withdrawal during an open read",
+            sqlx::query(withdraw).bind(bob.0).execute(&pool),
+        )
+        .await
+        .unwrap();
+        barrier.commit().await.unwrap();
+        assert_eq!(
+            within_deadline("read", read).await.unwrap(),
+            advanced(after_check)
+        );
+
+        // Before the check: the withdrawal commits while the read still waits for its member row.
+        sqlx::query("UPDATE users SET deleted_at = NULL WHERE id = $1")
+            .bind(bob.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let dev_b = insert_device(&pool, bob).await;
+        let member_row = hold_member_row(&pool, conv, bob).await;
+        let r = Arc::clone(&svc);
+        let read = tokio::spawn(async move {
+            r.mark_read(bob, dev_b, conv, SequenceNumber(denied_at))
+                .await
+        });
+        wait_for_row_waiters(&pool, "conversation_members", 1).await;
+        sqlx::query(withdraw)
+            .bind(bob.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let before = durable_state(&pool).await;
+        member_row.commit().await.unwrap();
+        assert_eq!(
+            within_deadline("read", read).await.unwrap(),
+            Err(ReceiptsError::DeviceInactive)
+        );
+        assert_eq!(durable_state(&pool).await, before);
+        assert_eq!(
+            read_events_for(&pool, alice).await.last().unwrap().2,
+            i64::try_from(after_check).unwrap()
+        );
+    }
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn failed_read_rolls_back_cursor_events_and_wakes() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    send_n(&pool, alice, dev_a, conv, 1).await;
+    let svc = receipts_service(pool.clone());
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_read() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'injected failure'; END $$;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Right after the cursor update, at the second member's event, and at the last write.
+    let before = durable_state(&pool).await;
+    for (write, table, when) in [
+        ("UPDATE", "user_event_counters", "true".to_owned()),
+        (
+            "INSERT",
+            "user_events",
+            format!("NEW.user_id = '{}'", bob.0),
+        ),
+        (
+            "INSERT",
+            "outbox_events",
+            format!("NEW.user_id = '{}'", bob.0),
+        ),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE TRIGGER fail_read AFTER {write} ON {table}
+             FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION fail_read();"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            svc.mark_read(bob, dev_b, conv, SequenceNumber(1)).await,
+            Err(ReceiptsError::Storage(StorageError)),
+            "failure in {table}"
+        );
+        assert_eq!(durable_state(&pool).await, before, "failure in {table}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP TRIGGER fail_read ON {table};"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    assert_eq!(
+        svc.mark_read(bob, dev_b, conv, SequenceNumber(1)).await,
+        advanced(1),
+        "a retry after the failure must advance"
+    );
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn read_and_delivery_positions_stay_independent() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    let svc = receipts_service(pool.clone());
+
+    // Read first: no delivery is claimed, and the first covering ack still announces it.
+    send_n(&pool, alice, dev_a, conv, 3).await;
+    assert_eq!(
+        svc.mark_read(bob, dev_b, conv, SequenceNumber(3)).await,
+        advanced(3)
+    );
+    assert_eq!(member_delivered_seq(&pool, conv, bob).await, 0);
+    assert_eq!(device_acked_seq(&pool, dev_b).await, 0);
+    assert!(delivered_events_for(&pool, alice).await.is_empty());
+
+    let ack = svc.ack_cursor(bob, dev_b, EventSeq(4)).await.unwrap();
+    assert_eq!(ack.receipts_emitted, 1);
+    assert_eq!(member_delivered_seq(&pool, conv, bob).await, 3);
+    let delivered = delivered_events_for(&pool, alice).await;
+    assert_eq!(delivered.len(), 1);
+    assert_eq!((delivered[0].2, delivered[0].3), (3, Some(bob.0)));
+
+    // Ack first: the read position stays, and the later read adds no second delivery.
+    send_n(&pool, alice, dev_a, conv, 1).await;
+    let ack = svc.ack_cursor(bob, dev_b, EventSeq(5)).await.unwrap();
+    assert_eq!(ack.receipts_emitted, 1);
+    assert_eq!(member_read_seq(&pool, conv, bob).await, 3);
+    assert_eq!(
+        svc.mark_read(bob, dev_b, conv, SequenceNumber(4)).await,
+        advanced(4)
+    );
+    assert_eq!(delivered_events_for(&pool, alice).await.len(), 2);
+    assert_eq!(member_delivered_seq(&pool, conv, bob).await, 4);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn ack_and_read_member_before_counter() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    send_n(&pool, alice, dev_a, conv, 2).await;
+    let svc = receipts_service(pool.clone());
+    for (name, column, key) in [
+        ("pause_member_read", "last_read_sequence", 850),
+        ("pause_member_ack", "last_delivered_sequence", 851),
+    ] {
+        pause_after(
+            &pool,
+            name,
+            &format!("UPDATE OF {column}"),
+            "conversation_members",
+            "true",
+            key,
+        )
+        .await;
+    }
+
+    // Each side once holds the member row while the other one waits for it. Neither may own an
+    // event counter yet: with counters first, holder and waiter could wait for each other.
+    for (key, seq, read_first) in [(850, 1, true), (851, 2, false)] {
+        let barrier = hold_advisory(&pool, key).await;
+        let r = Arc::clone(&svc);
+        let read = async move { r.mark_read(bob, dev_b, conv, SequenceNumber(seq)).await };
+        let r = Arc::clone(&svc);
+        let ack = async move { r.ack_cursor(bob, dev_b, EventSeq(seq)).await };
+        let (read, ack) = if read_first {
+            let read = tokio::spawn(read);
+            wait_for_wait_event_count(&pool, "advisory", 1).await;
+            (read, tokio::spawn(ack))
+        } else {
+            let ack = tokio::spawn(ack);
+            wait_for_wait_event_count(&pool, "advisory", 1).await;
+            (tokio::spawn(read), ack)
+        };
+        wait_for_row_waiters(&pool, "conversation_members", 1).await;
+        assert_event_counters_unlocked(&pool, [alice, bob]).await;
+        barrier.commit().await.unwrap();
+
+        let (read, ack) = within_deadline("ack and read", async { tokio::join!(read, ack) }).await;
+        assert_eq!(read.unwrap(), advanced(seq));
+        assert_eq!(ack.unwrap().unwrap().receipts_emitted, 1);
+        let expected = i64::try_from(seq).unwrap();
+        assert_eq!(member_read_seq(&pool, conv, bob).await, expected);
+        assert_eq!(member_delivered_seq(&pool, conv, bob).await, expected);
+        assert_eq!(
+            read_events_for(&pool, alice).await.last().unwrap().2,
+            expected
+        );
+        assert_eq!(
+            delivered_events_for(&pool, alice).await.last().unwrap().2,
+            expected
+        );
+    }
+    assert_eq!(deadlock_count(&pool).await, 0);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn three_way_ack_read_and_password_reset_no_deadlock() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let auth = auth_service(pool.clone(), &sender);
+    let svc = receipts_service(pool.clone());
+    let email = "bob.3wr@example.com";
+    let password = || Password::parse("valid password").unwrap();
+
+    auth.register(
+        Handle::parse("bob_3wr").unwrap(),
+        Email::parse(email).unwrap(),
+        password(),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    auth.verify_email(email, &sender.last_verify_code(), "valid password", None)
+        .await
+        .unwrap();
+    let login = auth
+        .login(
+            Handle::parse("bob_3wr").unwrap(),
+            password(),
+            Platform::Android,
+            None,
+        )
+        .await
+        .unwrap();
+    let (bob, dev_b) = (login.user_id, login.device_id);
+    let alice = insert_user(&pool, "alice_3wr").await;
+    let dev_a = insert_device(&pool, alice).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    send_n(&pool, alice, dev_a, conv, 1).await;
+    auth.request_password_reset(email).await.unwrap();
+    auth.flush_email().await;
+    let reset_code = sender.last_reset_code();
+
+    pause_after(
+        &pool,
+        "pause_3w_read",
+        "UPDATE OF last_read_sequence",
+        "conversation_members",
+        "true",
+        860,
+    )
+    .await;
+    let barrier = hold_advisory(&pool, 860).await;
+    let outbox_before = max_outbox_id(&pool).await;
+
+    // 1. The authorized read holds member(conv, bob).
+    let r = Arc::clone(&svc);
+    let read = tokio::spawn(async move { r.mark_read(bob, dev_b, conv, SequenceNumber(1)).await });
+    wait_for_wait_event_count(&pool, "advisory", 1).await;
+    // 2. The ack holds devices(bob) and waits for member(conv, bob).
+    let r = Arc::clone(&svc);
+    let ack = tokio::spawn(async move { r.ack_cursor(bob, dev_b, EventSeq(1)).await });
+    wait_for_row_waiters(&pool, "conversation_members", 1).await;
+    // 3. The reset holds users(bob) and waits for devices(bob).
+    let a = Arc::clone(&auth);
+    let reset = tokio::spawn(async move {
+        a.confirm_password_reset(
+            email,
+            &reset_code,
+            Password::parse("new valid password").unwrap(),
+        )
+        .await
+    });
+    wait_for_row_waiters(&pool, "devices", 1).await;
+
+    // The read now needs KEY SHARE on users(bob) for his event. A reset holding FOR UPDATE there
+    // would close the cycle read -> reset -> ack -> read.
+    barrier.commit().await.unwrap();
+    let (read, ack, reset) = within_deadline("read, ack and reset", async {
+        tokio::join!(read, ack, reset)
+    })
+    .await;
+    assert_eq!(read.unwrap(), advanced(1));
+    assert_eq!(ack.unwrap().unwrap().receipts_emitted, 1);
+    reset.unwrap().unwrap();
+    assert_eq!(deadlock_count(&pool).await, 0);
+    for user in [alice, bob] {
+        assert_eq!(
+            read_events_for(&pool, user).await,
+            vec![(conv.0, None, 1, Some(bob.0))]
+        );
+    }
+    // Alice is woken for the read (2) and then for the delivery (3), Bob for his own read (2).
+    assert_eq!(
+        wake_heads_since(&pool, alice, outbox_before).await,
+        vec![2, 3]
+    );
+    assert_eq!(wake_heads_since(&pool, bob, outbox_before).await, vec![2]);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn send_and_read_no_counter_cycle() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    send_n(&pool, alice, dev_a, conv, 1).await;
+    let svc = receipts_service(pool.clone());
+    pause_after(
+        &pool,
+        "pause_send_head",
+        "UPDATE",
+        "conversation_counters",
+        "true",
+        870,
+    )
+    .await;
+    pause_after(
+        &pool,
+        "pause_read_event",
+        "INSERT",
+        "user_events",
+        "NEW.event_type = 'message.read'",
+        871,
+    )
+    .await;
+    let send_barrier = hold_advisory(&pool, 870).await;
+    let read_barrier = hold_advisory(&pool, 871).await;
+
+    // 1. The send holds conversation_counters(conv) and no user counter yet.
+    let m = messaging_service(pool.clone());
+    let send = tokio::spawn(async move { m.send(alice, dev_a, send_cmd(conv)).await });
+    wait_for_wait_event_count(&pool, "advisory", 1).await;
+    // 2. The read passes the head read all the same and stops owning its first user counter.
+    let r = Arc::clone(&svc);
+    let read = tokio::spawn(async move { r.mark_read(bob, dev_b, conv, SequenceNumber(1)).await });
+    wait_for_wait_event_count(&pool, "advisory", 2).await;
+    // 3. The send runs into that counter. A read that took its counters in another order than
+    //    the send, or that still needed conversation_counters, would now close a cycle.
+    send_barrier.commit().await.unwrap();
+    wait_for_wait_event_count(&pool, "transactionid", 1).await;
+    read_barrier.commit().await.unwrap();
+
+    let (send, read) = within_deadline("send and read", async { tokio::join!(send, read) }).await;
+    assert_eq!(send.unwrap().unwrap().sequence_number, SequenceNumber(2));
+    assert_eq!(read.unwrap(), advanced(1));
+    assert_eq!(deadlock_count(&pool).await, 0);
+    for user in [alice, bob] {
+        assert_eq!(
+            event_log(&pool, user).await,
+            vec![
+                (1, "message.new".to_owned(), 1),
+                (2, "message.read".to_owned(), 1),
+                (3, "message.new".to_owned(), 2),
+            ]
+        );
+    }
 
     pool.close().await;
 }
