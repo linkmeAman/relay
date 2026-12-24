@@ -9,6 +9,8 @@ Relay is a reliable, performance-conscious, real-time communication platform for
 
 The [next-steps plan after PR #27](docs/plans/next-steps-2026-12-22.md) records the implementation sequence, decision prerequisites, and exit checks.
 
+See [ideas](docs/ideas.md) for possible future improvements, not decisions.
+
 ## Repository layout
 
 Full directory index: [docs/STRUCTURE.md](docs/STRUCTURE.md).
