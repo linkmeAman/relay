@@ -68,9 +68,9 @@ Deploy head-emitting servers before enabling client snapshot recovery.
   the event sequence and the reason `counter_behind_event`.
 - **Client limit (`ADR-056` item 5):** at most two snapshot attempts, failed
   ones included, without a contiguous event that raises the saved cursor in
-  between. The CLI has this limit: on the third reset `relay listen` stops and
-  keeps its session and cursor, and a new run starts a fresh count. The phone
-  core does not have it yet.
+  between. Every client in this repository has this limit: on the third reset
+  the phone stops with `ConnectionFailed` and `relay listen` exits, retaining
+  session and cursor. Retry, lifecycle resume, or a new CLI run starts fresh.
 - **Rollout:** no message changes. Deploy this server only when every client in
   use, phone and CLI, has the limit; a client without it can repeat snapshots
   without end. Also, before this server is deployed, no CLI built from tag

@@ -17,7 +17,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 /// Stopped states that only an explicit reconnect or a lifecycle resume may leave:
-/// close `4012` (ADR-040) and the post-refresh authentication bound (ADR-042).
+/// close `4012` (ADR-040), the post-refresh authentication bound (ADR-042),
+/// and the snapshot attempt bound (ADR-056).
 pub(crate) fn waits_for_explicit_start(state: &SyncState) -> bool {
     matches!(state, SyncState::Replaced | SyncState::ConnectionFailed)
 }

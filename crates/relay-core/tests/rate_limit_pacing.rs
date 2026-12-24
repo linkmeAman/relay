@@ -6,7 +6,7 @@ mod support;
 
 use relay_core::chat::{
     ports::{SyncReceiver, SyncSender, SyncTransport},
-    sync_driver::{SyncDriver, SyncState},
+    sync_driver::{ChatChange, SyncDriver, SyncHandle, SyncState},
 };
 use relay_core::{AccountService, ChatApi, ChatService, CoreError, StoreHandle, http::*};
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, SequenceNumber};
@@ -128,6 +128,10 @@ impl SyncSender for PacedSender {
         Ok(request_id)
     }
     async fn send_hello(&self, _: SyncHello) -> Result<(), WsError> {
+        // A test that dropped its end of `sent` plays a socket that is already closing.
+        if self.sent.is_closed() {
+            return Err(WsError::ConnectionClosed);
+        }
         Ok(())
     }
     async fn send_ack(&self, _: SyncAck) -> Result<(), WsError> {
@@ -858,4 +862,267 @@ async fn paced_send_timeout_reconnect_keeps_pacing_instead_of_bursting() {
     wait_for_pending(&h.chat, &mut handle.changes, 0).await;
     assert_eq!(confirmed_order(&h.path, h.conversation), ids);
     assert_eq!(connects.load(Ordering::SeqCst), 2);
+}
+
+/// How the driver that met a limit ended before the next one started (J2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum End {
+    /// The app was paused; a resume starts the next driver.
+    Pause,
+    /// Repeated `4001` closes stopped it (ADR-042); the user's Retry starts the next one.
+    Retry,
+    /// Closed with `4012`; the user's Reconnect starts the next one (ADR-040).
+    Replaced,
+}
+const ENDS: [End; 3] = [End::Pause, End::Retry, End::Replaced];
+
+const LIMIT: Duration = Duration::from_secs(60);
+
+fn limited(request_id: Option<&str>) -> Result<ServerFrame, WsError> {
+    Ok(ServerFrame::Error {
+        request_id: request_id.map(|id| id.parse().unwrap()),
+        payload: ErrorFrame::rate_limited("rate limit exceeded", LIMIT.as_millis() as u64),
+    })
+}
+
+/// A driver on its own transport; every driver of one harness shares the account service.
+struct Run {
+    /// The server's end of each connection, in connection order.
+    frames: Vec<Frames>,
+    connected_at: Arc<std::sync::Mutex<Vec<Instant>>>,
+    handle: SyncHandle,
+    cancel: CancellationToken,
+}
+
+impl Run {
+    fn start(
+        h: &Harness,
+        who: relay_core::SessionIdentity,
+        connections: usize,
+    ) -> (Self, mpsc::UnboundedReceiver<Sent>) {
+        let (frames, incoming): (Vec<Frames>, VecDeque<_>) =
+            (0..connections).map(|_| mpsc::channel(8)).unzip();
+        let (sent, sends) = mpsc::unbounded_channel();
+        let connected_at = Arc::default();
+        let cancel = CancellationToken::new();
+        let handle = SyncDriver::spawn(
+            PacedTransport {
+                connections: Mutex::new(incoming),
+                sent,
+                connects: Arc::default(),
+                requests: Arc::default(),
+                connected_at: Arc::clone(&connected_at),
+            },
+            ServerChat(h.messages.clone()),
+            h.account.clone(),
+            h.store.clone(),
+            who,
+            h.chat.outbound_signal(),
+            cancel.clone(),
+        );
+        let run = Self {
+            frames,
+            connected_at,
+            handle,
+            cancel,
+        };
+        (run, sends)
+    }
+
+    async fn push(&self, connection: usize, frame: Result<ServerFrame, WsError>) {
+        support::within("frame queue", self.frames[connection].send(frame))
+            .await
+            .unwrap();
+    }
+
+    async fn state(&mut self, expected: impl Fn(&SyncState) -> bool) {
+        let reached = tokio::time::timeout(GUARD, self.handle.state.wait_for(expected)).await;
+        reached.expect("sync state never reached").unwrap();
+    }
+
+    /// Cancels the driver like a pause does and waits until it has ended.
+    async fn pause(mut self) {
+        self.cancel.cancel();
+        support::within("the cancelled driver to end", async {
+            while !matches!(
+                self.handle.changes.recv().await,
+                Err(tokio::sync::broadcast::error::RecvError::Closed)
+            ) {}
+        })
+        .await;
+    }
+
+    /// Lets the driver end as `end`. The server has already sent the limit on connection 0;
+    /// the later connections, which only `Retry` needs, get `again` before their close.
+    async fn end(mut self, end: End, again: Option<fn() -> Result<ServerFrame, WsError>>) {
+        match end {
+            End::Pause => {
+                // The queue is empty, or closed with its socket: the driver took the limit.
+                let _ = support::within("limit taken", self.frames[0].reserve_many(8)).await;
+                self.pause().await;
+            }
+            End::Retry => {
+                self.push(0, Err(WsError::Unauthorized)).await;
+                for connection in 1..self.frames.len() {
+                    if let Some(again) = again {
+                        self.push(connection, again()).await;
+                    }
+                    self.push(connection, Err(WsError::Unauthorized)).await;
+                }
+                self.state(|s| *s == SyncState::ConnectionFailed).await;
+            }
+            End::Replaced => {
+                self.push(0, Err(WsError::Replaced)).await;
+                self.state(|s| *s == SyncState::Replaced).await;
+            }
+        }
+    }
+}
+
+/// Signs another user in on the same engine.
+async fn switch_user(h: &Harness) -> relay_core::SessionIdentity {
+    let mut other = support::stored("other");
+    other.user_id = "00000000-0000-0000-0000-000000000099".parse().unwrap();
+    support::within("sign in", h.account.restore(other))
+        .await
+        .unwrap();
+    support::within("identity", h.account.whoami())
+        .await
+        .unwrap()
+}
+
+/// A driver whose first send was refused with [`LIMIT`], and the end of that limit.
+async fn run_into_send_limit(h: &Harness) -> (Run, Instant) {
+    let (run, mut sends) = Run::start(h, identity(), 4);
+    run.push(0, caught_up()).await;
+    let first = support::within("initial send", sends.recv()).await.unwrap();
+    run.push(0, limited(Some(&first.request_id))).await;
+    (run, Instant::now() + LIMIT)
+}
+
+/// The limit on sends is per user: the next driver connects, catches up and receives at
+/// once, and sends nothing before the deadline (PRO-018).
+#[tokio::test(start_paused = true)]
+async fn send_limit_survives_a_restart_without_delaying_the_connection() {
+    for end in ENDS {
+        let h = harness().await;
+        let only = h.chat.send(h.conversation, "only".into()).await.unwrap();
+        let (first, deadline) = run_into_send_limit(&h).await;
+        first.end(end, None).await;
+
+        let (mut next, mut sends) = Run::start(&h, identity(), 1);
+        next.push(0, caught_up()).await;
+        next.state(|s| *s == SyncState::Live).await;
+        let received = MessageSummary {
+            id: "00000000-0000-7000-9000-000000000001".parse().unwrap(),
+            sequence_number: SequenceNumber(1),
+            sender_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+            sender_device_id: support::other_device(),
+            client_message_id: "00000000-0000-7000-8000-000000000001".parse().unwrap(),
+            content_type: "text/plain".into(),
+            body: Some("from the peer".into()),
+            created_at: "2026-12-22T00:00:00Z".into(),
+            parked: false,
+        };
+        h.messages.lock().unwrap().push(received.clone());
+        next.push(
+            0,
+            Ok(ServerFrame::Event(Event {
+                event_seq: EventSeq(1),
+                event_type: EventType::MessageNew,
+                conversation_id: h.conversation,
+                message_id: Some(received.id),
+                sequence_number: Some(received.sequence_number),
+                actor_id: None,
+            })),
+        )
+        .await;
+        support::within("received message", async {
+            while next.handle.changes.recv().await.unwrap()
+                != ChatChange::MessagesChanged(h.conversation)
+            {}
+        })
+        .await;
+        assert!(Instant::now() < deadline, "{end:?}: received too late");
+        assert!(sends.try_recv().is_err(), "{end:?}: sent during the limit");
+
+        let resent = tokio::time::timeout(GUARD, sends.recv()).await;
+        assert_eq!(resent.unwrap().unwrap().message.client_message_id, only);
+        assert!(Instant::now() >= deadline, "{end:?}: sent before the limit");
+        assert_eq!(next.connected_at.lock().unwrap().len(), 1, "{end:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn send_limit_holds_for_its_user_only() {
+    let h = harness().await;
+    let only = h.chat.send(h.conversation, "only".into()).await.unwrap();
+    let (first, deadline) = run_into_send_limit(&h).await;
+    first.end(End::Pause, None).await;
+
+    let other = switch_user(&h).await;
+    let (run, mut sends) = Run::start(&h, other, 1);
+    run.push(0, caught_up()).await;
+    support::within("the other user's send", sends.recv())
+        .await
+        .unwrap();
+    assert!(Instant::now() < deadline);
+    run.pause().await;
+
+    support::within("sign in again", h.account.restore(support::stored("saved")))
+        .await
+        .unwrap();
+    let (run, mut sends) = Run::start(&h, identity(), 1);
+    run.push(0, caught_up()).await;
+    let resent = tokio::time::timeout(GUARD, sends.recv()).await;
+    assert_eq!(resent.unwrap().unwrap().message.client_message_id, only);
+    assert!(Instant::now() >= deadline, "the limit was forgotten");
+}
+
+/// The limit that asks for a later connection is per address: no driver of this engine
+/// connects before the deadline, whoever is signed in (PRO-018).
+#[tokio::test(start_paused = true)]
+async fn connection_limit_survives_a_restart_and_a_user_switch() {
+    for end in ENDS {
+        for switch in [false, true] {
+            let case = format!("{end:?}, other user: {switch}");
+            let h = harness().await;
+            let (first, sends) = Run::start(&h, identity(), 4);
+            if end != End::Pause {
+                // The close reason can only follow the limit while the driver drains a
+                // socket whose hello failed.
+                drop(sends);
+            }
+            first.push(0, limited(None)).await;
+            first.end(end, Some(|| limited(None))).await;
+            // The clock has not moved since the last limit arrived.
+            let deadline = Instant::now() + LIMIT;
+
+            let who = if switch {
+                switch_user(&h).await
+            } else {
+                identity()
+            };
+            // A pause ends the wait at once and does not use the limit up.
+            let (mut waiting, _sends) = Run::start(&h, who, 1);
+            waiting.state(waits).await;
+            let connected_at = waiting.connected_at.clone();
+            waiting.pause().await;
+            assert!(connected_at.lock().unwrap().is_empty(), "{case}");
+            assert!(Instant::now() < deadline, "{case}");
+
+            let (mut next, _sends) = Run::start(&h, who, 1);
+            next.push(0, caught_up()).await;
+            next.state(waits).await;
+            next.state(|s| *s == SyncState::Live).await;
+            let connected_at = next.connected_at.lock().unwrap().clone();
+            assert_eq!(connected_at.len(), 1, "{case}");
+            assert!(connected_at[0] >= deadline, "{case}: connected too early");
+        }
+    }
+}
+
+/// The state shown while a driver waits before its next connection.
+fn waits(state: &SyncState) -> bool {
+    matches!(state, SyncState::Offline { retry_in_ms } if *retry_in_ms > 0)
 }

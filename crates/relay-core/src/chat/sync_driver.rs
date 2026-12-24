@@ -82,7 +82,8 @@ pub enum SyncState {
     /// from a completed HTTPS refresh. The driver stops without signing out and
     /// keeps the credentials, cursor and pending sends; only an explicit retry or
     /// a lifecycle resume starts the next one (ADR-042, `CE-043`, `PRO-020`,
-    /// `UID-023`).
+    /// `UID-023`). The driver also stops after two snapshot attempts without
+    /// durable event progress (ADR-056).
     ConnectionFailed,
     /// Signed out; no sync runs and credentials are cleared. Pending rows remain.
     SignedOut,
@@ -249,7 +250,7 @@ async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
 /// End of a `rate_limited` wait. A deadline too far to represent never ends on its own,
 /// so the wait is never shorter than the server's hint (PRO-018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum PauseUntil {
+pub(crate) enum PauseUntil {
     At(tokio::time::Instant),
     Indefinite,
 }
@@ -260,6 +261,16 @@ impl PauseUntil {
         now.checked_add(wait)
             .filter(|at| at.checked_add(Duration::from_millis(1)).is_some())
             .map_or(Self::Indefinite, Self::At)
+    }
+
+    /// Time left, `None` once the wait is over.
+    fn remaining(self) -> Option<Duration> {
+        match self {
+            Self::At(at) => at
+                .checked_duration_since(tokio::time::Instant::now())
+                .filter(|left| !left.is_zero()),
+            Self::Indefinite => Some(Duration::from_millis(u64::MAX)),
+        }
     }
 }
 
@@ -302,25 +313,20 @@ async fn send_cancellable<T, F: std::future::Future<Output = Result<T, WsError>>
     }
 }
 
-fn apply_drain_delay(
-    items: impl IntoIterator<Item = Action>,
+fn apply_drain_delay<'a>(
+    items: impl IntoIterator<Item = &'a Action>,
     wakeups: &mut Wakeups<'_>,
     delay: &mut Option<u64>,
 ) {
     for action in items {
-        match action {
+        match *action {
             Action::PauseSends { retry_after_ms } => {
-                // Wait out the limit on this socket instead of reconnecting;
-                // overlapping limits keep the latest deadline (PRO-018).
-                let until = PauseUntil::after(
-                    tokio::time::Instant::now(),
-                    Duration::from_millis(retry_after_ms),
-                );
-                wakeups.send_pause = Some(wakeups.send_pause.map_or(until, |at| at.max(until)));
+                wakeups.limit_sends(retry_after_ms);
             }
             Action::Reconnect {
                 retry_after_ms: Some(ms),
             } => {
+                wakeups.limit_connect(ms);
                 *delay = Some(delay.map_or(ms, |current| current.max(ms)));
             }
             _ => {}
@@ -346,7 +352,7 @@ where
     Fut: Future<Output = Result<Option<()>, CoreError>>,
 {
     let mut delay = None;
-    apply_drain_delay(actions, wakeups, &mut delay);
+    apply_drain_delay(&actions, wakeups, &mut delay);
 
     loop {
         let Some(result) = cancellable(cancel, receiver.recv()).await else {
@@ -366,9 +372,9 @@ where
                 );
                 let next = machine.handle(Input::Frame(mapped));
                 if next.is_empty() {
-                    apply_drain_delay([Action::Reconnect { retry_after_ms }], wakeups, &mut delay);
+                    apply_drain_delay(&[Action::Reconnect { retry_after_ms }], wakeups, &mut delay);
                 } else {
-                    apply_drain_delay(next, wakeups, &mut delay);
+                    apply_drain_delay(&next, wakeups, &mut delay);
                 }
             }
             Ok(WireFrame::Error {
@@ -420,6 +426,7 @@ enum Disconnect {
     /// `4001` delivered after a `rate_limited` reconnect request; keeps the delay
     /// so auth recovery cannot cut the server's wait short (`PRO-018`).
     Unauthorized(Option<u64>),
+    SnapshotLimit,
     Stop,
 }
 
@@ -440,6 +447,7 @@ impl From<WsError> for Disconnect {
 
 /// Rejected connection attempts after which automatic attempts stop (ADR-042).
 const AUTH_FAILURE_LIMIT: u8 = 3;
+const RESET_MAX_ATTEMPTS: u8 = 2;
 
 /// The ADR-042 count of one driver. A new driver (explicit retry or lifecycle
 /// resume) starts from zero, so a stale count can never stop a successor.
@@ -473,6 +481,11 @@ struct Wakeups<'a> {
     /// End of the current `rate_limited` wait. It outlives the socket so a reconnect
     /// cannot cut it short (PRO-018).
     send_pause: Option<PauseUntil>,
+    /// `AccountService::send_pause` and `AccountService::connect_pause`.
+    shared_pause: Arc<std::sync::Mutex<HashMap<UserId, PauseUntil>>>,
+    connect_pause: Arc<std::sync::Mutex<Option<PauseUntil>>>,
+    user_id: UserId,
+    snapshots: u8,
     /// The last socket was still pacing sends; the next one keeps pacing until the
     /// queue drains instead of bursting it again after catch-up.
     paced: bool,
@@ -482,6 +495,37 @@ struct Wakeups<'a> {
     /// The receipt repair is due and has not been tried since this connection started or
     /// last got a new access token.
     repair_due: bool,
+}
+
+impl Wakeups<'_> {
+    /// Waits out a limit on sends on this socket and in this user's next drivers;
+    /// overlapping limits keep the latest deadline (PRO-018).
+    fn limit_sends(&mut self, ms: u64) {
+        let until = PauseUntil::after(tokio::time::Instant::now(), Duration::from_millis(ms));
+        let mut shared = self.shared_pause.lock().unwrap_or_else(|e| e.into_inner());
+        shared
+            .entry(self.user_id)
+            .and_modify(|at| *at = (*at).max(until))
+            .or_insert(until);
+        self.send_pause = Some(self.send_pause.map_or(until, |at| at.max(until)));
+    }
+
+    /// Keeps every later connection of this engine back until the latest such deadline.
+    fn limit_connect(&mut self, ms: u64) {
+        let until = PauseUntil::after(tokio::time::Instant::now(), Duration::from_millis(ms));
+        let mut shared = self.connect_pause.lock().unwrap_or_else(|e| e.into_inner());
+        *shared = Some(shared.map_or(until, |at| at.max(until)));
+    }
+
+    /// Time left before a connection may be opened; an expired limit is removed.
+    fn connect_wait(&self) -> Option<Duration> {
+        let mut shared = self.connect_pause.lock().unwrap_or_else(|e| e.into_inner());
+        let wait = shared.and_then(PauseUntil::remaining);
+        if wait.is_none() {
+            *shared = None;
+        }
+        wait
+    }
 }
 
 /// The machine input for a conversation as storage has committed it.
@@ -525,14 +569,40 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let mut used_access = None;
         let mut sample = 0_u64;
         let mut auth = AuthFailures::default();
+        let shared_pause = self.account.send_pause.clone();
+        let user_id = self.session.identity.user_id;
+        let send_pause = {
+            let mut shared = shared_pause.lock().unwrap_or_else(|e| e.into_inner());
+            if shared
+                .get(&user_id)
+                .is_some_and(|at| at.remaining().is_none())
+            {
+                shared.remove(&user_id);
+            }
+            shared.get(&user_id).copied()
+        };
         let mut wakeups = Wakeups {
             outbound: &outbound,
-            send_pause: None,
+            send_pause,
+            shared_pause,
+            connect_pause: self.account.connect_pause.clone(),
+            user_id,
+            snapshots: 0,
             paced: false,
             caught_up: false,
             repair_due: false,
         };
         loop {
+            // Without this, a new driver would connect before a limit on connections ends.
+            while let Some(wait) = wakeups.connect_wait() {
+                self.state.send_replace(SyncState::Offline {
+                    retry_in_ms: wait.as_millis() as u64,
+                });
+                tokio::select! {
+                    _ = self.cancel.cancelled() => return,
+                    _ = tokio::time::sleep(wait) => {},
+                }
+            }
             self.state.send_replace(SyncState::Connecting);
             let setup = tokio::select! {
                 biased;
@@ -682,6 +752,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     return;
                 }
                 _ if self.cancel.is_cancelled() => return,
+                Disconnect::SnapshotLimit => {
+                    self.state.send_replace(SyncState::ConnectionFailed);
+                    return;
+                }
                 Disconnect::Unauthorized(delay) => {
                     let current = self.account.access_token(self.session).await.ok();
                     // ADR-042: stop at the third rejected attempt that used a refreshed
@@ -984,9 +1058,11 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 let own = self.session.identity.user_id;
                                 let written = self
                                     .write(move |s| {
-                                        s.apply_batch_with_effects(
+                                        let previous = s.cursor()?;
+                                        let effects = s.apply_batch_with_effects(
                                             &rows, &messages, &receipts, new_cursor, own,
-                                        )
+                                        )?;
+                                        Ok((effects, new_cursor > previous))
                                     })
                                     .await;
                                 match written {
@@ -999,7 +1075,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         };
                         let mut produced = Vec::new();
                         let follow = match applied {
-                            Ok(effects) => {
+                            Ok((effects, advanced)) => {
+                                if advanced {
+                                    wakeups.snapshots = 0;
+                                }
                                 for id in effects.affected_conversations {
                                     let _ = self.changes.send(ChatChange::MessagesChanged(id));
                                 }
@@ -1019,6 +1098,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     }
                     Action::ResetSnapshot => {
                         let head = snapshot_head.take().ok_or(CoreError::Internal)?;
+                        if wakeups.snapshots >= RESET_MAX_ATTEMPTS {
+                            return Ok(Disconnect::SnapshotLimit);
+                        }
+                        wakeups.snapshots += 1;
                         self.state.send_replace(SyncState::CatchingUp);
                         let Some(()) = super::snapshot::reset(
                             &self.api,
@@ -1158,16 +1241,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             return Ok(Disconnect::Stop);
                         }
                     }
-                    Action::PauseSends { retry_after_ms } => {
-                        // Wait out the limit on this socket instead of reconnecting;
-                        // overlapping limits keep the latest deadline (PRO-018).
-                        let until = PauseUntil::after(
-                            tokio::time::Instant::now(),
-                            Duration::from_millis(retry_after_ms),
-                        );
-                        wakeups.send_pause =
-                            Some(wakeups.send_pause.map_or(until, |at| at.max(until)));
-                    }
+                    // The wait was recorded when its frame arrived, below.
+                    Action::PauseSends { .. } => {}
                     Action::Reconnect { retry_after_ms } => {
                         return Ok(Disconnect::Retry(retry_after_ms));
                     }
@@ -1356,7 +1431,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     continue;
                 }
             };
-            if self.cancel.is_cancelled() {
+            // An error frame may carry a limit, which outlives this driver: record it first.
+            if self.cancel.is_cancelled() && !matches!(frame, WireFrame::Error { .. }) {
                 return Ok(Disconnect::Stop);
             }
             let caught_up = matches!(frame, WireFrame::SyncCaughtUp { .. });
@@ -1388,6 +1464,9 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 }
                 WireFrame::SyncCaughtUp { payload, .. } => ServerFrame::SyncCaughtUp(payload),
                 WireFrame::SyncResetRequired { payload, .. } => {
+                    if wakeups.snapshots >= RESET_MAX_ATTEMPTS {
+                        return Ok(Disconnect::SnapshotLimit);
+                    }
                     let Some(head) = payload.head else {
                         self.state.send_replace(SyncState::ResetRequired);
                         return Ok(Disconnect::Stop);
@@ -1416,7 +1495,9 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 ),
                 _ => ServerFrame::Unknown,
             };
-            actions.extend(machine.handle(Input::Frame(frame)));
+            let next = machine.handle(Input::Frame(frame));
+            apply_drain_delay(&next, wakeups, &mut None);
+            actions.extend(next);
             if caught_up {
                 publish_live = true;
                 wakeups.caught_up = true;
@@ -2646,6 +2727,10 @@ mod tests {
         let mut wakeups = Wakeups {
             outbound: &outbound,
             send_pause: None,
+            shared_pause: Default::default(),
+            connect_pause: Default::default(),
+            user_id: own,
+            snapshots: 0,
             paced: false,
             caught_up: false,
             repair_due: false,
@@ -3221,6 +3306,10 @@ mod tests {
             let mut wakeups = Wakeups {
                 outbound: &outbound,
                 send_pause: None,
+                shared_pause: Default::default(),
+                connect_pause: Default::default(),
+                user_id: own,
+                snapshots: 0,
                 paced: false,
                 caught_up: false,
                 repair_due: false,
@@ -3393,6 +3482,10 @@ mod tests {
         let mut wakeups = Wakeups {
             outbound: &outbound,
             send_pause: None,
+            shared_pause: Default::default(),
+            connect_pause: Default::default(),
+            user_id: own,
+            snapshots: 0,
             paced: false,
             caught_up: false,
             repair_due: false,
