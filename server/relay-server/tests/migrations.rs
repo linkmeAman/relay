@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use relay_server::{config::DatabaseConfig, infrastructure::postgres};
+use serde_json::{Value, json};
 use sqlx::Row;
 use testcontainers_modules::{
     postgres::Postgres,
@@ -1502,5 +1503,360 @@ async fn receipt_lookup_indexes_migration_applies_fresh_and_from_0007() {
         }),
         "missing conversation_members_user_conv_idx after 0008 upgrade: {member_indexes:?}"
     );
+    pool.close().await;
+}
+
+async fn assert_push_attempts_migration_applied(pool: &sqlx::PgPool) {
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version = 9 AND success = true",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(applied, 1, "0009_push_attempts.sql must be recorded once");
+}
+
+/// Inserts a complete `waiting` attempt with `changes` on top. Every id is random: the table has
+/// no foreign keys. Returns the violated constraint, or the column for NOT NULL.
+async fn insert_push_attempt(pool: &sqlx::PgPool, changes: Value) -> Option<String> {
+    let at = "2026-01-01T00:00:00Z";
+    let id = || Uuid::now_v7().to_string();
+    let mut row = json!({
+        "id": id(), "user_id": id(), "device_id": id(), "conversation_id": id(),
+        "push_generation": 0, "kind": "message", "event_seq": 1, "message_seq": 1,
+        "state": "waiting", "attempts": 0, "claim_number": 0,
+        "next_attempt": at, "expires_at": at, "created_at": at,
+    });
+    row.as_object_mut()
+        .unwrap()
+        .extend(changes.as_object().unwrap().clone());
+    let error = sqlx::query(
+        "INSERT INTO push_attempts
+         SELECT * FROM jsonb_populate_record(NULL::push_attempts, $1)",
+    )
+    .bind(row)
+    .execute(pool)
+    .await
+    .err()?;
+    let error = error
+        .as_database_error()
+        .unwrap()
+        .downcast_ref::<sqlx::postgres::PgDatabaseError>();
+    let violated = error.constraint().or(error.column());
+    Some(violated.unwrap_or(error.message()).to_owned())
+}
+
+#[tokio::test]
+async fn push_attempts_migration_applies_fresh_and_enforces_each_constraint() {
+    let (_fresh, pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    assert_push_attempts_migration_applied(&pool).await;
+
+    // The columns that a handover leaves out get their defaults.
+    let defaults: (String, i32, i64, bool, bool) = sqlx::query_as(
+        "INSERT INTO push_attempts
+             (id, user_id, device_id, push_generation, kind, conversation_id,
+              event_seq, message_seq, expires_at)
+         VALUES ($1, $1, $1, 0, 'message', $1, 1, 1, now())
+         RETURNING state, attempts, claim_number, next_attempt = now() AND created_at = now(),
+                   reason IS NULL AND claim_until IS NULL AND finalized_at IS NULL",
+    )
+    .bind(Uuid::now_v7())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(defaults, ("waiting".into(), 0, 0, true, true));
+
+    let at = "2026-01-01T00:00:00Z";
+    let mut accepted = vec![
+        json!({}),
+        json!({"state": "sending", "claim_until": at}),
+        json!({"state": "accepted", "finalized_at": at}),
+    ];
+    for state in ["skipped", "failed", "replaced"] {
+        for reason in "device_inactive address_changed already_read expired replaced rejected \
+                       address_gone wrong_project"
+            .split_whitespace()
+        {
+            accepted.push(json!({"state": state, "reason": reason, "finalized_at": at}));
+        }
+    }
+    for changes in accepted {
+        let violated = insert_push_attempt(&pool, changes.clone()).await;
+        assert_eq!(violated, None, "must be accepted: {changes}");
+    }
+
+    let taken = Uuid::now_v7().to_string();
+    assert_eq!(insert_push_attempt(&pool, json!({"id": taken})).await, None);
+    let mut rejected = vec![
+        ("pkey", json!({"id": taken})),
+        ("push_generation_check", json!({"push_generation": -1})),
+        ("kind_check", json!({"kind": "sync"})),
+        ("event_seq_check", json!({"event_seq": 0})),
+        ("message_seq_check", json!({"message_seq": 0})),
+        ("attempts_check", json!({"attempts": -1})),
+        ("claim_number_check", json!({"claim_number": -1})),
+        ("state_check", json!({"state": "cancelled"})),
+        (
+            "reason_check",
+            json!({"state": "skipped", "reason": "unknown", "finalized_at": at}),
+        ),
+        // `waiting`, `sending` and `accepted` have no reason.
+        ("reason_by_state", json!({"reason": "expired"})),
+        (
+            "reason_by_state",
+            json!({"state": "sending", "claim_until": at, "reason": "expired"}),
+        ),
+        (
+            "reason_by_state",
+            json!({"state": "accepted", "finalized_at": at, "reason": "expired"}),
+        ),
+        // Only `sending` has a claim, and always.
+        ("claim_by_state", json!({"state": "sending"})),
+        ("claim_by_state", json!({"claim_until": at})),
+        (
+            "claim_by_state",
+            json!({"state": "accepted", "finalized_at": at, "claim_until": at}),
+        ),
+        // Only final states have a final time, and always.
+        ("final_by_state", json!({"finalized_at": at})),
+        (
+            "final_by_state",
+            json!({"state": "sending", "claim_until": at, "finalized_at": at}),
+        ),
+        ("final_by_state", json!({"state": "accepted"})),
+    ];
+    for state in ["skipped", "failed", "replaced"] {
+        rejected.push((
+            "reason_by_state",
+            json!({"state": state, "finalized_at": at}),
+        ));
+        rejected.push((
+            "final_by_state",
+            json!({"state": state, "reason": "expired"}),
+        ));
+    }
+    for column in "id user_id device_id push_generation kind conversation_id event_seq message_seq \
+                   state attempts next_attempt claim_number expires_at created_at"
+        .split_whitespace()
+    {
+        rejected.push((column, json!({column: null})));
+    }
+    for (expected, changes) in rejected {
+        let violated = insert_push_attempt(&pool, changes.clone()).await;
+        let violated = violated.expect("a constraint must reject the row");
+        let name = violated.strip_prefix("push_attempts_").unwrap_or(&violated);
+        assert_eq!(name, expected, "{changes}");
+    }
+
+    // One waiting row per device, kind and conversation, next to any number of other rows.
+    let device = Uuid::now_v7().to_string();
+    let chat = Uuid::now_v7().to_string();
+    let mut rows = vec![
+        (None, json!({})),
+        (Some("push_attempts_waiting_key"), json!({"message_seq": 2})),
+        (None, json!({"device_id": Uuid::now_v7().to_string()})),
+        (None, json!({"conversation_id": Uuid::now_v7().to_string()})),
+    ];
+    for _ in 0..2 {
+        rows.push((None, json!({"state": "sending", "claim_until": at})));
+        rows.push((None, json!({"state": "accepted", "finalized_at": at})));
+        for state in ["skipped", "failed", "replaced"] {
+            let row = json!({"state": state, "reason": "expired", "finalized_at": at});
+            rows.push((None, row));
+        }
+    }
+    for (expected, changes) in rows {
+        let mut row = json!({"device_id": device, "conversation_id": chat});
+        row.as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        let violated = insert_push_attempt(&pool, row).await;
+        assert_eq!(violated.as_deref(), expected, "{changes}");
+    }
+
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'push_attempts'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for (name, columns, predicate) in [
+        ("push_attempts_due", "(next_attempt, id)", "'waiting'"),
+        (
+            "push_attempts_expired_claim",
+            "(claim_until, id)",
+            "'sending'",
+        ),
+        (
+            "push_attempts_retention",
+            "(finalized_at, id)",
+            "IS NOT NULL",
+        ),
+    ] {
+        assert!(
+            indexes
+                .iter()
+                .any(|def| def.contains(name) && def.contains(columns) && def.contains(predicate)),
+            "missing {name}: {indexes:?}"
+        );
+    }
+
+    // Sending starts switched off; the control table keeps its single row.
+    assert_push_delivery_is_off(&pool).await;
+    for (statement, code) in [
+        ("INSERT INTO push_delivery_control DEFAULT VALUES", "23505"),
+        (
+            "INSERT INTO push_delivery_control (singleton) VALUES (false)",
+            "23514",
+        ),
+        (
+            "UPDATE push_delivery_control SET singleton = false",
+            "23514",
+        ),
+        ("UPDATE push_delivery_control SET enabled = NULL", "23502"),
+        // Switched on without a start time, no event would ever count as eligible.
+        ("UPDATE push_delivery_control SET enabled = true", "23514"),
+    ] {
+        let error = sqlx::query(statement).execute(&pool).await.unwrap_err();
+        let actual = error.as_database_error().unwrap().code();
+        assert_eq!(actual.as_deref(), Some(code), "{statement}: {error:?}");
+    }
+    for statement in [
+        "UPDATE push_delivery_control SET started_at = now(), enabled = true",
+        "UPDATE push_delivery_control SET enabled = false",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+}
+
+async fn assert_push_delivery_is_off(pool: &sqlx::PgPool) {
+    let control: Vec<(bool, bool, bool)> =
+        sqlx::query_as("SELECT singleton, started_at IS NULL, enabled FROM push_delivery_control")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(control, [(true, true, false)]);
+}
+
+/// Writes one row or more into every table that v0.2.0 writes, with only the columns it knows.
+async fn seed_v0_2_0_rows(pool: &sqlx::PgPool, handle: &str) {
+    let (user, conv) = seed_n_minus_1_chat_rows(pool, handle, Some(1)).await;
+    sqlx::query(
+        "WITH new_devices AS (
+             INSERT INTO devices (id, user_id, platform, name, push_provider, push_token,
+                                  acked_event_seq, revoked_at)
+             VALUES ($1, $2, 'android', 'Pixel', 'fcm', 'example-address', 1, NULL),
+                    ($3, $2, 'ios', NULL, NULL, NULL, 0, now())
+         ), new_session AS (
+             INSERT INTO sessions (id, device_id, family_id, refresh_token_hash, expires_at)
+             VALUES ($1, $1, $1, uuid_send($1), now() + interval '30 days')
+         ), new_code AS (
+             INSERT INTO email_codes (id, user_id, purpose, code_hash, attempts, expires_at)
+             VALUES ($1, $2, 'verify_email', '$argon2id$hash', 2, now() + interval '30 minutes')
+         ), new_counter AS (
+             INSERT INTO conversation_counters (conversation_id, last_sequence) VALUES ($4, 1)
+         ), new_message AS (
+             INSERT INTO messages (id, conversation_id, sequence_number, sender_id,
+                                   sender_device_id, client_message_id, content_type, body)
+             VALUES ($1, $4, 1, $2, $1, $1, 'text/plain', '\\x6869')
+         ), new_event AS (
+             INSERT INTO user_events (user_id, event_seq, event_type, conversation_id,
+                                      message_id, sequence_number, actor_id)
+             VALUES ($2, 1, 'message.new', $4, $1, 1, $2)
+         )
+         INSERT INTO outbox_events (topic, user_id, payload, attempts, published_at, dead)
+         VALUES ('wake', $2, '{\"event_head\": 1}', 0, now(), false),
+                ('push', $2, '{\"event_head\": 1}', 1, NULL, false),
+                ('push', $2, '{\"event_head\": 1}', 10, NULL, true)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(user)
+    .bind(Uuid::now_v7())
+    .bind(conv)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Every row of the v0.2.0 tables, without the one column that 0009 adds.
+async fn v0_2_0_rows(pool: &sqlx::PgPool) -> Vec<(String, Value)> {
+    sqlx::query_as(
+        "SELECT 'users', to_jsonb(t) FROM users t
+         UNION ALL SELECT 'devices', to_jsonb(t) - 'push_generation' FROM devices t
+         UNION ALL SELECT 'sessions', to_jsonb(t) FROM sessions t
+         UNION ALL SELECT 'email_codes', to_jsonb(t) FROM email_codes t
+         UNION ALL SELECT 'conversations', to_jsonb(t) FROM conversations t
+         UNION ALL SELECT 'conversation_counters', to_jsonb(t) FROM conversation_counters t
+         UNION ALL SELECT 'conversation_members', to_jsonb(t) FROM conversation_members t
+         UNION ALL SELECT 'messages', to_jsonb(t) FROM messages t
+         UNION ALL SELECT 'user_event_counters', to_jsonb(t) FROM user_event_counters t
+         UNION ALL SELECT 'user_events', to_jsonb(t) FROM user_events t
+         UNION ALL SELECT 'outbox_events', to_jsonb(t) FROM outbox_events t
+         ORDER BY 1, 2",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn push_attempts_migration_upgrades_v0_2_0_and_keeps_its_rows_and_inserts() {
+    let (_v0_2_0, pool) = start_postgres().await;
+    migrator_through(8).run(&pool).await.unwrap();
+    let versions: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM _sqlx_migrations WHERE success = true ORDER BY version",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8], "v0.2.0 ends at 0008");
+    seed_v0_2_0_rows(&pool, "alice_push_upg").await;
+    let before = v0_2_0_rows(&pool).await;
+    let tables: BTreeSet<&str> = before.iter().map(|(table, _)| table.as_str()).collect();
+    assert_eq!(
+        tables.len(),
+        11,
+        "every v0.2.0 table needs a row: {tables:?}"
+    );
+
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    assert_push_attempts_migration_applied(&pool).await;
+    assert_eq!(v0_2_0_rows(&pool).await, before, "rows must stay unchanged");
+    assert_push_delivery_is_off(&pool).await;
+    let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM push_attempts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        attempts, 0,
+        "old push jobs get no attempts from the upgrade"
+    );
+
+    // The previous version keeps inserting without the new column.
+    seed_v0_2_0_rows(&pool, "bob_push_n1").await;
+    assert_eq!(v0_2_0_rows(&pool).await.len(), 2 * before.len());
+    let generations: Vec<i64> = sqlx::query_scalar("SELECT push_generation FROM devices")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(generations, [0; 4], "old and new devices start at 0");
+    let (_, nullable, _) = column_meta(&pool, "devices", "push_generation").await;
+    assert_eq!(nullable, "NO");
+    let negative = sqlx::query("UPDATE devices SET push_generation = -1")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        negative.as_database_error().unwrap().constraint(),
+        Some("devices_push_generation_check")
+    );
+    sqlx::query("UPDATE devices SET push_generation = push_generation + 1")
+        .execute(&pool)
+        .await
+        .unwrap();
     pool.close().await;
 }

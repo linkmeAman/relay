@@ -12,9 +12,11 @@ use relay_server::{
         ContentType, MessageBody, MessagingError, MessagingPorts, MessagingService, SendCommand,
     },
 };
+use sqlx::PgPool;
+use std::{sync::Arc, time::Duration};
 use testcontainers_modules::{
     postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
+    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
 };
 use uuid::Uuid;
 
@@ -65,8 +67,17 @@ fn command(conversation_id: ConversationId) -> SendCommand {
         body: MessageBody::new("hello".into()).unwrap(),
     }
 }
-#[tokio::test]
-async fn send_is_atomic_idempotent_and_gapless_under_concurrency() {
+type Service = Arc<MessagingService<Ports>>;
+type Fixture = (
+    ContainerAsync<Postgres>,
+    PgPool,
+    [UserId; 3],
+    DeviceId,
+    ConversationId,
+    Service,
+);
+/// Alice with one device, Bob in her conversation and an outsider.
+async fn fixture() -> Fixture {
     let container = Postgres::default()
         .with_tag("17-alpine")
         .start()
@@ -121,7 +132,7 @@ async fn send_is_atomic_idempotent_and_gapless_under_concurrency() {
             .await
             .unwrap();
     }
-    let service = std::sync::Arc::new(MessagingService::new(Ports {
+    let service = Arc::new(MessagingService::new(Ports {
         uow: PgUnitOfWork::new(pool.clone()),
         messages: PgMessageRepository,
         conversations: PgConversationRepository,
@@ -130,6 +141,12 @@ async fn send_is_atomic_idempotent_and_gapless_under_concurrency() {
         ids: UuidV7Generator,
         clock: SystemClock,
     }));
+    let users = [alice, bob, outsider];
+    (container, pool, users, device, conversation, service)
+}
+#[tokio::test]
+async fn send_is_atomic_idempotent_and_gapless_under_concurrency() {
+    let (_container, pool, [alice, bob, outsider], device, conversation, service) = fixture().await;
     let first = command(conversation);
     let accepted = service.send(alice, device, first.clone()).await.unwrap();
     assert_eq!(accepted.sequence_number.0, 1);
@@ -217,4 +234,113 @@ async fn send_is_atomic_idempotent_and_gapless_under_concurrency() {
     }
     seqs.sort_unstable();
     assert_eq!(seqs, (1..=100).collect::<Vec<_>>());
+}
+
+/// Counts messages, events, outbox rows, Bob's `message.new` events and his push jobs, then both
+/// sequence counters.
+async fn send_effects(pool: &PgPool, bob: UserId) -> Vec<i64> {
+    sqlx::query_scalar(
+        "SELECT ARRAY[
+             (SELECT count(*) FROM messages),
+             (SELECT count(*) FROM user_events),
+             (SELECT count(*) FROM outbox_events),
+             (SELECT count(*) FROM user_events WHERE user_id = $1 AND event_type = 'message.new'),
+             (SELECT count(*) FROM outbox_events WHERE user_id = $1 AND topic = 'push'),
+             (SELECT coalesce(sum(last_sequence), 0)::bigint FROM conversation_counters),
+             (SELECT coalesce(sum(last_event_seq), 0)::bigint FROM user_event_counters)]",
+    )
+    .bind(bob.0)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A send commits its message, events and push job together or not at all (BE-005, ADR-059).
+/// Catches: a push job or message committed on its own, visible early, or doubled per device.
+#[tokio::test]
+async fn send_and_its_push_job_commit_together_or_not_at_all() {
+    let (_container, pool, [alice, bob, _], device, conversation, service) = fixture().await;
+    let nothing = [0; 7];
+    let one_send = [1, 2, 3, 1, 1, 1, 2];
+    sqlx::query(
+        "INSERT INTO devices (id, user_id, platform) VALUES ($1, $3, 'ios'), ($2, $3, 'ios')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(bob.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_send() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'injected fault'; END $$;
+         CREATE FUNCTION hold_send() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN PERFORM pg_advisory_xact_lock(59); RETURN NULL; END $$;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let cmd = command(conversation);
+    for trigger in [
+        // The message and its events are written; the first outbox row fails.
+        "CREATE TRIGGER fault BEFORE INSERT ON outbox_events
+         FOR EACH ROW EXECUTE FUNCTION fail_send()",
+        // Deferred, so every write succeeds and the commit itself fails.
+        "CREATE CONSTRAINT TRIGGER fault AFTER INSERT ON outbox_events DEFERRABLE
+         INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_send()",
+    ] {
+        sqlx::query(trigger).execute(&pool).await.unwrap();
+        assert!(
+            matches!(
+                service.send(alice, device, cmd.clone()).await,
+                Err(MessagingError::Storage(_))
+            ),
+            "{trigger}"
+        );
+        assert_eq!(send_effects(&pool, bob).await, nothing, "{trigger}");
+        sqlx::query("DROP TRIGGER fault ON outbox_events")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // The retry of the same message is held inside its commit: nothing is visible outside.
+    sqlx::query(
+        "CREATE CONSTRAINT TRIGGER hold AFTER INSERT ON outbox_events DEFERRABLE
+         INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_send()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(59)")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let (sender, held) = (service.clone(), cmd.clone());
+    let send = tokio::spawn(async move { sender.send(alice, device, held).await });
+    // Hang detector only; the lock is the synchronization.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the send must reach its commit");
+    assert_eq!(send_effects(&pool, bob).await, nothing, "before commit");
+    blocker.rollback().await.unwrap();
+    assert!(!send.await.unwrap().unwrap().duplicate);
+    assert_eq!(send_effects(&pool, bob).await, one_send);
+
+    // One push job for the recipient, not one per device, and none for a repeat.
+    let repeat = service.send(alice, device, cmd).await.unwrap();
+    assert!(repeat.duplicate);
+    assert_eq!(send_effects(&pool, bob).await, one_send);
 }
