@@ -49,4 +49,4 @@ Send the owner step numbers, pass/fail, approximate times, phone model, Android 
 - Mailpit only receives messages on the owner's machine; use the phone-code alternative or configure the chosen real SMTP provider. Check spam and request a fresh code when needed.
 - No push notifications exist yet: keep Relay open and connected. Sleep or backgrounding can interrupt delivery.
 - Network-change recovery can still wait for the 15 s WebSocket connect timeout and reconnect backoff (the Android network-change callback in ADR-036 is deferred). Restart the app if recovery stalls and report the failure rather than assuming the message was lost.
-- Android backup can restore an unusable encrypted database key or secure storage. Do not clear data or reinstall to troubleshoot without considering possible local data loss.
+- Relay's data is not part of Android backup or device transfer. Do not clear data or reinstall to troubleshoot without considering possible local data loss.

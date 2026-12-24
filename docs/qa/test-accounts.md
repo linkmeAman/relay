@@ -34,7 +34,7 @@ Passwords must be at least 10 characters. Use random alphanumeric passwords, so 
 | `invalid_credentials` | "Wrong username or password." | Wrong handle or password, the account is not verified yet, or it is not in this database |
 | `handle_taken` | "@<handle> is taken. Try another." at registration; "That handle is taken. Choose another; your password will be set when verification succeeds." at verification | Another verified account holds the handle; the code stays usable until it expires |
 | `invalid_code` | "That code didn't work. Check it, or send a new one." | Wrong or expired code |
-| `rate_limited` (`retry_after_ms`) | — | Wait the given time, then retry once |
+| `rate_limited` (`Retry-After` header; `retry_after_ms` on the WebSocket) | "Too many attempts. Wait a moment and try again." at sign-in and sign-up | Wait the given time, then retry once |
 | WebSocket close `4002` | "This device was signed out. Sign in again to keep chatting." | The device or session was revoked |
 
 ## Stop rule

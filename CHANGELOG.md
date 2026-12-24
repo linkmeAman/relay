@@ -4,13 +4,42 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
+Update everything: the server, the app and the terminal client. Older versions do not work correctly with this one. If you use the app, install this version when the person running your server tells you to, and do not sign up or confirm an email code before the server is updated.
+
 ### Added
-- CLI message receipt statuses and confirmed read command.
+- Ticks on your own messages in a chat: one check means sent, two checks mean delivered, and two checks in a filled circle mean read. They are always on.
+- "Reset local data on this device": offered when the chats saved on the phone are damaged or can't be read. Messages that were not sent yet are lost; the others are downloaded from the server again.
+- Without a connection, the app now opens with the chats saved on the phone.
+- The server limits how often someone can try to sign in or sign up. At the limit the app says "Too many attempts. Wait a moment and try again."
+- The server limits how fast messages can be sent. The app keeps the extra messages and sends them by itself a little later; the terminal client says how long to wait.
+- Terminal client: `relay history` shows sent, delivered or read for your own messages, and `relay read` marks a chat as read up to a message.
+- For the person running the server: operating figures at `/metrics` on a separate internal address. Set `RELAY_METRICS_ADDR` (for example `127.0.0.1:9090`) on every deployed server and never make that address public. `/readyz` reports whether the server can reach its database.
+
+### Changed
+- Sign-up: your username is claimed, and the password you sign in with is set, when you confirm the code from the email. If someone else took the username meanwhile, you can choose another one with the same code.
+- If you signed up but never confirmed your email, signing in now says "Wrong username or password." Tap "Enter email code" on the sign-in screen, enter a code and choose your password.
+- Terminal client: `relay verify` now asks for the password you want to sign in with, and passwords are hidden while you type them.
+- Terminal client: `relay send` no longer runs while `relay listen` is running with the same profile; use a second profile (`RELAY_CONFIG_DIR`). `relay history` has a new last column with the message status.
+- When the same device connects a second time, the older connection stops, but the device stays signed in. The app then offers to reconnect.
+- Relay's data is no longer part of Android backup or a transfer to a new phone. Sign in on the new phone to load your chats from the server.
+- For the person running the server: this version changes the database, and you cannot go back to the older server afterwards. Build the server and the terminal client from the tag `v0.2.0`. Stop the server, update every app and terminal client, then update the server. The steps, with one server version in between, are in `docs/release.md`; read them before you start.
 
 ### Fixed
-- Local chat operations no longer wait for unrelated authenticated requests.
-- Android secure-storage read errors now show a retryable error instead of deleting stored keys or signing you out.
-- Android backup and device transfer are disabled so restored devices don't inherit unusable encrypted storage.
+- Once the app is open, saved chats show at once instead of waiting for a network request that is still running.
+- Connecting to the server now has a time limit of 15 seconds, so a stalled attempt is given up and tried again.
+- Missed messages arrive sooner: the server now also checks for them every 15 seconds while you are connected.
+- The app reconnects when you leave it with Back and open it again.
+- If the server repeatedly rejects the app's sign-in, or repeatedly makes it load all chats again, the app stops and shows "Can't connect – Retry" instead of trying without end. You stay signed in.
+- The saved chats and the key that opens them stay together: if the phone can't read the key, the app shows an error you can retry instead of replacing the key or signing you out.
+
+### Known limitations
+- No push notifications; keep the app open and connected to receive messages.
+- After switching between Wi-Fi and mobile data, reconnecting can take a while. Reopening the app helps.
+- Android only.
+- For development testing only, on a server run by someone you know. Do not send sensitive information.
+- When the app can't repair damaged saved chats by itself, you have to reset them by hand with "Reset local data on this device".
 
 ## [0.1.1] - 2026-12-11
 
