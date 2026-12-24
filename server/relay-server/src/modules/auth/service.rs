@@ -371,18 +371,35 @@ impl<P: AuthPorts> AuthService<P> {
             .map(Handle::parse)
             .transpose()
             .map_err(|_| Error::InvalidRequest)?;
-        let user = self
+        let snapshot = self
             .ports
-            .users()
-            .find(UserLookup::NormalizedEmail(&email.normalized()))
+            .email_codes()
+            .snapshot_newest(
+                &email.normalized(),
+                EmailCodePurpose::VerifyEmail,
+                self.now(),
+            )
             .await
-            .map_err(|_| Error::Internal)?
-            .filter(|u| u.deleted_at.is_none() && u.email_verified_at.is_none());
-        let Some(user) = user else {
+            .map_err(|_| Error::Internal)?;
+        let Some((user_id, snapshot)) = snapshot else {
             return self.invalid_code(&code).await;
         };
+        let valid = self
+            .hasher
+            .verify_code(&code, Some(&snapshot.code_hash))
+            .await
+            .map_err(|_| Error::Internal)?;
+        let new_hash = if valid && snapshot.expires_at > self.now() {
+            Some(
+                self.hasher
+                    .hash(new_password)
+                    .await
+                    .map_err(|_| Error::Internal)?,
+            )
+        } else {
+            None
+        };
 
-        // 2. Lock user FOR UPDATE, recheck nondeleted/pending, then lock newest eligible code.
         let mut tx = self
             .ports
             .uow()
@@ -392,63 +409,49 @@ impl<P: AuthPorts> AuthService<P> {
         let Some(locked) = self
             .ports
             .users()
-            .lock_active(&mut tx, user.id)
+            .lock_active(&mut tx, user_id)
             .await
             .map_err(|_| Error::Internal)?
         else {
-            return self.invalid_code(&code).await;
+            return Err(Error::InvalidCode);
         };
-        // An already-verified user gets the same failure, so no state leaks.
         if locked.email_verified {
-            return self.invalid_code(&code).await;
+            return Err(Error::InvalidCode);
         }
         let selected_handle = handle.unwrap_or(locked.handle);
         let Some(row) = self
             .ports
             .email_codes()
-            .lock_newest(&mut tx, user.id, EmailCodePurpose::VerifyEmail, self.now())
+            .lock_newest(&mut tx, user_id, EmailCodePurpose::VerifyEmail, self.now())
             .await
             .map_err(|_| Error::Internal)?
         else {
-            return self.invalid_code(&code).await;
+            return Err(Error::InvalidCode);
         };
-
-        // 3. Recheck expiry after waits, run one real code check, recheck expiry, commit wrong live proof.
-        if row.expires_at <= self.now() {
-            return self.invalid_code(&code).await;
+        let now = self.now();
+        if row.id != snapshot.id
+            || row.code_hash != snapshot.code_hash
+            || row.attempts >= 5
+            || row.expires_at <= now
+        {
+            return Err(Error::InvalidCode);
         }
-        let valid = self
-            .hasher
-            .verify_code(&code, Some(&row.code_hash))
-            .await
-            .map_err(|_| Error::Internal)?;
-        let after_code_now = self.now();
         if !valid {
-            if row.expires_at > after_code_now {
-                // Failure accounting is committed before any savepoint (ADR-031, ADR-050).
-                self.ports
-                    .email_codes()
-                    .record_failure(&mut tx, row.id, after_code_now)
-                    .await
-                    .map_err(|_| Error::Internal)?;
-                self.ports
-                    .uow()
-                    .commit(tx)
-                    .await
-                    .map_err(|_| Error::Internal)?;
-            }
+            self.ports
+                .email_codes()
+                .record_failure(&mut tx, row.id, now)
+                .await
+                .map_err(|_| Error::Internal)?;
+            self.ports
+                .uow()
+                .commit(tx)
+                .await
+                .map_err(|_| Error::Internal)?;
             return Err(Error::InvalidCode);
         }
-        if row.expires_at <= after_code_now {
+        let Some(new_hash) = new_hash else {
             return Err(Error::InvalidCode);
-        }
-
-        // 4. Only after correct live proof, hash the chosen password on the bounded blocking pool.
-        let new_hash = self
-            .hasher
-            .hash(new_password)
-            .await
-            .map_err(|_| Error::Internal)?;
+        };
         let after_hash_now = self.now();
         if row.expires_at <= after_hash_now {
             return Err(Error::InvalidCode);
@@ -458,18 +461,17 @@ impl<P: AuthPorts> AuthService<P> {
         match self
             .ports
             .users()
-            .claim_and_verify(&mut tx, user.id, &selected_handle, new_hash, after_hash_now)
+            .claim_and_verify(&mut tx, user_id, &selected_handle, new_hash, after_hash_now)
             .await
             .map_err(|_| Error::Internal)?
         {
             ClaimHandleOutcome::HandleTaken => {
-                let after_claim_now = self.now();
                 self.ports
                     .uow()
                     .commit(tx)
                     .await
                     .map_err(|_| Error::Internal)?;
-                if row.expires_at <= after_claim_now {
+                if row.expires_at <= self.now() {
                     return Err(Error::InvalidCode);
                 }
                 return Err(Error::HandleTaken);
@@ -486,17 +488,17 @@ impl<P: AuthPorts> AuthService<P> {
             .map_err(|_| Error::Internal)?;
         self.ports
             .email_codes()
-            .invalidate_all_unused_for_user(&mut tx, user.id, promote_now)
+            .invalidate_all_unused_for_user(&mut tx, user_id, promote_now)
             .await
             .map_err(|_| Error::Internal)?;
         self.ports
             .devices()
-            .revoke_all_devices(&mut tx, user.id, promote_now)
+            .revoke_all_devices(&mut tx, user_id, promote_now)
             .await
             .map_err(|_| Error::Internal)?;
         self.ports
             .sessions()
-            .revoke_all_for_user(&mut tx, user.id, promote_now)
+            .revoke_all_for_user(&mut tx, user_id, promote_now)
             .await
             .map_err(|_| Error::Internal)?;
         if row.expires_at <= self.now() {
@@ -507,7 +509,7 @@ impl<P: AuthPorts> AuthService<P> {
             .commit(tx)
             .await
             .map_err(|_| Error::Internal)?;
-        self.ports.kicker().kick_user(user.id);
+        self.ports.kicker().kick_user(user_id);
         Ok(())
     }
 
@@ -805,86 +807,95 @@ impl<P: AuthPorts> AuthService<P> {
     ) -> Result<(), Error> {
         // 1. Validate email and code before account lookup; normalize email.
         let (email, code) = parse_code(raw_email, raw_code)?;
-        let user = self
+        let snapshot = self
             .ports
-            .users()
-            .find(UserLookup::NormalizedEmail(&email.normalized()))
+            .email_codes()
+            .snapshot_newest(
+                &email.normalized(),
+                EmailCodePurpose::ResetPassword,
+                self.now(),
+            )
             .await
-            .map_err(|_| Error::Internal)?
-            .filter(|u| u.deleted_at.is_none());
-        let Some(user) = user else {
+            .map_err(|_| Error::Internal)?;
+        let Some((user_id, snapshot)) = snapshot else {
             return self.invalid_code(&code).await;
         };
+        let valid = self
+            .hasher
+            .verify_code(&code, Some(&snapshot.code_hash))
+            .await
+            .map_err(|_| Error::Internal)?;
+        let new_hash = if valid && snapshot.expires_at > self.now() {
+            Some(
+                self.hasher
+                    .hash(password)
+                    .await
+                    .map_err(|_| Error::Internal)?,
+            )
+        } else {
+            None
+        };
 
-        // 2. Lock nondeleted user, then newest eligible reset code; recheck expiry and check proof.
         let mut tx = self
             .ports
             .uow()
             .begin()
             .await
             .map_err(|_| Error::Internal)?;
-        let Some(_locked) = self
+        let Some(locked) = self
             .ports
             .users()
-            .lock_active(&mut tx, user.id)
+            .lock_active(&mut tx, user_id)
             .await
             .map_err(|_| Error::Internal)?
         else {
-            return self.invalid_code(&code).await;
+            return Err(Error::InvalidCode);
         };
-        // A password reset works for verified and unverified users alike, without promoting pending users.
+        let _ = locked;
         let Some(row) = self
             .ports
             .email_codes()
             .lock_newest(
                 &mut tx,
-                user.id,
+                user_id,
                 EmailCodePurpose::ResetPassword,
                 self.now(),
             )
             .await
             .map_err(|_| Error::Internal)?
         else {
-            return self.invalid_code(&code).await;
+            return Err(Error::InvalidCode);
         };
-        if row.expires_at <= self.now() {
-            return self.invalid_code(&code).await;
+        let now = self.now();
+        if row.id != snapshot.id
+            || row.code_hash != snapshot.code_hash
+            || row.attempts >= 5
+            || row.expires_at <= now
+        {
+            return Err(Error::InvalidCode);
         }
-        let valid = self
-            .hasher
-            .verify_code(&code, Some(&row.code_hash))
-            .await
-            .map_err(|_| Error::Internal)?;
-        let after_code_now = self.now();
         if !valid {
-            if row.expires_at > after_code_now {
-                self.ports
-                    .email_codes()
-                    .record_failure(&mut tx, row.id, after_code_now)
-                    .await
-                    .map_err(|_| Error::Internal)?;
-                self.ports
-                    .uow()
-                    .commit(tx)
-                    .await
-                    .map_err(|_| Error::Internal)?;
-            }
+            self.ports
+                .email_codes()
+                .record_failure(&mut tx, row.id, now)
+                .await
+                .map_err(|_| Error::Internal)?;
+            self.ports
+                .uow()
+                .commit(tx)
+                .await
+                .map_err(|_| Error::Internal)?;
             return Err(Error::InvalidCode);
         }
-        if row.expires_at <= after_code_now {
+        let Some(new_hash) = new_hash else {
             return Err(Error::InvalidCode);
-        }
-
-        // 3. Only after correct live proof, hash on bounded blocking pool; recheck expiry.
-        let hash = self
-            .hasher
-            .hash(password)
-            .await
-            .map_err(|_| Error::Internal)?;
+        };
         let after_hash_now = self.now();
         if row.expires_at <= after_hash_now {
             return Err(Error::InvalidCode);
         }
+
+        let hash = new_hash;
         self.ports
             .email_codes()
             .consume(&mut tx, row.id, after_hash_now)
@@ -893,7 +904,7 @@ impl<P: AuthPorts> AuthService<P> {
         if !self
             .ports
             .users()
-            .update_password_hash(&mut tx, user.id, hash)
+            .update_password_hash(&mut tx, user_id, hash)
             .await
             .map_err(|_| Error::Internal)?
         {
@@ -903,12 +914,12 @@ impl<P: AuthPorts> AuthService<P> {
         // Revocation also frees every device slot (ADR-031).
         self.ports
             .devices()
-            .revoke_all_devices(&mut tx, user.id, after_hash_now)
+            .revoke_all_devices(&mut tx, user_id, after_hash_now)
             .await
             .map_err(|_| Error::Internal)?;
         self.ports
             .sessions()
-            .revoke_all_for_user(&mut tx, user.id, after_hash_now)
+            .revoke_all_for_user(&mut tx, user_id, after_hash_now)
             .await
             .map_err(|_| Error::Internal)?;
 
@@ -921,7 +932,7 @@ impl<P: AuthPorts> AuthService<P> {
             .commit(tx)
             .await
             .map_err(|_| Error::Internal)?;
-        self.ports.kicker().kick_user(user.id);
+        self.ports.kicker().kick_user(user_id);
         Ok(())
     }
 
@@ -1402,6 +1413,43 @@ mod service_tests {
                 last_hour: recent,
             })
         }
+        async fn snapshot_newest(
+            &self,
+            email: &str,
+            purpose: EmailCodePurpose,
+            now: OffsetDateTime,
+        ) -> Result<Option<(UserId, super::super::ports::EmailCodeRow)>, AuthError> {
+            let state = self.0.lock().unwrap();
+            let Some(user) = state.users.iter().find(|user| {
+                user.record.email.normalized() == email
+                    && user.record.deleted_at.is_none()
+                    && (purpose != EmailCodePurpose::VerifyEmail
+                        || user.record.email_verified_at.is_none())
+            }) else {
+                return Ok(None);
+            };
+            let newest = state
+                .codes
+                .iter()
+                .filter(|row| {
+                    row.code.user_id == user.record.id
+                        && row.code.purpose == purpose
+                        && !row.used
+                        && row.code.expires_at > now
+                })
+                .max_by_key(|row| row.code.created_at);
+            Ok(newest.map(|row| {
+                (
+                    user.record.id,
+                    super::super::ports::EmailCodeRow {
+                        id: row.code.id,
+                        code_hash: row.code.code_hash.clone(),
+                        attempts: row.attempts,
+                        expires_at: row.code.expires_at,
+                    },
+                )
+            }))
+        }
         async fn lock_newest(
             &self,
             tx: &mut TxFake,
@@ -1750,6 +1798,247 @@ mod service_tests {
             .next()
             .unwrap()
             .to_owned()
+    }
+
+    #[tokio::test]
+    async fn proof_hashes_finish_before_transaction_and_stale_codes_are_not_charged() {
+        use std::sync::atomic::AtomicUsize;
+        for reset in [false, true] {
+            for correct in [false, true] {
+                let (mut s, verify_code) = pending_with_session("a@example.com", "alice").await;
+                let code = if reset {
+                    s.request_password_reset("a@example.com").await.unwrap();
+                    last_reset_code(&s).await
+                } else {
+                    verify_code
+                };
+                let begins = s.ports.fake.0.lock().unwrap().begins.clone();
+                let before = begins.load(Ordering::SeqCst);
+                let hash_begins = Arc::new(Mutex::new(Vec::new()));
+                let calls = Arc::new(AtomicUsize::new(0));
+                s.hasher.on_start = Some(Arc::new({
+                    let hash_begins = hash_begins.clone();
+                    let calls = calls.clone();
+                    move || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        hash_begins
+                            .lock()
+                            .unwrap()
+                            .push(begins.load(Ordering::SeqCst));
+                    }
+                }));
+                let reached = Arc::new(tokio::sync::Notify::new());
+                let resume = Arc::new(tokio::sync::Notify::new());
+                s.ports.fake.0.lock().unwrap().pause_begin =
+                    Some((reached.clone(), resume.clone()));
+                let submitted = if correct {
+                    code.clone()
+                } else if code == "000000" {
+                    "000001".into()
+                } else {
+                    "000000".into()
+                };
+                let s = Arc::new(s);
+                let task = tokio::spawn({
+                    let s = s.clone();
+                    async move {
+                        if reset {
+                            s.confirm_password_reset(
+                                "a@example.com",
+                                &submitted,
+                                password("new password"),
+                            )
+                            .await
+                        } else {
+                            s.verify_email("a@example.com", &submitted, "new password", None)
+                                .await
+                        }
+                    }
+                });
+                tokio::time::timeout(std::time::Duration::from_secs(10), reached.notified())
+                    .await
+                    .expect("transaction must begin");
+                {
+                    let mut state = s.ports.fake.0.lock().unwrap();
+                    let purpose = if reset {
+                        EmailCodePurpose::ResetPassword
+                    } else {
+                        EmailCodePurpose::VerifyEmail
+                    };
+                    let row = state
+                        .codes
+                        .iter_mut()
+                        .find(|row| row.code.purpose == purpose)
+                        .unwrap();
+                    row.code.id = Uuid::from_u128(999);
+                    row.attempts = 0;
+                }
+                resume.notify_one();
+                assert_eq!(
+                    tokio::time::timeout(std::time::Duration::from_secs(10), task)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    Err(Error::InvalidCode)
+                );
+                let state = s.ports.fake.0.lock().unwrap();
+                assert_eq!(
+                    state
+                        .codes
+                        .iter()
+                        .find(|row| row.code.id == Uuid::from_u128(999))
+                        .unwrap()
+                        .attempts,
+                    0
+                );
+                let hashes = hash_begins.lock().unwrap();
+                assert_eq!(calls.load(Ordering::SeqCst), if correct { 2 } else { 1 });
+                assert!(hashes.iter().all(|&n| n == before));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn proof_workers_and_permit_waits_precede_transactions() {
+        use std::sync::atomic::AtomicUsize;
+        for job in 0..3 {
+            let (mut s, code) = pending_with_session("a@example.com", "alice").await;
+            let begins = s.ports.fake.0.lock().unwrap().begins.clone();
+            let before = begins.load(Ordering::SeqCst);
+            let reached = Arc::new(tokio::sync::Notify::new());
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let held = Mutex::new(held);
+            let calls = AtomicUsize::new(0);
+            s.hasher = PasswordHasherPool::new(1);
+            s.hasher.on_start = Some(Arc::new({
+                let reached = reached.clone();
+                move || {
+                    if calls.fetch_add(1, Ordering::SeqCst) == usize::from(job == 2) {
+                        reached.notify_one();
+                        held.lock()
+                            .unwrap()
+                            .recv_timeout(std::time::Duration::from_secs(10))
+                            .expect("release hash worker");
+                    }
+                }
+            }));
+            let s = Arc::new(s);
+            let first = tokio::spawn({
+                let s = s.clone();
+                async move {
+                    let address = if job == 0 {
+                        "absent@example.com"
+                    } else {
+                        "a@example.com"
+                    };
+                    s.verify_email(address, &code, "new password", None).await
+                }
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(10), reached.notified())
+                .await
+                .expect("hash worker must start");
+            let second = tokio::spawn({
+                let s = s.clone();
+                async move {
+                    s.verify_email("absent@example.com", "123456", "new password", None)
+                        .await
+                }
+            });
+            tokio::task::yield_now().await;
+            assert_eq!(begins.load(Ordering::SeqCst), before);
+            release.send(()).unwrap();
+            let first_result = tokio::time::timeout(std::time::Duration::from_secs(10), first)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                first_result,
+                if job == 0 {
+                    Err(Error::InvalidCode)
+                } else {
+                    Ok(())
+                }
+            );
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(10), second)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Err(Error::InvalidCode)
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::panic)]
+    async fn reset_failures_roll_back_and_do_not_kick() {
+        use std::sync::atomic::AtomicUsize;
+        for step in [
+            "proof",
+            "password",
+            "consume",
+            "revoke_devices",
+            "revoke_sessions",
+            "commit",
+        ] {
+            let (mut s, _) = pending_with_session("a@example.com", "alice").await;
+            s.request_password_reset("a@example.com").await.unwrap();
+            let code = last_reset_code(&s).await;
+            if step == "proof" || step == "password" {
+                let calls = AtomicUsize::new(0);
+                let target = usize::from(step == "password");
+                s.hasher.on_start = Some(Arc::new(move || {
+                    if calls.fetch_add(1, Ordering::SeqCst) == target {
+                        panic!("injected hash failure");
+                    }
+                }));
+            } else {
+                s.ports.fake.0.lock().unwrap().fail_step = Some(step);
+            }
+            let before = promotion_state(&s);
+            assert_eq!(
+                s.confirm_password_reset("a@example.com", &code, password("new password"))
+                    .await,
+                Err(Error::Internal),
+                "{step}"
+            );
+            assert_eq!(promotion_state(&s), before, "{step}");
+            s.confirm_password_reset("a@example.com", &code, password("new password"))
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn failure_timing_samples_cover_real_and_dummy_proofs() {
+        let (s, code) = pending_with_session("a@example.com", "alice").await;
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        let mut samples = [Vec::new(), Vec::new()];
+        for _ in 0..4 {
+            for (index, address) in ["a@example.com", "absent@example.com"]
+                .into_iter()
+                .enumerate()
+            {
+                let start = std::time::Instant::now();
+                assert_eq!(
+                    s.verify_email(address, wrong, "new password", None).await,
+                    Err(Error::InvalidCode)
+                );
+                samples[index].push(start.elapsed().as_micros());
+            }
+        }
+        for sample in &mut samples {
+            sample.sort_unstable();
+        }
+        assert!(
+            samples
+                .iter()
+                .all(|sample| sample.len() == 4 && sample[0] > 0)
+        );
+        eprintln!(
+            "proof failure timing samples (microseconds): real={:?}, dummy={:?}",
+            samples[0], samples[1]
+        );
     }
 
     #[test]
@@ -3160,12 +3449,8 @@ mod service_tests {
                 "wait_point={wait_point}"
             );
             assert_eq!(promotion_state(&s), before, "wait_point={wait_point}");
-            // A code that expired during a lock wait is never checked or
-            // hashed for; the one Argon2 job is the dummy verification.
-            let expected: &[&str] = match wait_point {
-                "user" | "code" => &["verify_code_dummy"],
-                _ => &["verify_code", "hash_password"],
-            };
+            // Proof and password hashing finish before any lock wait.
+            let expected: &[&str] = &["verify_code", "hash_password"];
             assert_eq!(*jobs.lock().unwrap(), expected, "wait_point={wait_point}");
         }
     }

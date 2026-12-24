@@ -348,6 +348,44 @@ impl EmailCodeRepository<TxFake> for Fake {
             last_hour: recent,
         })
     }
+    async fn snapshot_newest(
+        &self,
+        email: &str,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+    ) -> Result<Option<(UserId, EmailCodeRow)>, AuthError> {
+        self.note("snapshot_code");
+        let state = self.0.lock().unwrap();
+        let Some(user) = state.users.iter().find(|user| {
+            user.record.email.normalized() == email
+                && user.record.deleted_at.is_none()
+                && (purpose != EmailCodePurpose::VerifyEmail
+                    || user.record.email_verified_at.is_none())
+        }) else {
+            return Ok(None);
+        };
+        let newest = state
+            .codes
+            .iter()
+            .filter(|row| {
+                row.code.user_id == user.record.id
+                    && row.code.purpose == purpose
+                    && !row.used
+                    && row.code.expires_at > now
+            })
+            .max_by_key(|row| row.code.created_at);
+        Ok(newest.map(|row| {
+            (
+                user.record.id,
+                EmailCodeRow {
+                    id: row.code.id,
+                    code_hash: row.code.code_hash.clone(),
+                    attempts: row.attempts,
+                    expires_at: row.code.expires_at,
+                },
+            )
+        }))
+    }
     async fn lock_newest(
         &self,
         tx: &mut TxFake,

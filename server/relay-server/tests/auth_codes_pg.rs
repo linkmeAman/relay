@@ -1360,3 +1360,374 @@ async fn verify_email_states_and_concurrent_winner_pg() {
     drain.cancel();
     server.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn confirmation_rechecks_snapshot_after_user_lock_pg() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let auth = service(pool.clone(), &sender, &kicker);
+    for reset in [false, true] {
+        for change in ["replace", "expire", "invalidate", "delete"] {
+            for correct in [false, true] {
+                let suffix = format!("{}_{change}_{}", u8::from(reset), u8::from(correct));
+                let address = format!("snapshot_{suffix}@example.com");
+                let name = format!("snap{}{}{}", u8::from(reset), change, u8::from(correct));
+                auth.register(handle(&name), email(&address), password("valid password"))
+                    .await
+                    .unwrap();
+                auth.flush_email().await;
+                let code = if reset {
+                    auth.request_password_reset(&address).await.unwrap();
+                    auth.flush_email().await;
+                    sender.last_reset_code()
+                } else {
+                    sender.last_verify_code()
+                };
+                let submitted = if correct {
+                    code.clone()
+                } else if code == "000000" {
+                    "000001".into()
+                } else {
+                    "000000".into()
+                };
+                let purpose = if reset {
+                    "reset_password"
+                } else {
+                    "verify_email"
+                };
+                let mut blocker = pool.begin().await.unwrap();
+                let user_id: uuid::Uuid =
+                    sqlx::query_scalar("SELECT id FROM users WHERE lower(email) = $1 FOR UPDATE")
+                        .bind(&address)
+                        .fetch_one(&mut *blocker)
+                        .await
+                        .unwrap();
+                let task = tokio::spawn({
+                    let auth = auth.clone();
+                    let address = address.clone();
+                    async move {
+                        if reset {
+                            auth.confirm_password_reset(
+                                &address,
+                                &submitted,
+                                password("new password"),
+                            )
+                            .await
+                        } else {
+                            auth.verify_email(&address, &submitted, "new password", None)
+                                .await
+                        }
+                    }
+                });
+                wait_for_lock(&pool, "transactionid").await;
+                match change {
+                    "replace" => {
+                        sqlx::query("UPDATE email_codes SET used_at = now() WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL")
+                            .bind(user_id).bind(purpose).execute(&mut *blocker).await.unwrap();
+                        sqlx::query("INSERT INTO email_codes (id, user_id, purpose, code_hash, expires_at, created_at) SELECT gen_random_uuid(), user_id, purpose, code_hash, expires_at, created_at + interval '1 second' FROM email_codes WHERE user_id = $1 AND purpose = $2 ORDER BY created_at DESC LIMIT 1")
+                            .bind(user_id).bind(purpose).execute(&mut *blocker).await.unwrap();
+                    }
+                    "expire" => {
+                        sqlx::query("UPDATE email_codes SET expires_at = now() - interval '1 second' WHERE user_id = $1 AND purpose = $2")
+                            .bind(user_id).bind(purpose).execute(&mut *blocker).await.unwrap();
+                    }
+                    "invalidate" => {
+                        sqlx::query("UPDATE email_codes SET used_at = now() WHERE user_id = $1")
+                            .bind(user_id)
+                            .execute(&mut *blocker)
+                            .await
+                            .unwrap();
+                    }
+                    _ => {
+                        sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+                            .bind(user_id)
+                            .execute(&mut *blocker)
+                            .await
+                            .unwrap();
+                    }
+                }
+                blocker.commit().await.unwrap();
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(60), task)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    Err(AuthServiceError::InvalidCode),
+                    "{suffix}"
+                );
+                let attempts: i64 = sqlx::query_scalar("SELECT COALESCE(sum(attempts), 0) FROM email_codes WHERE user_id = $1 AND purpose = $2")
+                    .bind(user_id).bind(purpose).fetch_one(&pool).await.unwrap();
+                assert_eq!(
+                    attempts, 0,
+                    "stale proof must not charge any code: {suffix}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn reset_and_verification_serialize_in_both_orders_pg() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let auth = service(pool.clone(), &sender, &kicker);
+    sqlx::raw_sql("CREATE FUNCTION gate_proof_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(48271); RETURN NEW; END $$; CREATE TRIGGER gate_proof_update BEFORE UPDATE OF password_hash ON users FOR EACH ROW EXECUTE FUNCTION gate_proof_update();")
+        .execute(&pool).await.unwrap();
+    for verify_first in [true, false] {
+        let address = if verify_first {
+            "order_v@example.com"
+        } else {
+            "order_r@example.com"
+        };
+        let name = if verify_first { "order_v" } else { "order_r" };
+        auth.register(handle(name), email(address), password("valid password"))
+            .await
+            .unwrap();
+        auth.flush_email().await;
+        let verify = sender.last_verify_code();
+        auth.request_password_reset(address).await.unwrap();
+        auth.flush_email().await;
+        let reset = sender.last_reset_code();
+        let mut gate = pool.acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock(48271)")
+            .execute(&mut *gate)
+            .await
+            .unwrap();
+        let run = |is_verify: bool| {
+            let auth = auth.clone();
+            let verify = verify.clone();
+            let reset = reset.clone();
+            tokio::spawn(async move {
+                if is_verify {
+                    auth.verify_email(address, &verify, "verified password", None)
+                        .await
+                } else {
+                    auth.confirm_password_reset(address, &reset, password("reset password"))
+                        .await
+                }
+            })
+        };
+        let first = run(verify_first);
+        wait_for_lock(&pool, "advisory").await;
+        let second = run(!verify_first);
+        wait_for_lock(&pool, "transactionid").await;
+        sqlx::query("SELECT pg_advisory_unlock(48271)")
+            .execute(&mut *gate)
+            .await
+            .unwrap();
+        let (first, second) = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(first, second)
+        })
+        .await
+        .expect("confirmation requests must finish");
+        assert_eq!(first.unwrap(), Ok(()));
+        assert_eq!(
+            second.unwrap(),
+            if verify_first {
+                Err(AuthServiceError::InvalidCode)
+            } else {
+                Ok(())
+            }
+        );
+        assert!(
+            auth.login(
+                handle(name),
+                password("verified password"),
+                Platform::Ios,
+                None
+            )
+            .await
+            .is_ok()
+        );
+    }
+}
+
+#[tokio::test]
+async fn competing_handle_claims_leave_loser_proof_usable_pg() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let auth = service(pool, &sender, &kicker);
+    for (name, address) in [
+        ("claim_a", "claim_a@example.com"),
+        ("claim_b", "claim_b@example.com"),
+    ] {
+        auth.register(handle(name), email(address), password("valid password"))
+            .await
+            .unwrap();
+    }
+    auth.flush_email().await;
+    let messages = sender.messages.lock().unwrap().clone();
+    let code_for = |address: &str| {
+        messages
+            .iter()
+            .find(|m| m.to == address)
+            .unwrap()
+            .subject
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let mut tasks = JoinSet::new();
+    for address in ["claim_a@example.com", "claim_b@example.com"] {
+        let auth = auth.clone();
+        let code = code_for(address);
+        tasks.spawn(async move {
+            (
+                address,
+                code.clone(),
+                auth.verify_email(address, &code, "chosen password", Some("shared_claim"))
+                    .await,
+            )
+        });
+    }
+    let results = tokio::time::timeout(Duration::from_secs(60), async {
+        let mut results = Vec::new();
+        while let Some(result) = tasks.join_next().await {
+            results.push(result.unwrap());
+        }
+        results
+    })
+    .await
+    .expect("handle claims must finish");
+    assert_eq!(
+        results
+            .iter()
+            .filter(|(_, _, result)| result.is_ok())
+            .count(),
+        1
+    );
+    let loser = results
+        .iter()
+        .find(|(_, _, result)| *result == Err(AuthServiceError::HandleTaken))
+        .unwrap();
+    auth.verify_email(
+        loser.0,
+        &loser.1,
+        "chosen password",
+        Some("available_claim"),
+    )
+    .await
+    .unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn proof_hashing_and_permit_wait_leave_database_connection_available_pg() {
+    use std::sync::atomic::AtomicUsize;
+    let (_container, pool) = setup_db().await;
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let setup = service(single.clone(), &sender, &kicker);
+    for reset in [false, true] {
+        for job in 0..3 {
+            let name = format!("pause_{}_{}", u8::from(reset), job);
+            let address = format!("{name}@example.com");
+            setup
+                .register(handle(&name), email(&address), password("valid password"))
+                .await
+                .unwrap();
+            setup.flush_email().await;
+            let code = if reset {
+                setup.request_password_reset(&address).await.unwrap();
+                setup.flush_email().await;
+                sender.last_reset_code()
+            } else {
+                sender.last_verify_code()
+            };
+            let reached = Arc::new(tokio::sync::Notify::new());
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let held = Mutex::new(held);
+            let calls = AtomicUsize::new(0);
+            let mut hasher = PasswordHasherPool::new(1);
+            hasher.set_test_hook(Arc::new({
+                let reached = reached.clone();
+                move || {
+                    if calls.fetch_add(1, Ordering::SeqCst) == usize::from(job == 2) {
+                        reached.notify_one();
+                        held.lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(30))
+                            .expect("release hash worker");
+                    }
+                }
+            }));
+            let ports = PgAuthPorts::new(single.clone(), sender.clone(), kicker.clone());
+            let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+            let keys = TokenKeyring::new("k1".into(), vec![("k1".into(), pair.secret)]).unwrap();
+            let auth = Arc::new(AuthService::new(
+                ports,
+                hasher,
+                keys,
+                "https://relay.example".into(),
+            ));
+            let first = tokio::spawn({
+                let auth = auth.clone();
+                async move {
+                    let address = if job == 0 {
+                        "absent@example.com"
+                    } else {
+                        &address
+                    };
+                    if reset {
+                        auth.confirm_password_reset(address, &code, password("new password"))
+                            .await
+                    } else {
+                        auth.verify_email(address, &code, "new password", None)
+                            .await
+                    }
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(30), reached.notified())
+                .await
+                .expect("hash worker must start");
+            let waiting = tokio::spawn({
+                let auth = auth.clone();
+                async move {
+                    auth.verify_email("absent@example.com", "123456", "new password", None)
+                        .await
+                }
+            });
+            tokio::task::yield_now().await;
+            let mut connection = tokio::time::timeout(Duration::from_secs(10), single.acquire())
+                .await
+                .expect("connection must remain available")
+                .unwrap();
+            let value: i32 = sqlx::query_scalar("SELECT 1")
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+            assert_eq!(value, 1);
+            drop(connection);
+            release.send(()).unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(30), first)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                result,
+                if job == 0 {
+                    Err(AuthServiceError::InvalidCode)
+                } else {
+                    Ok(())
+                }
+            );
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(30), waiting)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Err(AuthServiceError::InvalidCode)
+            );
+        }
+    }
+}
