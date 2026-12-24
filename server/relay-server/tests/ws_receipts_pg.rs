@@ -3,6 +3,8 @@
 //! PostgreSQL, real sockets and the real outbox publisher (`BE-023`..`BE-026`, `PRO-040`,
 //! `SEC-001`, `SEC-011`, `SEC-014`, `SEC-015`, `SEC-037`, `TST-004`, `TST-009`).
 
+mod common;
+
 use std::{
     sync::{
         Arc, Mutex,
@@ -125,9 +127,7 @@ async fn issue_token(
     user: UserId,
 ) -> (String, DeviceId, SessionId, String) {
     // Give each device a 14-second first poll phase.
-    let device = DeviceId(Uuid::from_u128(
-        Uuid::now_v7().as_u128() / 15_000_000_000 * 15_000_000_000 + 14_000_000_000,
-    ));
+    let device = common::late_poll_device_id();
     let session = SessionId(Uuid::now_v7());
     let refresh = format!("refresh-{}", Uuid::now_v7());
     let now = OffsetDateTime::now_utc();

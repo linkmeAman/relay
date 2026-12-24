@@ -5,6 +5,8 @@
 //! `session_revocation_control_pg.rs` and `ws/upgrade/tests/refresh_tests.rs`.
 //! The server has no Redis code yet to cover.
 
+mod common;
+
 use std::{
     sync::{
         Arc,
@@ -101,9 +103,7 @@ async fn issue_token(
     user: UserId,
 ) -> (String, DeviceId, SessionId) {
     // Give each device a 14-second first poll phase.
-    let device = DeviceId(Uuid::from_u128(
-        Uuid::now_v7().as_u128() / 15_000_000_000 * 15_000_000_000 + 14_000_000_000,
-    ));
+    let device = common::late_poll_device_id();
     let session = SessionId(Uuid::now_v7());
     let now = OffsetDateTime::now_utc();
     sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")
