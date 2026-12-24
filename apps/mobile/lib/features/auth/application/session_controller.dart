@@ -162,6 +162,15 @@ class SessionController extends Notifier<SessionState> {
         credentialsUnsaved: _unsavedCredentials,
         credentialsNotCleared: _notClearedCredentials,
       );
+    } on RelayFailure catch (failure) {
+      if (run != _restoreRun) return;
+      state = SessionState(
+        status: SessionStatus.restoreFailed,
+        failure: failure,
+        serverConfigured: state.serverConfigured,
+        credentialsUnsaved: _unsavedCredentials,
+        credentialsNotCleared: _notClearedCredentials,
+      );
     } on Object {
       if (run != _restoreRun) return;
       state = SessionState(
@@ -181,23 +190,60 @@ class SessionController extends Notifier<SessionState> {
 
     final store = ref.read(sessionStoreProvider);
     final engine = ref.read(engineServiceProvider);
+    final addressUnreadable = engine?.serverUrlReadFailed ?? false;
     final signOutsSeen = engine?.signOutCount ?? 0;
     final (stored, savedUrl) = await (() async {
-      StoredSession? session;
       try {
-        session = await store.readSession();
+        final session = await store.readSession();
+        if (run != _restoreRun) return (session, null);
+        if (session == null && !addressUnreadable) return (session, null);
+        return (session, await store.readServerUrl());
+      } on RelayFailure {
+        rethrow;
       } on Object {
-        session = null;
+        // A failed secure-storage read is neither signed out nor a missing
+        // session; it must surface as a retryable storage failure.
+        throw const RelayFailure(RelayErrorCode.storage);
       }
-      if (session == null || run != _restoreRun) return (session, null);
-      return (session, await store.readServerUrl());
     })().timeout(restoreTimeout);
     if (run != _restoreRun) return;
-    if (stored == null) {
+    if (stored == null && !addressUnreadable) {
       emit(state.copyWith(status: SessionStatus.signedOut));
       return;
     }
     emit(state.copyWith(busy: true, clearFailure: true));
+    if (stored == null) {
+      if (savedUrl == null || savedUrl.isEmpty) engine?.noteMissingServerUrl();
+      final serverUrl = savedUrl ?? SecureSessionStore.defaultServerUrl;
+      if (serverUrl.isNotEmpty) {
+        try {
+          await engine?.ensureStarted(serverUrl);
+        } on RelayFailure catch (failure) {
+          if (failure.code != RelayErrorCode.invalidInput ||
+              engine?.currentServerUrl != null) {
+            rethrow;
+          }
+          if (run != _restoreRun) return;
+          emit(
+            state.copyWith(
+              status: SessionStatus.signedOut,
+              busy: false,
+              serverConfigured: false,
+            ),
+          );
+          return;
+        }
+      }
+      if (run != _restoreRun) return;
+      emit(
+        state.copyWith(
+          status: SessionStatus.signedOut,
+          busy: false,
+          serverConfigured: serverUrl.isNotEmpty,
+        ),
+      );
+      return;
+    }
     try {
       final serverUrl = savedUrl ?? SecureSessionStore.defaultServerUrl;
       if (run != _restoreRun) return;
@@ -460,19 +506,23 @@ class SessionController extends Notifier<SessionState> {
     _loggingOut = true;
     try {
       final store = ref.read(sessionStoreProvider);
+      final engine = ref.read(engineServiceProvider);
       // Best-effort lookup: a secure-store read failure must not abort
       // local clearing, leaving the stored session untouched.
       var hasSession = state.identity != null;
+      var sessionUnreadable = false;
       if (!hasSession) {
         try {
           hasSession = await store.readSession() != null;
         } on Object catch (error) {
+          sessionUnreadable = true;
           debugPrint(
             'SessionController.logout: readSession failed (${error.runtimeType})',
           );
         }
       }
-      var revoked = !hasSession;
+      // An unreadable session may still be open in the engine.
+      var revoked = !hasSession && !sessionUnreadable;
       if (hasSession) {
         String? serverUrl;
         try {
@@ -496,7 +546,7 @@ class SessionController extends Notifier<SessionState> {
       }
       if (!revoked && await _engineHoldsSession()) {
         try {
-          await ref.read(engineServiceProvider)?.endLocalSession();
+          await engine?.endLocalSession();
         } on Object catch (error) {
           debugPrint(
             'SessionController.logout: endLocalSession failed (${error.runtimeType})',
@@ -506,9 +556,12 @@ class SessionController extends Notifier<SessionState> {
       var credentialsNotCleared = false;
       if (run != _restoreRun) return;
       // Local/UI sign-out never waits behind a platform credential write.
+      // A retry may have started the engine and then failed to restore, so
+      // the engine is asked for the server too.
       state = SessionState(
         status: SessionStatus.signedOut,
-        serverConfigured: state.serverConfigured,
+        serverConfigured:
+            state.serverConfigured || (engine?.serverConfigured ?? false),
         credentialsNotCleared: state.credentialsNotCleared,
       );
       _loggingOut = false;
