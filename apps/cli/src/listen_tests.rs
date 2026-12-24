@@ -18,7 +18,7 @@ use std::{
     },
 };
 
-fn test_state(server_url: String) -> State {
+pub(super) fn test_state(server_url: String) -> State {
     State {
         server_url,
         session: Some(LoginResponse {
@@ -39,7 +39,7 @@ fn test_state(server_url: String) -> State {
     }
 }
 
-fn fast_schedule() -> ReconnectSchedule {
+pub(super) fn fast_schedule() -> ReconnectSchedule {
     ReconnectSchedule {
         base: Duration::from_millis(5),
         factor: 2,
@@ -240,7 +240,7 @@ async fn listen_leaves_event_unacked_after_bounded_history_retries() {
     let _ = fs::remove_dir_all(dir);
 }
 
-fn scratch_dir(name: &str) -> PathBuf {
+pub(super) fn scratch_dir(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../.scratch/{name}-{}", std::process::id()))
 }

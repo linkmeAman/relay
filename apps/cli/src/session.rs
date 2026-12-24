@@ -32,6 +32,15 @@ pub(crate) struct ConnectionLock {
     _file: File,
 }
 
+/// What [`Store::commit_cursor`] did besides saving the cursor.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CursorCommit {
+    /// A newer on-disk token rotation was adopted, so the caller can renew its live socket.
+    pub(crate) adopted: bool,
+    /// The saved cursor is now higher than the one that was on disk (`ADR-056` item 5).
+    pub(crate) advanced: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct State {
     pub(crate) server_url: String,
@@ -206,18 +215,19 @@ impl Store {
     }
 
     /// Saves `cursor` without overwriting a newer session saved by another command
-    /// (compare-and-swap on the refresh token under [`Store::lock`]). Returns `true` when a
-    /// newer on-disk rotation was adopted, so the caller can renew its live socket.
+    /// (compare-and-swap on the refresh token under [`Store::lock`]).
     pub(crate) async fn commit_cursor(
         &self,
         state: &mut State,
         cursor: EventSeq,
-    ) -> Result<bool, Error> {
+    ) -> Result<CursorCommit, Error> {
         let lock = self.lock().await?;
         let adopted = self.adopt_newer(&lock, state)?;
+        // `adopt_newer` put the on-disk cursor into `state`; no saved cursor sorts lowest.
+        let advanced = state.event_cursor < Some(cursor);
         state.event_cursor = Some(cursor);
         self.persist(&lock, state)?;
-        Ok(adopted)
+        Ok(CursorCommit { adopted, advanced })
     }
 
     fn ensure_dir(&self) -> Result<(), Error> {
@@ -352,6 +362,56 @@ mod tests {
         state.select_server("http://localhost:8081".into());
         assert!(state.session.is_none());
         assert!(state.event_cursor.is_none());
+    }
+
+    /// `ADR-056` item 5: progress is measured against the cursor on disk, not against this
+    /// process's older copy, and a commit still adopts a newer token rotation.
+    #[tokio::test]
+    async fn commit_cursor_reports_an_advance_over_the_cursor_on_disk() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../.scratch/sync1-cursor-advance-{}",
+            std::process::id()
+        ));
+        let store = Store { dir: dir.clone() };
+        let state = |cursor| State {
+            server_url: DEFAULT_SERVER.into(),
+            session: Some(login()),
+            event_cursor: cursor,
+        };
+        let lock = store.lock().await.unwrap();
+        store.persist(&lock, &state(None)).unwrap();
+        drop(lock);
+        let mut mine = state(None);
+        for (cursor, advanced) in [(5, true), (5, false), (4, false), (5, true)] {
+            assert_eq!(
+                store
+                    .commit_cursor(&mut mine, EventSeq(cursor))
+                    .await
+                    .unwrap(),
+                CursorCommit {
+                    adopted: false,
+                    advanced
+                },
+                "commit of {cursor}"
+            );
+        }
+
+        let mut other = state(Some(EventSeq(42)));
+        other.session.as_mut().unwrap().refresh_token = "newer-refresh".into();
+        let lock = store.lock().await.unwrap();
+        store.persist(&lock, &other).unwrap();
+        drop(lock);
+        assert_eq!(
+            store.commit_cursor(&mut mine, EventSeq(6)).await.unwrap(),
+            CursorCommit {
+                adopted: true,
+                advanced: false
+            }
+        );
+        let saved = store.load().unwrap();
+        assert_eq!(saved.event_cursor, Some(EventSeq(6)));
+        assert_eq!(saved.session.unwrap().refresh_token, "newer-refresh");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

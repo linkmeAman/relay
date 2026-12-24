@@ -1,5 +1,5 @@
 //! `relay listen`: cursor sync, live events, snapshot reset and in-band access renewal
-//! (`ADR-015`, `ADR-017`, `ADR-025`, `ADR-029`, `PRO-035`–`PRO-038`).
+//! (`ADR-015`, `ADR-017`, `ADR-025`, `ADR-029`, `ADR-056`, `PRO-035`–`PRO-038`).
 
 use std::{
     collections::HashSet,
@@ -35,7 +35,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 /// One history request plus three backoff retries before the event is left unacknowledged.
 const HISTORY_MAX_ATTEMPTS: u32 = 4;
-/// Snapshots applied back to back without any event in between before giving up.
+/// Snapshot attempts, failed ones included, allowed without durable event progress in
+/// between (ADR-056 item 5).
 const RESET_MAX_ATTEMPTS: u32 = 2;
 /// Rejected socket attempts that used a refreshed token before `listen` stops (ADR-042).
 /// The first socket rejection only asks for a refresh and does not count.
@@ -114,7 +115,9 @@ struct Flags {
     /// Consecutive HTTP-read (`history` or `snapshot`) `401` rejections since the last
     /// `sync.caught_up`. Kept separate from socket rejections.
     http_auth_failures: u32,
-    resets_applied: u32,
+    /// Snapshot attempts since the last event that raised the saved cursor (ADR-056 item 5).
+    /// Connections, refreshes, snapshots and `sync.caught_up` never clear it.
+    snapshot_attempts: u32,
     /// Messages already rendered by the active `sync.reset_required` snapshot, keyed by
     /// `(conversation_id, message_id)` so catch-up replay commits and acknowledges them without
     /// printing duplicates (`ADR-029`). Cleared once `sync.caught_up` finishes recovery.
@@ -124,9 +127,24 @@ struct Flags {
     try_rotated_token: bool,
 }
 
+impl Flags {
+    /// Counts a snapshot attempt before its first request and returns the head to resume
+    /// from. A used-up budget wins over a missing head; a reset without a head has no safe
+    /// resume point, so it starts and counts nothing (`ADR-029`, `ADR-056` item 5).
+    fn start_snapshot(&mut self, head: Option<EventSeq>) -> Result<EventSeq, Error> {
+        if self.snapshot_attempts >= RESET_MAX_ATTEMPTS {
+            return Err(Error::ResetLoop);
+        }
+        let head = head.ok_or(Error::ResetNeedsServerUpgrade)?;
+        self.snapshot_attempts += 1;
+        Ok(head)
+    }
+}
+
 enum ListenStep {
     CtrlC,
-    Reset(EventSeq),
+    /// `sync.reset_required` with the server-captured head, if the server sent one.
+    Reset(Option<EventSeq>),
     /// Socket rejection (`4001` close or `ErrorCode::Unauthorized` frame).
     Unauthorized,
     /// HTTP history read returned `401` with the given access token.
@@ -275,9 +293,7 @@ async fn listen_with_schedule(
         match step? {
             ListenStep::CtrlC => return Ok(()),
             ListenStep::Reset(head) => {
-                if flags.resets_applied >= RESET_MAX_ATTEMPTS {
-                    return Err(Error::ResetLoop);
-                }
+                let head = flags.start_snapshot(head)?;
                 let snapshot_token = access_token(state)?;
                 let fetched = tokio::select! {
                     biased;
@@ -295,7 +311,6 @@ async fn listen_with_schedule(
                         }
                         store.commit_cursor(state, head).await?;
                         cursor = head;
-                        flags.resets_applied += 1;
                         flags.suppressed_snapshot_messages = snapshot.displayed_messages;
                         println!("snapshot applied; resuming from event {}", head.0);
                     }
@@ -593,17 +608,11 @@ impl Connection<'_> {
                         flags.refreshed_for_4001 = false;
                         flags.auth_failures = 0;
                         flags.http_auth_failures = 0;
-                        flags.resets_applied = 0;
                         flags.suppressed_snapshot_messages.clear();
                         println!("caught up at {}", payload.head.0);
                     }
                     Ok(ServerFrame::SyncResetRequired { payload, .. }) => {
-                        // ADR-029: without a server-captured head there is no safe resume
-                        // point, so keep the saved cursor and ask for a server upgrade.
-                        return match payload.head {
-                            Some(head) => Ok(ListenStep::Reset(head)),
-                            None => Err(Error::ResetNeedsServerUpgrade),
-                        };
+                        return Ok(ListenStep::Reset(payload.head));
                     }
                     Ok(ServerFrame::Error { payload, .. }) => {
                         if payload.code == ErrorCode::Unauthorized {
@@ -631,7 +640,9 @@ impl Connection<'_> {
     }
 
     /// Displays one event (fetching its body first), then persists and acknowledges it.
-    /// Returns a step when the event must stay unacknowledged so the server replays it.
+    /// Returns a step when the event must stay unacknowledged so the server replays it. An
+    /// event that does not directly follow the cursor (a gap, a duplicate or a lower one) is
+    /// discarded unseen, and the next `sync.hello` resyncs from the cursor (`PRO-037`).
     async fn apply_event(
         &mut self,
         state: &mut State,
@@ -639,6 +650,9 @@ impl Connection<'_> {
         flags: &mut Flags,
         event: &Event,
     ) -> Result<Option<ListenStep>, Error> {
+        if cursor.next() != Ok(event.event_seq) {
+            return Ok(Some(ListenStep::TransientDrop));
+        }
         let already_shown_in_snapshot = event.event_type == EventType::MessageNew
             && event.message_id.is_some_and(|id| {
                 flags
@@ -673,7 +687,11 @@ impl Connection<'_> {
             }
         }
         *cursor = event.event_seq;
-        let adopted = self.store.commit_cursor(state, *cursor).await?;
+        let commit = self.store.commit_cursor(state, *cursor).await?;
+        if commit.advanced {
+            // The event is contiguous (checked above) and now durable; the ack may still fail.
+            flags.snapshot_attempts = 0;
+        }
         if self
             .sender
             .send_sync_ack(SyncAck { cursor: *cursor })
@@ -682,9 +700,8 @@ impl Connection<'_> {
         {
             return Ok(Some(ListenStep::TransientDrop));
         }
-        flags.resets_applied = 0;
         // Another command rotated the session: move this socket onto the newer token.
-        if adopted && send_auth_refresh(self.sender, state).await.is_err() {
+        if commit.adopted && send_auth_refresh(self.sender, state).await.is_err() {
             return Ok(Some(ListenStep::TransientDrop));
         }
         Ok(None)
@@ -827,3 +844,7 @@ fn event_type_label(event_type: EventType) -> &'static str {
 #[cfg(test)]
 #[path = "listen_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "listen_budget_tests.rs"]
+mod budget_tests;

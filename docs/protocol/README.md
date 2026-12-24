@@ -66,10 +66,16 @@ Deploy head-emitting servers before enabling client snapshot recovery.
   The server answers the `internal` error instead. Clients retry it with
   backoff, but only a repair of the data ends it; the server log has the user,
   the event sequence and the reason `counter_behind_event`.
-- **Rollout:** no message changes. The client limit of two snapshot attempts
-  (`ADR-056` item 5) is not built yet. Before this server is deployed, no CLI
-  built from tag `v0.1.1` may be in use, because it ignores `H` and can repeat
-  the reset, and this count must be 0:
+- **Client limit (`ADR-056` item 5):** at most two snapshot attempts, failed
+  ones included, without a contiguous event that raises the saved cursor in
+  between. The CLI has this limit: on the third reset `relay listen` stops and
+  keeps its session and cursor, and a new run starts a fresh count. The phone
+  core does not have it yet.
+- **Rollout:** no message changes. Deploy this server only when every client in
+  use, phone and CLI, has the limit; a client without it can repeat snapshots
+  without end. Also, before this server is deployed, no CLI built from tag
+  `v0.1.1` may be in use, because it ignores `H` and can repeat the reset, and
+  this count must be 0:
 
   ```sql
   SELECT count(*) FROM user_events WHERE conversation_id IS NULL
