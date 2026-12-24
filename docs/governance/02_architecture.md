@@ -213,7 +213,7 @@ Internal dependencies not listed are forbidden. External examples are non-exhaus
 
 ### ARC-022 — Table ownership
 - **Level:** MUST
-- **Rule:** Table writes MUST belong to their owners: users to users; devices to devices; sessions to auth; conversations, conversation_counters and conversation_members to conversations; messages to messaging; user_events and user_event_counters to sync; outbox_events to infrastructure/outbox.
+- **Rule:** Table writes MUST belong to their owners: users to users; devices, including `push_generation`, to devices; sessions to auth; conversations, conversation_counters and conversation_members to conversations; messages to messaging; user_events and user_event_counters to sync; outbox_events, push_attempts and push_delivery_control to infrastructure/outbox.
 - **Why:** Gives every table a single owner.
 - **Source:** ADR-004; GOV
 - **Enforced by:** review:Does each table write belong to its owner or the stated receipts exception?

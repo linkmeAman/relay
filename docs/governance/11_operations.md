@@ -266,6 +266,7 @@ Migration compatibility follows `04_backend.md` (BE rules).
 | Deleted messages | Parked (`parked_at` set, body kept server-side encrypted at rest, never auto-purged; sender-only restore; clients show `"Message deleted"`) |
 | `user_events` | 30 days (retained from `ADR-019`) |
 | Published outbox rows | 7 days (retained from `ADR-019`) |
+| Final push attempts | 7 days after finalization (`ADR-059`); waiting and sending attempts are kept |
 | Revoked/expired sessions | 30 days (retained from `ADR-019`) |
 | Backups | 35 days (retained from `ADR-019`) |
 | Account deletion | Credentials, sessions, devices, and push tokens removed; `users` row kept as tombstone (handle released, display `"Deleted user"`); sent messages parked (`G8` GDPR/erasure review) |

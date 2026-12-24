@@ -138,7 +138,7 @@
 
 ### BE-017 — Claim eligible rows in locked batches
 - **Level:** MUST
-- **Rule:** Publishers MUST claim outbox rows inside a transaction with `published_at IS NULL AND NOT dead AND next_attempt <= now()`, `ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED`.
+- **Rule:** Publishers MUST claim outbox rows inside a transaction with `published_at IS NULL AND NOT dead AND next_attempt <= now()`, `ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED`. Publishers MAY claim topics separately; `wake` claims retain the existing batch limit, and each `push` claim MUST use `LIMIT 1` in its own transaction, in place of `LIMIT 100`. All claims MUST retain the eligibility, ordering and `FOR UPDATE SKIP LOCKED` requirements above.
 - **Why:** Parallel workers skip each other's claims and avoid retrying ineligible rows.
 - **Source:** ADR-007 (prj-docs/02_architecture_and_decisions.md:155); doc 03 §4 (prj-docs/03_technology_stack.md:314)
 - **Enforced by:** review:Do parallel publishers claim at most 100 eligible rows each while skipping locked, published, dead and future-attempt rows?
@@ -146,7 +146,7 @@
 
 ### BE-018 — Mark publication only after success
 - **Level:** MUST
-- **Rule:** A publisher MUST set `published_at` only after successful publication and commit the claim transaction; unpublished rows MUST remain recoverable after a worker crash. Consumers MUST tolerate duplicate or reordered wake-ups by reading the event log by cursor.
+- **Rule:** A publisher MUST set `published_at` only after successful publication and commit the claim transaction; unpublished rows MUST remain recoverable after a worker crash. For `push` rows, successful publication MUST mean committing the durable per-device handover, or a documented no-attempt outcome, in the same transaction that sets `published_at`; provider acceptance and delivery MUST NOT be inferred from that timestamp. Consumers MUST tolerate duplicate or reordered wake-ups by reading the event log by cursor.
 - **Why:** A crash between publication and marking can repeat a hint without losing durable data.
 - **Source:** ADR-007 (prj-docs/02_architecture_and_decisions.md:155); doc 02 §6 (prj-docs/02_architecture_and_decisions.md:314); doc 03 §4 (prj-docs/03_technology_stack.md:324)
 - **Enforced by:** review:Do publisher crash/restart checks recover unpublished rows and tolerate duplicate or reordered hints?
