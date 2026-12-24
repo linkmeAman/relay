@@ -1,6 +1,6 @@
 # ADR-010: Offline-first mobile data
 
-- **Status:** Accepted
+- **Status:** Accepted; Superseded by [ADR-043](ADR-043-storage-recovery-policy.md) (only where recovery must stop and keep the damaged files instead of rebuilding, and for the reset the user confirms; the rest stays in force)
 - **Date:** 2026-12-07
 - **Deciders:** project owner (G0 sign-off)
 

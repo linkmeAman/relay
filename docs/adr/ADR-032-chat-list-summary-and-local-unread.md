@@ -1,6 +1,6 @@
 # ADR-032: Chat List Summary Fields, Local Unread Counts, and Conversation Lookup
 
-- **Status:** Accepted (owner, 2026-12-09)
+- **Status:** Accepted (owner, 2026-12-09); Superseded by [ADR-043](ADR-043-storage-recovery-policy.md) (only the clause in §5 that all `storage_*` codes map to `storage`: `storage_recovery_blocked` gets its own text once it is built; the rest stays in force)
 - **Date:** 2026-12-09
 - **Deciders:** project owner
 
