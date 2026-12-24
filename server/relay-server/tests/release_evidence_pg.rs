@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Release and protocol evidence tests against real PostgreSQL (`REL-015`, `PRO-010`, `TST-001`, `TST-009`).
 
+mod common;
+
 use std::{
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -305,9 +307,7 @@ async fn server_timestamps_assigns_utc_rfc3339_and_ignores_client_clock() {
         .unwrap();
     }
     // Give this device a 14-second first poll phase.
-    let alice_device = DeviceId(Uuid::from_u128(
-        Uuid::now_v7().as_u128() / 15_000_000_000 * 15_000_000_000 + 14_000_000_000,
-    ));
+    let alice_device = common::late_poll_device_id();
     let alice_session = SessionId(Uuid::now_v7());
     let now = OffsetDateTime::now_utc();
     sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")
