@@ -4,6 +4,9 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Added
+- CLI message receipt statuses and confirmed read command.
+
 ### Fixed
 - Local chat operations no longer wait for unrelated authenticated requests.
 - Android secure-storage read errors now show a retryable error instead of deleting stored keys or signing you out.

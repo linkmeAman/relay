@@ -257,22 +257,32 @@ fn chats_with_no_conversations_explains_how_to_start_one() {
 
 #[test]
 fn history_prints_the_oldest_page_first_with_senders_parked_and_escaped_bodies() {
-    let (url, thread) = server(vec![exchange(
-        "GET",
-        &format!("{MESSAGES_PATH}?limit=50"),
-        Value::Null,
-        Some("test-access"),
-        200,
-        json!({
-            // The server answers newest-first; the CLI prints oldest-first.
-            "messages": [
-                message(3, USER, Some("line\nbreak\u{1b}[31mred"), false, "2026-12-08T12:00:03Z"),
-                message(2, PEER, None, true, "2026-12-08T12:00:02Z"),
-                message(1, PEER, Some("Hello"), false, "2026-12-08T12:00:01Z"),
-            ],
-            "next_before": 1,
-        }),
-    )]);
+    let (url, thread) = server(vec![
+        exchange(
+            "GET",
+            &format!("{MESSAGES_PATH}?limit=50"),
+            Value::Null,
+            Some("test-access"),
+            200,
+            json!({
+                // The server answers newest-first; the CLI prints oldest-first.
+                "messages": [
+                    message(3, USER, Some("line\nbreak\u{1b}[31mred"), false, "2026-12-08T12:00:03Z"),
+                    message(2, PEER, None, true, "2026-12-08T12:00:02Z"),
+                    message(1, PEER, Some("Hello"), false, "2026-12-08T12:00:01Z"),
+                ],
+                "next_before": 1,
+            }),
+        ),
+        exchange(
+            "GET",
+            "/v1/conversations?limit=50",
+            Value::Null,
+            Some("test-access"),
+            200,
+            json!({"conversations": [conversation(CONVERSATION, "bob", 3, "2026-12-08T12:00:00Z")]}),
+        ),
+    ]);
     let cli = Cli::new("chats-history");
     cli.ok(&["server", &url]);
     cli.sign_in();
@@ -280,9 +290,9 @@ fn history_prints_the_oldest_page_first_with_senders_parked_and_escaped_bodies()
     assert_eq!(
         output,
         format!(
-            "#1\t2026-12-08T12:00:01Z\tthem\tHello\n\
-             #2\t2026-12-08T12:00:02Z\tthem\t[removed]\n\
-             #3\t2026-12-08T12:00:03Z\tme\tline\\nbreak\\u{{1b}}[31mred\n\
+            "#1\t2026-12-08T12:00:01Z\tthem\tHello\t-\n\
+             #2\t2026-12-08T12:00:02Z\tthem\t[removed]\t-\n\
+             #3\t2026-12-08T12:00:03Z\tme\tline\\nbreak\\u{{1b}}[31mred\tsent\n\
              more: relay history {CONVERSATION} 1\n"
         )
     );
@@ -311,6 +321,14 @@ fn history_without_a_body_shows_a_placeholder_and_pages_backwards_with_before() 
         ),
         exchange(
             "GET",
+            "/v1/conversations?limit=50",
+            Value::Null,
+            Some("test-access"),
+            200,
+            json!({"conversations": [conversation(CONVERSATION, "bob", 3, "2026-12-08T12:00:00Z")]}),
+        ),
+        exchange(
+            "GET",
             &format!("{MESSAGES_PATH}?before=4&limit=50"),
             Value::Null,
             Some("test-access"),
@@ -322,6 +340,14 @@ fn history_without_a_body_shows_a_placeholder_and_pages_backwards_with_before() 
                 ],
             }),
         ),
+        exchange(
+            "GET",
+            "/v1/conversations?limit=50",
+            Value::Null,
+            Some("test-access"),
+            200,
+            json!({"conversations": [conversation(CONVERSATION, "bob", 3, "2026-12-08T12:00:00Z")]}),
+        ),
     ]);
     let cli = Cli::new("chats-history-before");
     cli.ok(&["server", &url]);
@@ -329,14 +355,91 @@ fn history_without_a_body_shows_a_placeholder_and_pages_backwards_with_before() 
     assert_eq!(
         cli.ok(&["history", CONVERSATION]),
         format!(
-            "#1\t2026-12-08T12:00:01Z\tme\t[no content]\n\
+            "#1\t2026-12-08T12:00:01Z\tme\t[no content]\tsent\n\
              more: relay history {CONVERSATION} 4\n"
         )
     );
     assert_eq!(
         cli.ok(&["history", CONVERSATION, "4"]),
-        "#1\t2026-12-08T12:00:01Z\tthem\tHello\n\
-         #2\t2026-12-08T12:00:02Z\tthem\tHi\n"
+        "#1\t2026-12-08T12:00:01Z\tthem\tHello\t-\n\
+         #2\t2026-12-08T12:00:02Z\tthem\tHi\t-\n"
+    );
+    thread.join().unwrap();
+}
+
+#[test]
+fn history_uses_paginated_confirmed_peer_cursors() {
+    let mut summary = conversation(CONVERSATION, "bob", 4, "2026-12-08T12:00:00Z");
+    summary["peer_delivered_sequence"] = json!(2);
+    summary["peer_read_sequence"] = json!(3);
+    let (url, thread) = server(vec![
+        exchange(
+            "GET",
+            &format!("{MESSAGES_PATH}?limit=50"),
+            Value::Null,
+            Some("test-access"),
+            200,
+            json!({"messages": [message(1, USER, Some("a"), false, "t"), message(2, USER, Some("b"), false, "t"), message(3, USER, Some("c"), false, "t"), message(4, USER, Some("d"), false, "t"), message(5, PEER, Some("e"), false, "t")]}),
+        ),
+        exchange(
+            "GET",
+            "/v1/conversations?limit=50",
+            Value::Null,
+            Some("test-access"),
+            200,
+            json!({"conversations": [], "next_cursor": "next"}),
+        ),
+        exchange(
+            "GET",
+            "/v1/conversations?limit=50&cursor=next",
+            Value::Null,
+            Some("test-access"),
+            200,
+            json!({"conversations": [summary]}),
+        ),
+    ]);
+    let cli = Cli::new("history-receipts");
+    cli.ok(&["server", &url]);
+    cli.sign_in();
+    assert_eq!(
+        cli.ok(&["history", CONVERSATION]),
+        "#1\tt\tme\ta\tread\n#2\tt\tme\tb\tread\n#3\tt\tme\tc\tread\n#4\tt\tme\td\tsent\n#5\tt\tthem\te\t-\n"
+    );
+    thread.join().unwrap();
+}
+
+#[test]
+fn history_remains_available_when_summary_page_fails() {
+    let (url, thread) = server(vec![
+        exchange(
+            "GET",
+            &format!("{MESSAGES_PATH}?limit=50"),
+            Value::Null,
+            Some("test-access"),
+            200,
+            json!({"messages": [message(1, USER, Some("a"), false, "t")]}),
+        ),
+        exchange(
+            "GET",
+            "/v1/conversations?limit=50",
+            Value::Null,
+            Some("test-access"),
+            500,
+            Value::Null,
+        ),
+    ]);
+    let cli = Cli::new("history-receipts-unavailable");
+    cli.ok(&["server", &url]);
+    cli.sign_in();
+    let output = cli.run(&["history", CONVERSATION]);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "#1\tt\tme\ta\t-\n"
+    );
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "receipt status unavailable\n"
     );
     thread.join().unwrap();
 }

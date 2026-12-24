@@ -601,6 +601,11 @@ fn send_refuses_while_listen_runs_and_works_after_the_listener_dies() {
     assert!(stderr.contains("RELAY_CONFIG_DIR"), "{stderr}");
     assert!(refused.stdout.is_empty());
 
+    let read = cli.run(&["read", CONVERSATION, "1"], None);
+    assert!(!read.status.success());
+    assert!(String::from_utf8_lossy(&read.stderr).contains("nothing was sent"));
+    assert!(read.stdout.is_empty());
+
     let second = cli.run(&["listen"], None);
     assert!(!second.status.success());
     let stderr = String::from_utf8_lossy(&second.stderr);

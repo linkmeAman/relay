@@ -1,4 +1,4 @@
-use relay_domain::UserId;
+use relay_domain::{ConversationId, UserId};
 use relay_network::ApiClient;
 use relay_protocol::http::*;
 use time::OffsetDateTime;
@@ -25,6 +25,7 @@ pub(crate) const HELP: &str = "Relay development account client
   relay chats [cursor]           List your chats
   relay history <chat-id> [seq]  Show messages (older pages with seq)
   relay send <chat-id> <text..>  Send a message (or - for one stdin line)
+  relay read <chat-id> <seq>    Mark messages read through seq
   relay listen [cursor]          Stream live events over WebSocket
   relay forgot-password <email>  Request a password reset email
   relay reset-password --email <e> <code>  Read the new password from stdin
@@ -308,7 +309,9 @@ async fn execute_authenticated(
     // Claimed before any request, so a refused command opens no socket (see
     // `Store::try_lock_connection`); held until the command returns.
     let _connection = match command {
-        Command::Send(..) => Some(store.try_lock_connection()?.ok_or(Error::ListenerRunning)?),
+        Command::Send(..) | Command::Read(..) => {
+            Some(store.try_lock_connection()?.ok_or(Error::ListenerRunning)?)
+        }
         Command::Listen(_) => Some(store.try_lock_connection()?.ok_or(Error::ConnectionInUse)?),
         _ => None,
     };
@@ -316,7 +319,7 @@ async fn execute_authenticated(
     // `listen` creates its persistent `Shutdown` listener before `ensure_fresh_listen_session`,
     // so skipping the preflight refresh keeps the very first startup refresh Ctrl-C safe.
     if command == Command::Refresh
-        || (!matches!(command, Command::Listen(_))
+        || (!matches!(command, Command::Listen(_) | Command::Read(..))
             && needs_refresh(session, OffsetDateTime::now_utc())?)
     {
         refresh(&api, store, state).await?;
@@ -404,6 +407,13 @@ async fn execute_authenticated(
                     },
                 )
                 .await?;
+            let summary = match conversation_summary(&api, &session.access_token, id).await {
+                Ok(Some(summary)) => Some(summary),
+                _ => {
+                    eprintln!("receipt status unavailable");
+                    None
+                }
+            };
             let mut messages = page.messages;
             messages.sort_by_key(|message| message.sequence_number);
             if messages.is_empty() {
@@ -412,8 +422,12 @@ async fn execute_authenticated(
             for message in &messages {
                 let (sender, text) = render_message_sender_and_body(message, session.user_id);
                 println!(
-                    "#{}\t{}\t{}\t{}",
-                    message.sequence_number.0, message.created_at, sender, text
+                    "#{}\t{}\t{}\t{}\t{}",
+                    message.sequence_number.0,
+                    message.created_at,
+                    sender,
+                    text,
+                    receipt_status(message, session.user_id, summary.as_ref())
                 );
             }
             if let Some(next_before) = page.next_before {
@@ -429,6 +443,9 @@ async fn execute_authenticated(
                 return Err(Error::Usage(EMPTY_BODY_USAGE));
             }
             live::send(&api, store, state, conversation_id, body).await?;
+        }
+        Command::Read(conversation_id, sequence) => {
+            live::read(&api, store, state, conversation_id, sequence).await?;
         }
         Command::Listen(cursor) => {
             listen::listen(&api, store, state, cursor).await?;
@@ -458,4 +475,102 @@ async fn execute_authenticated(
         _ => return Err(Error::Usage("invalid command; run relay help")),
     }
     Ok(())
+}
+
+pub(crate) async fn conversation_summary(
+    api: &ApiClient,
+    token: &str,
+    id: ConversationId,
+) -> Result<Option<ConversationSummary>, relay_network::Error> {
+    let mut cursor = None;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let page = api
+            .list_conversations(
+                token,
+                &ConversationListQuery {
+                    limit: Some(50),
+                    cursor,
+                },
+            )
+            .await?;
+        if let Some(summary) = page.conversations.into_iter().find(|item| item.id == id) {
+            return Ok(Some(summary));
+        }
+        match page.next_cursor {
+            Some(next) if seen.insert(next.clone()) => cursor = Some(next),
+            _ => return Ok(None),
+        }
+    }
+}
+
+fn receipt_status(
+    message: &MessageSummary,
+    user_id: UserId,
+    summary: Option<&ConversationSummary>,
+) -> &'static str {
+    if message.sender_id != user_id {
+        return "-";
+    }
+    let Some(summary) = summary else {
+        return "-";
+    };
+    let sequence = message.sequence_number;
+    if summary
+        .peer_read_sequence
+        .is_some_and(|cursor| cursor.0 > 0 && sequence <= cursor)
+    {
+        "read"
+    } else if summary
+        .peer_delivered_sequence
+        .is_some_and(|cursor| cursor.0 > 0 && sequence <= cursor)
+    {
+        "delivered"
+    } else {
+        "sent"
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod receipt_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn status_uses_peer_cursors_only_for_outgoing_messages() {
+        let me: UserId = "019b0000-0000-7000-8000-000000000010".parse().unwrap();
+        let mut summary: ConversationSummary = serde_json::from_value(json!({
+            "id": "019b0000-0000-7000-8000-000000000100", "kind": "direct",
+            "peer": {"user_id": "019b0000-0000-7000-8000-000000000021", "handle": "peer"},
+            "last_sequence": 9, "last_read_sequence": 9, "peer_read_sequence": 2,
+            "peer_delivered_sequence": 4, "created_at": "t"
+        }))
+        .unwrap();
+        let mut message: MessageSummary = serde_json::from_value(json!({
+            "id": "019b0000-0000-7000-8000-000000000201", "sequence_number": 1,
+            "sender_id": me, "sender_device_id": "019b0000-0000-7000-8000-000000000020",
+            "client_message_id": "019b0000-0000-7000-8000-000000000202", "content_type": "text/plain", "body": "a",
+            "parked": false, "created_at": "t"
+        }))
+        .unwrap();
+        for (seq, status) in [
+            (1, "read"),
+            (2, "read"),
+            (3, "delivered"),
+            (4, "delivered"),
+            (5, "sent"),
+        ] {
+            message.sequence_number = relay_domain::SequenceNumber(seq);
+            assert_eq!(receipt_status(&message, me, Some(&summary)), status);
+        }
+        summary.peer_read_sequence = Some(relay_domain::SequenceNumber(5));
+        assert_eq!(receipt_status(&message, me, Some(&summary)), "read");
+        summary.peer_read_sequence = None;
+        summary.peer_delivered_sequence = None;
+        assert_eq!(receipt_status(&message, me, Some(&summary)), "sent");
+        assert_eq!(receipt_status(&message, me, None), "-");
+        message.sender_id = "019b0000-0000-7000-8000-000000000021".parse().unwrap();
+        assert_eq!(receipt_status(&message, me, Some(&summary)), "-");
+    }
 }

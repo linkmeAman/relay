@@ -31,6 +31,16 @@ pub(crate) enum Error {
     },
     #[error("timed out waiting for server confirmation; try again")]
     SendTimeout,
+    #[error("read confirmation unavailable; the server may need an upgrade")]
+    ReadUnavailable,
+    #[error(
+        "the server asked for a history reset, so the read could not be confirmed; run relay listen to recover, then run relay read again (the saved cursor is unchanged)"
+    )]
+    ReadNeedsListen,
+    #[error(
+        "that sequence is after the last message of the chat; run relay history <chat-id> to see the last one"
+    )]
+    ReadPastEnd,
     #[error("could not reconnect after 5 attempts; try again later")]
     ReconnectExhausted,
     #[error("server repeatedly requested a history reset; run relay chats and relay history")]
