@@ -3940,6 +3940,12 @@ mod tests {
 
     #[test]
     fn counter_behind_an_event_answers_internal_once_without_a_reset() {
+        if crate::telemetry::passed_in_own_process(
+            module_path!(),
+            "counter_behind_an_event_answers_internal_once_without_a_reset",
+        ) {
+            return;
+        }
         run_with_deadline(async {
             let (logs, _guard) = crate::telemetry::capture_logs();
             let mut h = Harness::start_live().await;
