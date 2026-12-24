@@ -752,6 +752,65 @@ async fn opened_and_refreshed_chats_store_reported_receipt_cursors() {
     assert_eq!(overview.last_read_sequence, SequenceNumber(5));
 }
 
+/// Opening a chat stores its summary, so peer cursors it moves reach the open timeline.
+#[tokio::test]
+async fn opening_a_chat_announces_moved_peer_cursors_once() {
+    use relay_core::chat::sync_driver::ChatChange;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreHandle::open(dir.path().join("store.db"), [3; 32]);
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let api = SummaryChat(Arc::new(std::sync::Mutex::new(conversation())));
+    let own = support::stored("").user_id;
+    let service = ChatService::new(api.clone(), account, own, store.await.unwrap());
+    service.open_direct("bob".into()).await.unwrap();
+    let mut changes = service.subscribe_changes();
+
+    api.0.lock().unwrap().peer_read_sequence = Some(SequenceNumber(2));
+    service.open_direct("bob".into()).await.unwrap();
+    service.open_direct("bob".into()).await.unwrap();
+    for expected in [
+        ChatChange::MessagesChanged(conversation().id),
+        ChatChange::ConversationsChanged,
+        ChatChange::ConversationsChanged,
+    ] {
+        assert_eq!(changes.try_recv().unwrap(), expected);
+    }
+    assert!(changes.try_recv().is_err());
+}
+
+/// The cursors belong to the page: also when the page first has to be fetched.
+#[tokio::test]
+async fn a_backfilled_page_comes_with_the_receipt_cursors() {
+    let (dir, service, api) = history_service(&[1, 2, 5], true).await;
+    let path = dir.path().join("store.db");
+    relay_storage::Store::open(&path, &[3; 32])
+        .unwrap()
+        .upsert_conversation(&relay_storage::ConversationRow {
+            id: conversation().id,
+            peer_user_id: conversation().peer.user_id,
+            peer_handle: "bob".into(),
+            last_sequence: SequenceNumber(5),
+            last_activity: conversation().created_at,
+            reported: relay_storage::ReportedCursors {
+                last_read_sequence: None,
+                peer_delivered_sequence: Some(SequenceNumber(4)),
+                peer_read_sequence: Some(SequenceNumber(3)),
+            },
+        })
+        .unwrap();
+    let (rows, cursors) = service
+        .messages_with_receipts(conversation().id, None, 5)
+        .await
+        .unwrap();
+    let sequences: Vec<_> = rows.iter().map(|m| m.sequence_number.0).collect();
+    assert_eq!(sequences, vec![5, 4, 3, 2, 1]);
+    let cursors = cursors.unwrap();
+    assert_eq!(cursors.peer_delivered_sequence, SequenceNumber(4));
+    assert_eq!(cursors.peer_read_sequence, SequenceNumber(3));
+    assert_eq!(*api.calls.lock().unwrap(), vec![Some(SequenceNumber(5))]);
+}
+
 /// ADR-032 §1, ADR-053 §3: a reset sets the local cursor of a chat nobody opened here.
 /// Opening it changes nothing in the list, but it is a read the server has to hear of.
 #[tokio::test]

@@ -184,7 +184,7 @@
 
 ### 3.4 Status display (UID-019/020)
 - Own confirmed messages show `sent` (one check). `pending` shows a clock. Non-retryable failures show `failed`, with the failed bubble style and the "Not sent · Tap for options" line.
-- `delivered` and `read` are never produced in v2 (`01-decisions` O6), but the components support them.
+- Outgoing messages show `delivered` and `read` when the server confirms the corresponding peer receipt; otherwise they show `sent`.
 - The semantics labels use the existing ARB keys "Sending", "Sent", "Delivered", "Read" and "Not sent".
 
 ### 3.5 Tests

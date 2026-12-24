@@ -76,8 +76,9 @@ class ConversationController extends Notifier<ConversationViewState> {
   bool _loaded = false;
   int? _captured;
   int _newestConfirmed = 0;
-  int? _visibleConfirmed;
+  int _visibleConfirmed = 0;
   int _lastMarked = 0;
+  final Set<int> _marking = {};
 
   @override
   ConversationViewState build() {
@@ -92,7 +93,6 @@ class ConversationController extends Notifier<ConversationViewState> {
     );
     final opened = summary.read();
     _captured = _captureOf(opened);
-    _lastMarked = _captured ?? 0;
     final items = messages.read().value;
     if (items != null) {
       _loaded = true;
@@ -156,7 +156,6 @@ class ConversationController extends Notifier<ConversationViewState> {
     final captured = _captureOf(next);
     if (captured == null) return;
     _captured = captured;
-    _lastMarked = captured;
     state = ConversationViewState(
       lastReadAtOpen: captured,
       newWhileAway: state.newWhileAway,
@@ -187,22 +186,20 @@ class ConversationController extends Notifier<ConversationViewState> {
     _schedule();
   }
 
-  int get _targetReadSequence => switch (_visibleConfirmed) {
-    final visible? => visible < _newestConfirmed ? visible : _newestConfirmed,
-    null => _newestConfirmed,
-  };
+  int get _targetReadSequence => _visibleConfirmed < _newestConfirmed
+      ? _visibleConfirmed
+      : _newestConfirmed;
+
+  int get _covered => _marking.fold(_lastMarked, (max, n) => n > max ? n : max);
 
   bool get _canSchedule =>
-      _atBottom &&
-      _resumed &&
-      _captured != null &&
-      _newestConfirmed > _lastMarked;
+      _atBottom && _resumed && _captured != null && _newestConfirmed > _covered;
 
   bool get _canFlush =>
       _atBottom &&
       _resumed &&
       _captured != null &&
-      _targetReadSequence > _lastMarked;
+      _targetReadSequence > _covered;
 
   void _schedule() {
     if (!_canSchedule) return;
@@ -212,17 +209,21 @@ class ConversationController extends Notifier<ConversationViewState> {
 
   void _flush() {
     if (!_canFlush) return;
-    final previous = _lastMarked;
     final upTo = _targetReadSequence;
-    _lastMarked = upTo;
+    _marking.add(upTo);
     unawaited(
       ref
           .read(chatRepositoryProvider)
           .markRead(_conversationId, upTo)
-          .catchError((Object _) {
-            // A failed local write marks again on the next chance.
-            if (_lastMarked == upTo) _lastMarked = previous;
-          }),
+          .then(
+            (_) {
+              _marking.remove(upTo);
+              if (upTo > _lastMarked) _lastMarked = upTo;
+            },
+            onError: (Object _) {
+              _marking.remove(upTo);
+            },
+          ),
     );
   }
 

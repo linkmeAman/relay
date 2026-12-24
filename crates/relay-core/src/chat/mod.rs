@@ -21,7 +21,7 @@ use relay_protocol::{
 };
 use relay_storage::{
     ConfirmedMessage, ConversationOverview, ConversationRow, PendingSend, PendingStatus,
-    ReportedCursors,
+    ReceiptCursors, ReportedCursors,
 };
 use std::{
     fmt,
@@ -239,12 +239,18 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         }
         Ok(value)
     }
+    /// Stores one server summary. Peer cursors that moved are announced at once, for the
+    /// ticks of an open chat: a later page can fail, and a repeat finds nothing changed.
     async fn save_conversation(&self, summary: ConversationSummary) -> Result<(), CoreError> {
         let row = conversation_row(summary);
+        let id = row.id;
         let write = self.store.run(move |s| s.upsert_conversation(&row));
         #[cfg(test)]
         let write = crate::chat_runtime::report_if_pending(write, self.write_waiting.as_ref());
-        write.await
+        if write.await? {
+            let _ = self.changes.send(ChatChange::MessagesChanged(id));
+        }
+        Ok(())
     }
     /// Refreshes and upserts local conversation summaries across every server page,
     /// following every cursor while retaining local rows absent from the response.
@@ -258,7 +264,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             for summary in page.conversations {
                 self.save_conversation(summary).await?;
             }
-            // One invalidation per committed page keeps the bounded stream from lagging.
+            // One list invalidation per committed page keeps the bounded stream from lagging.
             if upserted {
                 let _ = self.changes.send(ChatChange::ConversationsChanged);
             }
@@ -351,6 +357,18 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             local = self.store.run(move |s| s.page(id, before, limit)).await?;
         }
         Ok(local)
+    }
+    /// Read a history page and its confirmed receipt cursors on the store thread.
+    pub async fn messages_with_receipts(
+        &self,
+        id: ConversationId,
+        before: Option<SequenceNumber>,
+        limit: u32,
+    ) -> Result<(Vec<ConfirmedMessage>, Option<ReceiptCursors>), CoreError> {
+        self.messages(id, before, limit).await?;
+        self.store
+            .run(move |s| Ok((s.page(id, before, limit)?, s.receipt_cursors(id)?)))
+            .await
     }
     /// Queues a send locally, returning its idempotency key, and signals the sender.
     pub async fn send(

@@ -95,6 +95,8 @@ struct Lists {
     answers: VecDeque<ListResult>,
     /// Holds the next request until released.
     gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// The same for the next history request.
+    history_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 /// Chat list with scripted answers; a request without one fails like a lost network.
 #[derive(Clone, Default)]
@@ -111,6 +113,12 @@ impl Api {
         let (started, started_rx) = oneshot::channel();
         let (release, release_rx) = oneshot::channel();
         self.0.lock().unwrap().gate = Some((started, release_rx));
+        (started_rx, release)
+    }
+    fn history_gate(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (started, started_rx) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        self.0.lock().unwrap().history_gate = Some((started, release_rx));
         (started_rx, release)
     }
 }
@@ -137,6 +145,11 @@ impl ChatApi for Api {
         _: ConversationId,
         query: HistoryQuery,
     ) -> Result<ConversationMessagesResponse, CoreError> {
+        let gate = self.0.lock().unwrap().history_gate.take();
+        if let Some((started, release)) = gate {
+            let _ = started.send(());
+            let _ = release.await;
+        }
         let messages = query.before.map(|before| message(before.0 - 1));
         Ok(ConversationMessagesResponse {
             messages: messages.into_iter().collect(),
@@ -420,6 +433,148 @@ impl App {
 
 fn cursors(requests: &[Option<&str>]) -> Vec<Option<String>> {
     requests.iter().map(|c| c.map(Into::into)).collect()
+}
+
+// Receipts of an open chat.
+
+/// A chat service without a sync driver, so that every change comes from the service.
+async fn service(path: &Path, api: &Api) -> ChatService<Api, support::Fake> {
+    let store = StoreHandle::open(path.into(), KEY).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    ChatService::new(api.clone(), account, own(), store)
+}
+
+#[tokio::test]
+async fn a_list_refresh_announces_exactly_the_chats_whose_peer_cursors_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1, 2, 3, 4], true);
+    let api = Api::default();
+    let service = service(&path, &api).await;
+    let mut changes = service.subscribe_changes();
+    let list = || {
+        page(
+            vec![
+                summary(1, 12, (None, Some(9), None)),
+                // Only this user's own read moved, which no tick shows.
+                summary(2, 12, (Some(5), Some(0), Some(0))),
+                summary(3, 12, (None, None, Some(4))),
+                summary(4, 12, ABSENT),
+                // New here, so without messages that could show a tick.
+                summary(5, 12, all(7)),
+            ],
+            None,
+        )
+    };
+    api.answer([list(), list()]);
+    service.refresh_conversations().await.unwrap();
+    for expected in [
+        ChatChange::MessagesChanged(chat(1)),
+        ChatChange::MessagesChanged(chat(3)),
+        ChatChange::ConversationsChanged,
+    ] {
+        assert_eq!(changes.try_recv().unwrap(), expected);
+    }
+    assert!(changes.try_recv().is_err());
+
+    // The same list again changes no cursor.
+    service.refresh_conversations().await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    assert!(changes.try_recv().is_err());
+}
+
+/// A page that was stored is announced even when the refresh fails after it: the next one
+/// finds those cursors stored and has nothing to announce.
+#[tokio::test]
+async fn a_refresh_that_fails_later_still_announces_the_moved_peer_cursors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    let service = service(&path, &api).await;
+    let mut changes = service.subscribe_changes();
+    api.answer([page(vec![summary(1, 12, all(9))], Some("p2"))]);
+    assert_eq!(
+        service.refresh_conversations().await,
+        Err(CoreError::Network)
+    );
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::MessagesChanged(chat(1))
+    );
+}
+
+#[tokio::test]
+async fn a_page_comes_with_the_receipt_cursors_of_its_own_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1, 2], true);
+    let api = Api::default();
+    let service = service(&path, &api).await;
+    api.answer([page(
+        vec![
+            summary(1, 12, (None, Some(9), Some(8))),
+            summary(2, 12, (None, Some(4), Some(3))),
+        ],
+        None,
+    )]);
+    service.refresh_conversations().await.unwrap();
+    for (n, expected) in [(1, (9, 8)), (2, (4, 3))] {
+        let (_, cursors) = service
+            .messages_with_receipts(chat(n), None, 1)
+            .await
+            .unwrap();
+        let cursors = cursors.unwrap();
+        assert_eq!(
+            (
+                cursors.peer_delivered_sequence.0,
+                cursors.peer_read_sequence.0
+            ),
+            expected,
+            "chat {n}"
+        );
+    }
+}
+
+/// The timeline subscribes, then reads its page. A receipt applied during that read is
+/// announced, so the timeline reads again, and that page has it.
+#[tokio::test(start_paused = true)]
+async fn a_receipt_during_a_page_read_is_announced_and_in_the_reloaded_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    let mut changes = app.handle.changes.resubscribe();
+    let load = || {
+        app.chat
+            .messages_with_receipts(chat(1), Some(SequenceNumber(2)), 1)
+    };
+    let (started, release) = api.history_gate();
+    let (loaded, ()) = tokio::join!(support::within("the page", load()), async {
+        support::within("the history request", started)
+            .await
+            .unwrap();
+        app.event(6, EventType::MessageRead, 1, 1, peer()).await;
+        let change = support::within("the change", changes.recv()).await;
+        assert_eq!(change.unwrap(), ChatChange::MessagesChanged(chat(1)));
+        release.send(()).unwrap();
+    });
+    let reloaded = support::within("the reload", load()).await.unwrap();
+    // The first page read its cursors only after the backfill, together with its rows.
+    for (rows, cursors) in [loaded.unwrap(), reloaded] {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].sequence_number, SequenceNumber(1));
+        assert_eq!(cursors.unwrap().peer_read_sequence, SequenceNumber(1));
+    }
+    app.stop().await;
 }
 
 // Repair.

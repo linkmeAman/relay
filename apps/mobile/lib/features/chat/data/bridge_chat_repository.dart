@@ -823,7 +823,11 @@ class BridgeChatRepository implements ChatRepository {
       text: dto.parked ? null : dto.body,
       sentAt: _localTimestamp(dto.createdAt),
       sequence: dto.sequence.toInt(),
-      status: ChatMessageStatus.sent,
+      status: switch (dto.status) {
+        'delivered' when dto.senderIsSelf => ChatMessageStatus.delivered,
+        'read' when dto.senderIsSelf => ChatMessageStatus.read,
+        _ => ChatMessageStatus.sent,
+      },
       parked: dto.parked,
     );
   }

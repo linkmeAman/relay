@@ -36,8 +36,8 @@ Future<List<ChatSummary>>  chatConversations() => RustLib.instance.api.crateApiC
 /// Read one local conversation summary; `None` when it is not stored (ADR-032 §3).
 Future<ChatSummary?>  chatConversation({required String conversationId }) => RustLib.instance.api.crateApiChatChatConversation(conversationId: conversationId);
 
-/// Move the local read cursor forward; it never moves backwards and sends nothing
-/// to the server. A real move emits a `conversations` change (ADR-032 §3).
+/// Record visible read intent durably for reporting; it does not confirm a server receipt.
+/// The local cursor never moves backwards (ADR-032 §3).
 Future<void>  chatMarkRead({required String conversationId , required BigInt upToSequence }) => RustLib.instance.api.crateApiChatChatMarkRead(conversationId: conversationId, upToSequence: upToSequence);
 
 /// Refresh all conversation pages into SQLite.
@@ -101,6 +101,8 @@ final String clientMessageId;
 final BigInt sequence;
 /// Whether the signed-in user sent this message.
 final bool senderIsSelf;
+/// Confirmed outgoing status: sent, delivered, or read; absent for incoming.
+final String? status;
 /// Message text; empty for parked messages.
 final String body;
 /// Server acceptance time as an RFC 3339 UTC timestamp; format in the device locale and time zone for display (`PRO-010`, `UID-015`).
@@ -108,14 +110,14 @@ final String createdAt;
 /// Whether this message is parked, so the body is withheld (ADR-022).
 final bool parked;
 
-                const ChatMessage({required this.id ,required this.clientMessageId ,required this.sequence ,required this.senderIsSelf ,required this.body ,required this.createdAt ,required this.parked ,});
+                const ChatMessage({required this.id ,required this.clientMessageId ,required this.sequence ,required this.senderIsSelf ,this.status ,required this.body ,required this.createdAt ,required this.parked ,});
 
 
 
 
 
         @override
-        int get hashCode => id.hashCode^clientMessageId.hashCode^sequence.hashCode^senderIsSelf.hashCode^body.hashCode^createdAt.hashCode^parked.hashCode;
+        int get hashCode => id.hashCode^clientMessageId.hashCode^sequence.hashCode^senderIsSelf.hashCode^status.hashCode^body.hashCode^createdAt.hashCode^parked.hashCode;
 
 
 
@@ -124,7 +126,7 @@ final bool parked;
             identical(this, other) ||
             other is ChatMessage &&
                 runtimeType == other.runtimeType
-                && id == other.id&& clientMessageId == other.clientMessageId&& sequence == other.sequence&& senderIsSelf == other.senderIsSelf&& body == other.body&& createdAt == other.createdAt&& parked == other.parked;
+                && id == other.id&& clientMessageId == other.clientMessageId&& sequence == other.sequence&& senderIsSelf == other.senderIsSelf&& status == other.status&& body == other.body&& createdAt == other.createdAt&& parked == other.parked;
 
             }
 
@@ -179,15 +181,19 @@ final String lastMessageState;
 final int unreadCount;
 /// Raw local read cursor, captured by the app when a chat opens.
 final BigInt lastReadSequence;
+/// Peer delivery confirmed by the server, or zero.
+final BigInt peerDeliveredSequence;
+/// Peer read confirmed by the server, or zero.
+final BigInt peerReadSequence;
 
-                const ChatSummary({required this.id ,required this.peerUserId ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,});
+                const ChatSummary({required this.id ,required this.peerUserId ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,});
 
 
 
 
 
         @override
-        int get hashCode => id.hashCode^peerUserId.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode;
+        int get hashCode => id.hashCode^peerUserId.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode;
 
 
 
@@ -196,7 +202,7 @@ final BigInt lastReadSequence;
             identical(this, other) ||
             other is ChatSummary &&
                 runtimeType == other.runtimeType
-                && id == other.id&& peerUserId == other.peerUserId&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence;
+                && id == other.id&& peerUserId == other.peerUserId&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence;
 
             }
 

@@ -42,8 +42,9 @@ abstract class ChatRepository {
   /// (ADR-032 §3).
   Future<ConversationSummary?> conversation(String conversationId);
 
-  /// Moves the local read cursor up to [upToSequence]; it never moves
-  /// backwards and tells nothing to the server (ADR-032 §3).
+  /// Records that the user read up to [upToSequence]. The local read cursor
+  /// never moves backwards (ADR-032 §3); the engine also reports the position
+  /// to the server, so the peer gets a read receipt (ADR-053 §3).
   Future<void> markRead(String conversationId, int upToSequence);
 
   /// The loaded window of messages, newest first, with pending sends on top.

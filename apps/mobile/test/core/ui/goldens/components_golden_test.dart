@@ -339,6 +339,16 @@ final Map<String, GoldenCase> components = {
           'Ask its owner to update it.',
     ),
   ),
+  'receipt_bubbles': GoldenCase(
+    () => _column([
+      _bubble(
+        'Delivered',
+        outgoing: true,
+        status: RelayMessageStatus.delivered,
+      ),
+      _bubble('Read', outgoing: true, status: RelayMessageStatus.read),
+    ]),
+  ),
   'status_icons': GoldenCase(
     () => Builder(
       builder: (context) {

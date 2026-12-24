@@ -18,7 +18,8 @@ abstract class ChatBridgeApi {
   /// One local conversation summary; null when it isn't stored.
   Future<bridge_chat.ChatSummary?> conversation(String conversationId);
 
-  /// Moves the local read cursor forward only (ADR-032 §3).
+  /// Records what the user read: moves the local read cursor forward only
+  /// (ADR-032 §3) and leads to a read receipt for the peer (ADR-053 §3).
   Future<void> markRead({
     required String conversationId,
     required BigInt upToSequence,

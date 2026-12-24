@@ -21,6 +21,8 @@ bridge_chat.ChatSummary summary({String peerHandle = 'alice'}) {
     lastMessageState: 'none',
     unreadCount: 0,
     lastReadSequence: BigInt.zero,
+    peerDeliveredSequence: BigInt.zero,
+    peerReadSequence: BigInt.zero,
   );
 }
 
