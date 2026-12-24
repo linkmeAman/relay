@@ -173,10 +173,21 @@ pub async fn account_me() -> Result<Me, BridgeError> {
 pub async fn account_me_cached() -> Result<Option<Me>, BridgeError> {
     guard_async(async {
         let _session = super::ACCOUNT_SWITCH.read().await;
-        Ok(EngineRuntime::global()?
-            .account_me_cached()
-            .await?
-            .map(Into::into))
+        let engine = EngineRuntime::global()?;
+        let account = engine.account()?;
+        let stamp = match account.active_stamp().await {
+            Ok(stamp) => stamp,
+            Err(CoreError::NotSignedIn) => {
+                engine.require_chat_configured().await?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let result = engine.account_me_cached().await;
+        if account.active_stamp().await.ok() != Some(stamp) {
+            return Err(CoreError::NotSignedIn.into());
+        }
+        Ok(result?.map(Into::into))
     })
     .await
 }

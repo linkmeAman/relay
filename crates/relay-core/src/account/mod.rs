@@ -41,12 +41,21 @@ pub struct AccountService<A: AccountApi> {
     session: Mutex<Option<Session>>,
     events: watch::Sender<SessionEvent>,
     identities: watch::Sender<SessionSnapshot>,
+    restoring: std::sync::Mutex<bool>,
     /// Signed-out accounts whose cached `/me` is not yet deleted. While this process lives, a wake
     /// or an open retries, and `ChatRuntime::get` deletes it before returning that account's service.
     /// Limit (ADR-031): memory-only, as on `main`. If the process exits first, the value stays in
     /// that account's encrypted database, readable only with an active session of that account.
     pending_me_clear: std::sync::Mutex<HashMap<UserId, SessionGeneration>>,
     clock: Box<dyn Clock + Send + Sync>,
+}
+
+struct RestoreGuard<'a>(&'a std::sync::Mutex<bool>);
+
+impl Drop for RestoreGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
 }
 
 impl<A: AccountApi> fmt::Debug for AccountService<A> {
@@ -72,6 +81,7 @@ impl<A: AccountApi> AccountService<A> {
             session: Mutex::new(None),
             events,
             identities,
+            restoring: std::sync::Mutex::new(false),
             pending_me_clear: std::sync::Mutex::new(HashMap::new()),
             clock: Box::new(clock),
         }
@@ -102,6 +112,22 @@ impl<A: AccountApi> AccountService<A> {
             .as_ref()
             .map(Session::stamp)
             .ok_or(CoreError::NotSignedIn)
+    }
+
+    /// Credential-free session stamp, waiting for an in-progress restore to finish.
+    pub async fn active_stamp(&self) -> Result<SessionStamp, CoreError> {
+        let snapshot = {
+            let restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
+            if *restoring {
+                None
+            } else {
+                Some(self.session_snapshot())
+            }
+        };
+        match snapshot {
+            Some(snapshot) => snapshot.active().ok_or(CoreError::NotSignedIn),
+            None => self.session_stamp().await,
+        }
     }
 
     pub(crate) fn pending_me_clears(&self) -> Vec<(UserId, SessionGeneration)> {
@@ -206,8 +232,11 @@ impl<A: AccountApi> AccountService<A> {
         let next = Session::new(response, self.clock.now().0);
         let stamp = next.stamp();
         let stored = next.stored.clone();
-        *session = Some(next);
-        self.identities.send_replace(SessionSnapshot::Active(stamp));
+        {
+            let _guard = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
+            *session = Some(next);
+            self.identities.send_replace(SessionSnapshot::Active(stamp));
+        }
         self.events
             .send_replace(SessionEvent::Rotated(stored.clone()));
         Ok(stored)
@@ -230,25 +259,30 @@ impl<A: AccountApi> AccountService<A> {
             return Err(CoreError::InvalidInput);
         }
         let mut session = self.session.lock().await;
-        // No await until the session is set again: cancellation must not lose it.
-        let (stored, spent) = match session.take() {
-            Some(held) if held.stored.identity() == stored.identity() => {
-                let known = held.spent.contains(&stored.refresh_token);
-                (if known { held.stored } else { stored }, held.spent)
-            }
-            _ => (stored, SpentTokens::default()),
-        };
-        let next = Session {
-            generation: SessionGeneration::next(),
-            access_token: String::new(),
-            access_expires_at: String::new(),
-            refresh_at: None,
-            stored,
-            spent,
-        };
-        let stamp = next.stamp();
-        *session = Some(next);
-        self.identities.send_replace(SessionSnapshot::Active(stamp));
+        {
+            let mut restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
+            // No await until the session is set again: cancellation must not lose it.
+            let (stored, spent) = match session.take() {
+                Some(held) if held.stored.identity() == stored.identity() => {
+                    let known = held.spent.contains(&stored.refresh_token);
+                    (if known { held.stored } else { stored }, held.spent)
+                }
+                _ => (stored, SpentTokens::default()),
+            };
+            let next = Session {
+                generation: SessionGeneration::next(),
+                access_token: String::new(),
+                access_expires_at: String::new(),
+                refresh_at: None,
+                stored,
+                spent,
+            };
+            let stamp = next.stamp();
+            *session = Some(next);
+            *restoring = true;
+            self.identities.send_replace(SessionSnapshot::Active(stamp));
+        }
+        let _restore = RestoreGuard(&self.restoring);
         match self.refresh(&mut session).await {
             Ok(()) => {}
             Err(error) if error.is_transient() => {}
@@ -572,17 +606,21 @@ impl<A: AccountApi> AccountService<A> {
     }
 
     fn sign_out(&self, session: &mut Option<Session>) -> Option<Session> {
-        let prev = session.take();
-        if let Some(prev) = &prev {
+        if let Some(prev) = session.as_ref() {
             self.pending_me_clear
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(prev.stored.user_id, prev.generation);
         }
+        let prev = {
+            let _guard = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = session.take();
+            self.identities.send_replace(SessionSnapshot::SignedOut {
+                generation: SessionGeneration::next(),
+            });
+            prev
+        };
         self.events.send_replace(SessionEvent::SignedOut);
-        self.identities.send_replace(SessionSnapshot::SignedOut {
-            generation: SessionGeneration::next(),
-        });
         prev
     }
 }

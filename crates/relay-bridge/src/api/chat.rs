@@ -315,14 +315,27 @@ where
 {
     let _session = super::ACCOUNT_SWITCH.read().await;
     let engine = EngineRuntime::global()?;
-    let chat = engine.chat().await?;
     let account = engine.account()?;
-    let identity = account.whoami().await?;
-    let result = action(chat, identity.user_id).await?;
-    if account.whoami().await? != identity {
+    let stamp = match account.active_stamp().await {
+        Ok(stamp) => stamp,
+        Err(CoreError::NotSignedIn) => {
+            engine.require_chat_configured().await?;
+            return Err(CoreError::NotSignedIn.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let selected = engine.chat().await;
+    if account.active_stamp().await.ok() != Some(stamp) {
         return Err(CoreError::NotSignedIn.into());
     }
-    Ok(result)
+    let result = match selected {
+        Ok(chat) => action(chat, stamp.identity.user_id).await,
+        Err(error) => Err(error.into()),
+    };
+    if account.active_stamp().await.ok() != Some(stamp) {
+        return Err(CoreError::NotSignedIn.into());
+    }
+    result
 }
 
 /// Read the storage open/recovery outcome for the active signed-in chat store (CE-025).
@@ -581,6 +594,94 @@ mod tests {
         drop(session);
         // No engine was started: reaching account() after the scope ends is typed.
         assert_eq!(logout.await, Err(CoreError::InvalidState.into()));
+
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let server = std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    let mut bytes = Vec::new();
+                    let mut byte = [0; 1];
+                    while bytes.len() < 4096
+                        && !bytes.ends_with(b"\r\n")
+                        && stream.read(&mut byte).unwrap_or(0) == 1
+                    {
+                        bytes.push(byte[0]);
+                    }
+                    let refresh =
+                        bytes.ends_with(b"\r\n") && bytes.starts_with(b"POST /v1/auth/refresh ");
+                    let (status, body) = if refresh {
+                        (
+                            "200 OK",
+                            r#"{"access_token":"access","refresh_token":"replacement","access_expires_at":"2099-01-01T00:00:00Z"}"#,
+                        )
+                    } else {
+                        ("404 Not Found", "")
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        let engine = EngineRuntime::start(relay_core::EngineConfig {
+            server_url: format!("http://{address}"),
+            platform: "android".into(),
+            device_name: None,
+        })
+        .unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("relay-bridge-fence-{}", std::process::id()));
+        engine
+            .chat_configure(directory.clone(), vec![9; 32])
+            .await
+            .unwrap();
+        let account = engine.account().unwrap();
+        let session = relay_core::StoredSession {
+            user_id: ID.parse().unwrap(),
+            device_id: OTHER.parse().unwrap(),
+            session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+            refresh_token: "first".into(),
+        };
+        for action_fails in [false, true] {
+            account.restore(session.clone()).await.unwrap();
+            let (entered, arrived) = tokio::sync::oneshot::channel();
+            let (release, released) = tokio::sync::oneshot::channel();
+            let action = tokio::spawn(with_chat(move |_, _| async move {
+                entered.send(()).unwrap();
+                released.await.unwrap();
+                if action_fails {
+                    Err(CoreError::InvalidInput.into())
+                } else {
+                    Ok(())
+                }
+            }));
+            tokio::time::timeout(std::time::Duration::from_secs(5), arrived)
+                .await
+                .unwrap()
+                .unwrap();
+            let _ = account.logout().await;
+            account.restore(session.clone()).await.unwrap();
+            release.send(()).unwrap();
+            assert_eq!(action.await.unwrap(), Err(CoreError::NotSignedIn.into()));
+        }
+        std::thread::spawn(move || engine.shutdown().unwrap())
+            .join()
+            .unwrap();
+        stop.store(true, Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(address);
+        server.join().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
