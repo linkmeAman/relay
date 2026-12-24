@@ -3,38 +3,60 @@
 
 Starts a throwaway PostgreSQL, Mailpit and a release build of relay-server, then
 times registration, login, resend, reset request, wrong-code verify and
-wrong-code reset for absent, pending, verified and deleted accounts. Requests
-run one at a time, each account is used once per operation (so every request is
-admitted), and the order of the four states is shuffled so drift hits them all.
+wrong-code reset for absent, pending, verified and deleted accounts. Report requests
+run one at a time; gate rounds send four requests concurrently on separate
+connections; gate mode covers four requests at the same time only. Each account
+is used once per operation (so every request is
+admitted), all preparation and fixture checks run outside the timed requests,
+the order of the four states is shuffled within each round, and each timed
+request is followed outside timing by waiting for any expected email in Mailpit
+then a fixed idle period and a cheap `/readyz` readiness check. The fixed idle
+period also applies when no email is expected; readiness does not prove that
+all background work has finished.
 
 Usage, from anywhere in the repository:
 
-    python3 scripts/auth-timing.py [--samples N] [--seed S] [--runs N]
-        [--baseline REV] [--out DIR]
+    python3 scripts/auth-timing.py [--samples N] [--bootstrap N] [--seed S]
+        [--runs N] [--baseline REV] [--gate] [--out DIR] [--self-check]
+    python3 scripts/auth-timing.py --analyse FILE... [--gate]
 
 --baseline REV also builds the server of an older revision (git archive into a
 temporary folder that is removed afterwards) and alternates old and current
 runs with the same seed, load, accounts and statistics, then compares the gaps.
 Where the old API differs (verify took no `new_password`), the old server gets
-the request the old client sends. --out DIR writes each report to a file.
+the request the old client sends. --out DIR writes each report and its raw
+timings as JSON; --analyse reproduces reports from those files without a server.
+For --analyse --gate, provide exactly the baseline file followed by the current file.
+--self-check runs synthetic-data checks on the bootstrap statistics and exits.
 
 Optional environment: RELAY_SERVER_BIN (current server binary, instead of
 building one), BUILD_WAIT (command run before each build and before measuring),
 BUILD_HOLD (the build queue's ticket directory: kept fresh while measuring so
 that no queued build starts, and removed afterwards).
 
-The output is a report, not a pass/fail test: equal wall-clock times are not
-asserted. A state is marked DIFFERS from `absent` when the median gap is at
-least 1 ms, its bootstrap 95% interval excludes zero and both halves of the run
-agree on the sign. It exits non-zero only when a request gives an unexpected
-status. No password, code or token is printed.
+Without --gate the output is a report. Gate mode requires a positive-control baseline.
+For every pair of account states that must answer alike, it reports the median
+and p95 latency difference with approximate simultaneous 95% bootstrap confidence
+intervals obtained by resampling complete rounds across all routes (fixed and printed
+seed). This analysis assumes rounds are independent; covers one run, not several. Each
+bootstrap error is divided by its comparison's bootstrap standard error; the
+95th percentile of the maximum absolute standardized error gives each interval's
+multiplier, with a floor at its own single-comparison interval. This studentised
+method replaced a common absolute width after the first real run's positive
+control failed, not because of the measured server. It classifies each pair
+against limits (median -1 to +1 ms, p95 -2 to +2 ms) as `within limits`,
+`outside limits`, or `inconclusive` (any interval crossing a limit). It exits
+according to the gate classifications when --gate is set; otherwise it exits
+non-zero only on a request or fixture failure. No password, code or token is printed.
 """
 
 import argparse
 import contextlib
+import concurrent.futures
 import http.client
 import io
 import json
+import math
 import os
 import platform
 import random
@@ -59,18 +81,37 @@ from isolated_stack import (  # noqa: E402
     cargo_build,
     export_revision,
     interrupted,
-    main_guard,
     random_password,
 )
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATES = ("absent", "pending", "verified", "deleted")
-CLEAR_MS = 1.0
-# Idle gap between requests (not timed), so background mail from one request
-# does not overlap the next measurement.
-GAP_SECONDS = 0.01
-# SEC-019 admits five registrations per IP and process.
-REGISTRATIONS_PER_PROCESS = 5
+STATE_PAIRS = tuple(
+    (state_a, state_b)
+    for idx, state_b in enumerate(STATES)
+    for state_a in STATES[idx + 1 :]
+)
+MEDIAN_LIMIT_MS = 1.0
+P95_LIMIT_MS = 2.0
+DEFAULT_SAMPLES = 100
+GATE_SAMPLES = 200
+GATE_BOOTSTRAP = 1000
+LATE_MS = 250.0
+IDLE_SECONDS = 0.1
+# shortcut: fewer than 20 rounds cannot resolve p95 reliably, upgrade with a validated small-sample method.
+MIN_ROUNDS = 20
+DEFAULT_BOOTSTRAP = 2000
+MAIL_WAIT_TIMEOUT_SECONDS = 30.0
+MAIL_POLL_INTERVAL_SECONDS = 0.005
+EXPECTED_MAIL = {
+    "resend": (VERIFY_SUBJECT, frozenset({"pending"})),
+    "reset-request": (RESET_SUBJECT, frozenset({"pending", "verified"})),
+    "register": (VERIFY_SUBJECT, frozenset({"absent"})),
+}
+# SEC-019 admits five registrations per IP and process; running one complete
+# round of all four states per server process fits inside the limit and keeps
+# process batches aligned with rounds.
+REGISTRATIONS_PER_PROCESS = len(STATES)
 
 
 class Client:
@@ -93,6 +134,8 @@ class Client:
 
 
 def percentile(values, q):
+    if not values:
+        raise ValueError("percentile requires at least one value")
     ordered = sorted(values)
     position = (len(ordered) - 1) * q
     low = int(position)
@@ -100,13 +143,151 @@ def percentile(values, q):
     return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
 
 
-def interval(statistic, groups, rng, rounds=1000):
-    """Bootstrap 95% interval of `statistic` over independently resampled groups."""
-    results = [
-        statistic(*[rng.choices(group, k=len(group)) for group in groups])
-        for _ in range(rounds)
-    ]
-    return percentile(results, 0.025), percentile(results, 0.975)
+def classify_interval(low, high, limit):
+    """Classifies one confidence interval [low, high] against [-limit, +limit]."""
+    if low >= -limit and high <= limit:
+        return "within"
+    if low > limit or high < -limit:
+        return "outside"
+    return "inconclusive"
+
+
+def classify_pair(med_ci, p95_ci, median_limit=MEDIAN_LIMIT_MS, p95_limit=P95_LIMIT_MS):
+    """Combines median and p95 interval checks; crossing a limit is inconclusive."""
+    med_status = classify_interval(med_ci[0], med_ci[1], median_limit)
+    p95_status = classify_interval(p95_ci[0], p95_ci[1], p95_limit)
+    if med_status == "outside" or p95_status == "outside":
+        return "outside limits"
+    if med_status == "within" and p95_status == "within":
+        return "within limits"
+    return "inconclusive"
+
+
+def bootstrap_pairs(times, pairs, rng, rounds=DEFAULT_BOOTSTRAP,
+                    median_limit=MEDIAN_LIMIT_MS, p95_limit=P95_LIMIT_MS):
+    """Resamples complete rounds across all states and returns pairwise statistics."""
+    lengths = {len(values) for values in times.values()}
+    if not times or len(lengths) != 1:
+        raise ValueError("all states in an operation must have equal round counts")
+    n = next(iter(lengths))
+    if n == 0:
+        raise ValueError("bootstrap requires at least one round")
+    if rounds <= 0:
+        raise ValueError("bootstrap rounds must be positive")
+
+    states = tuple(times.keys())
+    med_boot = {pair: [] for pair in pairs}
+    p95_boot = {pair: [] for pair in pairs}
+    for _ in range(rounds):
+        indices = rng.choices(range(n), k=n)
+        meds = {}
+        p95s = {}
+        for state in states:
+            sample = [times[state][i] for i in indices]
+            meds[state] = percentile(sample, 0.5)
+            p95s[state] = percentile(sample, 0.95)
+        for a, b in pairs:
+            med_boot[(a, b)].append(meds[a] - meds[b])
+            p95_boot[(a, b)].append(p95s[a] - p95s[b])
+
+    summaries = {}
+    for a, b in pairs:
+        med_diff = percentile(times[a], 0.5) - percentile(times[b], 0.5)
+        p95_diff = percentile(times[a], 0.95) - percentile(times[b], 0.95)
+        med_ci = (percentile(med_boot[(a, b)], 0.025), percentile(med_boot[(a, b)], 0.975))
+        p95_ci = (percentile(p95_boot[(a, b)], 0.025), percentile(p95_boot[(a, b)], 0.975))
+        summaries[(a, b)] = {
+            "n": n,
+            "med_diff": med_diff,
+            "med_ci": med_ci,
+            "p95_diff": p95_diff,
+            "p95_ci": p95_ci,
+            "status": classify_pair(med_ci, p95_ci, median_limit, p95_limit),
+        }
+    return summaries
+
+
+def simultaneous_pairs(results, pairs, rng, rounds=DEFAULT_BOOTSTRAP):
+    """Use the maximum centered bootstrap error across all routes and statistics."""
+    lengths = {len(values) for times in results.values() for values in times.values()}
+    if not results or len(lengths) != 1 or not next(iter(lengths)) or rounds <= 0:
+        raise ValueError("all routes and states need equal nonzero rounds and positive bootstrap rounds")
+    n = next(iter(lengths))
+    estimates = {}
+    for name, times in results.items():
+        for a, b in pairs:
+            for q in (0.5, 0.95):
+                estimates[name, a, b, q] = percentile(times[a], q) - percentile(times[b], q)
+    errors_by_stat = {key: [] for key in estimates}
+    for _ in range(rounds):
+        indices = rng.choices(range(n), k=n)
+        for name, times in results.items():
+            stats = {state: (percentile(sample, 0.5), percentile(sample, 0.95))
+                     for state, values in times.items()
+                     for sample in [[values[i] for i in indices]]}
+            for a, b in pairs:
+                for pos, q in enumerate((0.5, 0.95)):
+                    key = (name, a, b, q)
+                    error = stats[a][pos] - stats[b][pos] - estimates[key]
+                    errors_by_stat[key].append(error)
+    standard_errors = {key: statistics.pstdev(errors) for key, errors in errors_by_stat.items()}
+    maxima = [max((abs(errors[i]) / standard_errors[key]
+                   for key, errors in errors_by_stat.items() if standard_errors[key]), default=0.0)
+              for i in range(rounds)]
+    multiplier = percentile(maxima, 0.95)
+    widths = {key: max(multiplier * standard_errors[key],
+                       abs(percentile(errors, 0.025)), abs(percentile(errors, 0.975)))
+              for key, errors in errors_by_stat.items()}
+    summaries = {}
+    for name in results:
+        summaries[name] = {}
+        for a, b in pairs:
+            med = estimates[name, a, b, 0.5]
+            p95 = estimates[name, a, b, 0.95]
+            med_width, p95_width = widths[name, a, b, 0.5], widths[name, a, b, 0.95]
+            med_ci, p95_ci = (med - med_width, med + med_width), (p95 - p95_width, p95 + p95_width)
+            status = classify_pair(med_ci, p95_ci) if n >= MIN_ROUNDS else "inconclusive"
+            # A degenerate resample cannot establish equivalence for differing data.
+            if status == "within limits" and any(
+                standard_errors[name, a, b, q] == 0 for q in (0.5, 0.95)
+            ) and results[name][a] != results[name][b]:
+                status = "inconclusive"
+            summaries[name][a, b] = {
+                "n": n, "med_diff": med, "med_ci": med_ci,
+                "p95_diff": p95, "p95_ci": p95_ci,
+                "status": status,
+            }
+    return summaries
+
+
+def gate_exit_code(current, baseline):
+    """Require every baseline run to detect a difference before evaluating current runs."""
+    if not baseline or any(not any(route != "login" and status == "outside limits"
+                                   for route, status in run) for run in baseline):
+        return 2
+    statuses = [(route, status) for run in current for route, status in run]
+    if not statuses:
+        return 2
+    if any(status == "outside limits" for _, status in statuses):
+        return 1
+    if any(route != "login" and status == "inconclusive" for route, status in statuses):
+        return 3
+    return 0
+
+
+def evaluate_pair(values_a, values_b, rng, rounds=DEFAULT_BOOTSTRAP,
+                  median_limit=MEDIAN_LIMIT_MS, p95_limit=P95_LIMIT_MS):
+    """Computes paired round-bootstrap median/p95 stats for one synthetic pair."""
+    if len(values_a) != len(values_b) or not values_a:
+        raise ValueError("paired inputs must be non-empty and have equal length")
+    return bootstrap_pairs(
+        {"a": values_a, "b": values_b},
+        [("a", "b")],
+        rng,
+        rounds=rounds,
+        median_limit=median_limit,
+        p95_limit=p95_limit,
+    )[("a", "b")]
 
 
 def email(state, index):
@@ -117,6 +298,53 @@ def handle(state, index):
     return f"t_{state}_{index}"
 
 
+def verify_user_fixtures(stack, samples):
+    """Asserts seeded user rows match expected counts before timed requests."""
+    counts = stack.psql(
+        "SELECT "
+        "(SELECT count(*) FROM users WHERE handle = 't_template'), "
+        "(SELECT count(*) FROM users WHERE email LIKE 't-absent-%'), "
+        "(SELECT count(*) FROM users WHERE email LIKE 't-pending-%' "
+        "AND email_verified_at IS NULL AND deleted_at IS NULL), "
+        "(SELECT count(*) FROM users WHERE email LIKE 't-verified-%' "
+        "AND email_verified_at IS NOT NULL AND deleted_at IS NULL), "
+        "(SELECT count(*) FROM users WHERE email LIKE 't-deleted-%' "
+        "AND deleted_at IS NOT NULL);"
+    )
+    expected = f"1|0|{samples}|{samples}|{samples}"
+    if counts != expected:
+        raise Failure(f"user fixture readiness check failed: expected {expected}, got {counts}")
+
+
+def verify_code_fixtures(stack, operation, samples):
+    """Asserts active email_codes rows match expected counts for `operation`."""
+    if operation == "verify":
+        purpose = "verify_email"
+        expected = f"{samples}|0|0"
+    elif operation == "reset-confirm":
+        purpose = "reset_password"
+        expected = f"{samples}|{samples}|0"
+    else:
+        return
+    stack.psql("ANALYZE email_codes;")
+    counts = stack.psql(
+        "SELECT "
+        "(SELECT count(*) FROM email_codes c JOIN users u ON u.id = c.user_id "
+        f"WHERE u.email LIKE 't-pending-%' AND c.purpose = '{purpose}' "
+        "AND c.used_at IS NULL AND c.expires_at > now()), "
+        "(SELECT count(*) FROM email_codes c JOIN users u ON u.id = c.user_id "
+        f"WHERE u.email LIKE 't-verified-%' AND c.purpose = '{purpose}' "
+        "AND c.used_at IS NULL AND c.expires_at > now()), "
+        "(SELECT count(*) FROM email_codes c JOIN users u ON u.id = c.user_id "
+        f"WHERE u.email LIKE 't-deleted-%' AND c.purpose = '{purpose}' "
+        "AND c.used_at IS NULL AND c.expires_at > now());"
+    )
+    if counts != expected:
+        raise Failure(
+            f"{operation} code fixture readiness check failed: expected {expected}, got {counts}"
+        )
+
+
 def seed_accounts(stack, client, samples):
     """One real registration supplies a genuine password hash; the rest are rows."""
     status, _ = client.request(
@@ -125,6 +353,8 @@ def seed_accounts(stack, client, samples):
     )
     if status != 202:
         raise Failure(f"template registration answered {status}")
+    # Wait for the template registration's background email task to finish outside timing.
+    stack.next_code("t-template@example.com", VERIFY_SUBJECT, set())
     for state in ("pending", "verified", "deleted"):
         verified = "now()" if state != "pending" else "NULL"
         deleted = "now()" if state == "deleted" else "NULL"
@@ -136,6 +366,7 @@ def seed_accounts(stack, client, samples):
             "(SELECT password_hash FROM users WHERE handle = 't_template') AS t;"
         )
     stack.psql("ANALYZE;")
+    verify_user_fixtures(stack, samples)
 
 
 def schedule(samples, rng):
@@ -171,7 +402,7 @@ CODE_HOLDERS = {
 def wrong_codes(stack, name, samples):
     """A code per account that cannot be right: offset from the captured one where
     the account holds a code. All are prepared before timing starts, so no state
-    gets extra work between its requests."""
+    gets extra work between its requests and prior background mails finish."""
     if name not in CODE_HOLDERS:
         return {}
     subject, holders = CODE_HOLDERS[name]
@@ -187,51 +418,149 @@ def wrong_codes(stack, name, samples):
     return codes
 
 
-def measure(stack, binary, samples, rng, takes_password):
+def wait_for_mail(stack, address, subject, seen, operation, state,
+                  timeout=MAIL_WAIT_TIMEOUT_SECONDS):
+    """Waits until an unseen email with `subject` arrives in Mailpit for `address`."""
+    deadline = time.monotonic() + timeout
+    while True:
+        fresh = [i for i in stack.mail_ids(address, subject) if i not in seen]
+        if fresh:
+            seen.add(fresh[0])
+            return fresh[0]
+        if time.monotonic() >= deadline:
+            raise Failure(
+                f"{operation} for {state}: expected email did not arrive within {timeout:.0f}s"
+            )
+        time.sleep(MAIL_POLL_INTERVAL_SECONDS)
+
+
+def verify_server_idle(client, operation, state):
+    """Checks readiness outside timing; this does not prove background work is idle."""
+    status, _ = client.request("/readyz")
+    if status != 200:
+        raise Failure(f"post-{operation} idle check for {state}: expected 200, got {status}")
+
+
+def settle_after_request(stack, client, operation, state, index, seen_mail):
+    """Waits for expected mail and a fixed idle period, then checks readiness."""
+    mail_spec = EXPECTED_MAIL.get(operation)
+    if mail_spec is not None:
+        subject, mail_states = mail_spec
+        if state in mail_states:
+            wait_for_mail(stack, email(state, index), subject, seen_mail, operation, state)
+    time.sleep(IDLE_SECONDS)
+    verify_server_idle(client, operation, state)
+
+
+def measure_round(stack, url, client, operation, path, expected, index, requests,
+                  times, seen_mail, gate):
+    if gate:
+        clients = [Client(url) for _ in requests]
+        try:
+            for connection in clients:
+                connection.connection.connect()
+            barrier = threading.Barrier(len(requests))
+
+            def send(connection, request):
+                barrier.wait(timeout=60)
+                return connection.request(path, request)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(requests)) as pool:
+                futures = [pool.submit(send, connection, request)
+                           for connection, (_, request) in zip(clients, requests)]
+                answers = [future.result() for future in futures]
+        finally:
+            for connection in clients:
+                connection.close()
+        for (state, _), (status, elapsed) in zip(requests, answers):
+            if status != expected:
+                raise Failure(f"{operation} for {state}: expected {expected}, got {status}")
+            times[state].append(elapsed)
+        mail_spec = EXPECTED_MAIL.get(operation)
+        if mail_spec:
+            subject, mail_states = mail_spec
+            for state, _ in requests:
+                if state in mail_states:
+                    wait_for_mail(stack, email(state, index), subject, seen_mail, operation, state)
+        time.sleep(IDLE_SECONDS)
+        verify_server_idle(client, operation, "round")
+    else:
+        for state, request in requests:
+            status, elapsed = client.request(path, request)
+            if status != expected:
+                raise Failure(f"{operation} for {state}: expected {expected}, got {status}")
+            times[state].append(elapsed)
+            settle_after_request(stack, client, operation, state, index, seen_mail)
+
+
+def measure(stack, binary, samples, rng, takes_password, gate=False):
     server = stack.start_server(binary)
     client = Client(server.url)
     seed_accounts(stack, client, samples)
     password = random_password()
     results = {}
+    seen_mail = set()
     round_trips = {"/healthz": [], "/readyz": []}
     for _ in range(200):
         for path, values in round_trips.items():
             values.append(client.request(path)[1])
+    # Untimed Argon2 pool warm-up before timed operations start.
+    warmup_status, _ = client.request(
+        "/v1/auth/password-reset/request", {"email": "warm-up-ops@example.com"}
+    )
+    if warmup_status != 202:
+        raise Failure(f"warm-up request answered {warmup_status}")
+    verify_server_idle(client, "warmup", "absent")
 
     for name, path, expected, body in OPERATIONS:
         times = {state: [] for state in STATES}
         codes = wrong_codes(stack, name, samples)
-        for state, index in schedule(samples, rng):
-            request = body(state, index, password, codes.get((state, index)))
-            if name == "verify" and not takes_password:
-                del request["new_password"]
-            status, elapsed = client.request(path, request)
-            if status != expected:
-                raise Failure(f"{name} for {state}: expected {expected}, got {status}")
-            times[state].append(elapsed)
-            time.sleep(GAP_SECONDS)
+        verify_user_fixtures(stack, samples)
+        verify_code_fixtures(stack, name, samples)
+        time.sleep(IDLE_SECONDS)
+        for index in range(samples):
+            states = list(STATES)
+            rng.shuffle(states)
+            requests = []
+            for state in states:
+                request = body(state, index, password, codes.get((state, index)))
+                if name == "verify" and not takes_password:
+                    del request["new_password"]
+                requests.append((state, request))
+            measure_round(stack, server.url, client, name, path, expected, index,
+                          requests, times, seen_mail, gate)
         results[name] = times
         print(f"measured {name}", file=sys.stderr, flush=True)
     client.close()
     server.stop()
 
     # Registration by the state of the email address; the handle is always free.
+    verify_user_fixtures(stack, samples)
     times = {state: [] for state in STATES}
     pending = list(schedule(samples, rng))
     for start in range(0, len(pending), REGISTRATIONS_PER_PROCESS):
         server = stack.start_server(binary)
         client = Client(server.url)
-        # Untimed warm-up: opens a database connection and runs one Argon2 job.
-        client.request("/v1/auth/password-reset/request", {"email": "warm-up@example.com"})
-        for state, index in pending[start:start + REGISTRATIONS_PER_PROCESS]:
-            status, elapsed = client.request(
-                "/v1/auth/register",
-                {"handle": f"n_{state}_{index}", "email": email(state, index), "password": password},
+        # Untimed warm-up opens database connections and runs Argon2 jobs.
+        if gate:
+            measure_round(stack, server.url, client, "register-warmup",
+                          "/v1/auth/password-reset/request", 202, 0,
+                          [(state, {"email": "warm-up@example.com"}) for state in STATES],
+                          {state: [] for state in STATES}, seen_mail, True)
+        else:
+            warmup_status, _ = client.request(
+                "/v1/auth/password-reset/request", {"email": "warm-up@example.com"}
             )
-            if status != 202:
-                raise Failure(f"register for {state}: expected 202, got {status}")
-            times[state].append(elapsed)
-            time.sleep(GAP_SECONDS)
+            if warmup_status != 202:
+                raise Failure(f"register warm-up answered {warmup_status}")
+            verify_server_idle(client, "register-warmup", "absent")
+        time.sleep(IDLE_SECONDS)
+        batch = pending[start:start + REGISTRATIONS_PER_PROCESS]
+        index = batch[0][1]
+        requests = [(state, {"handle": f"n_{state}_{index}", "email": email(state, index),
+                             "password": password}) for state, _ in batch]
+        measure_round(stack, server.url, client, "register", "/v1/auth/register", 202,
+                      index, requests, times, seen_mail, gate)
         client.close()
         server.stop()
     results["register"] = times
@@ -239,48 +568,82 @@ def measure(stack, binary, samples, rng, takes_password):
     return results, round_trips
 
 
-def report(results, round_trips, rng):
+def report(results, round_trips, rng, bootstrap_rounds, gate=False):
+    all_stats = simultaneous_pairs(results, STATE_PAIRS, rng, rounds=bootstrap_rounds)
+    late = {name: {state: sum(value - min(round_values) > LATE_MS
+                                  for value, round_values in zip(times[state], zip(*times.values())))
+                   for state in STATES} for name, times in results.items()}
+    print("Requests: " + ("four concurrent connections per round" if gate else "one at a time"))
+    print(f"After expected mail, each {'round' if gate else 'request'} has a fixed "
+          f"{IDLE_SECONDS:.1f} s idle period and a readiness check.")
     print(
         "Round trips (ms, p50): /healthz "
         f"{statistics.median(round_trips['/healthz']):.2f}, /readyz (one query) "
         f"{statistics.median(round_trips['/readyz']):.2f}"
     )
     print()
-    print("| operation | state | n | p50 | p95 | p99 | IQR | max | p95 95% CI | p95 halves | p50 - absent (95% CI) | |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
-    differing = []
+    print("| operation | state | n | p50 | p95 | p99 | p99.9 | IQR | max |")
+    print("|---|---|---|---|---|---|---|---|---|")
     for name, times in results.items():
-        base = times["absent"]
         for state in STATES:
             values = times[state]
-            half = len(values) // 2
-            low, high = interval(lambda v: percentile(v, 0.95), [values], rng)
-            gap_text, mark = "-", ""
-            if state != "absent":
-                gap = statistics.median(values) - statistics.median(base)
-                gap_low, gap_high = interval(
-                    lambda a, b: statistics.median(a) - statistics.median(b), [values, base], rng
-                )
-                halves = [
-                    statistics.median(values[part]) - statistics.median(base[part])
-                    for part in (slice(0, half), slice(half, None))
-                ]
-                gap_text = f"{gap:+.2f} ({gap_low:+.2f}..{gap_high:+.2f})"
-                excludes_zero = gap_low > 0 or gap_high < 0
-                same_sign = halves[0] * halves[1] > 0
-                if excludes_zero and same_sign:
-                    mark = "DIFFERS" if abs(gap) >= CLEAR_MS else "small"
-                if mark == "DIFFERS":
-                    differing.append(f"{name}/{state} {gap:+.2f} ms")
             print(
                 f"| {name} | {state} | {len(values)} | {percentile(values, 0.5):.1f} | "
                 f"{percentile(values, 0.95):.1f} | {percentile(values, 0.99):.1f} | "
-                f"{percentile(values, 0.75) - percentile(values, 0.25):.1f} | {max(values):.1f} | "
-                f"{low:.1f}..{high:.1f} | {percentile(values[:half], 0.95):.1f} / "
-                f"{percentile(values[half:], 0.95):.1f} | {gap_text} | {mark} |"
+                f"{percentile(values, 0.999):.1f} | "
+                f"{percentile(values, 0.75) - percentile(values, 0.25):.1f} | {max(values):.1f} |"
+            )
+    print(f"Late answers (>{LATE_MS:g} ms behind the fastest in the same round): " +
+          "; ".join(f"{name}/" + ", ".join(f"{state}={late[name][state]}" for state in STATES)
+                    for name in results))
+    n = len(next(iter(next(iter(results.values())).values())))
+    print(f"If the count is zero, {n} rounds bound the late-answer rate at "
+          f"{100 * (1 - 0.05 ** (1 / n)):.2f}% (upper 95% bound, assuming independent rounds).")
+    print()
+    print(
+        f"Pairwise equivalence report (limits: median -{MEDIAN_LIMIT_MS:.0f} to +{MEDIAN_LIMIT_MS:.0f} ms, "
+        f"p95 -{P95_LIMIT_MS:.0f} to +{P95_LIMIT_MS:.0f} ms; simultaneous 95% bootstrap CI "
+        f"across {len(results) * len(STATE_PAIRS) * 2} statistic comparisons, resampling complete rounds; "
+        f"{'gate' if gate else 'report only'}):"
+    )
+    print("| operation | pair | n | median diff (95% CI) | p95 diff (95% CI) | classification |")
+    print("|---|---|---|---|---|---|")
+    counts = {"within limits": 0, "outside limits": 0, "inconclusive": 0}
+    outside = []
+    inconclusive = []
+    for name, times in results.items():
+        pair_stats = all_stats[name]
+        for a, b in STATE_PAIRS:
+            st = pair_stats[(a, b)]
+            med_lo, med_hi = st["med_ci"]
+            p95_lo, p95_hi = st["p95_ci"]
+            status = st["status"]
+            if gate and status == "within limits" and (late[name][a] or late[name][b]):
+                status = "inconclusive"
+            st["status"] = status
+            counts[status] += 1
+            if status == "outside limits":
+                outside.append(f"{name}/{a}-{b} (med {st['med_diff']:+.2f}, p95 {st['p95_diff']:+.2f})")
+            elif status == "inconclusive":
+                inconclusive.append(f"{name}/{a}-{b} (med {st['med_diff']:+.2f}, p95 {st['p95_diff']:+.2f})")
+            print(
+                f"| {name} | {a} - {b} | {st['n']} | "
+                f"{st['med_diff']:+.2f} ({med_lo:+.2f}..{med_hi:+.2f}) | "
+                f"{st['p95_diff']:+.2f} ({p95_lo:+.2f}..{p95_hi:+.2f}) | {status}"
+                f"{' (not part of the pass decision)' if gate and name == 'login' and status == 'inconclusive' else ''} |"
             )
     print()
-    print("Stable differences of at least 1 ms from absent:", "; ".join(differing) or "none")
+    print(
+        f"Summary: {counts['within limits']} within limits, "
+        f"{counts['outside limits']} outside limits, "
+        f"{counts['inconclusive']} inconclusive"
+    )
+    if outside:
+        print("Outside limits:", "; ".join(outside))
+    if inconclusive:
+        print("Inconclusive:", "; ".join(inconclusive))
+
+    return [(name, st["status"]) for name, pairs in all_stats.items() for st in pairs.values()]
 
 
 BUILD_PROCESSES = (
@@ -361,35 +724,40 @@ def takes_password(source):
     return "new_password" in found.group(1)
 
 
-def one_run(target, seed, samples):
-    """One measurement on fresh containers; returns (report text, gaps, build seen)."""
+def one_run(target, seed, samples, bootstrap_rounds, gate=False):
+    """One measurement on fresh containers; returns report, gaps, build flag and statuses."""
     rng = random.Random(seed)
+    boot_rng = random.Random(seed)
     output = io.StringIO()
     with Stack("timing") as stack:
         stack.migrate(target["binary"])
         busy_before, load_before = other_builds(), os.getloadavg()[0]
         started = time.monotonic()
         results, round_trips = measure(
-            stack, target["binary"], samples, rng, target["takes_password"]
+            stack, target["binary"], samples, rng, target["takes_password"], gate
         )
         elapsed = time.monotonic() - started
         busy = busy_before or other_builds()
         with contextlib.redirect_stdout(output):
             print(environment(target["revision"]))
             print(
-                f"Samples per cell {samples}, seed {seed}, run {elapsed:.0f} s, "
+                f"Samples per cell {samples}, seed {seed}, bootstrap {bootstrap_rounds} "
+                f"(complete rounds), run {elapsed:.0f} s, "
                 f"load average {load_before:.1f} -> {os.getloadavg()[0]:.1f}, "
                 f"other build seen: {'YES' if busy else 'no'}"
             )
             if not target["takes_password"]:
                 print("Old API: wrong-code verify sends {email, code}, as the old client does.")
-            report(results, round_trips, rng)
+            statuses = report(results, round_trips, boot_rng, bootstrap_rounds, gate)
     gaps = {
         (name, state): statistics.median(times[state]) - statistics.median(times["absent"])
         for name, times in results.items()
         for state in STATES[1:]
     }
-    return output.getvalue(), gaps, busy
+    raw = {"revision": target["revision"], "label": target["label"], "seed": seed,
+           "bootstrap": bootstrap_rounds, "gate": gate, "results": results,
+           "round_trips": round_trips, "build_seen": busy}
+    return output.getvalue(), gaps, busy, statuses, raw
 
 
 def comparison(old, new, runs_old, runs_new):
@@ -407,8 +775,8 @@ def comparison(old, new, runs_old, runs_new):
         growth = statistics.mean(map(abs, after)) - statistics.mean(map(abs, before))
         beyond = min(map(abs, after)) - max(map(abs, before)) > max(spread_old, spread_new)
         mark = ""
-        if beyond and min(map(abs, after)) >= CLEAR_MS:
-            mark = "CLEARLY LARGER" if growth >= CLEAR_MS else "larger, under 1 ms"
+        if beyond and min(map(abs, after)) >= MEDIAN_LIMIT_MS:
+            mark = "CLEARLY LARGER" if growth >= MEDIAN_LIMIT_MS else "larger, under 1 ms"
         elif beyond:
             mark = "beyond spread, gap under 1 ms"
         lines.append(
@@ -427,14 +795,157 @@ def emit(directory, name, text):
             out.write(text)
 
 
+def save_raw(directory, name, raw):
+    with open(os.path.join(directory, name), "w") as out:
+        json.dump(raw, out, allow_nan=False)
+
+
+def analyse(paths, gate):
+    if gate and len(paths) != 2:
+        raise Failure("--analyse --gate requires one baseline file followed by one current file")
+    runs = []
+    for path in paths:
+        with open(path) as source:
+            raw = json.load(source)
+        results, trips = raw["results"], raw["round_trips"]
+        if (set(results) != {op[0] for op in OPERATIONS} | {"register"}
+                or set(trips) != {"/healthz", "/readyz"}
+                or not isinstance(raw["seed"], int) or not isinstance(raw["bootstrap"], int)
+                or raw["bootstrap"] <= 0 or not isinstance(raw["gate"], bool)
+                or any(set(times) != set(STATES) for times in results.values())):
+            raise Failure("invalid timing file")
+        arrays = [values for times in results.values() for values in times.values()] + list(trips.values())
+        if any(not isinstance(values, list) or not values or any(
+            isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value < 0 for value in values
+        ) for values in arrays):
+            raise Failure("invalid timing values")
+        if gate and not raw["gate"]:
+            raise Failure("gate analysis requires concurrent gate measurements")
+        if gate and (raw.get("build_seen") is not False):
+            raise Failure("gate analysis requires measurements with no build seen")
+        if gate and (raw["bootstrap"] < GATE_BOOTSTRAP
+                     or any(len(values) < GATE_SAMPLES for times in results.values()
+                            for values in times.values())):
+            raise Failure("gate requires at least 200 samples and 1000 bootstrap rounds")
+        if gate and raw.get("label") != ("old" if not runs else "new"):
+            raise Failure("gate analysis requires baseline then current measurements")
+        print(f"Revision {raw['revision']}; seed {raw['seed']}; bootstrap {raw['bootstrap']}")
+        runs.append(report(results, trips, random.Random(raw["seed"]), raw["bootstrap"], raw["gate"]))
+    if gate:
+        return gate_exit_code([runs[1]], [runs[0]])
+    return 0
+
+
+def self_check():
+    """Synthetic-data self-checks for the round-bootstrap statistics and classifier."""
+    n = 100
+    # 1. Within limits (even with large shared round drift, because complete rounds are resampled).
+    drift = [20.0 + i * 0.25 for i in range(n)]
+    within_a = [d + (0.15 if i % 2 == 0 else 0.25) for i, d in enumerate(drift)]
+    within_b = list(drift)
+    res = evaluate_pair(within_a, within_b, random.Random(42), rounds=500)
+    assert res["status"] == "within limits", f"expected within limits, got {res}"
+
+    # 2. Outside limits on median (+2.5 ms).
+    med_out_a = [d + 2.5 for d in drift]
+    res = evaluate_pair(med_out_a, within_b, random.Random(42), rounds=500)
+    assert res["status"] == "outside limits", f"expected outside limits, got {res}"
+
+    # 3. Outside limits on p95 only (median diff ~0, top 15% tail +5.0 ms).
+    tail_a = [d + (5.0 if i >= 85 else 0.0) for i, d in enumerate(drift)]
+    res = evaluate_pair(tail_a, within_b, random.Random(42), rounds=500)
+    assert res["med_ci"][0] >= -MEDIAN_LIMIT_MS and res["med_ci"][1] <= MEDIAN_LIMIT_MS, res
+    assert res["status"] == "outside limits", f"expected outside limits on p95, got {res}"
+
+    # 4. Inconclusive when CI crosses a limit (never within limits).
+    cross_a = [d + (0.6 if i % 2 == 0 else 1.4) for i, d in enumerate(drift)]
+    res = evaluate_pair(cross_a, within_b, random.Random(42), rounds=500)
+    assert res["status"] == "inconclusive", f"expected inconclusive, got {res}"
+    assert classify_pair((-0.5, 1.01), (-0.5, 0.5)) == "inconclusive"
+    assert classify_pair((-1.01, 0.5), (-0.5, 0.5)) == "inconclusive"
+    assert classify_pair((-0.5, 0.5), (-2.01, 0.5)) == "inconclusive"
+
+    # 5. Fixed seed produces identical results.
+    r1 = evaluate_pair(cross_a, within_b, random.Random(7), rounds=300)
+    r2 = evaluate_pair(cross_a, within_b, random.Random(7), rounds=300)
+    assert r1 == r2, "fixed seed must be deterministic"
+
+    # 6. Post-request settling waits for expected mail, skips mail for non-mail
+    # states while checking /readyz, and fails clearly on timeout.
+    class FakeStack:
+        def __init__(self, mail_map):
+            self.mail_map = mail_map
+            self.calls = []
+
+        def mail_ids(self, address, subject):
+            self.calls.append((address, subject))
+            return self.mail_map.get((address, subject), [])
+
+    class FakeClient:
+        def __init__(self, status=200):
+            self.status = status
+            self.paths = []
+
+        def request(self, path, body=None):
+            self.paths.append((path, body))
+            return self.status, 0.1
+
+    seen = set()
+    fake_stack = FakeStack({(email("pending", 0), VERIFY_SUBJECT): ["m1"]})
+    fake_client = FakeClient()
+    settle_after_request(fake_stack, fake_client, "resend", "pending", 0, seen)
+    assert seen == {"m1"} and fake_client.paths == [("/readyz", None)]
+    settle_after_request(fake_stack, fake_client, "resend", "absent", 0, seen)
+    assert len(fake_stack.calls) == 1 and fake_client.paths == [("/readyz", None), ("/readyz", None)]
+
+    try:
+        wait_for_mail(FakeStack({}), email("pending", 1), VERIFY_SUBJECT, seen, "resend", "pending", timeout=0.01)
+    except Failure as err:
+        assert "t-pending-1@example.com" not in str(err)
+    else:
+        raise AssertionError("missing expected mail must fail")
+    print("auth-timing statistics self-check: OK")
+
+
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--samples", type=int, default=100, help="per operation and state")
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--samples", type=int, help="per operation and state")
+    parser.add_argument("--gate", action="store_true", help="classify the run and require a baseline")
+    parser.add_argument("--bootstrap", type=int, default=DEFAULT_BOOTSTRAP, help="bootstrap rounds")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--runs", type=int, default=1, help="runs per server")
     parser.add_argument("--baseline", help="older revision to measure alongside")
     parser.add_argument("--out", help="directory for the reports")
+    parser.add_argument("--analyse", nargs="+", metavar="FILE", help="report saved raw measurements")
+    parser.add_argument("--self-check", action="store_true", help="run statistical self-checks and exit")
     options = parser.parse_args()
+    if options.self_check:
+        self_check()
+        return
+    if options.analyse:
+        if options.baseline or options.out:
+            parser.error("--analyse cannot be combined with --baseline or --out")
+        return analyse(options.analyse, options.gate)
+    if options.gate and not options.baseline:
+        print("FAIL --gate requires --baseline", file=sys.stderr)
+        return 2
+    if options.samples is None:
+        options.samples = GATE_SAMPLES if options.gate else DEFAULT_SAMPLES
+    if options.samples <= 0 or options.bootstrap <= 0 or options.runs <= 0:
+        parser.error("samples, bootstrap and runs must be positive")
+    if options.gate and (options.samples < GATE_SAMPLES or options.bootstrap < GATE_BOOTSTRAP):
+        parser.error("gate requires at least 200 samples and 1000 bootstrap rounds")
+    if options.gate:
+        if "RELAY_SERVER_BIN" in os.environ:
+            raise Failure("gate refuses RELAY_SERVER_BIN")
+        dirty = subprocess.run(["git", "-C", ROOT, "status", "--porcelain", "--untracked-files=no"],
+                               capture_output=True, text=True)
+        if dirty.returncode:
+            raise Failure("could not check tracked files")
+        if dirty.stdout:
+            raise Failure("gate requires clean tracked files")
+        head = subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip()
     if options.out:
         os.makedirs(options.out, exist_ok=True)
     signal.signal(signal.SIGTERM, interrupted)
@@ -457,6 +968,14 @@ def main():
             new_target = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
             cargo_build(ROOT, new_target, ["relay-server"], "new", work, release=True)
             binary = os.path.join(new_target, "release", "relay-server")
+        if options.gate:
+            current_head = subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip()
+            dirty = subprocess.run(["git", "-C", ROOT, "status", "--porcelain", "--untracked-files=no"],
+                                   capture_output=True, text=True)
+            if dirty.returncode:
+                raise Failure("could not check tracked files")
+            if current_head != head or dirty.stdout:
+                raise Failure("HEAD or tracked files changed during builds")
         targets.append({
             "label": "new",
             "revision": git_revision("HEAD"),
@@ -464,14 +983,26 @@ def main():
             "takes_password": True,
         })
         gaps = {target["label"]: [] for target in targets}
+        statuses = {target["label"]: [] for target in targets}
+        raw_runs = []
         with quiet_machine() as seen:
             for run in range(options.runs):
                 for target in targets:
-                    text, run_gaps, busy = one_run(target, options.seed + run, options.samples)
+                    text, run_gaps, busy, run_statuses, raw = one_run(
+                        target, options.seed + run, options.samples, options.bootstrap, options.gate
+                    )
                     if busy:
                         seen.set()
                     gaps[target["label"]].append(run_gaps)
+                    statuses[target["label"]].append(run_statuses)
                     emit(options.out, f"{target['label']}-run{run + 1}.txt", text)
+                    raw_runs.append((f"{target['label']}-run{run + 1}.json", raw))
+                    if options.out:
+                        save_raw(options.out, *raw_runs[-1])
+        if options.out:
+            for name, raw in raw_runs:
+                raw["build_seen"] = raw["build_seen"] or seen.is_set()
+                save_raw(options.out, name, raw)
         if options.baseline:
             text = comparison(
                 targets[0]["revision"], targets[1]["revision"], gaps["old"], gaps["new"]
@@ -479,9 +1010,30 @@ def main():
             if seen.is_set():
                 text += "A build ran during the measurement: repeat it.\n"
             emit(options.out, "comparison.txt", text)
+        if options.gate:
+            if seen.is_set():
+                print("FAIL a build was seen during measurement", file=sys.stderr)
+                return 2
+            code = gate_exit_code(statuses["new"], statuses["old"])
+            if code == 2:
+                print("FAIL baseline positive control did not show an outside-limits comparison", file=sys.stderr)
+            return code
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def gate_main():
+    try:
+        return main() or 0
+    except Failure as error:
+        print(f"FAIL {error}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    except Exception as error:
+        print(f"FAIL unexpected {type(error).__name__}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    main_guard(main)
+    sys.exit(gate_main())
