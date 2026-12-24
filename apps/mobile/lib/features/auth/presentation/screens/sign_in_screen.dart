@@ -229,6 +229,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
             RelayTextField(
               label: l10n.fieldUsername,
               controller: _handle,
+              exactText: true,
               prefixText: '@',
               error: _handleError(l10n),
               autofocus: _handle.text.isEmpty,

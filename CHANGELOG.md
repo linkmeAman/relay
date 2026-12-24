@@ -4,6 +4,9 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Fixed
+- The app asks the keyboard not to correct passwords, usernames, email addresses and server addresses, and on Android 8 or newer asks it not to learn passwords. Before, the keyboard could change a password while it was shown with the eye button.
+
 ## [0.2.0] - 2026-12-24
 
 Update everything: the server, the app and the terminal client. Older versions do not work correctly with this one. If you use the app, install this version when the person running your server tells you to, and do not sign up or confirm an email code before the server is updated.

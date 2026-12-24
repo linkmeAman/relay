@@ -164,6 +164,7 @@ class ReplacementHandleField extends StatelessWidget {
     return RelayTextField(
       label: l10n.fieldUsername,
       controller: controller,
+      exactText: true,
       focusNode: focusNode,
       prefixText: '@',
       helper: l10n.signUpHandleHelper,

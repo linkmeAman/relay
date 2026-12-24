@@ -94,6 +94,21 @@ void main() {
     expect(authField('Email'), findsNothing);
   });
 
+  testWidgets('the keyboard does not correct the email when asked', (
+    tester,
+  ) async {
+    await _pump(tester, location: AppRoutes.resetPassword);
+
+    expect(authField('Email'), findsOneWidget);
+    final editable = tester.widget<EditableText>(
+      find.descendant(
+        of: authField('Email'),
+        matching: find.byType(EditableText),
+      ),
+    );
+    expect(editable.autocorrect, isFalse);
+  });
+
   testWidgets('the sixth digit moves to the password without submitting', (
     tester,
   ) async {

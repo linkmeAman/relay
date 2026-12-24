@@ -42,6 +42,18 @@ void main() {
     expect(authCta('Send code'), findsOneWidget);
   });
 
+  testWidgets('the keyboard does not correct the email', (tester) async {
+    await _pump(tester);
+
+    final editable = tester.widget<EditableText>(
+      find.descendant(
+        of: authField('Email'),
+        matching: find.byType(EditableText),
+      ),
+    );
+    expect(editable.autocorrect, isFalse);
+  });
+
   // Ported from screens_test "forgot password reports success and then the
   // failure": the network failure names the saved server, and success now
   // continues to Reset password with the email.
