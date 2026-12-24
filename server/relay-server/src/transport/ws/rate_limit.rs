@@ -99,7 +99,7 @@ pub(super) enum FrameVerdict {
     /// Later refusals of the same streak are dropped without a reply: answering each
     /// one would turn a flood into an equal flood of error frames (amplification). The
     /// one reply is enough, because the client waits at least `retry_after_ms` before
-    /// resending (PRO-018); the 4009 close for persistent floods awaits ADR-045.
+    /// resending (PRO-018).
     Drop,
 }
 

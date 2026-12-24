@@ -1,6 +1,8 @@
 # Remote friend test
 
-Two Android phones in different cities can test through the owner's temporary HTTPS tunnel. This is limited to ADR-033 D1 development testing; the owner must first record the D1 reasoning in `docs/gates/G2.md`. Use test messages, not sensitive information: the tunnel exposes the dev server to anyone with the URL and rate limits are not yet built.
+Two Android phones in different cities can test through the owner's temporary HTTPS tunnel. This is limited to ADR-033 D1 development testing; the owner must first record the D1 reasoning in `docs/gates/G2.md`. Use test messages, not sensitive information: the tunnel exposes the dev server to anyone with the URL.
+
+The server enforces in-process rate limits (ADR-049): login 10 attempts per 15 minutes per handle and IP plus the ADR-047 failure delay, registration 5 per hour per IP, WebSocket connects 20 per minute per IP, per-user `message.send` burst 20 refilling 5 per second, per-connection inbound frames 50 per second sustained with burst 100, and ADR-031 resend/reset limits of one code per 60 seconds and at most 5 per hour per user and purpose. The HTTP and WebSocket rate-limit counters are in process; email-code resend windows are stored in PostgreSQL.
 
 ## Owner: prepare the server and email
 

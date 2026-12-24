@@ -16,11 +16,13 @@ Every pull request targeting `main` runs the required workflows (`WF-011`) with 
    - **Bridge codegen drift**: regenerates `flutter_rust_bridge` bindings and fails if committed generated outputs differ (`WF-026`, `TST-040`).
 
    On pull requests, an initial `changes` job checks `git diff` against the PR base so heavy mobile build/test jobs only run when `apps/mobile/**`, `crates/relay-bridge/**`, `crates/relay-core/**`, `crates/relay-storage/**`, `crates/relay-sync/**`, `crates/relay-network/**`, `crates/relay-protocol/**`, `crates/relay-domain/**`, `Cargo.toml`, `Cargo.lock`, or `.github/workflows/mobile-ci.yml` changed. When none of those paths changed, those jobs are skipped and the required **Flutter (Linux)** gate job still runs and reports success (`no mobile changes; skipped`), so branch protection never stalls on non-mobile PRs (`WF-011`). Pushes to `dev/**` and `workflow_call` runs from `post-merge.yml` always set `mobile=true` and run all mobile jobs.
+
+   A macOS job may queue while runners are busy. If it is cancelled or fails, inspect the run before rerunning it.
 3. **Governance** (`.github/workflows/governance.yml`)
    - **Governance rules format and checker tests**: unit tests, rulebook format, SQLx offline heuristic, protected paths (`prj-docs/` and generated bridge outputs), protocol golden fixtures, `check_todos.py` tracking-reference check, secret scanning, `deny_unknown_fields` guard, and PR title Conventional Commit + rule ID checks (`WF-005`, `WF-006`, `WF-029`, `WF-031`, `WF-033`, `TST-041`, `SEC-032`).
    - **Rust crate architecture and cargo-deny**: `check_architecture.py` and `cargo deny check` (`WF-020`, `WF-021`).
    - **Dart layer and import architecture**: `check_dart_architecture.py` (`TST-041`).
-   - **Governance conformance report**: generates and uploads `docs/governance/CONFORMANCE.md` (`continue-on-error: true`).
+   - **Governance conformance report**: generates and uploads `docs/governance/CONFORMANCE.md`; report-generation failures fail the job.
 
 ## What runs on `main`
 
@@ -54,6 +56,8 @@ If `full=true` and any of the three post-merge workflows (`rust`, `mobile`, `gov
 2. Reverts the failing commit (`git revert --no-edit <sha>`, or `-m 1` if it is a merge commit; squash merges per `WF-003` are single-parent commits).
 3. Pushes `fix/revert-<short-sha>` and opens a PR targeting `main` titled `fix(ci): revert <short-sha> after failed post-merge CI (WF-002, WF-011)` linking to the failed run, the original PR (if any), and the failing workflows.
 4. Is idempotent: if `fix/revert-<short-sha>` or its PR already exists, it posts a status comment on the existing PR instead of failing or creating duplicates.
+
+If the repository settings do not allow GitHub Actions to create pull requests, open the revert pull request by hand.
 
 **Important GitHub Actions limitation:** Pull requests created with `GITHUB_TOKEN` do not trigger `pull_request` workflows (GitHub prevents recursive token-triggered CI runs, and Relay stores no personal access tokens per `WF-034`). Do not merge a revert PR without CI validation: a revert removes only the failing commit from the current `main` tip, and later commits on `main` may depend on it. Before merging a revert PR, the repository owner must (`WF-002`, `WF-011`):
 - Review the revert PR diff and check for dependent changes on `main`.

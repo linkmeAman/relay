@@ -40,6 +40,8 @@ The table describes the current floating Compose image; applying the digest pin 
    podman compose --env-file .env -f infrastructure/docker/compose.yml down -v
    ```
 
+   **Warning:** `down -v` deletes the Compose volumes, including the local `postgres` database and all of its data. Use `down` without `-v` to stop the stack and keep the database.
+
    (`docker compose` works identically in place of `podman compose`.)
 
 ## Verification

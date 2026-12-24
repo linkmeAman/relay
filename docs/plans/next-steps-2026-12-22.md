@@ -1,5 +1,7 @@
 # Relay next-steps plan after PR #27 (2026-12-22)
 
+> **Historical plan:** Written on 2026-12-22 and kept for reference. It is not the current plan; later work and accepted ADRs supersede parts of it.
+
 **Status:** Owner approved starting Phase 0. Later implementation remains subject to Accepted ADRs and gate evidence; this plan does not accept decisions or sign gates. Baseline: `2c116c6`.
 
 ## Ground rules
