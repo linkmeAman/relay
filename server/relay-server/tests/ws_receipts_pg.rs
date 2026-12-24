@@ -1646,6 +1646,15 @@ async fn unknown_commit_outcome_allows_safe_idempotent_retry() {
         }
     }
 
+    // Test 7 expects the "receipt storage failed" line that this test logs too. `tracing` caches
+    // per process whether a callsite is of interest, so without a subscriber here this thread could
+    // get it cached as "never" while test 7 captures.
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer(RedactingMakeWriter::new(LogBuf::default()))
+        .finish();
+    let _log_guard = tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber));
+
     let (_container, pool) = setup_db().await;
     let decorator = Arc::new(FailOnceAfterCommit {
         inner: ReceiptsService::new(PgReceiptsPorts::new(pool.clone())),

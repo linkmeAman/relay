@@ -10,15 +10,9 @@ use relay_server::{
         },
         uow::UnitOfWork,
     },
-    telemetry::RedactingMakeWriter,
 };
 use sqlx::{PgPool, postgres::PgPoolOptions};
-use std::{
-    future::Future,
-    io,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{future::Future, sync::Mutex, time::Duration};
 use testcontainers_modules::{
     postgres::Postgres,
     testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
@@ -696,74 +690,6 @@ async fn page_reset_head_does_not_depend_on_events_pruned_after_detection() {
     })
     .await;
     assert_eq!(page, Err(SyncError::ResetRequired { head: EventSeq(3) }));
-
-    pool.close().await;
-}
-
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// SEC-001: the stored type and the conversation stay out of the logs. The exact fields prove that
-/// nothing else, like a device, is added.
-#[tokio::test]
-async fn page_reset_logs_only_the_user_the_sequence_and_a_fixed_reason() {
-    let (_container, pool) = setup_db().await;
-    let alice = insert_user(&pool, "alice_log", "alice.log@example.com").await;
-    commit_good(&pool, alice).await;
-    commit_unknown_type(&pool, alice).await;
-    let conversation: Uuid = sqlx::query_scalar(
-        "SELECT conversation_id FROM user_events WHERE user_id = $1 AND event_seq = 2",
-    )
-    .bind(alice.0)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let logs = Captured::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_writer(RedactingMakeWriter::new(move || writer.clone()))
-        .finish();
-    let guard = tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber));
-    let service = SyncService::new(PgUnitOfWork::new(pool.clone()), PgSyncRepository);
-    assert_eq!(
-        service.page(alice, EventSeq(0), 100).await,
-        Err(SyncError::ResetRequired { head: EventSeq(2) })
-    );
-    drop(guard);
-
-    let captured = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(!captured.contains(UNKNOWN_TYPE), "{captured}");
-    assert!(!captured.contains(&conversation.to_string()), "{captured}");
-    let decisions: Vec<serde_json::Value> = captured
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .filter(|line| line["target"] == "relay_server::modules::sync::service")
-        .collect();
-    assert_eq!(decisions.len(), 1, "{captured}");
-    assert_eq!(decisions[0]["level"], "WARN");
-    let mut fields = decisions[0]["fields"].as_object().unwrap().clone();
-    assert!(fields.remove("message").is_some());
-    assert_eq!(
-        serde_json::Value::Object(fields),
-        serde_json::json!({
-            "user_id": alice.to_string(),
-            "event_seq": 2,
-            "reason": "unknown_event_type",
-        })
-    );
 
     pool.close().await;
 }

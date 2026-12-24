@@ -587,6 +587,12 @@ mod tests {
 
     #[tokio::test]
     async fn counter_behind_an_unrepresentable_event_is_an_error_and_not_a_reset() {
+        if crate::telemetry::passed_in_own_process(
+            module_path!(),
+            "counter_behind_an_unrepresentable_event_is_an_error_and_not_a_reset",
+        ) {
+            return;
+        }
         let (logs, _guard) = crate::telemetry::capture_logs();
         // Lower than the bad event from the start.
         let h = Harness::new();
@@ -640,6 +646,12 @@ mod tests {
 
     #[tokio::test]
     async fn reset_past_unrepresentable_events_logs_the_first_one_once() {
+        if crate::telemetry::passed_in_own_process(
+            module_path!(),
+            "reset_past_unrepresentable_events_logs_the_first_one_once",
+        ) {
+            return;
+        }
         let h = Harness::new();
         h.append_all(uid(1), &[GOOD, NO_CONVERSATION, UNKNOWN])
             .await;

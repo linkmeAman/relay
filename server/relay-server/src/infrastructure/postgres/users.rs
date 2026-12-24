@@ -361,6 +361,12 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn closed_pool_failures_are_logged_without_bound_values() {
+        if crate::telemetry::passed_in_own_process(
+            module_path!(),
+            "closed_pool_failures_are_logged_without_bound_values",
+        ) {
+            return;
+        }
         let pool = PgPoolOptions::new()
             .connect_lazy("postgres://localhost/relay")
             .expect("pool");

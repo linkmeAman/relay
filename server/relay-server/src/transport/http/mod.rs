@@ -231,6 +231,12 @@ mod tests {
 
     #[tokio::test]
     async fn readiness_logs_sanitized_storage_failure_and_returns_503() {
+        if crate::telemetry::passed_in_own_process(
+            module_path!(),
+            "readiness_logs_sanitized_storage_failure_and_returns_503",
+        ) {
+            return;
+        }
         let (buf, _guard) = crate::telemetry::capture_logs();
 
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -346,6 +352,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn readiness_probe_prompt_db_error_returns_503_with_sanitized_log() {
+        if crate::telemetry::passed_in_own_process(
+            module_path!(),
+            "readiness_probe_prompt_db_error_returns_503_with_sanitized_log",
+        ) {
+            return;
+        }
         let (buf, guard) = crate::telemetry::capture_logs();
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/relay")
