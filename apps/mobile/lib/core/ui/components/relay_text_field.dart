@@ -23,6 +23,7 @@ class RelayTextField extends StatefulWidget {
     this.showPasswordLabel,
     this.hidePasswordLabel,
     this.obscureText = false,
+    this.exactText = false,
     this.keyboardType,
     this.textInputAction,
     this.autofillHints,
@@ -52,6 +53,9 @@ class RelayTextField extends StatefulWidget {
   final String? showPasswordLabel;
   final String? hidePasswordLabel;
   final bool obscureText;
+
+  /// The text is sent exactly as typed; the keyboard may not correct it.
+  final bool exactText;
   final TextInputType? keyboardType;
   final TextInputAction? textInputAction;
   final Iterable<String>? autofillHints;
@@ -99,10 +103,19 @@ class _RelayTextFieldState extends State<RelayTextField> {
                 : null,
           )
         : widget.suffix;
+    final exact = widget.obscureText || widget.exactText;
     final field = TextField(
       controller: widget.controller,
       focusNode: widget.focusNode,
       obscureText: _hidden,
+      autocorrect: exact ? false : null,
+      // Android uses a visible-password keyboard with suggestions off, losing @ or /.
+      enableSuggestions:
+          !widget.obscureText &&
+          (!widget.exactText || widget.keyboardType != null),
+      smartDashesType: exact ? SmartDashesType.disabled : null,
+      smartQuotesType: exact ? SmartQuotesType.disabled : null,
+      enableIMEPersonalizedLearning: !widget.obscureText,
       keyboardType: widget.keyboardType,
       textInputAction: widget.textInputAction,
       autofillHints: widget.autofillHints,

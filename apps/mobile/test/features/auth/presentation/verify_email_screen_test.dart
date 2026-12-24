@@ -89,6 +89,33 @@ void main() {
     );
   });
 
+  testWidgets('the keyboard does not correct the email or a new username', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      auth: FakeAuthRepository()
+        ..failures['verify'] = failure(RelayErrorCode.handleTaken),
+      location: _withEmail,
+    );
+
+    bool autocorrect(String label) => tester
+        .widget<EditableText>(
+          find.descendant(
+            of: authField(label),
+            matching: find.byType(EditableText),
+          ),
+        )
+        .autocorrect;
+
+    expect(autocorrect('Email'), isFalse);
+    await _fill(tester);
+    await authTap(tester, authCta(_submitLabel));
+
+    expect(authField('Username'), findsOneWidget);
+    expect(autocorrect('Username'), isFalse);
+  });
+
   // ADR-051 replaces the auto-submit: a complete code only moves on.
   testWidgets('the password starts blank and a complete code never submits', (
     tester,

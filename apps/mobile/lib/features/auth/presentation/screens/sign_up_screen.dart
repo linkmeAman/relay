@@ -222,6 +222,7 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
       1 => RelayTextField(
         label: l10n.fieldUsername,
         controller: _handle,
+        exactText: true,
         focusNode: _focus[0],
         prefixText: '@',
         helper: l10n.signUpHandleHelper,
@@ -236,6 +237,7 @@ class _SignUpScreenState extends ConsumerState<SignUpScreen> {
       2 => RelayTextField(
         label: l10n.fieldEmail,
         controller: _email,
+        exactText: true,
         focusNode: _focus[1],
         error: error,
         autofocus: true,

@@ -151,6 +151,18 @@ void main() {
     expect(tester.widget<TextField>(field()).keyboardType, TextInputType.url);
   });
 
+  testWidgets('the keyboard does not correct the server address', (
+    tester,
+  ) async {
+    await pump(tester);
+    await open(tester);
+
+    final editable = tester.widget<EditableText>(
+      find.descendant(of: field(), matching: find.byType(EditableText)),
+    );
+    expect(editable.autocorrect, isFalse);
+  });
+
   testWidgets('format errors are shown and nothing is saved', (tester) async {
     await pump(tester);
     await open(tester);

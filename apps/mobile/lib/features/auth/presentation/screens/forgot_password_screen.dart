@@ -96,6 +96,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
             child: RelayTextField(
               label: l10n.fieldEmail,
               controller: _email,
+              exactText: true,
               error: error,
               autofocus: true,
               enabled: !submit.busy,

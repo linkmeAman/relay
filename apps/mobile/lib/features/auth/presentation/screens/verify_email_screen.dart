@@ -151,6 +151,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen>
             RelayTextField(
               label: l10n.fieldEmail,
               controller: _email,
+              exactText: true,
               error: emailError,
               autofocus: _email.text.isEmpty,
               // Also while a code is requested: the answer is for this address.

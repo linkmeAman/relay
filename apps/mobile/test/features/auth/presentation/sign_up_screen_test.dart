@@ -240,6 +240,26 @@ void main() {
       expect(_enabled(tester, 'Next'), isTrue);
     });
 
+    testWidgets('the keyboard does not correct the username or email', (
+      tester,
+    ) async {
+      await _App().pump(tester);
+
+      bool autocorrect(String label) => tester
+          .widget<EditableText>(
+            find.descendant(
+              of: _field(label),
+              matching: find.byType(EditableText),
+            ),
+          )
+          .autocorrect;
+
+      expect(autocorrect('Username'), isFalse);
+      await _type(tester, 'Username', 'alice');
+      await _tapCta(tester, 'Next');
+      expect(autocorrect('Email'), isFalse);
+    });
+
     testWidgets('no error while typing; submit shows it; then it is live', (
       tester,
     ) async {

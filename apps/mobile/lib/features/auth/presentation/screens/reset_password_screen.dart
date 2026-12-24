@@ -238,6 +238,7 @@ class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen>
               RelayTextField(
                 label: l10n.fieldEmail,
                 controller: _email,
+                exactText: true,
                 error:
                     _showEmailError &&
                         !AuthFieldRules.isEmail(_email.text.trim())

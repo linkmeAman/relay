@@ -596,6 +596,15 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('the keyboard does not correct the username', (tester) async {
+    await _App().pump(tester);
+
+    final editable = tester.widget<EditableText>(
+      find.descendant(of: _username(), matching: find.byType(EditableText)),
+    );
+    expect(editable.autocorrect, isFalse);
+  });
+
   testWidgets('sign in fits at 200% text in dark mode', (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 3;

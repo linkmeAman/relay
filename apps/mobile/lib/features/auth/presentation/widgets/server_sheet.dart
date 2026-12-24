@@ -141,6 +141,7 @@ class _ServerSheetFormState extends ConsumerState<ServerSheetForm> {
           RelayTextField(
             label: l10n.fieldServerAddress,
             hint: l10n.serverSheetHint,
+            exactText: true,
             controller: _address,
             error: _error,
             keyboardType: TextInputType.url,

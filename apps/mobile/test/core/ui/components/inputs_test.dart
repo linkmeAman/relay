@@ -237,6 +237,27 @@ void main() {
         expect(_editable(tester).obscureText, isTrue);
       });
 
+      testWidgets('the keyboard never corrects or learns it, even when shown', (
+        tester,
+      ) async {
+        await tester.pumpWidget(harness(password()));
+
+        void expectProtected() {
+          final editable = _editable(tester);
+          expect(editable.autocorrect, isFalse);
+          expect(editable.enableSuggestions, isFalse);
+          expect(editable.smartDashesType, SmartDashesType.disabled);
+          expect(editable.smartQuotesType, SmartQuotesType.disabled);
+          expect(editable.enableIMEPersonalizedLearning, isFalse);
+        }
+
+        expectProtected();
+        await tester.tap(find.byTooltip('Show password'));
+        await tester.pump();
+        expect(_editable(tester).obscureText, isFalse);
+        expectProtected();
+      });
+
       testWidgets('the toggle is a 48 dp target (UID-008)', (tester) async {
         await tester.pumpWidget(harness(password()));
         final size = tester.getSize(
@@ -267,6 +288,66 @@ void main() {
         );
         expect(toggle.onPressed, isNull);
       });
+    });
+
+    testWidgets('exactText disables correction and suggestions', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        harness(
+          RelayTextField(
+            label: 'Handle',
+            controller: TextEditingController(),
+            exactText: true,
+          ),
+        ),
+      );
+      final editable = _editable(tester);
+      expect(editable.autocorrect, isFalse);
+      expect(editable.enableSuggestions, isFalse);
+      expect(editable.smartDashesType, SmartDashesType.disabled);
+      expect(editable.smartQuotesType, SmartQuotesType.disabled);
+      expect(editable.enableIMEPersonalizedLearning, isTrue);
+    });
+
+    testWidgets('exactText keeps the email and url keyboards', (tester) async {
+      for (final keyboardType in [
+        TextInputType.emailAddress,
+        TextInputType.url,
+      ]) {
+        await tester.pumpWidget(
+          harness(
+            RelayTextField(
+              label: 'Address',
+              controller: TextEditingController(),
+              exactText: true,
+              keyboardType: keyboardType,
+            ),
+          ),
+        );
+        final editable = _editable(tester);
+        expect(editable.autocorrect, isFalse);
+        expect(editable.smartDashesType, SmartDashesType.disabled);
+        expect(editable.smartQuotesType, SmartQuotesType.disabled);
+        expect(editable.enableSuggestions, isTrue);
+        expect(editable.keyboardType, keyboardType);
+      }
+    });
+
+    testWidgets('a normal field keeps autocorrect and suggestions on', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        harness(
+          RelayTextField(label: 'Bio', controller: TextEditingController()),
+        ),
+      );
+      final editable = _editable(tester);
+      expect(editable.autocorrect, isTrue);
+      expect(editable.enableSuggestions, isTrue);
+      expect(editable.smartDashesType, SmartDashesType.enabled);
+      expect(editable.smartQuotesType, SmartQuotesType.enabled);
+      expect(editable.enableIMEPersonalizedLearning, isTrue);
     });
 
     testWidgets('fits at 200% text scale on a small phone (UID-011)', (
