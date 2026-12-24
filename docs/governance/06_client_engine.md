@@ -204,9 +204,9 @@
 
 ### CE-025 — Recovery preserves pending_sends on migration or corruption failure
 - **Level:** MUST
-- **Rule:** If a migration or database integrity check fails for a reason other than a newer schema version, `relay-storage` MUST export all `pending_sends` rows, recreate and migrate a fresh SQLCipher database, re-import `pending_sends`, and trigger a full server resync; `pending_sends` MUST NEVER be dropped.
+- **Rule:** If a migration or database integrity check fails for a reason other than a newer schema version, `relay-storage` MUST export the `pending_sends` rows, recreate and migrate a fresh SQLCipher database, re-import them, and trigger a full server resync, unless the rows cannot be scanned completely or `ADR-043` stops the recovery; then it MUST stop and keep the damaged files. Recovery MUST NEVER drop `pending_sends` (rows that cannot be decoded stay in the kept originals); only the user may, by discarding a failed send (`ADR-032`) or confirming a reset after a warning (`ADR-043`).
 - **Why:** Treats synced history as a rebuildable cache while ensuring unsent user messages survive storage recovery.
-- **Source:** ADR-010; doc 03 §8
+- **Source:** ADR-010; ADR-043; doc 03 §8
 - **Enforced by:** test:storage-recovery
 - **Gate:** G5
 
