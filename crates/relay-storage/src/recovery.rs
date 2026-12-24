@@ -26,10 +26,12 @@ pub enum OpenOutcome {
 /// Call with exclusive access: no other connection may be using these files.
 /// Unreadable/newer databases and an unreadable pending table are left in place.
 /// An interrupted file swap restores the retained .corrupt file set before opening.
-/// Stale .recovering* files are removed before opening or retrying recovery.
+/// A `.reset` marker completes the confirmed reset before any recovery is attempted.
+/// Stale recovery staging and its SQLite sidecars are removed before opening.
 /// Partial salvage retains `.corrupt` originals; a later recovery replaces a retained
 /// backup only after scanning it and finding no pending rows, and otherwise refuses.
 pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcome), StorageError> {
+    finish_reset(path)?;
     let backup = database_files(path).remove(0).1;
     if !path.try_exists().map_err(|_| StorageError::Database)?
         && backup.try_exists().map_err(|_| StorageError::Database)?
@@ -89,31 +91,73 @@ pub fn open_or_recover(path: &Path, key: &[u8; 32]) -> Result<(Store, OpenOutcom
     ))
 }
 
-fn discard_staging(path: &Path) -> Result<(), StorageError> {
-    let mut prefix = path
-        .file_name()
-        .ok_or(StorageError::Database)?
-        .to_os_string();
-    prefix.push(".recovering");
+fn finish_reset(path: &Path) -> Result<(), StorageError> {
+    let mut marker = path.as_os_str().to_os_string();
+    marker.push(".reset");
+    let marker = PathBuf::from(marker);
+    match fs::symlink_metadata(&marker) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(StorageError::Database),
+    }
+    // The live database goes first: while it exists nothing was deleted yet, so the
+    // app may still withdraw the marker (`BridgeChatRepository._withdrawMarker`).
+    for file in database_files(path)
+        .into_iter()
+        .flat_map(|(live, backup)| [live, backup])
+        .chain(staging_files(path))
+    {
+        match fs::remove_file(file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(StorageError::Database),
+        }
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    for entry in fs::read_dir(parent).map_err(|_| StorageError::Database)? {
-        let entry = entry.map_err(|_| StorageError::Database)?;
-        if entry
-            .file_name()
-            .as_encoded_bytes()
-            .starts_with(prefix.as_encoded_bytes())
-            && !entry
-                .file_type()
-                .map_err(|_| StorageError::Database)?
-                .is_dir()
-        {
-            fs::remove_file(entry.path()).map_err(|_| StorageError::Database)?;
+    let sync_parent = || {
+        fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|_| StorageError::Database)
+    };
+    sync_parent()?;
+    match fs::remove_file(marker) {
+        Ok(()) => {}
+        // The app took the marker back meanwhile; the reset is complete anyway.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(StorageError::Database),
+    }
+    // A marker that reappears after a power loss would delete the fresh database.
+    sync_parent()
+}
+
+fn discard_staging(path: &Path) -> Result<(), StorageError> {
+    for file in staging_files(path) {
+        match fs::remove_file(file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::IsADirectory => {}
+            Err(_) => return Err(StorageError::Database),
         }
     }
     Ok(())
+}
+
+fn staging_files(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    [
+        ".recovering",
+        ".recovering-wal",
+        ".recovering-shm",
+        ".recovering-journal",
+    ]
+    .into_iter()
+    .map(|suffix| {
+        let mut file = path.as_os_str().to_os_string();
+        file.push(suffix);
+        file.into()
+    })
 }
 
 fn export_pending(path: &Path, key: &[u8; 32]) -> Result<(Vec<PendingSend>, usize), StorageError> {
@@ -260,6 +304,117 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn reset_removes_only_the_marked_database_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay-a.db");
+        let other = dir.path().join("relay-b.db");
+        let marker = dir.path().join("relay-a.db.reset");
+        let files: Vec<_> = database_files(&path)
+            .into_iter()
+            .flat_map(|(live, backup)| [live, backup])
+            .chain(staging_files(&path))
+            .collect();
+        for file in &files {
+            fs::write(file, b"old").unwrap();
+        }
+        let other_files: Vec<_> = database_files(&other)
+            .into_iter()
+            .flat_map(|(live, backup)| [live, backup])
+            .chain(staging_files(&other))
+            .collect();
+        for file in &other_files {
+            fs::write(file, b"other user").unwrap();
+        }
+        fs::write(&marker, b"").unwrap();
+        finish_reset(&path).unwrap();
+        assert!(files.iter().all(|file| !file.exists()));
+        assert!(!marker.exists());
+        for file in other_files {
+            assert_eq!(fs::read(file).unwrap(), b"other user");
+        }
+    }
+
+    #[test]
+    fn reset_failure_keeps_marker_and_does_not_restore_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let marker = dir.path().join("store.db.reset");
+        let backup = dir.path().join("store.db.corrupt");
+        fs::write(&marker, b"").unwrap();
+        fs::write(&backup, b"old").unwrap();
+        fs::create_dir(dir.path().join("store.db-wal")).unwrap();
+        assert!(matches!(
+            open_or_recover(&path, &[1; 32]),
+            Err(StorageError::Database)
+        ));
+        assert!(marker.exists());
+        assert!(!path.exists());
+        fs::remove_dir(dir.path().join("store.db-wal")).unwrap();
+        finish_reset(&path).unwrap();
+        assert!(!marker.exists());
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn reset_deletes_nothing_before_the_live_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let marker = dir.path().join("store.db.reset");
+        fs::write(&marker, b"").unwrap();
+        fs::create_dir(&path).unwrap();
+        let others: Vec<_> = database_files(&path)
+            .into_iter()
+            .flat_map(|(live, backup)| [live, backup])
+            .chain(staging_files(&path))
+            .filter(|file| *file != path)
+            .collect();
+        for file in &others {
+            fs::write(file, b"old").unwrap();
+        }
+        assert!(matches!(finish_reset(&path), Err(StorageError::Database)));
+        assert!(marker.exists());
+        assert!(others.iter().all(|file| file.exists()));
+    }
+
+    #[test]
+    fn interrupted_reset_finishes_from_each_missing_file() {
+        for removed in 0..=10 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("relay-a.db");
+            let marker = dir.path().join("relay-a.db.reset");
+            let files: Vec<_> = database_files(&path)
+                .into_iter()
+                .flat_map(|(live, backup)| [live, backup])
+                .chain(staging_files(&path))
+                .collect();
+            for file in files.iter().skip(removed) {
+                fs::write(file, b"old").unwrap();
+            }
+            fs::write(&marker, b"").unwrap();
+            let (store, _) = open_or_recover(&path, &[1; 32]).unwrap();
+            drop(store);
+            assert!(!marker.exists());
+            assert!(files.iter().skip(1).all(|file| !file.exists()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reset_unlinks_symlinks_without_following_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let target = dir.path().join("other.db");
+        fs::write(&target, b"other user").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join("store.db.recovering-journal"))
+            .unwrap();
+        fs::write(dir.path().join("store.db.reset"), b"").unwrap();
+        finish_reset(&path).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"other user");
+        assert!(!path.exists());
+    }
 
     #[test]
     fn backup_moves_database_wal_and_shm() {

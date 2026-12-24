@@ -25,6 +25,7 @@ abstract final class RelayDialog {
           onPressed: () => Navigator.of(context).pop(true),
         );
         return AlertDialog(
+          scrollable: true,
           title: Text(title),
           content: Text(body),
           actions: [

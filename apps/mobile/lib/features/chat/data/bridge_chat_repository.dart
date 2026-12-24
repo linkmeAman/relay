@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
@@ -74,13 +75,24 @@ class BridgeChatRepository implements ChatRepository {
     required DatabaseKeyStore keyStore,
     ChatDataDirectory dataDirectory = _applicationSupportDirectory,
     ChatRetryDelay retryDelay = _wait,
-  }) : this._(api, keyStore, dataDirectory, retryDelay);
+    String? userId,
+    bool Function()? isCurrentAccount,
+  }) : this._(
+         api,
+         keyStore,
+         dataDirectory,
+         retryDelay,
+         userId,
+         isCurrentAccount,
+       );
 
   BridgeChatRepository._(
     this._api,
     this._keyStore,
     this._dataDirectory,
     this._retryDelay,
+    this._userId,
+    this._isCurrentAccount,
   );
 
   /// Newest-first page size of one message window (UIA-029).
@@ -113,6 +125,9 @@ class BridgeChatRepository implements ChatRepository {
   final DatabaseKeyStore _keyStore;
   final ChatDataDirectory _dataDirectory;
   final ChatRetryDelay _retryDelay;
+  final String? _userId;
+  final bool Function()? _isCurrentAccount;
+  Future<void>? _reset;
 
   /// Messages loaded per conversation: the base page plus older pages
   /// (UIA-029).
@@ -422,6 +437,116 @@ class BridgeChatRepository implements ChatRepository {
     );
   }
 
+  /// The only open failures a reset may answer: the file itself is damaged or
+  /// unreadable. Every other code may leave healthy data behind (ADR-043,
+  /// CE-024).
+  static const Set<String> _resettableCodes = {
+    'storage_corrupt',
+    'storage_migration',
+    'storage_unreadable',
+  };
+
+  bool get _ownsAccount =>
+      _userId != null && (_isCurrentAccount?.call() ?? false);
+
+  Future<void> _prepareReset() async {
+    try {
+      _dbKey = await _keyStore.readOrCreate();
+    } on Object {
+      throw const RelayFailure(RelayErrorCode.storage);
+    }
+    await _reconfigure();
+  }
+
+  // Inspect the bridge code before the normal storage-error mapping.
+  Future<bool> _failedResettableOpen() async {
+    try {
+      await _api.openOutcome();
+      return false;
+    } on bridge.BridgeError catch (error) {
+      if (_resettableCodes.contains(error.code)) return true;
+      throw mapBridgeError(code: error.code, message: error.message);
+    } on RelayFailure {
+      rethrow;
+    } on Object {
+      throw const RelayFailure(RelayErrorCode.internal);
+    }
+  }
+
+  @override
+  Future<bool> canResetLocalData() async {
+    if (!_ownsAccount) return false;
+    try {
+      await _prepareReset();
+      if (!_ownsAccount) return false;
+      final failed = await _failedResettableOpen();
+      return failed && _ownsAccount;
+    } on Object {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> resetLocalData() {
+    final active = _reset;
+    if (active != null) return active;
+    late final Future<void> future;
+    future = _resetLocalData().whenComplete(() {
+      if (identical(_reset, future)) _reset = null;
+    });
+    _reset = future;
+    return future;
+  }
+
+  Future<void> _resetLocalData() async {
+    if (!_ownsAccount) return;
+    await _prepareReset();
+    if (!_ownsAccount) return;
+    if (!await _failedResettableOpen()) {
+      if (_ownsAccount) _reloadAfterReset();
+      return;
+    }
+    if (!_ownsAccount) return;
+    final marker = File('$_dataDir/relay-$_userId.db.reset');
+    final bool failed;
+    try {
+      await marker.writeAsString('', flush: true);
+      if (!_ownsAccount) return await _withdrawMarker(marker);
+      failed = await _failedResettableOpen();
+    } on Object catch (error) {
+      await _withdrawMarker(marker);
+      if (error is RelayFailure) rethrow;
+      throw const RelayFailure(RelayErrorCode.storage);
+    }
+    if (!_ownsAccount) return _withdrawMarker(marker);
+    if (failed) throw const RelayFailure(RelayErrorCode.storage);
+    try {
+      if (await marker.exists()) await marker.delete();
+    } on FileSystemException {
+      throw const RelayFailure(RelayErrorCode.storage);
+    }
+    if (_ownsAccount) _reloadAfterReset();
+  }
+
+  /// Takes back a reset that has not started, so its marker can't delete a
+  /// working database later. Rust deletes the live database first
+  /// (`finish_reset`): once that file is gone, the marker stays and the next
+  /// open finishes the reset.
+  Future<void> _withdrawMarker(File marker) async {
+    try {
+      final started = !await File('$_dataDir/relay-$_userId.db').exists();
+      if (!started) await marker.delete();
+    } on FileSystemException {
+      // The marker is gone already: Rust finished the reset.
+    }
+  }
+
+  void _reloadAfterReset() {
+    _windows.clear();
+    _exhausted.clear();
+    _publish(_resyncAll, null);
+  }
+
   @override
   void dismissRecoveryNotice() {
     _recoveryDismissed = true;
@@ -706,7 +831,7 @@ class BridgeChatRepository implements ChatRepository {
     return controller.stream;
   }
 
-  void _publish(String kind, String conversationId) {
+  void _publish(String kind, String? conversationId) {
     _historyGeneration += 1;
     final bus = _bus;
     if (bus == null || bus.isClosed) return;

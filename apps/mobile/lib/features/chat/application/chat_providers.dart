@@ -10,14 +10,22 @@ import 'chat_items.dart';
 
 export 'chat_items.dart';
 
-/// Conversations for the chat list, newest activity first.
+/// Conversations for the chat list, newest activity first. A storage failure
+/// shows at once: the default retry would hide it behind the loading state for
+/// about 38 seconds (UID-017).
 final conversationsProvider =
-    StreamProvider.autoDispose<List<ConversationItem>>((ref) {
-      final repository = ref.watch(chatRepositoryProvider);
-      return repository.watchConversations().map(
-        (items) => items.map(ConversationItem.fromData).toList(),
-      );
-    });
+    StreamProvider.autoDispose<List<ConversationItem>>(
+      (ref) {
+        final repository = ref.watch(chatRepositoryProvider);
+        return repository.watchConversations().map(
+          (items) => items.map(ConversationItem.fromData).toList(),
+        );
+      },
+      retry: (retryCount, error) =>
+          error is RelayFailure && error.code == RelayErrorCode.storage
+          ? null
+          : ProviderContainer.defaultRetry(retryCount, error),
+    );
 
 /// The loaded window of one conversation: its messages and whether the last
 /// history read failed (UID-017, ADR-010). Invalidating it reads again.
@@ -101,6 +109,25 @@ class StorageRecoveryController extends Notifier<StorageOpenOutcome?> {
       // Nothing to acknowledge before the engine is wired.
     }
   }
+}
+
+/// Reset of a local database that cannot be opened, offered next to the
+/// storage error (ADR-043, CE-025). It stays bound to the account whose
+/// repository it was read for.
+final localDataResetProvider = Provider.autoDispose<LocalDataReset>(
+  (ref) => LocalDataReset(ref.watch(chatRepositoryProvider)),
+);
+
+class LocalDataReset {
+  const LocalDataReset(this._repository);
+
+  final ChatRepository _repository;
+
+  /// Whether the current open failure permits a reset.
+  Future<bool> available() => _repository.canResetLocalData();
+
+  /// Deletes this account's local data after the user confirmed.
+  Future<void> run() => _repository.resetLocalData();
 }
 
 /// The connection phases the banner shows; `updateRequired` drives the router

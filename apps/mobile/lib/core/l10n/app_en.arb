@@ -68,6 +68,18 @@
   "@actionCancel": {
     "description": "Button that dismisses a confirmation dialog."
   },
+  "actionResetLocalData": "Reset local data on this device",
+  "@actionResetLocalData": {
+    "description": "Destructive action offered when local chat storage cannot open."
+  },
+  "resetLocalDataBody": "Messages that were not sent yet will be lost. Your other messages are downloaded again from the server. If the storage of this device is full, free some space and try again first.",
+  "@resetLocalDataBody": {
+    "description": "Warning before resetting local chat data."
+  },
+  "actionReset": "Reset",
+  "@actionReset": {
+    "description": "Confirms resetting local chat data."
+  },
   "validationHandleInvalid": "Use 3-32 lower-case letters, numbers or underscores.",
   "@validationHandleInvalid": {
     "description": "Inline error when the handle does not match the server rule."
@@ -186,7 +198,7 @@
   "@errorInvalidInput": {
     "description": "The server rejected the submitted values."
   },
-  "errorStorage": "Your local data couldn't be opened. Try again, or sign out and back in.",
+  "errorStorage": "Your local data couldn't be opened. Try again.",
   "@errorStorage": {
     "description": "Shown when the on-device chat database can't be opened or upgraded (ADR-032 §5)."
   },

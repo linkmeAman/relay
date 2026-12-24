@@ -63,6 +63,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get actionCancel => 'Cancel';
 
   @override
+  String get actionResetLocalData => 'Reset local data on this device';
+
+  @override
+  String get resetLocalDataBody =>
+      'Messages that were not sent yet will be lost. Your other messages are downloaded again from the server. If the storage of this device is full, free some space and try again first.';
+
+  @override
+  String get actionReset => 'Reset';
+
+  @override
   String get validationHandleInvalid =>
       'Use 3-32 lower-case letters, numbers or underscores.';
 
@@ -152,8 +162,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get errorInvalidInput => 'Check the values you entered.';
 
   @override
-  String get errorStorage =>
-      'Your local data couldn\'t be opened. Try again, or sign out and back in.';
+  String get errorStorage => 'Your local data couldn\'t be opened. Try again.';
 
   @override
   String get errorUnexpected => 'Something went wrong. Try again.';

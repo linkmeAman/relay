@@ -93,6 +93,12 @@ abstract class ChatRepository {
   /// (CE-025).
   Future<StorageOpenOutcome> openOutcome();
 
+  /// Whether the current store failed to open in a way that permits reset.
+  Future<bool> canResetLocalData();
+
+  /// Completes a confirmed reset for the account that owns this repository.
+  Future<void> resetLocalData();
+
   /// Marks any recovery notice for the current store open as dismissed so it
   /// is only surfaced once (CE-025).
   void dismissRecoveryNotice();
@@ -153,6 +159,12 @@ class UnimplementedChatRepository implements ChatRepository {
 
   @override
   Future<StorageOpenOutcome> openOutcome() => _unavailable();
+
+  @override
+  Future<bool> canResetLocalData() => _unavailable();
+
+  @override
+  Future<void> resetLocalData() => _unavailable();
 
   @override
   void dismissRecoveryNotice() {}

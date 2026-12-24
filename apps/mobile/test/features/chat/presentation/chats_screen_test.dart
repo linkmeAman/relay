@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_badge.dart';
+import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_chat_row.dart';
 import 'package:relay/core/ui/components/relay_fab.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
@@ -418,6 +419,123 @@ void main() {
     expect(signedOut, isTrue);
   });
 
+  testWidgets('a storage error shows at once and is not retried', (
+    tester,
+  ) async {
+    final repository = _FailingChatRepository(
+      const RelayFailure(RelayErrorCode.storage),
+    );
+    await tester.pumpWidget(
+      relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
+    );
+    await tester.pump();
+    expect(find.text('Retry'), findsOneWidget);
+    await tester.pump(const Duration(minutes: 1));
+    expect(repository.conversationReads, 1);
+  });
+
+  testWidgets('another failure is still retried by itself', (tester) async {
+    final repository = _FailingChatRepository();
+    await tester.pumpWidget(
+      relayTestApp(const ChatsScreen(), overrides: overrides(repository)),
+    );
+    await tester.pump();
+    expect(find.text('Loading your chats'), findsOneWidget);
+    expect(repository.conversationReads, 1);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(repository.conversationReads, 2);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('reset is offered only for an eligible failed open', (
+    tester,
+  ) async {
+    const label = 'Reset local data on this device';
+    final repository = _FailingChatRepository(
+      const RelayFailure(RelayErrorCode.storage),
+    );
+    await pumpChats(tester, repository);
+    expect(find.text(label), findsNothing);
+    expect(repository.resetEligibilityCalls, 1);
+
+    final network = _FailingChatRepository()..resetAvailable = true;
+    await pumpChats(tester, network);
+    expect(find.text(label), findsNothing);
+    expect(network.resetEligibilityCalls, 0);
+  });
+
+  testWidgets('cancel does nothing and confirmation runs once', (tester) async {
+    const label = 'Reset local data on this device';
+    final repository =
+        _FailingChatRepository(const RelayFailure(RelayErrorCode.storage))
+          ..resetAvailable = true
+          ..resetGate = Completer<void>();
+    await pumpChats(tester, repository);
+    final button = tester.widget<RelayButton>(
+      find.widgetWithText(RelayButton, label),
+    );
+    button.onPressed!();
+    button.onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(
+      find.text(
+        'Messages that were not sent yet will be lost. Your other messages '
+        'are downloaded again from the server. If the storage of this device '
+        'is full, free some space and try again first.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(repository.resetCalls, 0);
+
+    await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reset'));
+    await tester.pump();
+    expect(repository.resetCalls, 1);
+    expect(find.text('Retry'), findsNothing);
+    await tester.pump();
+    expect(repository.resetCalls, 1);
+    expect(repository.myHandleReads, 1);
+    repository.resetGate!.complete();
+    await tester.pumpAndSettle();
+    // The handle stream ended with the failed open as well.
+    expect(repository.myHandleReads, 2);
+  });
+
+  testWidgets('failed reset leaves a retryable storage error', (tester) async {
+    final repository =
+        _FailingChatRepository(const RelayFailure(RelayErrorCode.storage))
+          ..resetAvailable = true
+          ..resetFailure = const RelayFailure(RelayErrorCode.storage);
+    await pumpChats(tester, repository);
+    await tester.tap(find.text('Reset local data on this device'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reset'));
+    await tester.pumpAndSettle();
+    expect(repository.resetCalls, 1);
+    expect(find.text('Retry'), findsOneWidget);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reset local data on this device'), findsOneWidget);
+  });
+
+  testWidgets('reset confirmation fits at 200% text', (tester) async {
+    final repository = _FailingChatRepository(
+      const RelayFailure(RelayErrorCode.storage),
+    )..resetAvailable = true;
+    await pumpChats(tester, repository, textScaler: doubleTextScaler);
+    final reset = find.text('Reset local data on this device');
+    await tester.ensureVisible(reset);
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(find.text('Cancel'), findsOneWidget);
+    expect(find.text('Reset'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('the FAB collapses on scroll down and extends on scroll up', (
     tester,
   ) async {
@@ -647,9 +765,18 @@ class _FailingChatRepository extends FakeChatRepository {
   ]);
 
   final RelayFailure failure;
+  int conversationReads = 0;
+  int myHandleReads = 0;
 
   @override
   Stream<List<Never>> watchConversations() async* {
+    conversationReads += 1;
     throw failure;
+  }
+
+  @override
+  Stream<String?> watchMyHandle() {
+    myHandleReads += 1;
+    return super.watchMyHandle();
   }
 }

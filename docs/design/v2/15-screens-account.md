@@ -116,5 +116,5 @@
 | `actionSignOut` | Sign out |
 | `snackbarCopied` | Copied. |
 | `errorGeneric` | Something went wrong on our side. Try again. |
-| `errorStorage` | Your local data couldn't be opened. Try again, or sign out and back in. |
+| `errorStorage` | Your local data couldn't be opened. Try again. |
 | `errorSessionEnded` | Your session ended. Sign in again. (existing meaning for unauthorized / token_reused / not_signed_in) |

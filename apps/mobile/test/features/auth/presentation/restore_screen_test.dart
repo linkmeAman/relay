@@ -80,10 +80,7 @@ void main() {
     await pump(tester, failure: const RelayFailure(RelayErrorCode.storage));
 
     expect(
-      find.text(
-        "Your local data couldn't be opened. Try again, or sign out and back "
-        'in.',
-      ),
+      find.text("Your local data couldn't be opened. Try again."),
       findsOneWidget,
     );
   });

@@ -43,7 +43,7 @@ void main() {
     }
     expect(
       relayFailureText(l10n, const RelayFailure(RelayErrorCode.storage)),
-      "Your local data couldn't be opened. Try again, or sign out and back in.",
+      "Your local data couldn't be opened. Try again.",
     );
     expect(
       relayFailureRetryable(const RelayFailure(RelayErrorCode.storage)),

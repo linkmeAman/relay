@@ -15,6 +15,7 @@ import '../../../../core/ui/components/relay_app_bar.dart';
 import '../../../../core/ui/components/relay_avatar_button.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_chat_row.dart';
+import '../../../../core/ui/components/relay_dialog.dart';
 import '../../../../core/ui/components/relay_empty_view.dart';
 import '../../../../core/ui/components/relay_error_view.dart';
 import '../../../../core/ui/components/relay_fab.dart';
@@ -41,7 +42,7 @@ const double _wordmarkHeight = 22;
 class ChatsScreen extends ConsumerStatefulWidget {
   const ChatsScreen({super.key, this.onSignOut, this.credentialsUnsaved});
 
-  /// Offered next to a local storage error, which only signing out fixes.
+  /// Offered next to a local storage error.
   final VoidCallback? onSignOut;
 
   /// Non-blocking warning flag when rotated credentials failed to persist.
@@ -107,8 +108,11 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
             Expanded(
               child: count.when(
                 loading: () => RelayLoadingView(label: l10n.chatsLoading),
-                error: (error, _) =>
-                    _ChatsError(error: error, onSignOut: widget.onSignOut),
+                error: (error, _) => _ChatsError(
+                  key: ObjectKey(error),
+                  error: error,
+                  onSignOut: widget.onSignOut,
+                ),
                 data: (length) => length == 0
                     ? _NoChats(myHandle: myHandle)
                     : NotificationListener<UserScrollNotification>(
@@ -158,16 +162,80 @@ class _NoChats extends StatelessWidget {
   }
 }
 
-class _ChatsError extends ConsumerWidget {
-  const _ChatsError({required this.error, required this.onSignOut});
+class _ChatsError extends ConsumerStatefulWidget {
+  const _ChatsError({super.key, required this.error, required this.onSignOut});
 
   final Object error;
   final VoidCallback? onSignOut;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_ChatsError> createState() => _ChatsErrorState();
+}
+
+class _ChatsErrorState extends ConsumerState<_ChatsError> {
+  bool _canReset = false;
+  bool _busy = false;
+  bool _running = false;
+  RelayFailure? _resetFailure;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.error is RelayFailure &&
+        (widget.error as RelayFailure).code == RelayErrorCode.storage) {
+      _checkReset();
+    }
+  }
+
+  Future<void> _checkReset() async {
+    final canReset = await ref.read(localDataResetProvider).available();
+    if (mounted) setState(() => _canReset = canReset);
+  }
+
+  Future<void> _confirmReset() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final reset = ref.read(localDataResetProvider);
     final l10n = AppLocalizations.of(context);
-    final error = this.error;
+    final confirmed = await RelayDialog.confirm(
+      context,
+      title: l10n.actionResetLocalData,
+      body: l10n.resetLocalDataBody,
+      confirmLabel: l10n.actionReset,
+      cancelLabel: l10n.actionCancel,
+      destructive: true,
+    );
+    if (!mounted) return;
+    if (confirmed) {
+      setState(() => _running = true);
+      try {
+        await reset.run();
+        if (mounted) {
+          ref.invalidate(conversationsProvider);
+          ref.invalidate(myHandleProvider);
+        }
+      } on RelayFailure catch (failure) {
+        if (mounted) setState(() => _resetFailure = failure);
+      } on Object {
+        if (mounted) {
+          setState(
+            () => _resetFailure = const RelayFailure(RelayErrorCode.storage),
+          );
+        }
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        _running = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final error = _resetFailure ?? widget.error;
     // Before the engine is wired (tests, early boot) there is nothing to
     // retry.
     if (error is UnimplementedError) {
@@ -183,7 +251,7 @@ class _ChatsError extends ConsumerWidget {
     final failure = error is RelayFailure
         ? error
         : const RelayFailure(RelayErrorCode.internal);
-    final signOut = onSignOut;
+    final signOut = widget.onSignOut;
     return Center(
       child: SingleChildScrollView(
         child: Column(
@@ -191,15 +259,37 @@ class _ChatsError extends ConsumerWidget {
           children: [
             RelayErrorView(
               message: relayFailureText(l10n, failure),
-              onRetry: relayFailureRetryable(failure)
-                  ? () => ref.invalidate(conversationsProvider)
+              onRetry: !_busy && relayFailureRetryable(failure)
+                  ? () {
+                      ref.invalidate(conversationsProvider);
+                      ref.invalidate(myHandleProvider);
+                    }
                   : null,
             ),
+            if (_canReset)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: RelaySpacing.xl,
+                ),
+                child: OutlinedButtonTheme(
+                  data: OutlinedButtonThemeData(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                  child: RelayButton(
+                    label: l10n.actionResetLocalData,
+                    variant: RelayButtonVariant.outlined,
+                    loading: _running,
+                    onPressed: _busy ? null : _confirmReset,
+                  ),
+                ),
+              ),
             if (failure.code == RelayErrorCode.storage && signOut != null)
               RelayButton(
                 label: l10n.actionSignOut,
                 variant: RelayButtonVariant.text,
-                onPressed: signOut,
+                onPressed: _busy ? null : signOut,
               ),
           ],
         ),

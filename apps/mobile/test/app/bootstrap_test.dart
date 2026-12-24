@@ -1,9 +1,15 @@
+import 'dart:typed_data';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/app/bootstrap.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/features/auth/application/session_controller.dart';
+import 'package:relay/features/auth/application/session_state.dart';
+import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/services/engine/engine_service.dart';
+import 'package:relay/services/secure_storage/database_key_store.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../services/engine/engine_service_test.dart';
@@ -30,6 +36,39 @@ class _FailingStartBridge extends FakeEngineBridge {
   }) {
     throw const RelayFailure(RelayErrorCode.internal);
   }
+}
+
+class _FakeSession extends SessionController {
+  @override
+  SessionState build() => _signedIn('user-1');
+
+  void switchTo(String? userId) => state = userId == null
+      ? const SessionState(status: SessionStatus.signedOut)
+      : _signedIn(userId);
+
+  static SessionState _signedIn(String userId) => SessionState(
+    status: SessionStatus.signedIn,
+    identity: SessionIdentity(
+      userId: userId,
+      deviceId: 'device-1',
+      sessionId: 'session-1',
+      serverUrl: 'http://127.0.0.1:8080',
+    ),
+  );
+}
+
+/// Only the signed-in account's repository reads the key for a reset.
+class _UnreadableKeyStore implements DatabaseKeyStore {
+  int reads = 0;
+
+  @override
+  Future<Uint8List> readOrCreate() async {
+    reads += 1;
+    throw const DatabaseKeyCorrupted();
+  }
+
+  @override
+  Future<void> delete() async {}
 }
 
 void main() {
@@ -135,6 +174,39 @@ void main() {
       expect(bridge.calls, ['init']);
     },
   );
+
+  test('a local data reset belongs to the signed-in account', () async {
+    final services = await bootstrap(
+      sessionStore: FakeSessionStore(),
+      bridge: FakeEngineBridge(),
+      platform: 'android',
+      deviceName: 'Relay Android',
+    );
+    addTearDown(services.engineService.dispose);
+    final session = _FakeSession();
+    final keys = _UnreadableKeyStore();
+    final container = ProviderContainer.test(
+      overrides: [
+        ...services.app(const SizedBox.shrink()).overrides,
+        sessionControllerProvider.overrideWith(() => session),
+        databaseKeyStoreProvider.overrideWithValue(keys),
+      ],
+    );
+
+    final first = container.read(chatRepositoryProvider);
+    await first.canResetLocalData();
+    expect(keys.reads, 1);
+
+    session.switchTo('user-2');
+    await first.canResetLocalData();
+    expect(keys.reads, 1);
+    await container.read(chatRepositoryProvider).canResetLocalData();
+    expect(keys.reads, 2);
+
+    session.switchTo(null);
+    await container.read(chatRepositoryProvider).canResetLocalData();
+    expect(keys.reads, 2);
+  });
 
   for (final (name, store, bridge, code) in [
     ('init', FakeSessionStore(), _FailingInitBridge(), RelayErrorCode.internal),

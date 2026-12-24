@@ -193,6 +193,24 @@ abstract class AppLocalizations {
   /// **'Cancel'**
   String get actionCancel;
 
+  /// Destructive action offered when local chat storage cannot open.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset local data on this device'**
+  String get actionResetLocalData;
+
+  /// Warning before resetting local chat data.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages that were not sent yet will be lost. Your other messages are downloaded again from the server. If the storage of this device is full, free some space and try again first.'**
+  String get resetLocalDataBody;
+
+  /// Confirms resetting local chat data.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get actionReset;
+
   /// Inline error when the handle does not match the server rule.
   ///
   /// In en, this message translates to:
@@ -346,7 +364,7 @@ abstract class AppLocalizations {
   /// Shown when the on-device chat database can't be opened or upgraded (ADR-032 §5).
   ///
   /// In en, this message translates to:
-  /// **'Your local data couldn\'t be opened. Try again, or sign out and back in.'**
+  /// **'Your local data couldn\'t be opened. Try again.'**
   String get errorStorage;
 
   /// Fallback for an internal or unknown error.

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -146,6 +147,8 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
     pendingLost: BigInt.zero,
   );
   Object? openOutcomeError;
+  Future<bridge_chat.ChatOpenOutcome> Function()? onOpenOutcome;
+  int openOutcomeCalls = 0;
 
   void emitChange(String kind, {String? conversationId}) {
     _changes.add(
@@ -176,6 +179,9 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   @override
   Future<bridge_chat.ChatOpenOutcome> openOutcome() async {
+    openOutcomeCalls += 1;
+    final handler = onOpenOutcome;
+    if (handler != null) return handler();
     final error = openOutcomeError;
     if (error != null) throw error;
     return openOutcomeResult;
@@ -1575,6 +1581,314 @@ void main() {
       ]);
       expect(messages.where((m) => m.text == 'hi'), hasLength(1));
     });
+  });
+
+  group('local data reset', () {
+    late Directory directory;
+    late bool currentAccount;
+    late File marker;
+
+    setUp(() async {
+      directory = await Directory.systemTemp.createTemp('relay-reset-test-');
+      currentAccount = true;
+      marker = File('${directory.path}/relay-a.db.reset');
+      repository = BridgeChatRepository(
+        api: api,
+        keyStore: keyStore,
+        dataDirectory: () async => directory.path,
+        userId: 'a',
+        isCurrentAccount: () => currentAccount,
+      );
+    });
+
+    tearDown(() async {
+      await directory.delete(recursive: true);
+    });
+
+    // Every code of `CoreError::code` and `HttpErrorCode::as_str`, the planned
+    // `storage_recovery_blocked` (ADR-043) and one unknown code.
+    for (final (code, allowed) in [
+      ('storage_corrupt', true),
+      ('storage_migration', true),
+      ('storage_unreadable', true),
+      ('storage_newer_schema', false),
+      ('storage', false),
+      ('storage_recovery_blocked', false),
+      ('storage_unknown', false),
+      ('network', false),
+      ('not_signed_in', false),
+      ('chat_not_configured', false),
+      ('invalid_input', false),
+      ('internal', false),
+      ('invalid_request', false),
+      ('invalid_token', false),
+      ('invalid_code', false),
+      ('invalid_credentials', false),
+      ('unauthorized', false),
+      ('token_reused', false),
+      ('email_not_verified', false),
+      ('not_found', false),
+      ('handle_taken', false),
+      ('device_limit', false),
+      ('rate_limited', false),
+    ]) {
+      test('eligibility and reset honor raw bridge code $code', () async {
+        api.openOutcomeError = bridge.BridgeError(code: code, message: '');
+        expect(await repository.canResetLocalData(), allowed);
+        await expectLater(
+          repository.resetLocalData(),
+          throwsA(
+            isA<RelayFailure>().having(
+              (failure) => failure.code,
+              'code',
+              RelayErrorCode.fromWire(code),
+            ),
+          ),
+        );
+        expect(
+          await marker.exists(),
+          allowed,
+          reason: allowed ? 'marker file' : 'no marker file',
+        );
+      });
+    }
+
+    test('healthy open and configure failure do not allow reset', () async {
+      expect(await repository.canResetLocalData(), isFalse);
+      await repository.resetLocalData();
+      expect(await marker.exists(), isFalse);
+      api.configureError = const bridge.BridgeError(
+        code: 'storage_corrupt',
+        message: '',
+      );
+      expect(await repository.canResetLocalData(), isFalse);
+      await expectLater(
+        repository.resetLocalData(),
+        throwsA(isA<RelayFailure>()),
+      );
+      expect(await marker.exists(), isFalse);
+    });
+
+    test('unreadable key does not configure or write a marker', () async {
+      keyStore.readError = const DatabaseKeyCorrupted();
+      expect(await repository.canResetLocalData(), isFalse);
+      await expectLater(
+        repository.resetLocalData(),
+        throwsA(isA<RelayFailure>()),
+      );
+      expect(api.configureCalls, 0);
+      expect(await marker.exists(), isFalse);
+    });
+
+    test('key is read again even after configuration', () async {
+      await repository.openOutcome();
+      keyStore.readError = const DatabaseKeyCorrupted();
+      await expectLater(
+        repository.resetLocalData(),
+        throwsA(isA<RelayFailure>()),
+      );
+      expect(await marker.exists(), isFalse);
+    });
+
+    test(
+      'account switch before the marker leaves both accounts untouched',
+      () async {
+        keyStore.gate = Completer<void>();
+        api.openOutcomeError = const bridge.BridgeError(
+          code: 'storage_corrupt',
+          message: '',
+        );
+        final reset = repository.resetLocalData();
+        currentAccount = false;
+        keyStore.gate!.complete();
+        await reset;
+        expect(await marker.exists(), isFalse);
+        expect(
+          await File('${directory.path}/relay-b.db.reset').exists(),
+          isFalse,
+        );
+      },
+    );
+
+    test('successful open removes an unconsumed marker', () async {
+      api.onOpenOutcome = () async {
+        if (api.openOutcomeCalls == 1) {
+          throw const bridge.BridgeError(code: 'storage_corrupt', message: '');
+        }
+        expect(await marker.exists(), isTrue);
+        return api.openOutcomeResult;
+      };
+      await repository.resetLocalData();
+      expect(await marker.exists(), isFalse);
+      expect(api.openOutcomeCalls, 2);
+    });
+
+    test('a consumed marker is accepted and resets are serialized', () async {
+      final gate = Completer<void>();
+      final started = Completer<void>();
+      api.onOpenOutcome = () async {
+        if (api.openOutcomeCalls == 1) {
+          throw const bridge.BridgeError(
+            code: 'storage_migration',
+            message: '',
+          );
+        }
+        expect(await marker.exists(), isTrue);
+        started.complete();
+        await gate.future;
+        await marker.delete();
+        return api.openOutcomeResult;
+      };
+      final first = repository.resetLocalData();
+      await started.future;
+      final second = repository.resetLocalData();
+      gate.complete();
+      await Future.wait([first, second]);
+      expect(api.openOutcomeCalls, 2);
+      expect(await marker.exists(), isFalse);
+    });
+
+    /// The first open fails with corruption; [next] answers the one after the
+    /// marker was written.
+    void corruptThen(Future<bridge_chat.ChatOpenOutcome> Function() next) {
+      api.onOpenOutcome = () async {
+        if (api.openOutcomeCalls == 1) {
+          throw const bridge.BridgeError(code: 'storage_corrupt', message: '');
+        }
+        return next();
+      };
+    }
+
+    for (final code in ['storage', 'network', 'not_signed_in', 'internal']) {
+      test('$code after the marker withdraws a reset not started', () async {
+        final database = File('${directory.path}/relay-a.db');
+        await database.writeAsString('healthy');
+        corruptThen(() async {
+          expect(await marker.exists(), isTrue);
+          throw bridge.BridgeError(code: code, message: '');
+        });
+        await expectLater(
+          repository.resetLocalData(),
+          throwsA(
+            isA<RelayFailure>().having(
+              (failure) => failure.code,
+              'code',
+              RelayErrorCode.fromWire(code),
+            ),
+          ),
+        );
+        expect(await marker.exists(), isFalse);
+        expect(await database.readAsString(), 'healthy');
+      });
+
+      test('$code after the marker keeps a half-done reset', () async {
+        final database = File('${directory.path}/relay-a.db');
+        await database.writeAsString('damaged');
+        corruptThen(() async {
+          // Rust deletes the live database first, then fails on another file.
+          await database.delete();
+          throw bridge.BridgeError(code: code, message: '');
+        });
+        await expectLater(
+          repository.resetLocalData(),
+          throwsA(isA<RelayFailure>()),
+        );
+        expect(await marker.exists(), isTrue);
+      });
+    }
+
+    test('a failure after a finished reset reports that failure', () async {
+      final database = File('${directory.path}/relay-a.db');
+      corruptThen(() async {
+        await marker.delete();
+        await database.writeAsString('fresh');
+        throw const bridge.BridgeError(code: 'network', message: '');
+      });
+      await expectLater(
+        repository.resetLocalData(),
+        throwsA(
+          isA<RelayFailure>().having(
+            (failure) => failure.code,
+            'code',
+            RelayErrorCode.network,
+          ),
+        ),
+      );
+      expect(await marker.exists(), isFalse);
+      expect(await database.readAsString(), 'fresh');
+    });
+
+    test('account switch as the marker is written withdraws it', () async {
+      await File('${directory.path}/relay-a.db').writeAsString('damaged');
+      repository = BridgeChatRepository(
+        api: api,
+        keyStore: keyStore,
+        dataDirectory: () async => directory.path,
+        userId: 'a',
+        isCurrentAccount: () => !marker.existsSync(),
+      );
+      corruptThen(() async => api.openOutcomeResult);
+      await repository.resetLocalData();
+      expect(await marker.exists(), isFalse);
+      expect(api.openOutcomeCalls, 1);
+    });
+
+    for (final failed in [false, true]) {
+      test('account switch during the open withdraws a marker not used '
+          '(other account failed: $failed)', () async {
+        await File('${directory.path}/relay-a.db').writeAsString('damaged');
+        corruptThen(() async {
+          expect(await marker.exists(), isTrue);
+          currentAccount = false;
+          if (failed) {
+            throw const bridge.BridgeError(
+              code: 'storage_corrupt',
+              message: '',
+            );
+          }
+          return api.openOutcomeResult;
+        });
+        await repository.resetLocalData();
+        expect(await marker.exists(), isFalse);
+      });
+    }
+
+    test('failed open leaves marker and a later retry can finish', () async {
+      api.openOutcomeError = const bridge.BridgeError(
+        code: 'storage_unreadable',
+        message: '',
+      );
+      await expectLater(
+        repository.resetLocalData(),
+        throwsA(isA<RelayFailure>()),
+      );
+      expect(await marker.exists(), isTrue);
+      api.onOpenOutcome = () async {
+        await marker.delete();
+        return api.openOutcomeResult;
+      };
+      await repository.resetLocalData();
+      expect(await marker.exists(), isFalse);
+    });
+
+    test(
+      'account switch after marker keeps it for the original account',
+      () async {
+        api.onOpenOutcome = () async {
+          if (api.openOutcomeCalls == 1) {
+            throw const bridge.BridgeError(
+              code: 'storage_corrupt',
+              message: '',
+            );
+          }
+          expect(await marker.exists(), isTrue);
+          currentAccount = false;
+          return api.openOutcomeResult;
+        };
+        await repository.resetLocalData();
+        expect(await marker.exists(), isTrue);
+      },
+    );
   });
 
   group('storage recovery openOutcome (F11)', () {
