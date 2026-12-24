@@ -1005,6 +1005,484 @@ void _sessionStorageRegressions() {
     );
   });
 
+  // Regression: a secure-store read failure on restore must not sign out or
+  // clear the stored session; it offers a retry that recovers once readable.
+  test('restore shows restoreFailed and keeps the session when the store read throws', () async {
+    final auth = FakeAuthRepository();
+    final store = _ThrowingReadStore()
+      ..serverUrl = 'http://127.0.0.1:8080'
+      ..session = sampleSession();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    await controller.restore();
+
+    final failed = container.read(sessionControllerProvider);
+    expect(failed.status, SessionStatus.restoreFailed);
+    expect(failed.failure?.code, RelayErrorCode.storage);
+    expect(failed.serverConfigured, isTrue);
+    expect(store.session, isNotNull);
+    expect(store.clearCalls, 0);
+    expect(auth.restoreCalls, 0);
+
+    store.throwOnRead = false;
+    await controller.restore();
+
+    final recovered = container.read(sessionControllerProvider);
+    expect(recovered.status, SessionStatus.signedIn);
+    expect(recovered.identity?.userId, 'user-1');
+    expect(auth.restoreCalls, 1);
+  });
+
+  // Regression: a failed startup address read must surface as a retryable
+  // storage failure on restore, start no engine, send no session, and recover
+  // on retry on the saved server once storage is readable again.
+  test('startup address read failure surfaces on restore and retry signs in on the saved server', () async {
+    const saved = 'http://192.168.1.10:8080';
+    final bridge = FakeEngineBridge();
+    final store = _FailingStartupReadStore()
+      ..failReads = true
+      ..serverUrl = saved
+      ..session = sampleSession(serverUrl: saved);
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+    );
+    addTearDown(engine.dispose);
+    await engine.ensureStarted();
+
+    expect(engine.currentServerUrl, isNull);
+    expect(bridge.startedUrls, isEmpty);
+    expect(bridge.calls, ['init']);
+
+    final auth = FakeAuthRepository();
+    final container = _container(auth, store, engine: engine);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    await controller.restore();
+
+    final failed = container.read(sessionControllerProvider);
+    expect(failed.status, SessionStatus.restoreFailed);
+    expect(failed.failure?.code, RelayErrorCode.storage);
+    expect(auth.restoreCalls, 0);
+    expect(bridge.startedUrls, isEmpty);
+    expect(store.session, isNotNull);
+    expect(store.clearCalls, 0);
+
+    store.failReads = false;
+    await controller.restore();
+
+    final restored = container.read(sessionControllerProvider);
+    expect(restored.status, SessionStatus.signedIn);
+    expect(restored.identity?.serverUrl, saved);
+    expect(auth.restoreCalls, 1);
+    expect(bridge.startedUrls, [saved]);
+    expect(engine.currentServerUrl, saved);
+  });
+
+  test(
+    'sign out works from startup address read failure while reads fail',
+    () async {
+      final bridge = FakeEngineBridge();
+      final store = _FailingStartupReadStore()
+        ..failReads = true
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = sampleSession();
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+
+      final auth = FakeAuthRepository();
+      final container = _container(auth, store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+      await controller.restore();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.restoreFailed,
+      );
+
+      await controller.logout();
+
+      final signedOut = container.read(sessionControllerProvider);
+      expect(signedOut.status, SessionStatus.signedOut);
+      expect(store.session, isNull);
+      expect(auth.logoutCalls, 0);
+      expect(bridge.startedUrls, isEmpty);
+    },
+  );
+
+  test('address-only startup read failure without a session reaches restore and retry opens Welcome on the saved server', () async {
+    const saved = 'http://192.168.1.10:8080';
+    final bridge = FakeEngineBridge();
+    final store = _ThrowingUrlReadStore()
+      ..throwOnReadUrl = true
+      ..serverUrl = saved;
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+    );
+    addTearDown(engine.dispose);
+    await engine.ensureStarted();
+    expect(engine.currentServerUrl, isNull);
+    expect(bridge.startedUrls, isEmpty);
+
+    final auth = FakeAuthRepository();
+    final container = _container(auth, store, engine: engine);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    await controller.restore();
+
+    final failed = container.read(sessionControllerProvider);
+    expect(failed.status, SessionStatus.restoreFailed);
+    expect(failed.failure?.code, RelayErrorCode.storage);
+    expect(auth.restoreCalls, 0);
+    expect(auth.loginCalls, 0);
+    expect(auth.registerCalls, 0);
+    expect(bridge.startedUrls, isEmpty);
+
+    store.throwOnReadUrl = false;
+    await controller.restore();
+
+    final next = container.read(sessionControllerProvider);
+    expect(next.status, SessionStatus.signedOut);
+    expect(next.serverConfigured, isTrue);
+    expect(engine.currentServerUrl, saved);
+    expect(bridge.startedUrls, [saved]);
+
+    final serverUrl = await controller.savedServerUrl();
+    expect(serverUrl, saved);
+    final ok = await controller.login(
+      serverUrl: serverUrl,
+      handle: 'alice',
+      password: 'password123',
+    );
+    expect(ok, isTrue);
+    expect(auth.loginCalls, 1);
+    expect(auth.lastServerUrl, saved);
+  });
+
+  for (final failure in [
+    RelayErrorCode.internal,
+    RelayErrorCode.unauthorized,
+  ]) {
+    test(
+      'address recovery retries an engine start failure: $failure',
+      () async {
+        const saved = 'http://192.168.1.10:8080';
+        final bridge = _FailingStartBridge();
+        final store = _ThrowingUrlReadStore()
+          ..throwOnReadUrl = true
+          ..serverUrl = saved;
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+        final auth = FakeAuthRepository();
+        final container = _container(auth, store, engine: engine);
+        final controller = container.read(sessionControllerProvider.notifier);
+        await controller.restore();
+        expect(
+          container.read(sessionControllerProvider).status,
+          SessionStatus.restoreFailed,
+        );
+
+        store.throwOnReadUrl = false;
+        bridge.failure = RelayFailure(failure);
+        await controller.restore();
+        expect(
+          container.read(sessionControllerProvider).status,
+          SessionStatus.restoreFailed,
+        );
+        expect(
+          container.read(sessionControllerProvider).failure?.code,
+          failure,
+        );
+        expect(engine.serverUrlReadFailed, isTrue);
+        expect(store.clearCalls, 0);
+
+        bridge.failure = null;
+        await controller.restore();
+        expect(
+          container.read(sessionControllerProvider).status,
+          SessionStatus.signedOut,
+        );
+        expect(
+          container.read(sessionControllerProvider).serverConfigured,
+          isTrue,
+        );
+        expect(engine.serverUrlReadFailed, isFalse);
+        expect(bridge.startedUrls, [saved]);
+        expect(store.clearCalls, 0);
+        expect(auth.restoreCalls, 0);
+      },
+    );
+  }
+
+  test(
+    'address recovery retries a failed address write and listens for rotation',
+    () async {
+      const saved = 'http://192.168.1.10:8080';
+      final bridge = FakeEngineBridge();
+      final store = _ThrowingUrlReadStore()
+        ..throwOnReadUrl = true
+        ..serverUrl = saved;
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final container = _container(FakeAuthRepository(), store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+      await controller.restore();
+
+      store
+        ..throwOnReadUrl = false
+        ..throwOnWriteUrl = true;
+      await controller.restore();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.restoreFailed,
+      );
+      expect(
+        container.read(sessionControllerProvider).failure?.code,
+        RelayErrorCode.internal,
+      );
+      expect(engine.serverUrlReadFailed, isTrue);
+      expect(store.clearCalls, 0);
+
+      store.throwOnWriteUrl = false;
+      await controller.restore();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+      expect(engine.serverUrlReadFailed, isFalse);
+      expect(bridge.startedUrls, [saved]);
+      bridge.emit(EngineSessionEvent.rotated(sampleSession(serverUrl: saved)));
+      await Future<void>.delayed(Duration.zero);
+      await engine.flushEvents();
+      expect(store.session?.serverUrl, saved);
+      expect(store.writeCalls, 1);
+    },
+  );
+
+  test(
+    'invalid saved address after a read failure asks for a server',
+    () async {
+      const saved = 'bad-url';
+      final bridge = FakeEngineBridge()..invalidUrls.add(saved);
+      final store = _ThrowingUrlReadStore()
+        ..throwOnReadUrl = true
+        ..serverUrl = saved;
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final container = _container(FakeAuthRepository(), store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+      await controller.restore();
+      store.throwOnReadUrl = false;
+      await controller.restore();
+      final state = container.read(sessionControllerProvider);
+      expect(state.status, SessionStatus.signedOut);
+      expect(state.serverConfigured, isFalse);
+      expect(state.failure, isNull);
+      expect(store.clearCalls, 0);
+      expect(store.serverUrl, saved);
+      expect(engine.serverUrlReadFailed, isTrue);
+      expect(bridge.startedUrls, isEmpty);
+
+      store.serverUrl = 'http://127.0.0.1:8080';
+      await controller.restore();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+      expect(
+        container.read(sessionControllerProvider).serverConfigured,
+        isTrue,
+      );
+      expect(engine.serverUrlReadFailed, isFalse);
+      expect(bridge.startedUrls, [store.serverUrl]);
+      expect(store.clearCalls, 0);
+    },
+  );
+
+  test(
+    'a recovery read with no saved address clears the read failure',
+    () async {
+      debugDefaultServerUrlOverride = '';
+      addTearDown(() => debugDefaultServerUrlOverride = null);
+      final store = _ThrowingUrlReadStore()..throwOnReadUrl = true;
+      final engine = EngineService(
+        bridge: FakeEngineBridge(),
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final container = _container(FakeAuthRepository(), store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+      await controller.restore();
+      store.throwOnReadUrl = false;
+      await controller.restore();
+      expect(engine.serverUrlReadFailed, isFalse);
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+      expect(
+        container.read(sessionControllerProvider).serverConfigured,
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'sign out works from an address-only startup read failure while reads fail',
+    () async {
+      const saved = 'http://192.168.1.10:8080';
+      final bridge = FakeEngineBridge();
+      final store = _ThrowingUrlReadStore()
+        ..throwOnReadUrl = true
+        ..serverUrl = saved;
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+
+      final auth = FakeAuthRepository();
+      final container = _container(auth, store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+      await controller.restore();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.restoreFailed,
+      );
+
+      await controller.logout();
+
+      final signedOut = container.read(sessionControllerProvider);
+      expect(signedOut.status, SessionStatus.signedOut);
+      expect(store.session, isNull);
+      expect(auth.logoutCalls, 0);
+      expect(bridge.startedUrls, isEmpty);
+    },
+  );
+
+  test(
+    'sign out after a recovery whose address write failed keeps the server',
+    () async {
+      const saved = 'http://192.168.1.10:8080';
+      final store = _ThrowingUrlReadStore()
+        ..throwOnReadUrl = true
+        ..serverUrl = saved
+        ..session = sampleSession(serverUrl: saved);
+      final engine = EngineService(
+        bridge: FakeEngineBridge(),
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final container = _container(FakeAuthRepository(), store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+      await controller.restore();
+      store
+        ..throwOnReadUrl = false
+        ..throwOnWriteUrl = true;
+      await controller.restore();
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.restoreFailed,
+      );
+
+      await controller.logout();
+
+      final signedOut = container.read(sessionControllerProvider);
+      expect(signedOut.status, SessionStatus.signedOut);
+      expect(signedOut.serverConfigured, isTrue);
+      expect(store.session, isNull);
+    },
+  );
+
+  test('sign out with no stored session leaves the engine alone', () async {
+    final bridge = FakeEngineBridge();
+    final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+    );
+    addTearDown(engine.dispose);
+    await engine.ensureStarted();
+    final auth = FakeAuthRepository()
+      ..engineIdentity = sampleSession().identity;
+    final container = _container(auth, store, engine: engine);
+
+    await container.read(sessionControllerProvider.notifier).logout();
+
+    expect(bridge.calls, isNot(contains('shutdown')));
+    expect(auth.logoutCalls, 0);
+  });
+
+  test('address-only startup read failure with a stored session recovers on the saved server', () async {
+    const saved = 'http://192.168.1.10:8080';
+    final bridge = FakeEngineBridge();
+    final store = _ThrowingUrlReadStore()
+      ..throwOnReadUrl = true
+      ..serverUrl = saved
+      ..session = sampleSession(serverUrl: saved);
+    final engine = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+    );
+    addTearDown(engine.dispose);
+    await engine.ensureStarted();
+    expect(engine.currentServerUrl, isNull);
+
+    final auth = FakeAuthRepository();
+    final container = _container(auth, store, engine: engine);
+    final controller = container.read(sessionControllerProvider.notifier);
+
+    await controller.restore();
+
+    final failed = container.read(sessionControllerProvider);
+    expect(failed.status, SessionStatus.restoreFailed);
+    expect(failed.failure?.code, RelayErrorCode.storage);
+    expect(auth.restoreCalls, 0);
+    expect(store.session, isNotNull);
+    expect(bridge.startedUrls, isEmpty);
+
+    store.throwOnReadUrl = false;
+    await controller.restore();
+
+    final restored = container.read(sessionControllerProvider);
+    expect(restored.status, SessionStatus.signedIn);
+    expect(restored.identity?.serverUrl, saved);
+    expect(auth.restoreCalls, 1);
+    expect(bridge.startedUrls, [saved]);
+    expect(engine.currentServerUrl, saved);
+  });
+
   // Regression: storage write failures must propagate out of _enqueueStorage so
   // login/restore/saveServerUrl never report success without persisting, and
   // the queue stays usable afterwards (cubic P1, agy6 #1).
@@ -1547,9 +2025,29 @@ class _ThrowingClearStore extends FakeSessionStore {
 
 /// A store whose session read fails, as a locked keychain can.
 class _ThrowingReadStore extends FakeSessionStore {
+  bool throwOnRead = true;
+
   @override
   Future<StoredSession?> readSession() async {
-    throw StateError('keychain locked');
+    if (throwOnRead) throw StateError('keychain locked');
+    return super.readSession();
+  }
+}
+
+/// A store whose session and server reads fail, as a locked keychain can.
+class _FailingStartupReadStore extends FakeSessionStore {
+  bool failReads = false;
+
+  @override
+  Future<StoredSession?> readSession() async {
+    if (failReads) throw StateError('keychain locked');
+    return super.readSession();
+  }
+
+  @override
+  Future<String?> readServerUrl() async {
+    if (failReads) throw StateError('keychain locked');
+    return super.readServerUrl();
   }
 }
 
@@ -1575,11 +2073,37 @@ class _GatedReadStore extends FakeSessionStore {
 /// A store whose server URL read can be made to fail.
 class _ThrowingUrlReadStore extends FakeSessionStore {
   bool throwOnReadUrl = false;
+  bool throwOnWriteUrl = false;
 
   @override
   Future<String?> readServerUrl() async {
     if (throwOnReadUrl) throw StateError('secret-url-in-exception');
     return super.readServerUrl();
+  }
+
+  @override
+  Future<void> writeServerUrl(String value) async {
+    if (throwOnWriteUrl) throw StateError('keychain write failed');
+    await super.writeServerUrl(value);
+  }
+}
+
+class _FailingStartBridge extends FakeEngineBridge {
+  RelayFailure? failure;
+
+  @override
+  void start({
+    required String serverUrl,
+    required String platform,
+    String? deviceName,
+  }) {
+    final error = failure;
+    if (error != null) throw error;
+    super.start(
+      serverUrl: serverUrl,
+      platform: platform,
+      deviceName: deviceName,
+    );
   }
 }
 

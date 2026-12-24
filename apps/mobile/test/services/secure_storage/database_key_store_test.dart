@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/services/secure_storage/database_key_store.dart';
@@ -12,6 +12,7 @@ class _FakeKeyValueStore implements SecureKeyValueStore {
   final Map<String, String> values = {};
   int readCount = 0;
   int writeCount = 0;
+  int deleteCount = 0;
   Object? readError;
   Object? writeError;
 
@@ -36,7 +37,10 @@ class _FakeKeyValueStore implements SecureKeyValueStore {
   }
 
   @override
-  Future<void> delete(String key) async => values.remove(key);
+  Future<void> delete(String key) async {
+    deleteCount += 1;
+    values.remove(key);
+  }
 }
 
 class _SequentialRandom implements Random {
@@ -237,6 +241,27 @@ void main() {
       expect(keyValue.writeCount, 1);
     },
   );
+
+  test('a failed key read writes no key and deletes nothing', () async {
+    for (final existing in [null, 'existing-key-bytes']) {
+      final keyValue = _FakeKeyValueStore()
+        ..readError = PlatformException(code: 'storage_unreadable');
+      if (existing != null) keyValue.values[storageKey] = existing;
+      final store = SecureDatabaseKeyStore(
+        keyValue,
+        random: _SequentialRandom(1),
+      );
+
+      await expectLater(
+        store.readOrCreate(),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(keyValue.values[storageKey], existing);
+      expect(keyValue.values.containsKey(storageKey), existing != null);
+      expect(keyValue.writeCount, 0);
+      expect(keyValue.deleteCount, 0);
+    }
+  });
 
   test('delete clears the cached key so subsequent readOrCreate generates a new key', () async {
     final keyValue = _FakeKeyValueStore();

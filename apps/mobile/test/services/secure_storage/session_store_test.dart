@@ -1,18 +1,28 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/services/secure_storage/secure_key_value_store.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 class FakeKeyValueStore implements SecureKeyValueStore {
   final Map<String, String> values = {};
+  int deleteCount = 0;
+  Object? readError;
 
   @override
-  Future<String?> read(String key) async => values[key];
+  Future<String?> read(String key) async {
+    final error = readError;
+    if (error != null) throw error;
+    return values[key];
+  }
 
   @override
   Future<void> write(String key, String value) async => values[key] = value;
 
   @override
-  Future<void> delete(String key) async => values.remove(key);
+  Future<void> delete(String key) async {
+    deleteCount += 1;
+    values.remove(key);
+  }
 }
 
 void main() {
@@ -82,5 +92,22 @@ void main() {
 
     expect(await store.readSession(), isNull);
     expect(keyValue.values.containsKey('relay.session'), isFalse);
+  });
+
+  test('storage read failures propagate without deleting entries', () async {
+    final keyValue = FakeKeyValueStore()
+      ..readError = PlatformException(code: 'storage_unreadable')
+      ..values['relay.session'] =
+          '{"user_id":"user-1","device_id":"device-1",'
+          '"session_id":"session-1","refresh_token":"secret",'
+          '"server_url":"http://127.0.0.1:8080"}'
+      ..values['relay.server_url'] = 'http://127.0.0.1:8080';
+    final store = SecureSessionStore(keyValue);
+
+    await expectLater(store.readSession(), throwsA(isA<PlatformException>()));
+    await expectLater(store.readServerUrl(), throwsA(isA<PlatformException>()));
+    expect(keyValue.values['relay.session'], isNotNull);
+    expect(keyValue.values['relay.server_url'], 'http://127.0.0.1:8080');
+    expect(keyValue.deleteCount, 0);
   });
 }

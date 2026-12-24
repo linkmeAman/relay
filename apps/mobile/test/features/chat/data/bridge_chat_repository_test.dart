@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/bridge/generated/api.dart' as bridge;
@@ -389,15 +389,24 @@ class _FakeKeyStore implements DatabaseKeyStore {
   /// so concurrent first calls are genuinely in flight together.
   Completer<void>? gate;
 
+  /// When set, `readOrCreate` fails with this error.
+  Object? readError;
+
+  int deleteCalls = 0;
+
   @override
   Future<Uint8List> readOrCreate() async {
     final pending = gate;
     if (pending != null) await pending.future;
+    final error = readError;
+    if (error != null) throw error;
     return Uint8List.fromList(key);
   }
 
   @override
-  Future<void> delete() async {}
+  Future<void> delete() async {
+    deleteCalls += 1;
+  }
 }
 
 /// The timeline's messages alone, for tests about what a window holds.
@@ -547,6 +556,33 @@ void main() {
     expect(await repository.watchConversations().first, hasLength(1));
     expect(api.configureCalls, 2);
   });
+
+  test(
+    'a failed database key read is a storage error and retries cleanly',
+    () async {
+      keyStore.readError = PlatformException(code: 'storage_unreadable');
+
+      await expectLater(
+        repository.watchConversations().first,
+        throwsA(
+          isA<RelayFailure>().having(
+            (failure) => failure.code,
+            'code',
+            RelayErrorCode.storage,
+          ),
+        ),
+      );
+      expect(api.configureCalls, 0);
+      expect(keyStore.deleteCalls, 0);
+
+      keyStore.readError = null;
+      api.summaries = [summary()];
+
+      expect(await repository.watchConversations().first, hasLength(1));
+      expect(api.configureCalls, 1);
+      expect(keyStore.deleteCalls, 0);
+    },
+  );
 
   test('refreshes conversations without duplicating concurrent calls and re-emits on each change kind (F9)', () async {
     api.summaries = [summary()];

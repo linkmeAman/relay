@@ -114,7 +114,14 @@ class _App {
 class _GatedStore extends FakeSessionStore {
   Completer<void>? readGate;
   bool readFails = false;
+  bool addressReadFails = false;
   bool writeFails = false;
+
+  @override
+  Future<String?> readServerUrl() async {
+    if (addressReadFails) throw StateError('storage');
+    return super.readServerUrl();
+  }
 
   @override
   Future<StoredSession?> readSession() async {
@@ -127,6 +134,35 @@ class _GatedStore extends FakeSessionStore {
   Future<void> writeSession(StoredSession value) async {
     if (writeFails) throw StateError('storage');
     return super.writeSession(value);
+  }
+}
+
+/// A store whose session reads work while its saved-address read can fail.
+class _FailingAddressReadStore extends FakeSessionStore {
+  bool readFails = false;
+
+  @override
+  Future<String?> readServerUrl() async {
+    if (readFails) throw StateError('keychain locked');
+    return super.readServerUrl();
+  }
+}
+
+/// A store whose reads fail until [readFails] is cleared, like a locked
+/// keychain, while deletes still work.
+class _FailingStartupReadStore extends FakeSessionStore {
+  bool readFails = false;
+
+  @override
+  Future<StoredSession?> readSession() async {
+    if (readFails) throw StateError('keychain locked');
+    return super.readSession();
+  }
+
+  @override
+  Future<String?> readServerUrl() async {
+    if (readFails) throw StateError('keychain locked');
+    return super.readServerUrl();
   }
 }
 
@@ -143,6 +179,8 @@ class _SignedInEngineBridge extends FakeEngineBridge {
 
   /// The one refresh token the server accepts.
   late String validToken;
+
+  SessionIdentity? get heldIdentity => _held?.identity;
 
   void hold(StoredSession session) {
     validToken = session.refreshToken;
@@ -180,6 +218,14 @@ class _SignedInEngineBridge extends FakeEngineBridge {
     return next;
   }
 
+  /// Drops the credentials, like `EngineRuntime::shutdown`.
+  @override
+  void shutdown() {
+    _held = null;
+    socketOpen = false;
+    super.shutdown();
+  }
+
   @override
   void pause() {
     super.pause();
@@ -209,6 +255,15 @@ class _EngineAuthRepository extends FakeAuthRepository {
   }) async {
     await super.restore(serverUrl: serverUrl, session: session);
     return _engine.restore(session);
+  }
+
+  /// Asks the engine itself, attached or not; a stopped one has no account.
+  @override
+  Future<SessionIdentity?> signedInIdentity() async {
+    if (_engine.state == FakeEngineState.stopped) {
+      throw const RelayFailure(RelayErrorCode.invalidInput, 'invalid state');
+    }
+    return _engine.heldIdentity;
   }
 }
 
@@ -500,6 +555,265 @@ void main() {
       expect(find.byType(WelcomeScreen), findsOneWidget);
       expect(find.text('Devices'), findsNothing);
     });
+
+    testWidgets(
+      'a failed startup address read reaches restore and retry signs in on the saved server',
+      (tester) async {
+        const saved = 'http://192.168.1.10:8080';
+        final bridge = FakeEngineBridge();
+        final store = _FailingStartupReadStore()
+          ..readFails = true
+          ..serverUrl = saved
+          ..session = sampleSession(serverUrl: saved);
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+        expect(bridge.startedUrls, isEmpty);
+        expect(engine.currentServerUrl, isNull);
+
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+
+        expect(app.location, AppRoutes.restore);
+        expect(find.byType(RestoreScreen), findsOneWidget);
+        expect(find.widgetWithText(FilledButton, 'Try again'), findsOneWidget);
+        expect(find.text('Sign out'), findsOneWidget);
+        expect(app.auth.restoreCalls, 0);
+        expect(bridge.startedUrls, isEmpty);
+
+        store.readFails = false;
+        await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
+        await tester.pumpAndSettle();
+
+        expect(app.location, AppRoutes.chats);
+        expect(app.auth.restoreCalls, 1);
+        expect(bridge.startedUrls, [saved]);
+        expect(engine.currentServerUrl, saved);
+      },
+    );
+
+    testWidgets('sign out works from a startup read failure', (tester) async {
+      final bridge = FakeEngineBridge();
+      final store = _FailingStartupReadStore()
+        ..readFails = true
+        ..serverUrl = 'http://127.0.0.1:8080'
+        ..session = sampleSession();
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final app = _App(store: store, engine: engine);
+      await app.pump(tester);
+      expect(app.location, AppRoutes.restore);
+
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(TextButton, 'Sign out'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(app.location, AppRoutes.welcome);
+      expect(find.byType(WelcomeScreen), findsOneWidget);
+      expect(store.session, isNull);
+      expect(bridge.startedUrls, isEmpty);
+    });
+
+    testWidgets(
+      'an address-only startup read failure without a session reaches restore and retry opens Welcome on the saved server',
+      (tester) async {
+        const saved = 'http://192.168.1.10:8080';
+        final bridge = FakeEngineBridge();
+        final store = _FailingAddressReadStore()
+          ..readFails = true
+          ..serverUrl = saved;
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+        expect(bridge.startedUrls, isEmpty);
+        expect(engine.currentServerUrl, isNull);
+
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+
+        expect(app.location, AppRoutes.restore);
+        expect(find.byType(RestoreScreen), findsOneWidget);
+        expect(find.widgetWithText(FilledButton, 'Try again'), findsOneWidget);
+        expect(find.text('Sign out'), findsOneWidget);
+        expect(app.auth.restoreCalls, 0);
+        expect(app.auth.loginCalls, 0);
+        expect(app.auth.registerCalls, 0);
+        expect(bridge.startedUrls, isEmpty);
+
+        store.readFails = false;
+        await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
+        await tester.pumpAndSettle();
+
+        expect(app.location, AppRoutes.welcome);
+        expect(find.byType(WelcomeScreen), findsOneWidget);
+        expect(
+          app.container.read(sessionControllerProvider).serverConfigured,
+          isTrue,
+        );
+        expect(bridge.startedUrls, [saved]);
+        expect(engine.currentServerUrl, saved);
+        expect(find.text('Server: 192.168.1.10:8080'), findsOneWidget);
+        expect(app.auth.loginCalls, 0);
+
+        await tester.tap(find.text('I already have an account'));
+        await tester.pumpAndSettle();
+        expect(app.location, AppRoutes.signIn);
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Username'),
+          'alice',
+        );
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Password'),
+          'password123',
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+        await tester.pumpAndSettle();
+
+        expect(app.location, AppRoutes.chats);
+        expect(app.auth.loginCalls, 1);
+        expect(app.auth.lastServerUrl, saved);
+      },
+    );
+
+    testWidgets(
+      'sign out works from an address-only startup read failure while reads fail',
+      (tester) async {
+        const saved = 'http://192.168.1.10:8080';
+        final bridge = FakeEngineBridge();
+        final store = _FailingAddressReadStore()
+          ..readFails = true
+          ..serverUrl = saved;
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+        expect(app.location, AppRoutes.restore);
+
+        await tester.tap(find.text('Sign out'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.widgetWithText(TextButton, 'Sign out'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(app.location, AppRoutes.welcome);
+        expect(find.byType(WelcomeScreen), findsOneWidget);
+        expect(store.session, isNull);
+        expect(app.auth.logoutCalls, 0);
+        expect(bridge.startedUrls, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'an address-only startup read failure with a stored session reaches restore and retry signs in',
+      (tester) async {
+        const saved = 'http://192.168.1.10:8080';
+        final bridge = FakeEngineBridge();
+        final store = _FailingAddressReadStore()
+          ..readFails = true
+          ..serverUrl = saved
+          ..session = sampleSession(serverUrl: saved);
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+        expect(bridge.startedUrls, isEmpty);
+        expect(engine.currentServerUrl, isNull);
+
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+
+        expect(app.location, AppRoutes.restore);
+        expect(find.byType(RestoreScreen), findsOneWidget);
+        expect(app.auth.restoreCalls, 0);
+        expect(store.session, isNotNull);
+        expect(bridge.startedUrls, isEmpty);
+
+        store.readFails = false;
+        await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
+        await tester.pumpAndSettle();
+
+        expect(app.location, AppRoutes.chats);
+        expect(app.auth.restoreCalls, 1);
+        expect(bridge.startedUrls, [saved]);
+        expect(engine.currentServerUrl, saved);
+      },
+    );
+
+    testWidgets(
+      'sign out after a recovered address read and a failed restore shows the server on Welcome',
+      (tester) async {
+        const saved = 'http://192.168.1.10:8080';
+        final store = _FailingAddressReadStore()
+          ..readFails = true
+          ..serverUrl = saved
+          ..session = sampleSession(serverUrl: saved);
+        final engine = EngineService(
+          bridge: FakeEngineBridge(),
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+        expect(app.location, AppRoutes.restore);
+
+        store.readFails = false;
+        app.auth.failures['restore'] = const RelayFailure(
+          RelayErrorCode.internal,
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
+        await tester.pumpAndSettle();
+        expect(app.location, AppRoutes.restore);
+        expect(app.auth.restoreCalls, 1);
+        expect(engine.currentServerUrl, saved);
+
+        await tester.tap(find.text('Sign out'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.widgetWithText(TextButton, 'Sign out'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(app.location, AppRoutes.welcome);
+        expect(store.session, isNull);
+        expect(find.text('Server: 192.168.1.10:8080'), findsOneWidget);
+      },
+    );
 
     testWidgets(
       'restored session redirects to chats and sign out returns to welcome',
@@ -1048,7 +1362,7 @@ void main() {
       (
         'a storage error',
         () => store.readFails = true,
-        SessionStatus.signedOut,
+        SessionStatus.restoreFailed,
       ),
       (
         'a session of another server',
@@ -1088,6 +1402,7 @@ void main() {
           background(tester);
           foreground(tester);
           expect(resumes(), 0);
+          store.readFails = false;
           auth
             ..failures.clear()
             ..restoreGate = null;
@@ -1179,6 +1494,94 @@ void main() {
       expect(signedIn.socketOpen, isTrue);
       expect(store.session?.refreshToken, signedIn.validToken);
     });
+
+    /// Reopens on an engine that still holds its session, with the failing
+    /// reads set by [arrange], and signs out from the restore screen.
+    Future<(_App, _SignedInEngineBridge)> signOutFromRestore(
+      WidgetTester tester,
+      void Function() arrange,
+    ) async {
+      final signedIn = _SignedInEngineBridge();
+      bridge = signedIn;
+      auth = _EngineAuthRepository(signedIn);
+      final app = await reopen(
+        tester,
+        state: AppLifecycleState.resumed,
+        started: false,
+      );
+      arrange();
+      await engine.ensureStarted();
+      await app.pump(tester);
+      expect(app.location, AppRoutes.restore);
+      expect(signedIn.heldIdentity, isNotNull);
+
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(TextButton, 'Sign out'),
+        ),
+      );
+      // Ending an attached engine cancels a native stream, which completes
+      // outside the test's fake clock.
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.welcome);
+      expect(store.session, isNull);
+      return (app, signedIn);
+    }
+
+    for (final (name, serverUrl) in [
+      ('the same server', 'http://127.0.0.1:8080'),
+      ('another server', 'http://127.0.0.1:9090'),
+    ]) {
+      testWidgets('signed out while the address is unreadable, saving $name '
+          'does not sign in again', (tester) async {
+        final (app, signedIn) = await signOutFromRestore(
+          tester,
+          () => store.addressReadFails = true,
+        );
+        store.addressReadFails = false;
+
+        final saved = await app.container
+            .read(sessionControllerProvider.notifier)
+            .saveServerUrl(serverUrl);
+        await engine.flushEvents();
+        await tester.pumpAndSettle();
+
+        expect(saved, ServerSaveResult.saved);
+        expect(store.session, isNull);
+        expect(status(app), SessionStatus.signedOut);
+        expect(app.location, AppRoutes.welcome);
+        expect(signedIn.heldIdentity, isNull);
+        expect(engine.currentServerUrl, serverUrl);
+        expect(bridge.startedUrls.last, serverUrl);
+        expect(store.serverUrl, serverUrl);
+      });
+    }
+
+    for (final (name, addressReadFails) in [
+      ('a started', false),
+      ('an unattached', true),
+    ]) {
+      testWidgets('sign out ends $name engine when the session is unreadable', (
+        tester,
+      ) async {
+        final (_, signedIn) = await signOutFromRestore(
+          tester,
+          () => store
+            ..readFails = true
+            ..addressReadFails = addressReadFails,
+        );
+        expect(signedIn.heldIdentity, isNull);
+        expect(bridge.calls.where((call) => call == 'shutdown'), hasLength(1));
+        expect(
+          engine.currentServerUrl,
+          addressReadFails ? isNull : store.serverUrl,
+        );
+      });
+    }
 
     testWidgets('a held onResume still writes a rotation storage refused', (
       tester,

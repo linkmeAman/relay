@@ -139,6 +139,7 @@ class EngineService {
   bool _pauseWanted = false;
   bool _restarting = false;
   String? _startedServerUrl;
+  bool _serverUrlReadFailed = false;
   int _sessionGeneration = 0;
   StreamSubscription<EngineSessionEvent>? _sessionSub;
   Future<void> _startQueue = Future<void>.value();
@@ -192,6 +193,14 @@ class EngineService {
 
   String? get currentServerUrl => _startedServerUrl;
 
+  /// Whether the last startup read of the saved address failed, so the engine
+  /// was left unstarted for restore to read it again and report a storage
+  /// failure if it still cannot.
+  bool get serverUrlReadFailed => _serverUrlReadFailed;
+
+  /// Records a successful recovery read that found no saved address.
+  void noteMissingServerUrl() => _serverUrlReadFailed = false;
+
   /// Whether the engine holds a usable server URL; false when startup had none,
   /// so the app starts anyway and asks for one (`ADR-033` §2).
   bool get serverConfigured => _startedServerUrl != null;
@@ -212,10 +221,28 @@ class EngineService {
 
   Future<void> _ensureStartedImpl(String? serverUrl) async {
     await init();
+    String? savedServerUrl;
+    if (serverUrl == null) {
+      try {
+        savedServerUrl = await _sessionStore.readServerUrl();
+        if (savedServerUrl == null || savedServerUrl.isEmpty) {
+          _serverUrlReadFailed = false;
+        }
+      } on Object catch (error) {
+        _serverUrlReadFailed = true;
+        // The type only: storage errors may echo stored values (SEC-001).
+        debugPrint(
+          'EngineService: reading the server URL failed '
+          '(${error.runtimeType})',
+        );
+        // Start nothing without the saved address: restore reports the
+        // storage failure with retry and sign out instead of a dead-end
+        // startup error (ADR-033).
+        return;
+      }
+    }
     final targetUrl =
-        serverUrl ??
-        await _sessionStore.readServerUrl() ??
-        SecureSessionStore.defaultServerUrl;
+        serverUrl ?? savedServerUrl ?? SecureSessionStore.defaultServerUrl;
     if (targetUrl.isEmpty) {
       // A release build has no default server; start nothing, and let the
       // session controller report "no server" (`ADR-033` §2).
@@ -223,6 +250,11 @@ class EngineService {
       return;
     }
     if (_startedServerUrl == targetUrl) {
+      if (_sessionSub == null) {
+        await _sessionStore.writeServerUrl(targetUrl);
+        await _attachSessionStream();
+      }
+      _serverUrlReadFailed = false;
       return;
     }
 
@@ -270,6 +302,7 @@ class EngineService {
       await _sessionStore.writeServerUrl(activeUrl);
     }
     await _attachSessionStream();
+    _serverUrlReadFailed = false;
   }
 
   Future<void> _attachSessionStream() async {
@@ -567,6 +600,10 @@ class EngineService {
   /// the same server signed out. Events still queued from the old session are
   /// ignored, so a late rotation can't put credentials back into storage.
   /// Pending sends stay in the local database.
+  ///
+  /// An engine this service never attached to is shut down too, and not
+  /// started again: it may hold a session from before the app was reopened
+  /// (CE-010). Shutting down a stopped engine changes nothing.
   Future<void> endLocalSession() {
     final next = _startQueue.then((_) => _endLocalSessionImpl());
     _startQueue = next.catchError((Object _) {});
@@ -580,9 +617,6 @@ class EngineService {
     _unpersisted = null;
     _setCredentialsUnsaved(false);
     final serverUrl = _startedServerUrl;
-    if (serverUrl == null) {
-      return;
-    }
     _restarting = true;
     final cancellation = _sessionSub?.cancel();
     _sessionSub = null;
@@ -593,6 +627,7 @@ class EngineService {
       _restarting = false;
     }
     await cancellation;
+    if (serverUrl == null) return;
     _bridge.start(
       serverUrl: serverUrl,
       platform: _platform,

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Minimal key/value boundary around `flutter_secure_storage`, so the session
@@ -12,9 +13,18 @@ abstract class SecureKeyValueStore {
 
 class FlutterSecureKeyValueStore implements SecureKeyValueStore {
   FlutterSecureKeyValueStore([FlutterSecureStorage? storage])
-    : _storage = storage ?? const FlutterSecureStorage();
+    : _storage =
+          storage ??
+          const FlutterSecureStorage(
+            // Android clears all stored values on a read error by default,
+            // which would delete the chat database key and session.
+            aOptions: AndroidOptions(resetOnError: false),
+          );
 
   final FlutterSecureStorage _storage;
+
+  @visibleForTesting
+  FlutterSecureStorage get storage => _storage;
 
   @override
   Future<String?> read(String key) => _storage.read(key: key);

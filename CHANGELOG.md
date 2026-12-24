@@ -6,6 +6,8 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ### Fixed
 - Local chat operations no longer wait for unrelated authenticated requests.
+- Android secure-storage read errors now show a retryable error instead of deleting stored keys or signing you out.
+- Android backup and device transfer are disabled so restored devices don't inherit unusable encrypted storage.
 
 ## [0.1.1] - 2026-12-11
 

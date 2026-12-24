@@ -115,14 +115,29 @@ void main() {
     expect(seenStore, same(store));
   });
 
+  test(
+    'a failed stored server read starts no engine so restore can report it',
+    () async {
+      final bridge = FakeEngineBridge();
+      final store = _FailingReadServerStore()
+        ..serverUrl = 'http://127.0.0.1:8080';
+      final services = await bootstrap(
+        sessionStore: store,
+        bridge: bridge,
+        platform: 'android',
+        deviceName: 'Relay Android',
+      );
+      addTearDown(services.engineService.dispose);
+
+      expect(services.engineService.serverConfigured, isFalse);
+      expect(services.engineService.currentServerUrl, isNull);
+      expect(bridge.startedUrls, isEmpty);
+      expect(bridge.calls, ['init']);
+    },
+  );
+
   for (final (name, store, bridge, code) in [
     ('init', FakeSessionStore(), _FailingInitBridge(), RelayErrorCode.internal),
-    (
-      'storage',
-      _FailingReadServerStore(),
-      FakeEngineBridge(),
-      RelayErrorCode.storage,
-    ),
     (
       'engine start',
       FakeSessionStore()..serverUrl = 'https://example.test',

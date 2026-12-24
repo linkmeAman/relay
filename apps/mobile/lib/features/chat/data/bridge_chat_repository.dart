@@ -458,7 +458,12 @@ class BridgeChatRepository implements ChatRepository {
   }
 
   Future<void> _configure() async {
-    final dbKey = _dbKey ??= await _keyStore.readOrCreate();
+    final List<int> dbKey;
+    try {
+      dbKey = _dbKey ??= await _keyStore.readOrCreate();
+    } on Object {
+      throw const RelayFailure(RelayErrorCode.storage);
+    }
     final dataDir = _dataDir ??= await _dataDirectory();
     await guardBridgeCall(
       () => _api.configure(dataDir: dataDir, dbKey: dbKey),

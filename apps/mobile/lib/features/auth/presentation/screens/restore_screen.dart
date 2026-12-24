@@ -52,8 +52,10 @@ class RestoreScreen extends ConsumerWidget {
             size: RelayButtonSize.large,
             expand: true,
             loading: session.busy,
-            onPressed: () =>
-                ref.read(sessionControllerProvider.notifier).restore(),
+            onPressed: () {
+              ref.invalidate(savedServerUrlProvider);
+              ref.read(sessionControllerProvider.notifier).restore();
+            },
           ),
           const SizedBox(height: RelaySpacing.sm),
           RelayButton(

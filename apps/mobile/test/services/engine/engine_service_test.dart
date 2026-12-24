@@ -314,6 +314,33 @@ void main() {
     expect(bridge.startedDeviceNames, ['Relay Android']);
   });
 
+  test('a repeated start finishes a failed address write and attaches the listener', () async {
+    const saved = 'http://127.0.0.1:8080';
+    final bridge = FakeEngineBridge();
+    final store = _ServerUrlStore()..failWrites = true;
+    final service = EngineService(
+      bridge: bridge,
+      sessionStore: store,
+      platform: 'android',
+    );
+    addTearDown(service.dispose);
+
+    await expectLater(service.ensureStarted(saved), throwsStateError);
+    expect(bridge.calls, isNot(contains('sessionStream')));
+    store.failWrites = false;
+    await service.ensureStarted(saved);
+    expect(store.serverUrl, saved);
+    expect(bridge.startedUrls, [saved]);
+    expect(bridge.calls, contains('sessionStream'));
+    await _deliver(
+      bridge,
+      service,
+      EngineSessionEvent.rotated(sampleSession()),
+    );
+    expect(store.session?.serverUrl, saved);
+    expect(store.writeCalls, 1);
+  });
+
   test(
     'changing server URL shuts down and restarts engine and persists URL',
     () async {

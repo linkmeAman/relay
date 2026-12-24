@@ -21,13 +21,39 @@ class _OnceBridge extends FakeEngineBridge {
   });
 }
 
-class _RetryStore extends FakeSessionStore {
+class _CountingStore extends FakeSessionStore {
   var reads = 0;
 
   @override
   Future<String?> readServerUrl() async {
-    if (++reads == 1) throw const RelayFailure(RelayErrorCode.storage);
-    return '';
+    reads += 1;
+    return super.readServerUrl();
+  }
+}
+
+class _FailingReadStore extends FakeSessionStore {
+  @override
+  Future<String?> readServerUrl() async =>
+      throw const RelayFailure(RelayErrorCode.storage);
+}
+
+class _FailOnceStartBridge extends _OnceBridge {
+  var startCalls = 0;
+
+  @override
+  void start({
+    required String serverUrl,
+    required String platform,
+    String? deviceName,
+  }) {
+    if (++startCalls == 1) {
+      throw const RelayFailure(RelayErrorCode.internal);
+    }
+    super.start(
+      serverUrl: serverUrl,
+      platform: platform,
+      deviceName: deviceName,
+    );
   }
 }
 
@@ -82,33 +108,59 @@ void main() {
     expect(find.text("Relay couldn't start"), findsOneWidget);
   });
 
-  testWidgets('retry after storage failure reuses bridge initialization', (
-    tester,
-  ) async {
-    final bridge = _OnceBridge();
-    final store = _RetryStore();
-    AppServices? services;
-    await tester.pumpWidget(
-      StartupGate(
-        bootstrap: () async => services = await bootstrap(
-          sessionStore: store,
-          bridge: bridge,
-          platform: 'android',
-          deviceName: 'Relay Android',
+  testWidgets(
+    'retry after a failed engine start reuses bridge initialization',
+    (tester) async {
+      final bridge = _FailOnceStartBridge();
+      final store = _CountingStore()..serverUrl = 'http://127.0.0.1:8080';
+      AppServices? services;
+      await tester.pumpWidget(
+        StartupGate(
+          bootstrap: () async => services = await bootstrap(
+            sessionStore: store,
+            bridge: bridge,
+            platform: 'android',
+            deviceName: 'Relay Android',
+          ),
+          appBuilder: (_) => const MaterialApp(home: Text('Normal app')),
         ),
-        appBuilder: (_) => const MaterialApp(home: Text('Normal app')),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text("Relay couldn't start"), findsOneWidget);
-    expect(bridge.initCalls, 1);
-    await tester.tap(find.text('Try again'));
-    await tester.pumpAndSettle();
-    expect(find.text('Normal app'), findsOneWidget);
-    expect(bridge.initCalls, 1);
-    expect(store.reads, 2);
-    addTearDown(services!.engineService.dispose);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("Relay couldn't start"), findsOneWidget);
+      expect(bridge.initCalls, 1);
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Normal app'), findsOneWidget);
+      expect(bridge.initCalls, 1);
+      expect(store.reads, 2);
+      addTearDown(services!.engineService.dispose);
+    },
+  );
+
+  testWidgets(
+    'a failed secure-storage read at startup does not show the startup error',
+    (tester) async {
+      final bridge = FakeEngineBridge();
+      final store = _FailingReadStore()..serverUrl = 'http://127.0.0.1:8080';
+      AppServices? services;
+      await tester.pumpWidget(
+        StartupGate(
+          bootstrap: () async => services = await bootstrap(
+            sessionStore: store,
+            bridge: bridge,
+            platform: 'android',
+            deviceName: 'Relay Android',
+          ),
+          appBuilder: (_) => const MaterialApp(home: Text('Normal app')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("Relay couldn't start"), findsNothing);
+      expect(find.text('Normal app'), findsOneWidget);
+      expect(bridge.startedUrls, isEmpty);
+      addTearDown(services!.engineService.dispose);
+    },
+  );
 
   testWidgets('retry starts the normal app after failure', (tester) async {
     var attempts = 0;
