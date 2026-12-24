@@ -1,5 +1,7 @@
 # Relay MVP Delivery Plan — Five Increments
 
+> **Note (2026-12-24):** ADR-031 replaced email link tokens with six-digit codes, and ADR-050 and ADR-051 replaced the `409 handle_taken` at registration (handles are claimed at verification, and the mailbox holder chooses the password). Parts of this plan predate those decisions.
+
 **Status:** Planning document accompanying accepted [ADR-025](../adr/ADR-025-mvp-increments-and-cli-client.md) (owner decision 2026-12-08).
 **Rule:** Deliver **one increment at a time**; start the next increment only after the project owner completes the exit check for the current one. Reordering execution does **not** alter, weaken, or waive any `G0`–`G8` gate criterion ([`12_release_gates.md`](../governance/12_release_gates.md), `REL-001`–`REL-048`, `REL-005`, `DEC-032`).
 

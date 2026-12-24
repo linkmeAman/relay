@@ -1,5 +1,7 @@
 # G2 Acceptance Test Matrix
 
+> **Note (2026-12-24):** ADR-031 replaced email link tokens with six-digit codes, and ADR-050 and ADR-051 replaced the `409 handle_taken` at registration (handles are claimed at verification, and the mailbox holder chooses the password). The cases below retain the earlier specification.
+
 Lane G · task T1 (IDEA/DOC) · branch `g2/t1` · base `dev/g2` @ `806cba3` · document only (<= 220 lines).
 Sources: `g2/CONTEXT.md` (§2, §5, §6, §8); `ADR-017`, `ADR-022`, `ADR-023`, `ADR-024`; `crates/relay-protocol/src/lib.rs` (`CloseCode`, `limits::MAX_ACTIVE_DEVICES`); `docs/governance/12_release_gates.md` (`REL-014`..`REL-017`), `09_security_privacy.md` (`SEC-*`), `10_testing_quality.md` (`TST-*`), `05_protocol.md` (`PRO-*`), `04_backend.md` (`BE-030`, `BE-035`).
 

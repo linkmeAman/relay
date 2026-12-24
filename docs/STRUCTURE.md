@@ -4,9 +4,11 @@ Current folders only; planned crates/features are added with their first consume
 
 | Folder | Responsibility |
 |---|---|
-| `.agents/` | Local agent workflow skills. |
-| `.github/` | CI workflows and PR review template. |
-| `.github/workflows/` | GitHub Actions: governance checks, Rust CI, mobile CI, dependency audit. |
+| `.github/` | CI workflows, PR review template, composite actions, and helper scripts. |
+| `.github/actions/` | Composite Actions shared by workflows. |
+| `.github/actions/release-cache/` | Shared cache keys and paths for Android release warm-up and restore jobs. |
+| `.github/scripts/` | Helper scripts and their tests for changelog sections, APK signer verification, post-merge verification, and release workflows. |
+| `.github/workflows/` | GitHub Actions: governance checks, Rust CI, mobile CI, dependency audit, release, and post-merge verification. |
 | `.sqlx/` | Committed SQLx offline query metadata for macros without a database. |
 | `apps/` | Platform entrypoints and application shells. |
 | `apps/cli/` | Increment 1 terminal client using relay-network. |
@@ -17,8 +19,8 @@ Current folders only; planned crates/features are added with their first consume
 | `apps/mobile/android/` | Android platform shell (`dev.relay.app`; cleartext HTTP only in the debug manifest). |
 | `apps/mobile/ios/` | iOS platform shell. |
 | `apps/mobile/lib/app/` | App composition, engine bridge, lifecycle observer, and the single go_router with session redirect. |
-| `apps/mobile/lib/app/navigation/` | Signed-in shell with the tab navigation. |
 | `apps/mobile/lib/app/router/` | Route names/constants and the session redirect wiring. |
+| `apps/mobile/lib/app/screens/` | App-level boot screen shown while the session restores. |
 | `apps/mobile/lib/bridge/generated/` | Generated Dart API/codecs, never handwritten. |
 | `apps/mobile/lib/core/` | Shared feature-free layers: errors, localization, UI, and validation. |
 | `apps/mobile/lib/core/errors/` | Typed failures, bridge error mapper, and user-facing error text. |
@@ -27,8 +29,11 @@ Current folders only; planned crates/features are added with their first consume
 | `apps/mobile/lib/core/validation/` | Server-matched field validation shared by the auth forms. |
 | `apps/mobile/lib/features/auth/` | Server URL, login, registration, email verification, forgot/reset password (`data/`, `application/`, `presentation/`). |
 | `apps/mobile/lib/features/chat/` | Chats list, new chat, and conversation timeline on `ChatRepository` (`data/`, `application/`, `presentation/`). |
+| `apps/mobile/lib/features/devices/` | Device list and revocation on `DevicesRepository` (`data/`, `application/`, `presentation/`). |
+| `apps/mobile/lib/features/profile/` | "You" profile screen on `ProfileRepository` (`data/`, `application/`, `presentation/`). |
 | `apps/mobile/lib/features/settings/` | Settings tab: account card, devices and revoke, handle lookup, sign out (`data/`, `application/`, `presentation/`). |
 | `apps/mobile/lib/services/engine/` | Flutter engine lifecycle, URL switching, and `sessionStream` service. |
+| `apps/mobile/lib/services/mail_app/` | Platform adapter for opening the user's email app from code screens. |
 | `apps/mobile/lib/services/secure_storage/` | `flutter_secure_storage` persistence for `StoredSession` and `serverUrl`. |
 | `apps/mobile/test/` | Unit, router, secure-storage, and widget tests mirroring `lib/`. |
 | `crates/` | Reusable Rust client/domain/protocol crates. |
@@ -62,6 +67,7 @@ Current folders only; planned crates/features are added with their first consume
 | `server/relay-server/src/modules/conversations/` | Direct conversations, membership, and conversation counters. |
 | `server/relay-server/src/modules/devices/` | Device registration, listing, and revocation. |
 | `server/relay-server/src/modules/messaging/` | Message send, history, and event fan-out. |
+| `server/relay-server/src/modules/receipts/` | Delivered/read receipt writers, ports, models, and errors. |
 | `server/relay-server/src/modules/sync/` | User-event paging and sync cursors. |
 | `server/relay-server/src/modules/users/` | User rows and the handle/email/password value types. |
 | `server/relay-server/src/observability/` | Prometheus `ServerMetrics` registry, `OutboxMetrics` adapter, and internal `/metrics` HTTP listener. |
@@ -73,16 +79,21 @@ Current folders only; planned crates/features are added with their first consume
 | `docs/` | Evolving architecture, API, operational, test, and folder-map documentation. |
 | `docs/adr/` | Decision records; only owner-accepted ADRs authorize architecture. |
 | `docs/design/` | Backend contracts, acceptance matrix, and durable-send design. |
+| `docs/design/v2/` | Owner-approved v2 UI design specifications. |
 | `docs/dev/` | Local development and increment verification instructions. |
 | `docs/gates/` | Recorded governance/release gate evidence. |
 | `docs/governance/` | Binding rulebook, waivers, and enforcement assets/scripts. |
 | `docs/governance/enforcement/` | Checker scripts, lint/deny configs, CI workflow and PR templates. |
 | `docs/governance/enforcement/scripts/` | Python governance checkers with their unittest suites. |
 | `docs/plans/` | Delivery increments and roadmap. |
+| `docs/ideas.md` | Possible future improvements; not decisions. |
 | `docs/protocol/` | Versioned protocol specifications and golden fixtures. |
 | `docs/protocol/fixtures/` | Golden HTTP and WS protocol fixtures. |
+| `docs/qa/` | Manual phone and remote test procedures, device-run records, and traceability. |
+| `docs/runbooks/` | Operational procedures for auth cutover, close-code rollout, receipt writers, and Redis outage. |
 | `docs/security/` | Authentication threat model and security review evidence. |
 | `docs/spikes/` | Throwaway spike specifications and recorded results. |
+| `docs/spikes/notes/` | Written spike results and owner steps from the bridge, build, and push spikes. |
 | `infrastructure/` | Local and deployment infrastructure definitions. |
 | `infrastructure/docker/` | Local container stack and instructions (Podman runtime). |
 | `infrastructure/monitoring/prometheus/` | Prometheus alerting rules (`OPS-009`, `OPS-010`, `BE-020`). |
