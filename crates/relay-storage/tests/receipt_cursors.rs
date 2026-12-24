@@ -80,7 +80,12 @@ fn known_chat(dir: &tempfile::TempDir, read: u64) -> Store {
     store
         .upsert_conversation(&row(10, (Some(6), Some(8), Some(5))))
         .unwrap();
-    store.mark_read(chat(), SequenceNumber(read)).unwrap();
+    // Builds before this one could leave the local position below the confirmed one.
+    let conn = rusqlite::Connection::open(dir.path().join("store.db")).unwrap();
+    conn.pragma_update(None, "key", format!("x'{}'", "29".repeat(32)))
+        .unwrap();
+    let sql = "UPDATE conversations SET last_read_sequence = ?1";
+    conn.execute(sql, [i64::try_from(read).unwrap()]).unwrap();
     assert_eq!(confirmed(&store), (6, 8, 5));
     assert_eq!(local_read(&store), read);
     store
@@ -116,7 +121,8 @@ fn upsert_of_a_new_chat_stores_reported_cursors_up_to_last_sequence() {
         let store = new_store(&dir);
         store.upsert_conversation(&row(10, report)).unwrap();
         assert_eq!(confirmed(&store), expected, "{report:?}");
-        assert_eq!(local_read(&store), 0, "{report:?}");
+        // What this user read on another device is read here too.
+        assert_eq!(local_read(&store), expected.0, "{report:?}");
     }
 }
 
@@ -142,8 +148,9 @@ fn upsert_of_a_known_chat_never_moves_a_confirmed_cursor_backwards() {
             .upsert_conversation(&row(last_sequence, report))
             .unwrap();
         assert_eq!(confirmed(&store), expected, "{last_sequence} {report:?}");
-        // The local read position of this device is not touched.
-        assert_eq!(local_read(&store), 7, "{last_sequence} {report:?}");
+        // This device read up to 7; only a higher own read moves that, never back.
+        let local = expected.0.max(7);
+        assert_eq!(local_read(&store), local, "{last_sequence} {report:?}");
     }
 }
 

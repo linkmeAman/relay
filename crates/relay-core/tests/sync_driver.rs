@@ -4722,6 +4722,85 @@ async fn transient_list_error_fails_batch_when_message_needs_missing_conversatio
     cancel.cancel();
 }
 
+/// A `conversation.created` row is required: nothing else announces the chat, so the event
+/// cursor waits until the row is stored.
+#[tokio::test(start_paused = true)]
+async fn transient_list_error_keeps_cursor_before_a_created_chat_and_the_retry_stores_it() {
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let created = test_conversation(10);
+    let chat = GatedChat::default();
+    chat.push_list(Err(CoreError::Network));
+    chat.push_list(Ok(ConversationListResponse {
+        conversations: vec![created.clone()],
+        next_cursor: None,
+    }));
+
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (tx1, rx1) = mpsc::channel(8);
+    let (tx2, rx2) = mpsc::channel(8);
+    let (hello, mut sent) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let _handle = SyncDriver::spawn(
+        ReconnectingTransport {
+            connections: Mutex::new([rx1, rx2].into()),
+            hello,
+        },
+        chat.clone(),
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    let event = Event {
+        event_seq: EventSeq(1),
+        event_type: EventType::ConversationCreated,
+        conversation_id: created.id,
+        message_id: None,
+        sequence_number: None,
+        actor_id: None,
+    };
+    let caught_up = || {
+        Ok(ServerFrame::SyncCaughtUp {
+            request_id: None,
+            payload: SyncCaughtUp { head: EventSeq(1) },
+        })
+    };
+
+    assert_eq!(
+        support::within("hello 1", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    tx1.send(Ok(ServerFrame::Event(event.clone())))
+        .await
+        .unwrap();
+    tx1.send(caught_up()).await.unwrap();
+    // No ack for the failed batch: the next cursor on the wire is the unchanged one.
+    assert_eq!(
+        support::within("hello 2", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    let stored = relay_storage::Store::open(&path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(0));
+    assert!(stored.conversations().unwrap().is_empty());
+
+    tx2.send(Ok(ServerFrame::Event(event))).await.unwrap();
+    tx2.send(caught_up()).await.unwrap();
+    assert_eq!(
+        support::within("ack 1", sent.recv()).await,
+        Some(EventSeq(1))
+    );
+    assert_eq!(stored.cursor().unwrap(), EventSeq(1));
+    assert_eq!(stored.conversations().unwrap()[0].id, created.id);
+    assert_eq!(chat.calls().len(), 2);
+    cancel.cancel();
+}
+
 #[tokio::test]
 async fn unattributable_receipts_above_i64_max_advance_cursor_in_driver() {
     use relay_domain::SequenceNumber;
