@@ -162,7 +162,7 @@ jobs:
                 (.check_runs // []) as $all_runs
                 | ($pr_files_doc[0] // []) as $pr_files
                 | ($pr_files | any(
-                    (.filename // "") | test("^(apps/mobile/|crates/relay-bridge/|crates/relay-core/)")
+                    (.filename // "") | test("^(apps/mobile/|crates/relay-bridge/|crates/relay-core/|crates/relay-storage/|crates/relay-sync/|crates/relay-network/|crates/relay-protocol/|crates/relay-domain/|Cargo\\.toml$|Cargo\\.lock$)")
                   )) as $touches_mobile
                 | ($all_runs | any(
                     (.name // "") as $n | (mobile_jobs | index($n)) != null
