@@ -1,7 +1,9 @@
 # Relay mobile CI workflow (WF-011, WF-023, WF-024, WF-028, TST-038, TST-039, TST-040, CE-017).
 # Triggers on every PR so the required "Flutter (Linux)" gate always reports; the `changes`
 # job skips mobile build/test jobs unless apps/mobile/, crates/relay-bridge/,
-# crates/relay-core/, or this workflow file changed. Pushes to dev/** and
+# crates/relay-core/, crates/relay-storage/, crates/relay-sync/,
+# crates/relay-network/, crates/relay-protocol/, crates/relay-domain/, Cargo.toml,
+# Cargo.lock, or this workflow file changed. Pushes to dev/** and
 # workflow_call (post-merge) always run all jobs.
 # REL-012 (Android/iOS cross-compilation incl. SQLCipher) is covered by the
 # rust-mobile-cross jobs for the targets in the tree; SQLCipher itself is not a
@@ -18,6 +20,13 @@ on:
       - 'apps/mobile/**'
       - 'crates/relay-bridge/**'
       - 'crates/relay-core/**'
+      - 'crates/relay-storage/**'
+      - 'crates/relay-sync/**'
+      - 'crates/relay-network/**'
+      - 'crates/relay-protocol/**'
+      - 'crates/relay-domain/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
   workflow_call:
 
 concurrency:
@@ -62,7 +71,7 @@ jobs:
           mobile="false"
           while IFS= read -r path; do
             case "$path" in
-              apps/mobile/*|crates/relay-bridge/*|crates/relay-core/*|.github/workflows/mobile-ci.yml)
+              apps/mobile/*|crates/relay-bridge/*|crates/relay-core/*|crates/relay-storage/*|crates/relay-sync/*|crates/relay-network/*|crates/relay-protocol/*|crates/relay-domain/*|Cargo.toml|Cargo.lock|.github/workflows/mobile-ci.yml)
                 mobile="true"
                 break
                 ;;

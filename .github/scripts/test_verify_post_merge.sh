@@ -109,6 +109,15 @@ printf '[{"filename": "docs/ci.md"}]\n' > "$files_docs"
 files_mobile="$tmpdir/files_mobile.json"
 printf '[{"filename": "apps/mobile/lib/main.dart"}]\n' > "$files_mobile"
 
+files_storage="$tmpdir/files_storage.json"
+printf '[{"filename": "crates/relay-storage/src/lib.rs"}]\n' > "$files_storage"
+
+files_cargo_lock="$tmpdir/files_cargo_lock.json"
+printf '[{"filename": "Cargo.lock"}]\n' > "$files_cargo_lock"
+
+files_server="$tmpdir/files_server.json"
+printf '[{"filename": "server/relay-server/src/lib.rs"}]\n' > "$files_server"
+
 # 1. No PR
 assert_case "no_pr" "true" "" "no merged PR" \
   "false" "$sha" "$pulls_empty" "$tree_a" "$tree_a" "$checks_green" "$files_docs"
@@ -165,4 +174,14 @@ assert_case "api_failure_pr_files_empty" "true" "42" "GitHub API lookup failed (
 assert_case "api_failure_explicit_error" "true" "42" "GitHub API lookup failed (check-runs); running full CI" \
   "false" "$sha" "$pulls_merged" "$tree_a" "$tree_a" "$checks_green" "$files_docs" "check-runs"
 
-echo "ALL 14 verify decision logic tests passed"
+# Extra 15-17. Mobile dependency path filter cases
+assert_case "storage_pr_missing_mobile_checks" "true" "42" "missing required check run: Flutter (Linux)" \
+  "false" "$sha" "$pulls_merged" "$tree_a" "$tree_a" "$checks_non_mobile" "$files_storage"
+
+assert_case "cargo_lock_pr_missing_mobile_checks" "true" "42" "missing required check run: Flutter (Linux)" \
+  "false" "$sha" "$pulls_merged" "$tree_a" "$tree_a" "$checks_non_mobile" "$files_cargo_lock"
+
+assert_case "server_pr_no_mobile" "false" "42" "verified by PR #42 — tree identical, all required checks green" \
+  "false" "$sha" "$pulls_merged" "$tree_a" "$tree_a" "$checks_non_mobile" "$files_server"
+
+echo "ALL 17 verify decision logic tests passed"
