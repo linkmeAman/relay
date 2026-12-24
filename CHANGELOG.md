@@ -4,6 +4,9 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Fixed
+- Local chat operations no longer wait for unrelated authenticated requests.
+
 ## [0.1.1] - 2026-12-11
 
 ### Added

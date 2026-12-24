@@ -23,9 +23,10 @@ impl SessionGeneration {
 
 /// Credential-free identity bound to one session generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SessionStamp {
+pub struct SessionStamp {
+    /// Identity associated with this session.
     pub identity: SessionIdentity,
-    pub generation: SessionGeneration,
+    pub(crate) generation: SessionGeneration,
 }
 
 /// Internal runtime session state carried on the single identity watch stream.

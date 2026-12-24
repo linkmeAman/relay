@@ -240,7 +240,7 @@ impl<B: AccountApi> ChatRuntime<B> {
         api: NetworkChatApi,
     ) -> Result<Arc<ChatService<NetworkChatApi, B>>, CoreError> {
         self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
-        let stamp = match account.session_stamp().await {
+        let stamp = match account.active_stamp().await {
             Ok(stamp) => stamp,
             Err(error) => {
                 self.stop_driver();
@@ -258,11 +258,13 @@ impl<B: AccountApi> ChatRuntime<B> {
                 .is_some()
             {
                 let service = service.clone();
-                self.clear_pending_me_on_service(&account, &service, stamp.identity.user_id)
-                    .await?;
-                if account.session_stamp().await? != stamp {
+                let result = self
+                    .clear_pending_me_on_service(&account, &service, stamp.identity.user_id)
+                    .await;
+                if account.active_stamp().await.ok() != Some(stamp) {
                     return Err(CoreError::NotSignedIn);
                 }
+                result?;
             }
             return Ok(service.clone());
         }
@@ -284,7 +286,7 @@ impl<B: AccountApi> ChatRuntime<B> {
             self.retired = None;
         }
         let exclusive = self.recovery.clone().lock_owned().await;
-        let (store, outcome) = tokio::task::spawn_blocking(move || {
+        let opened = tokio::task::spawn_blocking(move || {
             // Recovery cannot be aborted; retain serialization after caller cancellation.
             let _exclusive = exclusive;
             std::fs::create_dir_all(recovery_path.parent().ok_or(CoreError::InvalidInput)?)
@@ -292,11 +294,12 @@ impl<B: AccountApi> ChatRuntime<B> {
             relay_storage::open_or_recover(&recovery_path, &key).map_err(CoreError::from)
         })
         .await
-        .map_err(|_| CoreError::Internal)??;
-        let store = StoreHandle::from_opened(store, outcome);
-        if account.session_stamp().await? != stamp {
+        .map_err(|_| CoreError::Internal);
+        if account.active_stamp().await.ok() != Some(stamp) {
             return Err(CoreError::NotSignedIn);
         }
+        let (store, outcome) = opened??;
+        let store = StoreHandle::from_opened(store, outcome);
         let service = Arc::new(
             ChatService::new(api, account.clone(), stamp.identity.user_id, store)
                 .with_changes(self.changes.clone()),
@@ -305,11 +308,13 @@ impl<B: AccountApi> ChatRuntime<B> {
             .pending_me_clear_for(stamp.identity.user_id)
             .is_some()
         {
-            self.clear_pending_me_on_service(&account, &service, stamp.identity.user_id)
-                .await?;
-            if account.session_stamp().await? != stamp {
+            let result = self
+                .clear_pending_me_on_service(&account, &service, stamp.identity.user_id)
+                .await;
+            if account.active_stamp().await.ok() != Some(stamp) {
                 return Err(CoreError::NotSignedIn);
             }
+            result?;
         }
         self.service = Some((stamp, service.clone()));
         Ok(service)
@@ -396,6 +401,17 @@ impl MeCleanup {
 }
 
 impl EngineRuntime {
+    /// Check whether chat storage has been configured.
+    pub async fn require_chat_configured(&self) -> Result<(), CoreError> {
+        self.chat
+            .lock()
+            .await
+            .config
+            .as_ref()
+            .ok_or(CoreError::ChatNotConfigured)?;
+        Ok(())
+    }
+
     /// Configure memory-only SQLCipher custody; repeated identical configuration reattaches.
     pub async fn chat_configure(&self, data_dir: PathBuf, key: Vec<u8>) -> Result<(), CoreError> {
         self.account()?;
@@ -748,6 +764,108 @@ mod tests {
     use relay_protocol::{MessageSend, SyncAck, SyncCaughtUp, SyncHello};
     use support::{Fake, stored, within};
     use tokio::sync::{mpsc, oneshot};
+
+    #[tokio::test]
+    async fn local_selection_and_cached_me_do_not_wait_for_authenticated_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let account = Arc::new(AccountService::new(fake.clone()));
+        account.restore(stored("first")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let service = chat.get(account.clone(), me_api()).await.unwrap();
+        let me = Me {
+            user_id: stored("").user_id,
+            handle: "alice".into(),
+            email: "a@example.test".into(),
+        };
+        service.store_me(&me).await.unwrap();
+        let (mut accepted, release) = fake.gate_me();
+        let request_account = account.clone();
+        let request = tokio::spawn(async move { request_account.me().await });
+        within("HTTP request", accepted.recv()).await.unwrap();
+        assert_eq!(
+            within("cached me", service.cached_me()).await.unwrap(),
+            Some(me)
+        );
+        within(
+            "open service selection",
+            chat.get(account.clone(), me_api()),
+        )
+        .await
+        .unwrap();
+        chat.drop_service();
+        drop(service);
+        within("store opening", chat.get(account.clone(), me_api()))
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        within("HTTP completion", request).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn provisional_restore_waits_and_releases_on_all_exits() {
+        for outcome in 0..4 {
+            let fake = Fake::default();
+            let account = Arc::new(AccountService::new(fake.clone()));
+            if outcome == 1 {
+                fake.refresh_error(CoreError::Network);
+            }
+            if outcome == 2 {
+                fake.refresh_error(CoreError::Api(
+                    relay_protocol::http::HttpErrorCode::InvalidToken,
+                ));
+            }
+            let (mut accepted, release) = fake.gate_refresh();
+            let restoring = account.clone();
+            let task = tokio::spawn(async move { restoring.restore(stored("first")).await });
+            within("restore refresh", accepted.recv()).await.unwrap();
+            let checking = account.clone();
+            let stamp = queued(async move { checking.active_stamp().await }).await;
+            if outcome == 3 {
+                task.abort();
+                let _ = task.await;
+                drop(release);
+            } else {
+                release.send(()).unwrap();
+                let result = within("restore", task).await.unwrap();
+                assert_eq!(result.is_err(), outcome == 2);
+            }
+            let result = within("stamp after restore", stamp).await.unwrap();
+            // same as before: a cancelled or failed restore retains its provisional session unless rejected.
+            assert_eq!(result.is_err(), outcome == 2);
+            assert_eq!(account.active_stamp().await.is_err(), outcome == 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn selection_rejects_same_identity_replaced_while_opening() {
+        for open_fails in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store");
+            if open_fails {
+                std::fs::write(&path, b"not a directory").unwrap();
+            }
+            let account = Arc::new(AccountService::new(Fake::default()));
+            account.restore(stored("first")).await.unwrap();
+            let mut chat = ChatRuntime::default();
+            chat.configure(path, vec![7; 32]).unwrap();
+            let recovery = chat.recovery.clone().lock_owned().await;
+            let selecting_account = account.clone();
+            let selection =
+                queued(async move { chat.get(selecting_account, me_api()).await }).await;
+            account.logout().await.unwrap();
+            account.restore(stored("second")).await.unwrap();
+            drop(recovery);
+            assert!(matches!(
+                within("selection after replacement", selection)
+                    .await
+                    .unwrap(),
+                Err(CoreError::NotSignedIn)
+            ));
+        }
+    }
 
     #[tokio::test]
     async fn stale_driver_cannot_use_or_clear_replacement_session() {
@@ -2583,6 +2701,32 @@ mod tests {
         let result = chat.get(account.clone(), me_api()).await;
 
         assert!(matches!(result, Err(CoreError::NotSignedIn)));
+        assert!(chat.service.is_none());
+    }
+
+    #[tokio::test]
+    async fn same_user_relogin_during_cleanup_rejects_the_old_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        account.restore(stored("first")).await.unwrap();
+        account.clear().await;
+        account.restore(stored("again")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let acc = account.clone();
+        chat.me_delete_hook = Some(Arc::new(move |_| {
+            let acc = acc.clone();
+            Box::pin(async move {
+                acc.clear().await;
+                acc.restore(stored("third")).await?;
+                Err(CoreError::Storage)
+            })
+        }));
+        assert!(matches!(
+            chat.get(account, me_api()).await,
+            Err(CoreError::NotSignedIn)
+        ));
         assert!(chat.service.is_none());
     }
 

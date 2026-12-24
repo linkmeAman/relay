@@ -1,7 +1,10 @@
 //! Integration tests for `chat_open_outcome` across `relay-bridge` and `relay-core`.
 #![allow(clippy::unwrap_used)]
 
-use relay_bridge::api::chat::{ChatOpenOutcome, chat_configure, chat_open_outcome};
+use relay_bridge::api::{
+    account::account_me_cached,
+    chat::{ChatOpenOutcome, chat_configure, chat_open_outcome},
+};
 use relay_core::{EngineConfig, EngineRuntime, StoredSession};
 use std::{
     io::{Read, Write},
@@ -84,8 +87,13 @@ fn chat_open_outcome_requires_configuration_and_reads_healthy_store() {
             chat_open_outcome().await.unwrap_err().code,
             "chat_not_configured"
         );
+        assert_eq!(
+            account_me_cached().await.err().unwrap().code,
+            "chat_not_configured"
+        );
         chat_configure(data_dir, vec![9; 32]).await.unwrap();
         assert_eq!(chat_open_outcome().await.unwrap_err().code, "not_signed_in");
+        assert!(account_me_cached().await.unwrap().is_none());
         runner
             .account()
             .unwrap()

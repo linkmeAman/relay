@@ -164,19 +164,17 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
     }
     /// The cached `/me` value only for the current session's user, without a network call.
     pub async fn cached_me(&self) -> Result<Option<Me>, CoreError> {
-        let me = self
-            .store
-            .run(|s| s.setting(ME_KEY))
-            .await?
-            .as_deref()
-            .map(Me::decode)
-            .transpose()?;
-        let current = match self.account.whoami().await {
-            Ok(identity) => identity,
+        let stamp = match self.account.active_stamp().await {
+            Ok(stamp) => stamp,
             Err(CoreError::NotSignedIn) => return Ok(None),
             Err(error) => return Err(error),
         };
-        Ok(me.filter(|me| me.user_id == current.user_id))
+        let result = self.store.run(|s| s.setting(ME_KEY)).await;
+        if self.account.active_stamp().await.ok() != Some(stamp) {
+            return Ok(None);
+        }
+        let me = result?.as_deref().map(Me::decode).transpose()?;
+        Ok(me.filter(|me| me.user_id == stamp.identity.user_id))
     }
     /// Forget the cached `/me` value on sign-out; emits `MeChanged` if one was removed.
     pub async fn clear_me(&self) -> Result<(), CoreError> {
