@@ -242,20 +242,6 @@ impl<P: AuthPorts> AuthService<P> {
         Ok(())
     }
 
-    /// Issues one code under the user row lock, honoring the resend limits
-    /// (ADR-031 "Atomicity"). `None` suppresses delivery for an ineligible request.
-    async fn issue_code(
-        &self,
-        tx: &mut Tx<P>,
-        user_id: UserId,
-        purpose: EmailCodePurpose,
-        now: OffsetDateTime,
-    ) -> Result<Option<EmailCode>, Error> {
-        let (code, code_hash) = self.hashed_code().await?;
-        self.issue_hashed_code(tx, user_id, purpose, now, code, code_hash)
-            .await
-    }
-
     /// A fresh code and its Argon2id hash (ADR-031).
     async fn hashed_code(&self) -> Result<(EmailCode, String), Error> {
         let code = EmailCode::generate().map_err(|_| Error::Internal)?;
@@ -267,8 +253,7 @@ impl<P: AuthPorts> AuthService<P> {
         Ok((code, code_hash))
     }
 
-    /// [`Self::issue_code`] with a code hashed by the caller; the same row lock and
-    /// resend limits apply.
+    /// Issues a pre-hashed code under the user lock, honoring the resend limits.
     async fn issue_hashed_code(
         &self,
         tx: &mut Tx<P>,
@@ -318,10 +303,6 @@ impl<P: AuthPorts> AuthService<P> {
             .await
             .map_err(|_| Error::Internal)?;
         Ok(Some(code))
-    }
-
-    async fn dummy_issue(&self) -> Result<(), Error> {
-        self.hashed_code().await.map(|_| ())
     }
 
     /// Delivery runs after commit and outside the request; never log provider diagnostics.
@@ -531,8 +512,9 @@ impl<P: AuthPorts> AuthService<P> {
     }
 
     pub async fn resend_verification(&self, raw_email: &str) -> Result<(), Error> {
+        let (code, code_hash) = self.hashed_code().await?;
         let Ok(email) = Email::parse(raw_email) else {
-            return self.dummy_issue().await;
+            return Ok(());
         };
         let Some(user) = self
             .ports
@@ -542,7 +524,7 @@ impl<P: AuthPorts> AuthService<P> {
             .map_err(|_| Error::Internal)?
             .filter(|u| u.deleted_at.is_none() && u.email_verified_at.is_none())
         else {
-            return self.dummy_issue().await;
+            return Ok(());
         };
         let now = self.now();
         let mut tx = self
@@ -552,7 +534,14 @@ impl<P: AuthPorts> AuthService<P> {
             .await
             .map_err(|_| Error::Internal)?;
         let Some(code) = self
-            .issue_code(&mut tx, user.id, EmailCodePurpose::VerifyEmail, now)
+            .issue_hashed_code(
+                &mut tx,
+                user.id,
+                EmailCodePurpose::VerifyEmail,
+                now,
+                code,
+                code_hash,
+            )
             .await?
         else {
             return Ok(());
@@ -761,8 +750,9 @@ impl<P: AuthPorts> AuthService<P> {
     }
 
     pub async fn request_password_reset(&self, raw_email: &str) -> Result<(), Error> {
+        let (code, code_hash) = self.hashed_code().await?;
         let Ok(email) = Email::parse(raw_email) else {
-            return self.dummy_issue().await;
+            return Ok(());
         };
         let Some(user) = self
             .ports
@@ -772,7 +762,7 @@ impl<P: AuthPorts> AuthService<P> {
             .map_err(|_| Error::Internal)?
             .filter(|u| u.deleted_at.is_none())
         else {
-            return self.dummy_issue().await;
+            return Ok(());
         };
         let now = self.now();
         let mut tx = self
@@ -782,7 +772,14 @@ impl<P: AuthPorts> AuthService<P> {
             .await
             .map_err(|_| Error::Internal)?;
         let Some(code) = self
-            .issue_code(&mut tx, user.id, EmailCodePurpose::ResetPassword, now)
+            .issue_hashed_code(
+                &mut tx,
+                user.id,
+                EmailCodePurpose::ResetPassword,
+                now,
+                code,
+                code_hash,
+            )
             .await?
         else {
             return Ok(());
@@ -2212,7 +2209,106 @@ mod service_tests {
         let before = calls.load(Ordering::SeqCst);
         s.request_password_reset("a@example.com").await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst) - before, 1);
+        s.ports.fake.0.lock().unwrap().users[0].record.deleted_at = Some(s.now());
+        for reset in [false, true] {
+            let before = calls.load(Ordering::SeqCst);
+            if reset {
+                s.request_password_reset("a@example.com").await.unwrap();
+            } else {
+                s.resend_verification("a@example.com").await.unwrap();
+            }
+            assert_eq!(calls.load(Ordering::SeqCst) - before, 1);
+        }
         s.flush_email().await;
+    }
+
+    #[tokio::test]
+    async fn resend_and_reset_wait_for_hash_without_starting_transactions() {
+        use std::{
+            future::{Future, poll_fn},
+            sync::{Barrier, atomic::AtomicBool},
+            task::Poll,
+        };
+
+        let mut s = harness();
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+        let begins = s.ports.fake.0.lock().unwrap().begins.clone();
+        let baseline = begins.load(Ordering::SeqCst);
+        let release = Arc::new(Barrier::new(2));
+        let first = Arc::new(AtomicBool::new(true));
+        let (started, mut starts) = tokio::sync::mpsc::channel(1);
+        s.hasher = PasswordHasherPool::new(1);
+        s.hasher.on_start = Some(Arc::new({
+            let release = release.clone();
+            move || {
+                if first.swap(false, Ordering::SeqCst) {
+                    started.blocking_send(()).unwrap();
+                    release.wait();
+                }
+            }
+        }));
+        let s = Arc::new(s);
+        let resend = tokio::spawn({
+            let s = s.clone();
+            async move { s.resend_verification("a@example.com").await }
+        });
+        starts.recv().await.unwrap();
+        let mut reset = Box::pin(s.request_password_reset("a@example.com"));
+        poll_fn(|cx| {
+            assert!(reset.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(begins.load(Ordering::SeqCst), baseline);
+        s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+        let expected_time = s.now();
+        release.wait();
+        assert_eq!(resend.await.unwrap(), Ok(()));
+        assert_eq!(reset.await, Ok(()));
+        let state = s.ports.fake.0.lock().unwrap();
+        assert!(state.codes.iter().any(|row| {
+            row.code.purpose == EmailCodePurpose::ResetPassword
+                && row.code.created_at == expected_time
+        }));
+    }
+
+    #[tokio::test]
+    async fn reset_request_after_promotion_issues_a_new_usable_code() {
+        let s = Arc::new(harness());
+        s.register(
+            handle("alice"),
+            Email::parse("a@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        let verification = last_verify_code(&s).await;
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        s.ports.fake.0.lock().unwrap().pause_begin = Some((reached.clone(), resume.clone()));
+        let reset = tokio::spawn({
+            let s = s.clone();
+            async move { s.request_password_reset("a@example.com").await }
+        });
+        reached.notified().await;
+        s.verify_email("a@example.com", &verification, "valid password", None)
+            .await
+            .unwrap();
+        resume.notify_one();
+        assert_eq!(reset.await.unwrap(), Ok(()));
+        let code = last_reset_code(&s).await;
+        assert_eq!(
+            s.confirm_password_reset("a@example.com", &code, password("new valid password"))
+                .await,
+            Ok(())
+        );
     }
 
     #[tokio::test]
