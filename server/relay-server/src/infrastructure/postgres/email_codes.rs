@@ -1,7 +1,6 @@
 //! PostgreSQL implementation of `EmailCodeRepository` (ADR-031 "Atomicity").
 //!
-//! The caller holds the user row's `FOR UPDATE` lock, so these statements
-//! serialize against a concurrent issue, verify or reset for the same user.
+//! Mutations and locked reads serialize on the user row; snapshots do not lock.
 
 use std::future::Future;
 
@@ -121,6 +120,44 @@ impl EmailCodeRepository<PgTx> for PgEmailCodeRepository {
             since_last: row.newest.map(|at| (now - at).max(Duration::ZERO)),
             last_hour: u32::try_from(row.recent).unwrap_or(u32::MAX),
         })
+    }
+
+    async fn snapshot_newest(
+        &self,
+        email: &str,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+    ) -> Result<Option<(UserId, EmailCodeRow)>, AuthError> {
+        let row = sqlx::query!(
+            "SELECT c.user_id, c.id, c.code_hash, c.attempts, c.expires_at
+             FROM users u JOIN email_codes c ON c.user_id = u.id
+             WHERE lower(u.email) = lower($1)
+               AND u.deleted_at IS NULL
+               AND ($2 <> 'verify_email' OR u.email_verified_at IS NULL)
+               AND c.purpose = $2
+               AND c.used_at IS NULL
+               AND c.expires_at > $3
+             ORDER BY c.created_at DESC
+             LIMIT 1",
+            email,
+            purpose.as_str(),
+            now,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_error("email_codes.snapshot_newest"))?;
+
+        Ok(row.map(|row| {
+            (
+                UserId(row.user_id),
+                EmailCodeRow {
+                    id: row.id,
+                    code_hash: row.code_hash,
+                    attempts: row.attempts,
+                    expires_at: row.expires_at,
+                },
+            )
+        }))
     }
 
     async fn lock_newest(

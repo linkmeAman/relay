@@ -930,27 +930,21 @@ mod tests {
         // Valid request, failed proof: exactly one code check (real or dummy),
         // no occupancy query, no claim and no password hash. The whole call
         // sequence is compared, so nothing else can hide in it.
-        let unknown: &[&str] = &["find", "verify_code_dummy"];
-        let no_code: &[&str] = &[
-            "find",
-            "begin",
-            "lock_user",
-            "lock_code",
-            "verify_code_dummy",
-        ];
+        let unknown: &[&str] = &["snapshot_code", "verify_code_dummy"];
+        let no_code: &[&str] = &["snapshot_code", "verify_code_dummy"];
         let wrong: &[&str] = &[
-            "find",
+            "snapshot_code",
+            "verify_code",
             "begin",
             "lock_user",
             "lock_code",
-            "verify_code",
             "record_failure",
             "commit",
         ];
         for (address, code, expected) in [
             ("absent@example.com", "123456", unknown),
             ("gone@example.com", "123456", unknown),
-            // Verified accounts are prefiltered before opening a transaction/user lock (SEC-T1a).
+            // Verified accounts are excluded from the snapshot (SEC-T1a).
             ("owner@example.com", "123456", unknown),
             ("missing@example.com", "123456", no_code),
             ("expired@example.com", "123456", no_code),
@@ -1000,12 +994,12 @@ mod tests {
         assert_eq!(
             fake.take_trace(),
             [
-                "find",
+                "snapshot_code",
+                "verify_code",
+                "hash_password",
                 "begin",
                 "lock_user",
                 "lock_code",
-                "verify_code",
-                "hash_password",
                 "consume",
                 "update_password",
                 "revoke_devices",
@@ -1022,12 +1016,12 @@ mod tests {
         assert_eq!(
             fake.take_trace(),
             [
-                "find",
+                "snapshot_code",
+                "verify_code",
+                "hash_password",
                 "begin",
                 "lock_user",
                 "lock_code",
-                "verify_code",
-                "hash_password",
                 "claim",
                 "consume",
                 "invalidate",
@@ -1138,7 +1132,11 @@ mod tests {
             let reply = post(address, path, &body.to_string()).await;
             assert_eq!(reply.status, 400, "{path}");
             assert_eq!(reply.body["code"], "invalid_code", "{path}");
-            assert_eq!(fake.take_trace(), ["find", "verify_code_dummy"], "{path}");
+            assert_eq!(
+                fake.take_trace(),
+                ["snapshot_code", "verify_code_dummy"],
+                "{path}"
+            );
             body["email"] = json!(KNOWN);
             let reply = post(address, path, &body.to_string()).await;
             assert_eq!(reply.status, 204, "{path}");

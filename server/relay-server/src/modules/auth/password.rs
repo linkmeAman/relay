@@ -13,7 +13,7 @@ const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$cmVsYXktcjQtZH
 /// Bounds Argon2 work on Tokio's blocking pool; share one pool across auth callers.
 pub struct PasswordHasherPool {
     semaphore: Arc<Semaphore>,
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     pub(super) on_start: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Records which kind of Argon2 job was requested, for proof-ordering tests.
     #[cfg(test)]
@@ -25,11 +25,18 @@ impl PasswordHasherPool {
     pub fn new(permits: usize) -> Self {
         Self {
             semaphore: Arc::new(Semaphore::new(permits)),
-            #[cfg(test)]
+            #[cfg(any(test, debug_assertions))]
             on_start: None,
             #[cfg(test)]
             trace: None,
         }
+    }
+
+    /// Installs a blocking-worker hook for integration tests in debug builds.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn set_test_hook(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
+        self.on_start = Some(hook);
     }
 
     /// Uses available CPU parallelism, with at least two permits.
@@ -102,12 +109,12 @@ impl PasswordHasherPool {
             .acquire_owned()
             .await
             .map_err(|_| AuthError::PasswordHash)?;
-        #[cfg(test)]
+        #[cfg(any(test, debug_assertions))]
         let on_start = self.on_start.clone();
         tokio::task::spawn_blocking(move || {
             // The blocking job keeps its permit even if the awaiting caller is cancelled.
             let _permit = permit;
-            #[cfg(test)]
+            #[cfg(any(test, debug_assertions))]
             if let Some(on_start) = on_start {
                 on_start();
             }

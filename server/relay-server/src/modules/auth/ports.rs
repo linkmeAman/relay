@@ -57,7 +57,7 @@ impl fmt::Debug for NewEmailCode {
     }
 }
 
-/// The newest active code row, read while both its user and its own row are locked.
+/// The newest active code row, read as a snapshot or under row locks.
 #[derive(Clone)]
 pub struct EmailCodeRow {
     pub id: Uuid,
@@ -185,9 +185,8 @@ pub trait SessionRepository<Tx: Send>: Send + Sync {
 
 /// Persistence port for the `email_codes` table (ADR-031 "Atomicity").
 ///
-/// The caller holds the user row's `FOR UPDATE` lock when it calls into this
-/// port, so the resend limits, the burn of older codes and the insert (or the
-/// attempt count and the burn at five) are serialized per user.
+/// Mutations and locked reads hold the user row's `FOR UPDATE` lock, so
+/// issuance and failure accounting are serialized per user.
 pub trait EmailCodeRepository<Tx: Send>: Send + Sync {
     /// Burns every older unused code for `(user, purpose)` and inserts `code`.
     fn issue(
@@ -204,6 +203,14 @@ pub trait EmailCodeRepository<Tx: Send>: Send + Sync {
         purpose: EmailCodePurpose,
         now: OffsetDateTime,
     ) -> impl Future<Output = Result<ResendWindow, AuthError>> + Send;
+
+    /// Reads the newest unused, unexpired code without locking it.
+    fn snapshot_newest(
+        &self,
+        email: &str,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+    ) -> impl Future<Output = Result<Option<(UserId, EmailCodeRow)>, AuthError>> + Send;
 
     /// Locks (`FOR UPDATE`) the newest unused, unexpired code row, if any.
     fn lock_newest(
