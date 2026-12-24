@@ -250,8 +250,8 @@ phone 2.
 6. **Send three quick messages:** type and send three short messages.
    - **Expected:** all three appear at once, grouped: the earlier bubbles
      share a tight corner and the last one has the rounded "baton" corner.
-     Each starts with a clock and changes to one check when the server
-     accepts it.
+     Each starts with a clock, changes to one check when the server accepts
+     it, and to two checks when phone 2 has received it.
    - **Result:** [ ] Pass [ ] Fail
 7. **Receive on phone 2:** look at phone 2 while phone 1 is still open.
    - **Expected:** the Chats row shows an unread badge. Opening the chat
@@ -261,13 +261,12 @@ phone 2.
    - **Expected:** phone 1 shows it in the open chat. With phone 1 on Chats,
      its row shows the unread badge and opening the chat clears it.
    - **Result:** [ ] Pass [ ] Fail
-9. **Delivery states:** let phone 2 open the chat.
-   - **Expected:** phone 1's sent messages show one check (sent). Failed
-     sends show the error mark and "Not sent · Tap for options".
-   - **Not available until Increment 4 (ADR-016/ADR-032):** the move to two
-     checks (delivered) and two checks in a filled circle (read). Delivered
-     and read receipts are not implemented yet, so do not fail this step
-     because they never appear.
+9. **Delivery states:** keep the chat open on phone 1 and go back to Chats on
+   phone 2. Send a message from phone 1, then open the chat on phone 2.
+   - **Expected:** on phone 1 the message shows one check (sent), then two
+     checks (delivered) once phone 2 has received it, and two checks in a
+     filled circle (read) only after phone 2 opened the chat. Failed sends
+     show the error mark and "Not sent · Tap for options".
    - **Result:** [ ] Pass [ ] Fail
 10. **Jump to latest:** on phone 1, scroll up through older messages, then
     have phone 2 send two messages.
@@ -354,8 +353,8 @@ restore it when going back online.
    - **Result:** [ ] Pass [ ] Fail
 2. **Come back online:** turn airplane mode off.
    - **Expected:** the banner may show "Connecting…" or "Updating…", then
-     disappears; the message's clock becomes one check and no duplicate is
-     sent.
+     disappears; the message's clock becomes one check, then two when phone 2
+     has received it, and no duplicate is sent.
    - **Result:** [ ] Pass [ ] Fail
 3. **Kill while pending:** with airplane mode on, send a message, then force
    stop the app; go online and reopen it.
@@ -453,8 +452,7 @@ signed in as `<account A>` for the chat and device steps.
    then have phone 2 send one message so the "Jump to latest" badge appears.
    - **Expected:** a chat row reads the handle, unread count, time and
      preview; a bubble reads its own text, sender and status ("Sending",
-     "Sent", "Not sent"; "Delivered" and "Read" are not available until
-     Increment 4, ADR-016/ADR-032). The "Jump to latest" badge is
+     "Sent", "Delivered", "Read", "Not sent"). The "Jump to latest" badge is
      announced as "1 new message" — the visible count alone (section 6, step
      10) is not enough. Tokens and session ids are never announced.
    - **Result:** [ ] Pass [ ] Fail

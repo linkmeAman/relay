@@ -6,10 +6,16 @@ This procedure follows [ADR-033](adr/ADR-033-android-tls-roots-and-release-pipel
 
 Use SemVer `MAJOR.MINOR.PATCH` for the version name and a monotonically increasing Android build number in `apps/mobile/pubspec.yaml` (`version: MAJOR.MINOR.PATCH+BUILD`). Increase both for each release; never reuse a build number and keep it below 1000 (ADR-033).
 
-- [ ] Confirm the latest `main` and its required checks are green. Merge a reviewed version-bump PR if needed; `0.1.1+2` is already set for the next release.
+- [ ] Confirm the latest `main` and its required checks are green. Merge a reviewed version-bump PR if `apps/mobile/pubspec.yaml` still has the version of the last release.
 - [ ] In the version-bump PR, update the required matching section in [CHANGELOG.md](../CHANGELOG.md) and change `## [X.Y.Z] - Unreleased` to `## [X.Y.Z] - YYYY-MM-DD` on release day. The section becomes the release notes (ADR-037).
 - [ ] Decide the default server: the current workflow passes no `RELAY_DEFAULT_SERVER_URL`, so it is empty and each tester enters an HTTPS URL. A baked-in URL requires a separately reviewed workflow change; a quick tunnel URL changes at restart.
 - [ ] Complete the applicable gate evidence and owner sign-off. Before hand-sharing to at most five named development testers on the owner's dev server, ADR-033 D1 requires the owner to record the chosen development-testing reasoning in `docs/gates/G2.md`. This does not grant G7 tester deployment clearance (REL-001).
+- [ ] Coming from `v0.1.1`, roll out in this order and record each step outside the repository. Read all of it before you tag; do it after the APK is published and verified, because the phones need that APK:
+  1. Build and keep two servers: the readers-only build that the [receipt rollout](runbooks/receipt-writers-rollout.md) requires, from commit `1731633` (the last one before the receipt writers), and the `v0.2.0` server. Record the commit and SHA-256 of each. Verify the readers-only build on a disposable database as that runbook says.
+  2. Follow the [authentication cutover](runbooks/auth-cutover-adr-050-051.md): close access and stop the server. With it stopped, the count in [reset past an event that cannot be sent](protocol/README.md#reset-past-an-event-that-cannot-be-sent-adr-056-be-014-pro-038) must be 0. Otherwise stop here and keep the server closed.
+  3. Update every phone to the `v0.2.0` APK and every terminal client to a build of the tag `v0.2.0`, or delete it. No `v0.1.1` client may stay in use. Complete the client lists of the [4012 rollout](runbooks/connection-replacement-rollout.md) and of the receipt rollout.
+  4. Continue the cutover with the readers-only build as its server `<new>`. After `migrate` the database version is the highest migration of the build you deploy (`8` for this build and for `v0.2.0`), not `6`. Run the checks of the cutover. Ticks stay at one check, and `relay read` can't confirm, until the next step.
+  5. Keep access closed and replace that server with the `v0.2.0` server. Run the [phone test](qa/phone-test.md); if it needs a temporary HTTPS address, give that address to nobody else. Then open access for the owner's own installations only. For anyone else, the prerequisite in [step 5 of the cutover](runbooks/auth-cutover-adr-050-051.md#5-record-and-reopen) must be met first. Never start a server older than the readers-only build again.
 - [ ] Prepare two phones and the [phone smoke test](qa/phone-test.md); run the post-release test below before sharing with a friend.
 
 ## Tag and build
@@ -23,7 +29,7 @@ git push origin v<MAJOR.MINOR.PATCH>
 gh run watch
 ```
 
-Use the exact pubspec version name, including any pre-release suffix; select **Android Release**. For the next release use `v0.1.1`, not the already existing `v0.1.0` tag. Do not move or reuse a tag.
+Use the exact pubspec version name, including any pre-release suffix; select **Android Release**. Before you tag, list the existing tags with `git tag --list 'v*'`; the new tag must not be one of them. Do not move or reuse a tag.
 
 The [workflow](../.github/workflows/release-android.yml) validates main ancestry, the matching pubspec version and the non-empty changelog section first. Three release-profile Rust ABI builds run in parallel with Flutter analysis and tests, including Linux goldens. After the native builds, the APK job clears `jniLibs`, assembles exactly those three libraries, signs the universal APK, verifies its signer and produces the existing APK and `SHA256SUMS.txt`. It removes signing files even on failure. Publication waits for both the APK and Flutter checks and uses the validated notes with `gh release create --verify-tag --notes-file ... --prerelease`. A debug-signed APK fails the signer check.
 
