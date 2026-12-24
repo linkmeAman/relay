@@ -479,6 +479,38 @@ fn listen_refreshes_once_on_4001_and_reconnects() {
     thread.join().unwrap();
 }
 
+/// ADR-040 (`CE-043`, `PRO-020`): `read` keeps the session on `4012` and exits with status 3;
+/// `4002` signs out.
+#[test]
+fn read_keeps_the_session_on_4012_and_clears_it_on_4002() {
+    for (code, exit, message) in [(4012, 3, "replaced: "), (4002, 1, "session_revoked: ")] {
+        let (url, thread) = start_server(1, move |_idx, info| {
+            assert!(info.is_ws_upgrade);
+            ServerAction::Ws(Box::new(move |mut conn| {
+                assert!(matches!(conn.recv(), Some(WsMsg::Text(_))));
+                conn.send_close(code);
+                let _ = conn.recv();
+            }))
+        });
+
+        let cli = Cli::new(&format!("read-{code}"));
+        cli.configure(&url, Some(15));
+        let before = cli.state();
+        let output = cli.run(&["read", CONVERSATION, "5"], None);
+        assert_eq!(output.status.code(), Some(exit));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with(message), "{stderr}");
+        if code == 4012 {
+            assert_eq!(cli.state(), before);
+        } else {
+            assert!(cli.state()["session"].is_null());
+            assert!(cli.state()["event_cursor"].is_null());
+        }
+        thread.join().unwrap();
+    }
+}
+
 /// One `POST /v1/auth/refresh` step that rotates `presented` to `n`.
 fn rotate(info: &ws_support::RequestInfo, presented: &str, n: u32) -> ServerAction {
     assert!(!info.is_ws_upgrade);

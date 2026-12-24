@@ -315,12 +315,12 @@ where
 
     match handler(idx, info) {
         ServerAction::Http { status, body } => {
-            write!(
-                stream,
+            // One write: a client that has left in the meantime cannot break it halfway.
+            let response = format!(
                 "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
-            )
-            .unwrap();
+            );
+            stream.write_all(response.as_bytes()).unwrap();
             stream.flush().unwrap();
         }
         ServerAction::Ws(ws_fn) => {

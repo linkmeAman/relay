@@ -35,6 +35,7 @@ pub(crate) enum Command {
         Option<relay_domain::SequenceNumber>,
     ),
     Send(relay_domain::ConversationId, SendBody),
+    Read(relay_domain::ConversationId, relay_domain::SequenceNumber),
     Listen(Option<relay_domain::EventSeq>),
 }
 
@@ -101,6 +102,17 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, &
             )
         }
         ["history", ..] => return Err(invalid),
+        ["read", id, seq] => {
+            let seq: u64 = seq.parse().map_err(|_| invalid)?;
+            if seq == 0 {
+                return Err(invalid);
+            }
+            Command::Read(
+                id.parse().map_err(|_| invalid)?,
+                relay_domain::SequenceNumber(seq),
+            )
+        }
+        ["read", ..] => return Err(invalid),
         ["send", id, "-"] => Command::Send(id.parse().map_err(|_| invalid)?, SendBody::Stdin),
         ["send", id, rest @ ..] if !rest.is_empty() => {
             let conv_id = id.parse().map_err(|_| invalid)?;
@@ -199,6 +211,10 @@ mod tests {
         );
         let sequence = relay_domain::SequenceNumber(5);
         assert_eq!(
+            command(&["read", chat, "5"]).unwrap(),
+            Command::Read(chat.parse().unwrap(), sequence)
+        );
+        assert_eq!(
             command(&["history", chat, "5"]).unwrap(),
             Command::History(chat.parse().unwrap(), Some(sequence))
         );
@@ -254,6 +270,24 @@ mod tests {
             ),
             (
                 vec!["history", "00000000-0000-0000-0000-000000000002", "0"],
+                INVALID,
+            ),
+            (vec!["read"], INVALID),
+            (vec!["read", "bad", "1"], INVALID),
+            (
+                vec!["read", "00000000-0000-0000-0000-000000000002"],
+                INVALID,
+            ),
+            (
+                vec!["read", "00000000-0000-0000-0000-000000000002", "0"],
+                INVALID,
+            ),
+            (
+                vec!["read", "00000000-0000-0000-0000-000000000002", "abc"],
+                INVALID,
+            ),
+            (
+                vec!["read", "00000000-0000-0000-0000-000000000002", "1", "extra"],
                 INVALID,
             ),
             (vec!["send"], INVALID),

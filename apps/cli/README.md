@@ -20,6 +20,7 @@ relay chats
 relay chats <cursor-from-the-more-line>
 relay history <chat-id>
 relay history <chat-id> <seq>
+relay read <chat-id> <seq>
 relay send <chat-id> <text...>
 relay send <chat-id> -
 relay listen [cursor]
@@ -79,6 +80,18 @@ credentials are still cleared; any other failure keeps them. `reset-password`
 also ends every session of the account.
 Diagnostics print catalogued error codes with fixed friendly text; they never
 print server messages, URLs containing credentials, passwords, or tokens.
+
+`relay history` prints tab-separated `#sequence`, creation time, sender, escaped
+body, and receipt status as the last column. Incoming messages use `-`; outgoing
+messages show `sent`, `delivered`, or `read` from the peer's confirmed cursors.
+If the chat summary cannot be loaded, all statuses are `-` and stderr reports
+`receipt status unavailable`. `relay read <chat-id> <seq>` reports success only
+after server confirmation; it waits up to 10 seconds and leaves the saved event
+cursor unchanged. A session refresh that is already running may finish and be
+saved after that limit, and waiting for another command's session lock can add
+time too. `relay read` needs a synced profile: if it reports that the server
+asked for a history reset, run `relay listen` until it prints `caught up`, stop
+it, and run `relay read` again. Like `send`, it requires a free connection lock.
 
 Live WebSocket commands (`send` and `listen`) connect via `relay-network`'s
 `WsClient` using `Authorization: Bearer` headers (`CE-040`). `send` joins
