@@ -624,6 +624,63 @@ async fn mixed_resend_verify_and_reset_finish_without_deadlock() {
 }
 
 #[tokio::test]
+async fn reset_request_racing_promotion_preserves_code_ordering() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let auth = service(pool.clone(), &sender, &kicker);
+    auth.register(
+        handle("alice"),
+        email("alice@example.com"),
+        password("valid password"),
+    )
+    .await
+    .unwrap();
+    auth.flush_email().await;
+    let verification = sender.last_verify_code();
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
+    let reset = tokio::spawn({
+        let auth = auth.clone();
+        let barrier = barrier.clone();
+        async move {
+            barrier.wait().await;
+            auth.request_password_reset("alice@example.com").await
+        }
+    });
+    let verify = tokio::spawn({
+        let auth = auth.clone();
+        let barrier = barrier.clone();
+        async move {
+            barrier.wait().await;
+            auth.verify_email("alice@example.com", &verification, "valid password", None)
+                .await
+        }
+    });
+    barrier.wait().await;
+    assert_eq!(reset.await.unwrap(), Ok(()));
+    assert_eq!(verify.await.unwrap(), Ok(()));
+    auth.flush_email().await;
+    let code = sender.last_reset_code();
+    let invalidated: bool = sqlx::query_scalar(
+        "SELECT used_at IS NOT NULL FROM email_codes WHERE purpose = 'reset_password'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let result = auth
+        .confirm_password_reset("alice@example.com", &code, password("new valid password"))
+        .await;
+    assert_eq!(
+        result,
+        if invalidated {
+            Err(AuthServiceError::InvalidCode)
+        } else {
+            Ok(())
+        }
+    );
+}
+
+#[tokio::test]
 async fn password_reset_succeeds_with_one_pool_connection() {
     let (_container, pool) = setup_db().await;
     // Reproduce RELAY_DB_MAX_CONNECTIONS=1; companion tests use the default pool.
