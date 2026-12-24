@@ -22,7 +22,7 @@ SQL_WRITE_PATTERNS = (
 LOG_MACRO_NAMES = {'trace', 'debug', 'info', 'warn', 'error'}
 SENSITIVE_RE = re.compile(r'\b(token|password|body|secret|key)\b', re.IGNORECASE)
 
-# ARC-022 + CONTEXT §8 + ADR-031/ADR-034 (email_tokens and email_codes owned by auth; outbox_events owned by infrastructure/outbox)
+# ARC-022 + CONTEXT §8 + ADR-031/ADR-034 (email_tokens and email_codes owned by auth; outbox_events owned by infrastructure/outbox) + ADR-059 (push_attempts and push_delivery_control, same owner)
 TABLE_OWNERS = {
     'users': 'users',
     'devices': 'devices',
@@ -36,6 +36,8 @@ TABLE_OWNERS = {
     'user_events': 'sync',
     'user_event_counters': 'sync',
     'outbox_events': 'outbox',
+    'push_attempts': 'outbox',
+    'push_delivery_control': 'outbox',
 }
 # Postgres adapter file stems whose module owner differs from their filename stem.
 POSTGRES_FILE_OWNERS = {

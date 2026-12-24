@@ -192,6 +192,19 @@ async fn cleanup_deletes_only_published_rows_strictly_before_cutoff() {
         remaining,
         batch[1..].iter().map(|row| row.id).collect::<Vec<_>>()
     );
+
+    // A restarted publisher claims only the failed row, never a published or dead one.
+    sqlx::query("UPDATE outbox_events SET next_attempt = now() - interval '1 second'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drop(store);
+    let mut restarted = PgOutboxStore::new(pool);
+    let claimed = restarted.claim_batch(100).await.unwrap();
+    assert_eq!(
+        claimed.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [batch[4].id]
+    );
 }
 
 #[tokio::test]
