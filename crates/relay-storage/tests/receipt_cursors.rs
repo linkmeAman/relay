@@ -119,7 +119,8 @@ fn upsert_of_a_new_chat_stores_reported_cursors_up_to_last_sequence() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let store = new_store(&dir);
-        store.upsert_conversation(&row(10, report)).unwrap();
+        // A new chat has no messages here, so there are no ticks to announce.
+        assert!(!store.upsert_conversation(&row(10, report)).unwrap());
         assert_eq!(confirmed(&store), expected, "{report:?}");
         // What this user read on another device is read here too.
         assert_eq!(local_read(&store), expected.0, "{report:?}");
@@ -144,10 +145,23 @@ fn upsert_of_a_known_chat_never_moves_a_confirmed_cursor_backwards() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let store = known_chat(&dir, 7);
-        store
+        let peer_moved = store
             .upsert_conversation(&row(last_sequence, report))
             .unwrap();
         assert_eq!(confirmed(&store), expected, "{last_sequence} {report:?}");
+        assert_eq!(
+            peer_moved,
+            (expected.1, expected.2) != (8, 5),
+            "{last_sequence} {report:?}"
+        );
+        let overview = store.overview(own(), chat()).unwrap().unwrap();
+        assert_eq!(
+            (
+                overview.peer_delivered_sequence.0,
+                overview.peer_read_sequence.0
+            ),
+            (expected.1, expected.2)
+        );
         // This device read up to 7; only a higher own read moves that, never back.
         let local = expected.0.max(7);
         assert_eq!(local_read(&store), local, "{last_sequence} {report:?}");

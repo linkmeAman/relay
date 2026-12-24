@@ -217,6 +217,17 @@ void main() {
     expect(divider, lessThan(tester.getCenter(find.text('Message 3')).dy));
   });
 
+  testWidgets('a visible reset-seeded chat reports its read position', (
+    tester,
+  ) async {
+    final repository = FakeChatRepository()
+      ..conversations = [conversation(lastRead: 4)]
+      ..messages = {'c-1': history(4)};
+    await pumpChat(tester, repository);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(repository.markedRead.single.upTo, 4);
+  });
+
   testWidgets('markRead marks the newest sequence after 300 ms', (
     tester,
   ) async {
@@ -538,6 +549,59 @@ void main() {
       findsOneWidget,
     );
     expect(find.bySemanticsLabel(RegExp(r'^@alice, .*Theirs')), findsOneWidget);
+    handle.dispose();
+  });
+
+  testWidgets('delivered and read messages say so and show their icon', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    final repository = FakeChatRepository()
+      ..messages = {
+        'c-1': [
+          message(
+            id: 'b',
+            text: 'Second',
+            sequence: 2,
+            status: ChatMessageStatus.delivered,
+          ),
+          message(
+            id: 'a',
+            text: 'First',
+            sequence: 1,
+            status: ChatMessageStatus.read,
+          ),
+        ],
+      };
+    await pumpChat(tester, repository);
+
+    expect(
+      find.bySemanticsLabel(RegExp(r'^You, .*Delivered.*Second')),
+      findsOneWidget,
+    );
+    expect(
+      find.bySemanticsLabel(RegExp(r'^You, .*Read.*First')),
+      findsOneWidget,
+    );
+    // Both have the double check; only read has the filled circle around it.
+    const readFill = ValueKey('relay-status-read-fill');
+    for (final (text, fill) in [
+      ('Second', findsNothing),
+      ('First', findsOneWidget),
+    ]) {
+      final bubble = find.ancestor(
+        of: find.text(text),
+        matching: find.byType(RelayMessageBubble),
+      );
+      expect(
+        find.descendant(
+          of: bubble,
+          matching: find.byIcon(Icons.done_all_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: bubble, matching: find.byKey(readFill)), fill);
+    }
     handle.dispose();
   });
 

@@ -8,7 +8,7 @@ use relay_core::chat::timestamp;
 use relay_core::{
     ChatService, ConfirmedMessage, ConversationOverview, CoreError, EngineRuntime,
     NetworkAccountApi, NetworkChatApi, OpenOutcome, PendingSend, PendingStatus, PreviewKind,
-    PreviewState, SequenceNumber, UserId,
+    PreviewState, ReceiptCursors, SequenceNumber, UserId,
 };
 
 /// Local conversation summary, ordered by the core's last-activity query (ADR-032 §2).
@@ -33,6 +33,10 @@ pub struct ChatSummary {
     pub unread_count: u32,
     /// Raw local read cursor, captured by the app when a chat opens.
     pub last_read_sequence: u64,
+    /// Peer delivery confirmed by the server, or zero.
+    pub peer_delivered_sequence: u64,
+    /// Peer read confirmed by the server, or zero.
+    pub peer_read_sequence: u64,
 }
 
 impl From<ConversationOverview> for ChatSummary {
@@ -61,6 +65,8 @@ impl From<ConversationOverview> for ChatSummary {
             .into(),
             unread_count: overview.unread_count,
             last_read_sequence: overview.last_read_sequence.0,
+            peer_delivered_sequence: overview.peer_delivered_sequence.0,
+            peer_read_sequence: overview.peer_read_sequence.0,
         }
     }
 }
@@ -75,6 +81,8 @@ pub struct ChatMessage {
     pub sequence: u64,
     /// Whether the signed-in user sent this message.
     pub sender_is_self: bool,
+    /// Confirmed outgoing status: sent, delivered, or read; absent for incoming.
+    pub status: Option<String>,
     /// Message text; empty for parked messages.
     pub body: String,
     /// Server acceptance time as an RFC 3339 UTC timestamp; format in the device locale and time zone for display (`PRO-010`, `UID-015`).
@@ -85,12 +93,27 @@ pub struct ChatMessage {
 
 impl ChatMessage {
     #[frb(ignore)]
-    fn from_row(row: ConfirmedMessage, own: UserId) -> Self {
+    fn from_row(row: ConfirmedMessage, own: UserId, cursors: Option<ReceiptCursors>) -> Self {
+        let status = (row.sender_id == own).then(|| {
+            let sequence = row.sequence_number.0;
+            let status =
+                if sequence > 0 && cursors.is_some_and(|c| sequence <= c.peer_read_sequence.0) {
+                    "read"
+                } else if sequence > 0
+                    && cursors.is_some_and(|c| sequence <= c.peer_delivered_sequence.0)
+                {
+                    "delivered"
+                } else {
+                    "sent"
+                };
+            status.to_string()
+        });
         Self {
             id: row.id.to_string(),
             client_message_id: row.client_message_id.to_string(),
             sequence: row.sequence_number.0,
             sender_is_self: row.sender_id == own,
+            status,
             body: if row.parked {
                 String::new()
             } else {
@@ -372,8 +395,8 @@ pub async fn chat_conversation(
     .await
 }
 
-/// Move the local read cursor forward; it never moves backwards and sends nothing
-/// to the server. A real move emits a `conversations` change (ADR-032 §3).
+/// Record visible read intent durably for reporting; it does not confirm a server receipt.
+/// The local cursor never moves backwards (ADR-032 §3).
 pub async fn chat_mark_read(
     conversation_id: String,
     up_to_sequence: u64,
@@ -413,11 +436,12 @@ pub async fn chat_messages(
         let id = conversation_id
             .parse()
             .map_err(|_| CoreError::InvalidInput)?;
-        Ok(chat
-            .messages(id, before.map(SequenceNumber), limit)
-            .await?
+        let (rows, cursors) = chat
+            .messages_with_receipts(id, before.map(SequenceNumber), limit)
+            .await?;
+        Ok(rows
             .into_iter()
-            .map(|row| ChatMessage::from_row(row, own))
+            .map(|row| ChatMessage::from_row(row, own, cursors))
             .collect())
     }))
     .await
@@ -634,12 +658,12 @@ mod tests {
                 });
             }
         });
-        let engine = EngineRuntime::start(relay_core::EngineConfig {
+        let config = relay_core::EngineConfig {
             server_url: format!("http://{address}"),
             platform: "android".into(),
             device_name: None,
-        })
-        .unwrap();
+        };
+        let engine = EngineRuntime::start(config.clone()).unwrap();
         let directory =
             std::env::temp_dir().join(format!("relay-bridge-fence-{}", std::process::id()));
         engine
@@ -678,6 +702,8 @@ mod tests {
         std::thread::spawn(move || engine.shutdown().unwrap())
             .join()
             .unwrap();
+        // A stopped global engine cancels later calls: other tests of this process need it running.
+        EngineRuntime::start(config).unwrap();
         stop.store(true, Ordering::SeqCst);
         let _ = std::net::TcpStream::connect(address);
         server.join().unwrap();
@@ -696,6 +722,8 @@ mod tests {
                 reported: relay_core::ReportedCursors::default(),
             },
             last_read_sequence: SequenceNumber(4),
+            peer_delivered_sequence: SequenceNumber(6),
+            peer_read_sequence: SequenceNumber(5),
             preview: Some("hi".into()),
             kind: PreviewKind::Own,
             state: PreviewState::Pending,
@@ -704,6 +732,10 @@ mod tests {
         let dto: ChatSummary = overview.clone().into();
         assert_eq!((dto.id.as_str(), dto.peer_user_id.as_str()), (ID, OTHER));
         assert_eq!((dto.last_sequence, dto.last_read_sequence), (9, 4));
+        assert_eq!(
+            (dto.peer_delivered_sequence, dto.peer_read_sequence),
+            (6, 5)
+        );
         assert_eq!(dto.last_message_preview.as_deref(), Some("hi"));
         assert_eq!(dto.unread_count, 3);
         for (kind, state, kind_name, state_name) in [
@@ -741,7 +773,7 @@ mod tests {
             created_at: "2026-12-09T00:00:00Z".into(),
             parked: false,
         };
-        let dto = ChatMessage::from_row(row.clone(), ID.parse().unwrap());
+        let dto = ChatMessage::from_row(row.clone(), ID.parse().unwrap(), None);
         assert_eq!(dto.id, ID);
         assert_eq!(dto.client_message_id, ID);
         assert_eq!(dto.sequence, 4);
@@ -749,16 +781,85 @@ mod tests {
         assert!(dto.sender_is_self);
         assert_eq!(dto.body, "a\u{fffd}");
         assert!(!dto.parked);
-        assert!(!ChatMessage::from_row(row.clone(), OTHER.parse().unwrap()).sender_is_self);
+        assert!(!ChatMessage::from_row(row.clone(), OTHER.parse().unwrap(), None).sender_is_self);
         let dto = ChatMessage::from_row(
             ConfirmedMessage {
                 parked: true,
                 ..row
             },
             ID.parse().unwrap(),
+            None,
         );
         assert!(dto.parked);
         assert!(dto.body.is_empty());
+    }
+
+    #[test]
+    fn confirmed_receipts_respect_boundaries_sender_and_precedence() {
+        let row = ConfirmedMessage {
+            id: ID.parse().unwrap(),
+            conversation_id: ID.parse().unwrap(),
+            client_message_id: ID.parse().unwrap(),
+            sender_id: ID.parse().unwrap(),
+            sequence_number: SequenceNumber(1),
+            body: vec![],
+            created_at: String::new(),
+            parked: true,
+        };
+        let own = ID.parse().unwrap();
+        let cursors = ReceiptCursors {
+            synced_read_sequence: SequenceNumber(9),
+            peer_delivered_sequence: SequenceNumber(5),
+            peer_read_sequence: SequenceNumber(3),
+        };
+        for (seq, expected) in [
+            (0, "sent"),
+            (2, "read"),
+            (3, "read"),
+            (4, "delivered"),
+            (5, "delivered"),
+            (6, "sent"),
+        ] {
+            let mut message = row.clone();
+            message.sequence_number = SequenceNumber(seq);
+            assert_eq!(
+                ChatMessage::from_row(message, own, Some(cursors))
+                    .status
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+        let mut read_ahead = cursors;
+        read_ahead.peer_read_sequence = SequenceNumber(7);
+        let mut message = row.clone();
+        message.sequence_number = SequenceNumber(6);
+        assert_eq!(
+            ChatMessage::from_row(message.clone(), own, Some(read_ahead))
+                .status
+                .as_deref(),
+            Some("read")
+        );
+        assert_eq!(
+            ChatMessage::from_row(message.clone(), own, None)
+                .status
+                .as_deref(),
+            Some("sent")
+        );
+        let zero = ReceiptCursors {
+            synced_read_sequence: SequenceNumber(9),
+            peer_delivered_sequence: SequenceNumber(0),
+            peer_read_sequence: SequenceNumber(0),
+        };
+        assert_eq!(
+            ChatMessage::from_row(message.clone(), own, Some(zero))
+                .status
+                .as_deref(),
+            Some("sent")
+        );
+        assert_eq!(
+            ChatMessage::from_row(message, OTHER.parse().unwrap(), Some(read_ahead)).status,
+            None
+        );
     }
 
     #[test]
@@ -773,7 +874,7 @@ mod tests {
             created_at: "2026-12-09T00:00:00Z".into(),
             parked: false,
         };
-        let dto = ChatMessage::from_row(row, ID.parse().unwrap());
+        let dto = ChatMessage::from_row(row, ID.parse().unwrap(), None);
         assert_eq!(dto.id, ID);
         assert_eq!(dto.client_message_id, OTHER);
     }

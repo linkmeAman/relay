@@ -88,6 +88,7 @@ class FakeChatRepository implements ChatRepository {
   int retryCalls = 0;
   final List<String> discarded = [];
   final List<({String conversationId, int upTo})> markedRead = [];
+  final Map<int, Completer<void>> markReadGates = {};
   final List<String> sentTexts = [];
 
   @override
@@ -177,6 +178,8 @@ class FakeChatRepository implements ChatRepository {
   @override
   Future<void> markRead(String conversationId, int upToSequence) async {
     markedRead.add((conversationId: conversationId, upTo: upToSequence));
+    final gate = markReadGates[upToSequence];
+    if (gate != null) await gate.future;
   }
 
   @override

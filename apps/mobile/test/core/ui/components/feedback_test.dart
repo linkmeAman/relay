@@ -410,6 +410,10 @@ void main() {
       final semantics = tester.ensureSemantics();
       await tester.pumpWidget(icon(RelayMessageStatus.sent));
       expect(find.bySemanticsLabel('sent'), findsOneWidget);
+      await tester.pumpWidget(icon(RelayMessageStatus.delivered));
+      expect(find.bySemanticsLabel('delivered'), findsOneWidget);
+      await tester.pumpWidget(icon(RelayMessageStatus.read));
+      expect(find.bySemanticsLabel('read'), findsOneWidget);
       semantics.dispose();
     });
 

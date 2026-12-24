@@ -36,6 +36,9 @@ Future<ProviderContainer> open(FakeChatRepository repository) async {
   addTearDown(controller.close);
   addTearDown(timeline.close);
   await pumpEventQueue();
+  providers
+      .read(conversationControllerProvider('c-1').notifier)
+      .setVisibleConfirmed(100000);
   return providers;
 }
 
@@ -48,6 +51,115 @@ void main() {
       ..messages = {
         'c-1': [peer(4), peer(3), peer(2), peer(1)],
       };
+  });
+
+  test(
+    'loading alone does not mark read before visibility is reported',
+    () async {
+      final providers = ProviderContainer(
+        overrides: [chatRepositoryProvider.overrideWithValue(repository)],
+      );
+      addTearDown(providers.dispose);
+      final subscription = providers.listen(
+        conversationControllerProvider('c-1'),
+        (_, _) {},
+      );
+      addTearDown(subscription.close);
+      await pumpEventQueue();
+      await afterDebounce();
+      expect(repository.markedRead, isEmpty);
+    },
+  );
+
+  test('a reset-seeded local cursor is still reported when visible', () async {
+    repository.conversations = [conversation(lastRead: 4)];
+    final providers = await open(repository);
+    await afterDebounce();
+    expect(repository.markedRead.single.upTo, 4);
+    expect(
+      providers.read(conversationControllerProvider('c-1')).lastReadAtOpen,
+      4,
+    );
+  });
+
+  test('late failure cannot undo a newer successful read', () async {
+    final first = repository.markReadGates[4] = Completer<void>();
+    final second = repository.markReadGates[5] = Completer<void>();
+    final providers = await open(repository);
+    await afterDebounce();
+    repository.setMessages('c-1', [peer(5), ...repository.messages['c-1']!]);
+    await afterDebounce();
+    expect(repository.markedRead.map((call) => call.upTo), [4, 5]);
+    second.complete();
+    await pumpEventQueue();
+    first.completeError(StateError('write failed'));
+    await pumpEventQueue();
+    final controller = providers.read(
+      conversationControllerProvider('c-1').notifier,
+    );
+    controller.setAtBottom(false);
+    controller.setAtBottom(true);
+    await afterDebounce();
+    expect(repository.markedRead.map((call) => call.upTo), [4, 5]);
+
+    // Two overlapping reads fail, the newer one last: 5 stays the newest
+    // successful read, so 6 counts as unread again and is not taken as done.
+    final third = repository.markReadGates[6] = Completer<void>();
+    final fourth = repository.markReadGates[7] = Completer<void>();
+    repository.setMessages('c-1', [peer(6), ...repository.messages['c-1']!]);
+    await afterDebounce();
+    repository.setMessages('c-1', [peer(7), ...repository.messages['c-1']!]);
+    await afterDebounce();
+    expect(repository.markedRead.map((call) => call.upTo), [4, 5, 6, 7]);
+    third.completeError(StateError('write failed'));
+    await pumpEventQueue();
+    fourth.completeError(StateError('write failed'));
+    await pumpEventQueue();
+    repository.markReadGates.clear();
+    controller.setVisibleConfirmed(6);
+    await afterDebounce();
+    expect(repository.markedRead.map((call) => call.upTo), [4, 5, 6, 7, 6]);
+  });
+
+  test('a newer read that fails after an older one is tried again', () async {
+    final first = repository.markReadGates[4] = Completer<void>();
+    final second = repository.markReadGates[5] = Completer<void>();
+    final providers = await open(repository);
+    await afterDebounce();
+    repository.setMessages('c-1', [peer(5), ...repository.messages['c-1']!]);
+    await afterDebounce();
+    expect(repository.markedRead.map((call) => call.upTo), [4, 5]);
+    first.complete();
+    await pumpEventQueue();
+    second.completeError(StateError('write failed'));
+    await pumpEventQueue();
+    repository.markReadGates.clear();
+    final controller = providers.read(
+      conversationControllerProvider('c-1').notifier,
+    );
+    // The second trigger finds 5 done and marks nothing more.
+    for (var trigger = 0; trigger < 2; trigger += 1) {
+      controller.setAtBottom(false);
+      controller.setAtBottom(true);
+      await afterDebounce();
+      expect(repository.markedRead.map((call) => call.upTo), [4, 5, 5]);
+    }
+  });
+
+  test('a failed write can be retried on the next trigger', () async {
+    final gate = repository.markReadGates[4] = Completer<void>();
+    final providers = await open(repository);
+    await afterDebounce();
+    gate.completeError(StateError('write failed'));
+    await pumpEventQueue();
+    repository.markReadGates.remove(4);
+    final controller = providers.read(
+      conversationControllerProvider('c-1').notifier,
+    );
+    controller.setAtBottom(false);
+    controller.setAtBottom(true);
+    await afterDebounce();
+    expect(repository.markedRead.map((call) => call.upTo), [4, 4]);
   });
 
   test('markRead marks the newest confirmed sequence, debounced', () async {

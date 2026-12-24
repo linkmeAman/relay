@@ -54,7 +54,7 @@ impl DriverControl {
 // Re-export storage values for bridge mapping without a second storage dependency (ARC-009).
 pub use relay_storage::{
     ConfirmedMessage, ConversationOverview, ConversationRow, OpenOutcome, PendingSend,
-    PendingStatus, PreviewKind, PreviewState, ReportedCursors,
+    PendingStatus, PreviewKind, PreviewState, ReceiptCursors, ReportedCursors,
 };
 
 #[derive(Clone, PartialEq, Eq)]

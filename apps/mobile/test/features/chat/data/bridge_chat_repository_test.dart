@@ -37,6 +37,8 @@ bridge_chat.ChatSummary summary({
     lastMessageState: state,
     unreadCount: unreadCount,
     lastReadSequence: BigInt.from(lastReadSequence),
+    peerDeliveredSequence: BigInt.zero,
+    peerReadSequence: BigInt.zero,
   );
 }
 
@@ -48,12 +50,14 @@ bridge_chat.ChatMessage confirmed({
   String body = 'hello',
   String createdAt = '2026-12-08T10:04:00Z',
   bool parked = false,
+  String? status = 'sent',
 }) {
   return bridge_chat.ChatMessage(
     id: id,
     clientMessageId: clientMessageId ?? id,
     sequence: BigInt.from(sequence),
     senderIsSelf: mine,
+    status: status,
     body: body,
     createdAt: createdAt,
     parked: parked,
@@ -486,6 +490,45 @@ void main() {
     expect(parked.text, isNull);
     expect(parked.parked, isTrue);
     expect(parked.status, ChatMessageStatus.sent);
+  });
+
+  test(
+    'maps confirmed outgoing receipt statuses and ignores unknown claims',
+    () async {
+      api.history = [
+        confirmed(id: '1', status: 'read'),
+        confirmed(id: '2', status: 'delivered'),
+        confirmed(id: '3', status: 'future'),
+        confirmed(id: '4', mine: false, status: 'read'),
+      ];
+      final events = <List<ChatMessage>>[];
+      final subscription = repository
+          .watchMessageList('c-1')
+          .listen(events.add);
+      await pumpEventQueue();
+      expect(events.last.map((m) => m.status), [
+        ChatMessageStatus.read,
+        ChatMessageStatus.delivered,
+        ChatMessageStatus.sent,
+        ChatMessageStatus.sent,
+      ]);
+      await subscription.cancel();
+    },
+  );
+
+  test('receipt arriving during a page read refreshes the status', () async {
+    api.history = [confirmed(status: 'sent')];
+    final gate = api.messagesGate = Completer<void>();
+    api.messagesStarted = Completer<void>();
+    final events = <List<ChatMessage>>[];
+    final subscription = repository.watchMessageList('c-1').listen(events.add);
+    await api.messagesStarted!.future;
+    api.history = [confirmed(status: 'read')];
+    api.emitChange('messages', conversationId: 'c-1');
+    gate.complete();
+    await pumpEventQueue();
+    expect(events.last.single.status, ChatMessageStatus.read);
+    await subscription.cancel();
   });
 
   test('orders pending newest first before confirmed and dedupes', () async {

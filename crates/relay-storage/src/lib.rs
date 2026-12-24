@@ -231,6 +231,10 @@ pub struct ConversationOverview {
     pub conversation: ConversationRow,
     /// Local read cursor of this device.
     pub last_read_sequence: SequenceNumber,
+    /// Confirmed peer delivery cursor.
+    pub peer_delivered_sequence: SequenceNumber,
+    /// Confirmed peer read cursor.
+    pub peer_read_sequence: SequenceNumber,
     /// Collapsed text of the newest item, already truncated to [`PREVIEW_SCALARS`] Unicode scalars plus `…` when needed (`ADR-032` §2).
     pub preview: Option<String>,
     /// Who wrote the newest item.
@@ -422,9 +426,14 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         Ok(Self { conn })
     }
-    /// Inserts or updates one conversation row.
-    pub fn upsert_conversation(&self, c: &ConversationRow) -> Result<(), StorageError> {
-        upsert_conversation(&self.conn, c)
+    /// Inserts or updates one conversation row. Returns whether that moved a peer cursor of
+    /// a chat that was already stored; a new one has no messages here that could show it.
+    pub fn upsert_conversation(&self, c: &ConversationRow) -> Result<bool, StorageError> {
+        let peer =
+            |cursors: ReceiptCursors| (cursors.peer_delivered_sequence, cursors.peer_read_sequence);
+        let before = self.receipt_cursors(c.id)?.map(peer);
+        upsert_conversation(&self.conn, c)?;
+        Ok(before.is_some() && self.receipt_cursors(c.id)?.map(peer) != before)
     }
     /// All conversation rows, newest activity first.
     pub fn conversations(&self) -> Result<Vec<ConversationRow>, StorageError> {
@@ -492,7 +501,7 @@ impl Store {
         let mut s = self.conn.prepare(
             "SELECT c.id, c.peer_user_id, c.peer_handle, c.last_sequence, c.last_activity, c.last_read_sequence, \
              p.body, p.status, m.id, m.body, m.sender_id, m.parked, \
-             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)) \
+             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence \
              FROM conversations c \
              LEFT JOIN pending_sends p ON p.rowid = (SELECT rowid FROM pending_sends WHERE conversation_id = c.id ORDER BY rowid DESC LIMIT 1) \
              LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages WHERE conversation_id = c.id ORDER BY sequence_number DESC LIMIT 1) \
@@ -539,6 +548,8 @@ impl Store {
                 Ok(ConversationOverview {
                     conversation,
                     last_read_sequence: SequenceNumber(decode_sequence(r, 5)?),
+                    peer_delivered_sequence: SequenceNumber(decode_sequence(r, 13)?),
+                    peer_read_sequence: SequenceNumber(decode_sequence(r, 14)?),
                     preview,
                     kind,
                     state,
