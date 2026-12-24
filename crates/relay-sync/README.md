@@ -71,6 +71,12 @@ are ignored. Pending sends resume in creation order only after the next
 I/O belong to the relay-core caller (CE3); `SyncResetRequired` has no head field
 (`crates/relay-protocol/src/lib.rs:104`).
 
+The caller owns the ADR-056 snapshot budget across machines and reconnects:
+count each attempt before its first request, including failures, and clear the
+count only after a contiguous event batch advances the durable cursor. On a
+third reset request, drop the machine without feeding `SnapshotApplied`; an
+explicit Retry or lifecycle resume starts a fresh budget.
+
 Inputs/actions and machine state intentionally have no `Debug` implementation:
 they can retain message bodies. Completed identities are retained for this
 machine's lifetime; the caller creates a fresh machine per signed-in account.

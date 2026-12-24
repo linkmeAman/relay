@@ -179,6 +179,7 @@ fn runtime_requires_configuration_and_sign_in_and_clears_on_shutdown() {
     engine.shutdown().unwrap();
     account_me_cached_reads_store_without_starting_driver();
     replaced_driver_restarts_only_on_reconnect_or_resume();
+    snapshot_limit_requires_explicit_retry();
     account_switch_clears_the_replaced_gate();
     watcher_lifts_the_replaced_gate_on_identity_change_and_login();
     cold_offline_restore_opens_cached_chat_and_recovers_to_live();
@@ -1167,6 +1168,97 @@ fn token_rotation_keeps_driver_running_without_restart() {
         .unwrap();
     assert!(frame.contains("access-2"));
     assert_eq!(upgrades.load(Ordering::SeqCst), 1);
+    engine.shutdown().unwrap();
+    server.join().unwrap();
+}
+
+fn snapshot_limit_requires_explicit_retry() {
+    use ws_support::{ServerAction, WsMsg, start_server};
+    let upgrades = Arc::new(AtomicUsize::new(0));
+    let seen = upgrades.clone();
+    let (server_url, server) = start_server(5, move |idx, info| {
+        match idx {
+        0 => ServerAction::Http {
+            status: 200,
+            body: r#"{"access_token":"access-1","refresh_token":"refresh-2","access_expires_at":"2099-01-01T00:00:00Z"}"#.into(),
+        },
+        1 => {
+            assert!(info.is_ws_upgrade);
+            seen.fetch_add(1, Ordering::SeqCst);
+            ServerAction::Ws(Box::new(move |mut conn| {
+                assert!(matches!(conn.recv(), Some(WsMsg::Text(_))));
+                for head in [1, 2] {
+                    conn.send_json(&serde_json::json!({"version": 1, "type": "sync.reset_required", "payload": {"head": head}}));
+                    assert!(matches!(conn.recv(), Some(WsMsg::Text(_))));
+                }
+                conn.send_json(&serde_json::json!({"version": 1, "type": "sync.reset_required", "payload": {"head": 3}}));
+                let _ = conn.recv();
+            }))
+        }
+        2 | 3 => {
+            assert!(info.path_and_query.starts_with("/v1/conversations"));
+            ServerAction::Http { status: 200, body: r#"{"conversations":[]}"#.into() }
+        }
+        4 => {
+            assert!(info.is_ws_upgrade);
+            seen.fetch_add(1, Ordering::SeqCst);
+            ServerAction::Ws(Box::new(move |mut conn| {
+                assert!(matches!(conn.recv(), Some(WsMsg::Text(_))));
+                conn.send_json(&serde_json::json!({"version": 1, "type": "sync.caught_up", "payload": {"head": 2}}));
+                while let Some(WsMsg::Text(_)) = conn.recv() {}
+            }))
+        }
+        _ => unreachable!(),
+    }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let engine = EngineRuntime::start(EngineConfig {
+        server_url,
+        platform: "android".into(),
+        device_name: None,
+    })
+    .unwrap();
+    let runner = engine.clone();
+    let path = dir.path().to_path_buf();
+    let (done, completion) = std::sync::mpsc::channel();
+    engine.spawn(async move {
+        runner.chat_configure(path, vec![1; 32]).await.unwrap();
+        runner
+            .account()
+            .unwrap()
+            .restore(StoredSession {
+                user_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+                device_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+                session_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+                refresh_token: "refresh-1".into(),
+            })
+            .await
+            .unwrap();
+        let mut state = runner.chat_state();
+        runner.chat().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while *state.borrow_and_update() != SyncState::ConnectionFailed {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        runner.chat().await.unwrap();
+        assert_eq!(upgrades.load(Ordering::SeqCst), 1);
+        runner.chat_reconnect().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while *state.borrow_and_update() != SyncState::Live {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(upgrades.load(Ordering::SeqCst), 2);
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
     engine.shutdown().unwrap();
     server.join().unwrap();
 }

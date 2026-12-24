@@ -200,6 +200,8 @@ struct Harness {
     _dir: tempfile::TempDir,
     path: PathBuf,
     api: SnapshotApi,
+    account: Arc<AccountService<support::Fake>>,
+    outbound: Arc<tokio::sync::Notify>,
     handle: SyncHandle,
     incoming: Vec<mpsc::Sender<Result<ServerFrame, WsError>>>,
     hellos: mpsc::UnboundedReceiver<EventSeq>,
@@ -242,29 +244,33 @@ impl Harness {
         let (sent, sends) = mpsc::unbounded_channel();
         let (first_tx, first) = mpsc::channel(16);
         let (second_tx, second) = mpsc::channel(16);
+        let (third_tx, third) = mpsc::channel(16);
+        let outbound = Arc::new(tokio::sync::Notify::new());
         let handle = SyncDriver::spawn(
             SnapshotTransport {
-                connections: Mutex::new([first, second].into()),
+                connections: Mutex::new([first, second, third].into()),
                 hello,
                 sent,
             },
             api.clone(),
-            account,
+            account.clone(),
             StoreHandle::open(path.clone(), [3; 32]).await.unwrap(),
             relay_core::SessionIdentity {
                 user_id: own,
                 device_id: support::stored("").device_id,
                 session_id: support::stored("").session_id,
             },
-            Arc::new(tokio::sync::Notify::new()),
+            outbound.clone(),
             CancellationToken::new(),
         );
         let mut harness = Self {
             _dir: dir,
             path,
             api,
+            account,
+            outbound,
             handle,
-            incoming: vec![first_tx, second_tx],
+            incoming: vec![first_tx, second_tx, third_tx],
             hellos,
             sends,
             pending,
@@ -636,6 +642,426 @@ async fn sync_snapshot_reset_keeps_the_newer_entry_of_a_repeated_chat() {
         ] {
             assert_eq!(h.handle.changes.recv().await.unwrap(), expected);
         }
+        h.frame(
+            0,
+            ServerFrame::Event(Event {
+                event_seq: EventSeq(head + 1),
+                event_type: EventType::Unknown,
+                conversation_id: a.id,
+                message_id: None,
+                sequence_number: None,
+                actor_id: None,
+            }),
+        )
+        .await;
+        h.caught_up(0, head + 1).await;
+        assert_eq!(h.hello().await, EventSeq(head + 1));
+        assert_eq!(
+            support::within("snapshot conversation change", h.handle.changes.recv())
+                .await
+                .unwrap(),
+            ChatChange::ConversationsChanged
+        );
     }
+    h.script_consumed().await;
+}
+
+// ADR-056 item 5: caught-up and snapshot cursor changes do not refill the budget.
+#[tokio::test]
+async fn snapshot_budget_stops_on_third_reset_including_headless() {
+    for third_head in [Some(9), None] {
+        let mut script = Script::default();
+        script.list(None, vec![], None);
+        script.list(None, vec![], None);
+        let mut h = Harness::start(script).await;
+        for head in [5, 7] {
+            h.reset(0, Some(head)).await;
+            assert_eq!(h.hello().await, EventSeq(head));
+            h.caught_up(0, head).await;
+            assert_eq!(h.hello().await, EventSeq(head));
+        }
+        h.reset(0, third_head).await;
+        h.state(SyncState::ConnectionFailed).await;
+        assert_eq!(h.store().cursor().unwrap(), EventSeq(7));
+        assert_eq!(h.store().list_in_creation_order().unwrap(), h.pending);
+        h.script_consumed().await;
+    }
+}
+
+// Failures consume attempts across sockets, including a failure after the list.
+#[tokio::test]
+async fn snapshot_budget_counts_failed_attempts_across_connections() {
+    let a = conversation(10);
+    let mut script = Script::default();
+    script.lists.push_back((None, Err(CoreError::Network)));
+    script.list(None, vec![a.clone()], None);
+    script.history(a.id, None, Err(CoreError::Network));
+    let mut h = Harness::start(script).await;
+    h.reset(0, Some(5)).await;
+    assert_eq!(h.hello().await, EventSeq(100));
+    h.reset(1, Some(6)).await;
+    assert_eq!(h.hello().await, EventSeq(100));
+    h.reset(2, Some(7)).await;
+    h.state(SyncState::ConnectionFailed).await;
+    h.unchanged();
+    h.script_consumed().await;
+}
+
+// Unknown but contiguous, durably applied events refill the budget.
+#[tokio::test]
+async fn snapshot_budget_refills_on_durable_event_progress() {
+    let mut script = Script::default();
+    for _ in 0..4 {
+        script.list(None, vec![], None);
+    }
+    let mut h = Harness::start(script).await;
+    for head in [5, 7] {
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+        h.caught_up(0, head).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+    }
+    h.frame(
+        0,
+        ServerFrame::Event(Event {
+            event_seq: EventSeq(8),
+            event_type: EventType::Unknown,
+            conversation_id: conversation(10).id,
+            message_id: None,
+            sequence_number: None,
+            actor_id: None,
+        }),
+    )
+    .await;
+    h.caught_up(0, 8).await;
+    assert_eq!(h.hello().await, EventSeq(8));
+    for head in [9, 11] {
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+        h.caught_up(0, head).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+    }
+    h.reset(0, Some(12)).await;
+    h.state(SyncState::ConnectionFailed).await;
+    assert_eq!(h.store().cursor().unwrap(), EventSeq(11));
+    h.script_consumed().await;
+}
+
+#[tokio::test]
+async fn snapshot_budget_does_not_refill_for_a_gap() {
+    let mut script = Script::default();
+    script.list(None, vec![], None);
+    script.list(None, vec![], None);
+    let mut h = Harness::start(script).await;
+    for head in [5, 7] {
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+        h.caught_up(0, head).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+    }
+    h.frame(
+        0,
+        ServerFrame::Event(Event {
+            event_seq: EventSeq(9),
+            event_type: EventType::Unknown,
+            conversation_id: conversation(10).id,
+            message_id: None,
+            sequence_number: None,
+            actor_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.reset(1, Some(10)).await;
+    h.state(SyncState::ConnectionFailed).await;
+    assert_eq!(h.store().cursor().unwrap(), EventSeq(7));
+    h.script_consumed().await;
+}
+
+#[tokio::test]
+async fn snapshot_budget_does_not_refill_when_event_lookup_fails() {
+    let a = conversation(10);
+    let mut script = Script::default();
+    script.list(None, vec![], None);
+    script.list(None, vec![], None);
+    script.history(a.id, Some(SequenceNumber(2)), Err(CoreError::Network));
+    let mut h = Harness::start(script).await;
+    for head in [5, 7] {
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+        h.caught_up(0, head).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+    }
+    h.frame(
+        0,
+        ServerFrame::Event(Event {
+            event_seq: EventSeq(8),
+            event_type: EventType::MessageNew,
+            conversation_id: a.id,
+            message_id: Some(message(1).id),
+            sequence_number: Some(SequenceNumber(1)),
+            actor_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.reset(1, Some(9)).await;
+    h.state(SyncState::ConnectionFailed).await;
+    assert_eq!(h.store().cursor().unwrap(), EventSeq(7));
+    h.script_consumed().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_after_snapshot_stop_preserves_rate_limit_and_gets_fresh_budget() {
+    let mut script = Script::default();
+    for _ in 0..4 {
+        script.list(None, vec![], None);
+    }
+    let mut h = Harness::start(script).await;
+    for head in [5, 7] {
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+        h.caught_up(0, head).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+    }
+    let pending = support::within("pending send", h.sends.recv())
+        .await
+        .unwrap();
+    h.frame(
+        0,
+        ServerFrame::Error {
+            request_id: Some(pending.client_message_id.to_string().parse().unwrap()),
+            payload: relay_protocol::ErrorFrame::rate_limited("rate limit exceeded", 10_000),
+        },
+    )
+    .await;
+    h.reset(0, Some(8)).await;
+    h.state(SyncState::ConnectionFailed).await;
+    let (tx, rx) = mpsc::channel(16);
+    let (hello, mut hellos) = mpsc::unbounded_channel();
+    let (sent, mut sends) = mpsc::unbounded_channel();
+    let session = support::stored("");
+    let mut retry = SyncDriver::spawn(
+        SnapshotTransport {
+            connections: Mutex::new([rx].into()),
+            hello,
+            sent,
+        },
+        h.api.clone(),
+        h.account.clone(),
+        StoreHandle::open(h.path.clone(), [3; 32]).await.unwrap(),
+        relay_core::SessionIdentity {
+            user_id: session.user_id,
+            device_id: session.device_id,
+            session_id: session.session_id,
+        },
+        Arc::new(tokio::sync::Notify::new()),
+        CancellationToken::new(),
+    );
+    // The limit covers sends only: the new driver connects and catches up at once.
+    let limited_at = tokio::time::Instant::now();
+    assert_eq!(
+        support::within("retry hello", hellos.recv()).await.unwrap(),
+        EventSeq(7)
+    );
+    tx.send(Ok(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(7) },
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        support::within("retry ack", hellos.recv()).await.unwrap(),
+        EventSeq(7)
+    );
+    assert_eq!(limited_at.elapsed(), Duration::ZERO);
+    let early = tokio::time::timeout(Duration::from_millis(9_999), sends.recv()).await;
+    assert!(early.is_err(), "sent before the limit ended");
+    let resent = support::within("retry send", sends.recv()).await.unwrap();
+    assert_eq!(resent.client_message_id, pending.client_message_id);
+    for head in [9, 11] {
+        tx.send(Ok(ServerFrame::SyncResetRequired {
+            request_id: None,
+            payload: SyncResetRequired {
+                head: Some(EventSeq(head)),
+            },
+        }))
+        .await
+        .unwrap();
+        assert_eq!(
+            support::within("snapshot hello", hellos.recv())
+                .await
+                .unwrap(),
+            EventSeq(head)
+        );
+    }
+    tx.send(Ok(ServerFrame::SyncResetRequired {
+        request_id: None,
+        payload: SyncResetRequired { head: None },
+    }))
+    .await
+    .unwrap();
+    support::within("snapshot limit", async {
+        while *retry.state.borrow_and_update() != SyncState::ConnectionFailed {
+            retry.state.changed().await.unwrap();
+        }
+    })
+    .await;
+    h.script_consumed().await;
+}
+
+#[tokio::test]
+async fn failed_snapshot_then_success_reaches_live_and_sends_queue() {
+    let a = conversation(10);
+    let mut script = Script::default();
+    script.lists.push_back((None, Err(CoreError::Network)));
+    script.list(None, vec![a.clone()], None);
+    script.history(a.id, None, Ok(vec![]));
+    let mut h = Harness::start(script).await;
+    h.reset(0, Some(5)).await;
+    assert_eq!(h.hello().await, EventSeq(100));
+    h.reset(1, Some(7)).await;
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.caught_up(1, 7).await;
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.state(SyncState::Live).await;
+    for pending in &h.pending {
+        let sent = support::within("queued send", h.sends.recv())
+            .await
+            .unwrap();
+        assert_eq!(sent.client_message_id, pending.client_message_id);
+    }
+    h.script_consumed().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn healthy_uptime_does_not_refill_budget_or_restart_a_stopped_driver() {
+    let mut script = Script::default();
+    script.list(None, vec![], None);
+    script.list(None, vec![], None);
+    let mut h = Harness::start(script).await;
+    h.reset(0, Some(5)).await;
+    assert_eq!(h.hello().await, EventSeq(5));
+    h.caught_up(0, 5).await;
+    assert_eq!(h.hello().await, EventSeq(5));
+    tokio::time::advance(Duration::from_secs(31)).await;
+    h.reset(0, Some(7)).await;
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.caught_up(0, 7).await;
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.reset(0, Some(9)).await;
+    h.state(SyncState::ConnectionFailed).await;
+    h.store()
+        .enqueue(&PendingSend {
+            client_message_id: "00000000-0000-0000-0003-000000000099".parse().unwrap(),
+            conversation_id: conversation(10).id,
+            body: b"queued while stopped".to_vec(),
+            created_at: "3".into(),
+            attempts: 0,
+            last_error: None,
+            status: PendingStatus::Pending,
+        })
+        .unwrap();
+    h.outbound.notify_one();
+    tokio::time::advance(Duration::from_secs(3_600)).await;
+    tokio::task::yield_now().await;
+    assert!(h.hellos.try_recv().is_err());
+    assert_eq!(h.store().cursor().unwrap(), EventSeq(7));
+    h.script_consumed().await;
+}
+
+#[tokio::test]
+async fn snapshot_budget_does_not_refill_when_batch_fails() {
+    let mut script = Script::default();
+    script.list(None, vec![], None);
+    script.list(None, vec![], None);
+    script.lists.push_back((None, Err(CoreError::Network)));
+    let mut h = Harness::start(script).await;
+    for head in [5, 7] {
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+        h.caught_up(0, head).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+    }
+    h.frame(
+        0,
+        ServerFrame::Event(Event {
+            event_seq: EventSeq(8),
+            event_type: EventType::ConversationCreated,
+            conversation_id: conversation(10).id,
+            message_id: None,
+            sequence_number: None,
+            actor_id: None,
+        }),
+    )
+    .await;
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.reset(1, Some(9)).await;
+    h.state(SyncState::ConnectionFailed).await;
+    assert_eq!(h.store().cursor().unwrap(), EventSeq(7));
+    h.script_consumed().await;
+}
+
+#[tokio::test]
+async fn confirmed_read_from_list_does_not_refill_snapshot_budget() {
+    let a = conversation(10);
+    let mut confirmed = a.clone();
+    confirmed.last_read_sequence = Some(SequenceNumber(2));
+    let mut script = Script::default();
+    script.list(None, vec![a.clone()], None);
+    script.history(a.id, None, Ok(vec![]));
+    script.list(None, vec![confirmed], None);
+    script.list(None, vec![], None);
+    let mut h = Harness::start(script).await;
+    h.reset(0, Some(5)).await;
+    assert_eq!(h.hello().await, EventSeq(5));
+    assert!(h.store().mark_read(a.id, SequenceNumber(2)).unwrap());
+    h.outbound.notify_one();
+    h.caught_up(0, 5).await;
+    assert_eq!(h.hello().await, EventSeq(5));
+    support::within("read confirmation", async {
+        loop {
+            if h.store().unconfirmed_reads().unwrap().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    h.reset(0, Some(7)).await;
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.reset(0, Some(9)).await;
+    h.state(SyncState::ConnectionFailed).await;
+    assert_eq!(h.store().cursor().unwrap(), EventSeq(7));
+    h.script_consumed().await;
+}
+
+#[tokio::test]
+async fn caught_up_clears_auth_failures_but_not_snapshot_attempts() {
+    let mut script = Script::default();
+    script.list(None, vec![], None);
+    script.list(None, vec![], None);
+    let mut h = Harness::start(script).await;
+    h.reset(0, Some(5)).await;
+    assert_eq!(h.hello().await, EventSeq(5));
+    h.caught_up(0, 5).await;
+    assert_eq!(h.hello().await, EventSeq(5));
+    h.incoming[0]
+        .send(Err(WsError::Unauthorized))
+        .await
+        .unwrap();
+    assert_eq!(h.hello().await, EventSeq(5));
+    h.reset(1, Some(7)).await;
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.caught_up(1, 7).await;
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.incoming[1]
+        .send(Err(WsError::Unauthorized))
+        .await
+        .unwrap();
+    assert_eq!(h.hello().await, EventSeq(7));
+    h.reset(2, Some(9)).await;
+    h.state(SyncState::ConnectionFailed).await;
+    assert_eq!(h.store().cursor().unwrap(), EventSeq(7));
     h.script_consumed().await;
 }

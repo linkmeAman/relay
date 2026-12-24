@@ -47,6 +47,14 @@ pub struct AccountService<A: AccountApi> {
     /// Limit (ADR-031): memory-only, as on `main`. If the process exits first, the value stays in
     /// that account's encrypted database, readable only with an active session of that account.
     pending_me_clear: std::sync::Mutex<HashMap<UserId, SessionGeneration>>,
+    /// End of each user's current limit on sends. It outlives a sync driver, and the user
+    /// finds it again after another one was signed in. Memory only (PRO-018).
+    pub(crate) send_pause:
+        std::sync::Arc<std::sync::Mutex<HashMap<UserId, crate::chat::sync_driver::PauseUntil>>>,
+    /// End of the current limit on new connections. The server counts those per address, so
+    /// it holds for every user of this engine. Memory only (PRO-018).
+    pub(crate) connect_pause:
+        std::sync::Arc<std::sync::Mutex<Option<crate::chat::sync_driver::PauseUntil>>>,
     clock: Box<dyn Clock + Send + Sync>,
 }
 
@@ -83,6 +91,8 @@ impl<A: AccountApi> AccountService<A> {
             identities,
             restoring: std::sync::Mutex::new(false),
             pending_me_clear: std::sync::Mutex::new(HashMap::new()),
+            send_pause: Default::default(),
+            connect_pause: Default::default(),
             clock: Box::new(clock),
         }
     }

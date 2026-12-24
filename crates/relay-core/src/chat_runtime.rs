@@ -445,7 +445,7 @@ impl EngineRuntime {
 
     /// The user's explicit reconnect: restart sync after a newer connection of
     /// this device replaced this one (`4012`, ADR-040), or retry after the
-    /// connection failed (ADR-042) with a fresh failure count. The stored session,
+    /// connection failed (ADR-042, ADR-056) with a fresh failure count. The stored session,
     /// cursor and pending sends are reused. A running driver is left as it is.
     pub async fn chat_reconnect(&self) -> Result<(), CoreError> {
         let account = self.account()?;
