@@ -112,6 +112,53 @@ fn wrong_key_never_recovers_or_changes_bytes() {
 }
 
 #[test]
+fn confirmed_reset_opens_fresh_store_with_wrong_key_and_preserves_other_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("user-a.db");
+    let other = dir.path().join("user-b.db");
+    let row = pending(1, PendingStatus::Pending);
+    let store = Store::open(&path, &KEY).unwrap();
+    store.enqueue(&row).unwrap();
+    drop(store);
+    let store = Store::open(&other, &KEY).unwrap();
+    store.enqueue(&row).unwrap();
+    drop(store);
+    let other_before = std::fs::read(&other).unwrap();
+    let neighbor = dir.path().join("user-a.db.recovering-other-user");
+    std::fs::write(&neighbor, b"neighbor").unwrap();
+    std::fs::write(dir.path().join("user-a.db.reset"), b"").unwrap();
+
+    let (store, outcome) = open_or_recover(&path, &[18; 32]).unwrap();
+    assert_eq!(outcome, OpenOutcome::Opened);
+    assert_eq!(store.cursor().unwrap(), EventSeq(0));
+    assert!(store.list_in_creation_order().unwrap().is_empty());
+    drop(store);
+    assert!(!dir.path().join("user-a.db.reset").exists());
+    assert_eq!(std::fs::read(&other).unwrap(), other_before);
+    assert_eq!(std::fs::read(&neighbor).unwrap(), b"neighbor");
+    assert_eq!(
+        Store::open(&other, &KEY)
+            .unwrap()
+            .list_in_creation_order()
+            .unwrap(),
+        vec![row]
+    );
+}
+
+#[test]
+fn reset_marker_without_database_opens_fresh_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let marker = dir.path().join("store.db.reset");
+    std::fs::write(&marker, b"").unwrap();
+    let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
+    assert_eq!(outcome, OpenOutcome::Opened);
+    assert_eq!(store.cursor().unwrap(), EventSeq(0));
+    assert!(store.list_in_creation_order().unwrap().is_empty());
+    assert!(!marker.exists());
+}
+
+#[test]
 fn newer_schema_never_recovers_or_changes_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");

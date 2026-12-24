@@ -149,6 +149,25 @@ class FakeChatRepository implements ChatRepository {
     return outcome;
   }
 
+  bool resetAvailable = false;
+  int resetCalls = 0;
+  int resetEligibilityCalls = 0;
+  Completer<void>? resetGate;
+  RelayFailure? resetFailure;
+
+  @override
+  Future<bool> canResetLocalData() async {
+    resetEligibilityCalls += 1;
+    return resetAvailable;
+  }
+
+  @override
+  Future<void> resetLocalData() async {
+    resetCalls += 1;
+    await resetGate?.future;
+    if (resetFailure case final failure?) throw failure;
+  }
+
   @override
   void dismissRecoveryNotice() {
     dismissRecoveryCalls += 1;

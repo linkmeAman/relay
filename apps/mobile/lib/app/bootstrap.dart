@@ -44,14 +44,24 @@ class AppServices {
         const BridgeSettingsRepository(),
       ),
       chatRepositoryProvider.overrideWith((ref) {
-        ref.watch(
+        final account = ref.watch(
           sessionControllerProvider.select(
             (session) =>
                 (session.identity?.serverUrl, session.identity?.userId),
           ),
         );
+        var active = true;
+        ref.onDispose(() => active = false);
         return BridgeChatRepository(
           keyStore: ref.watch(databaseKeyStoreProvider),
+          userId: account.$2,
+          isCurrentAccount: () =>
+              active &&
+              (
+                    ref.read(sessionControllerProvider).identity?.serverUrl,
+                    ref.read(sessionControllerProvider).identity?.userId,
+                  ) ==
+                  account,
         );
       }),
     ],
