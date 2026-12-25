@@ -22,9 +22,10 @@ enum RelayContentWidth {
 /// hero action, lifted above the keyboard with `lg` padding. The bar takes at
 /// most half the page and scrolls inside itself; over the keyboard on a very
 /// low page it takes less, so the focused field still fits, and without room
-/// for a button it is not there until the keyboard closes. With [scroll]
+/// for a button it is not there until the keyboard closes. On very low pages
+/// without a keyboard, the bar follows the form in its scroll area. With [scroll]
 /// false the child owns the layout (for lists that scroll themselves).
-class RelayScaffold extends StatelessWidget {
+class RelayScaffold extends StatefulWidget {
   const RelayScaffold({
     super.key,
     this.title,
@@ -59,12 +60,19 @@ class RelayScaffold extends StatelessWidget {
   /// Sits under the app bar, e.g. the connection banner.
   final Widget? topBanner;
 
-  double get _maxWidth => switch (width) {
+  @override
+  State<RelayScaffold> createState() => _RelayScaffoldState();
+}
+
+class _RelayScaffoldState extends State<RelayScaffold> {
+  final _barKey = GlobalKey();
+
+  double get _maxWidth => switch (widget.width) {
     RelayContentWidth.form => RelayLayout.formWidth,
     RelayContentWidth.list => RelayLayout.listWidth,
   };
 
-  double get _gutter => switch (width) {
+  double get _gutter => switch (widget.width) {
     RelayContentWidth.form => RelaySpacing.xl,
     RelayContentWidth.list => RelaySpacing.lg,
   };
@@ -107,29 +115,19 @@ class RelayScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final title = this.title;
-    final Widget content = scroll
-        ? SingleChildScrollView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: EdgeInsets.symmetric(
-              horizontal: _gutter,
-              vertical: RelaySpacing.lg,
-            ),
-            child: _column(child),
-          )
-        : child;
-    final bottomBar = this.bottomBar;
-    final topBanner = this.topBanner;
+    final title = widget.title;
+    final bottomBar = widget.bottomBar;
+    final topBanner = widget.topBanner;
     return Scaffold(
-      appBar: showAppBar
+      appBar: widget.showAppBar
           ? RelayAppBar(
               title: title == null ? null : Text(title),
-              leading: leading,
-              actions: actions,
+              leading: widget.leading,
+              actions: widget.actions,
             )
           : null,
-      floatingActionButton: floatingActionButton,
-      bottomNavigationBar: bottomNavigationBar,
+      floatingActionButton: widget.floatingActionButton,
+      bottomNavigationBar: widget.bottomNavigationBar,
       body: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -138,18 +136,49 @@ class RelayScaffold extends StatelessWidget {
             Expanded(
               child: LayoutBuilder(
                 builder: (_, constraints) {
+                  final inline =
+                      bottomBar != null &&
+                      widget.scroll &&
+                      MediaQuery.viewInsetsOf(context).bottom == 0 &&
+                      constraints.maxHeight / 2 < _minBarHeight;
+                  final bar = bottomBar == null
+                      ? null
+                      : FocusTraversalGroup(
+                          key: _barKey,
+                          child: _column(bottomBar),
+                        );
+                  final padding = EdgeInsets.fromLTRB(
+                    _gutter,
+                    _barTop,
+                    _gutter,
+                    _barBottom,
+                  );
+                  final Widget content = widget.scroll
+                      ? SingleChildScrollView(
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: _gutter,
+                                  vertical: RelaySpacing.lg,
+                                ),
+                                child: _column(widget.child),
+                              ),
+                              if (inline) Padding(padding: padding, child: bar),
+                            ],
+                          ),
+                        )
+                      : widget.child;
                   if (bottomBar == null) return content;
                   // The outer context: Scaffold hides the keyboard inset from
                   // its body.
                   final barHeight = _maxBarHeight(
                     context,
                     constraints.maxHeight,
-                  );
-                  final padding = EdgeInsets.fromLTRB(
-                    _gutter,
-                    _barTop,
-                    _gutter,
-                    _barBottom,
                   );
                   // Without room it stays in the tree, to keep its state.
                   final outOfReach = barHeight == 0;
@@ -161,21 +190,20 @@ class RelayScaffold extends StatelessWidget {
                     children: [
                       Expanded(child: FocusTraversalGroup(child: content)),
                       // Keep the form reachable while a tall footer scrolls.
-                      ConstrainedBox(
-                        constraints: BoxConstraints(maxHeight: barHeight),
-                        child: ExcludeFocus(
-                          excluding: outOfReach,
-                          child: ExcludeSemantics(
+                      if (!inline)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxHeight: barHeight),
+                          child: ExcludeFocus(
                             excluding: outOfReach,
-                            child: FocusTraversalGroup(
+                            child: ExcludeSemantics(
+                              excluding: outOfReach,
                               child: SingleChildScrollView(
                                 padding: padding,
-                                child: _column(bottomBar),
+                                child: bar,
                               ),
                             ),
                           ),
                         ),
-                      ),
                     ],
                   );
                 },

@@ -145,6 +145,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 ### RelayScaffold (Upd)
 - **API:** `RelayScaffold({String? title, required Widget child, List<Widget>? actions, Widget? floatingActionButton, Widget? bottomBar, bool scroll = true, bool showAppBar = true, RelayContentWidth width = form, Widget? leading, Widget? topBanner})`
 - `bottomBar` is a pinned bottom area for auth CTAs. It lifts above the keyboard with `lg` padding.
+- When the keyboard is closed and half the page cannot fit a touch target with the bar padding, a scrolling page places the bar after the form in the same scroll area.
 - `topBanner` sits under the app bar (used for the connection banner).
 - `width` is `form` (440) or `list` (640).
 - The child is centered with the gutter for its width.
