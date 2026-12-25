@@ -418,6 +418,39 @@ async fn a_send_removes_the_draft_and_names_a_new_id() {
     assert_eq!(queued(&service).await, both);
 }
 
+/// The app is killed after every page that the send wrote to the log.
+#[tokio::test]
+async fn a_send_killed_at_any_moment_is_a_draft_or_a_message() {
+    const LOG_HEADER: u64 = 32;
+    const LOG_PAGE: u64 = 24 + 4096;
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, service) = app(dir.path()).await;
+    let side = Side::open(&service).await;
+    let text = "hello ".repeat(1_000);
+    assert_eq!(side.save(&text).await, SAVED);
+    let name = format!("relay-{}.db", stored("").user_id);
+    let log = |dir: &Path| dir.join(format!("{name}-wal"));
+    let pages = || (log(dir.path()).metadata().unwrap().len() - LOG_HEADER) / LOG_PAGE;
+    let before = pages();
+    let (_, kept) = side.sent(side.send_id, &text).await;
+    assert!(!kept && pages() > before);
+    let (mut drafts, mut messages) = (0, 0);
+    for page in before..=pages() {
+        let copy = killed(dir.path());
+        let file = std::fs::File::options().write(true).open(log(copy.path()));
+        file.unwrap().set_len(LOG_HEADER + page * LOG_PAGE).unwrap();
+        let mut store = Store::open(copy.path().join(&name), &KEY).unwrap();
+        let session = stored("").session_id;
+        store.begin_session(session).unwrap();
+        let draft = store.draft(conversation(), session).unwrap();
+        let queued = store.list_in_creation_order().unwrap();
+        assert_ne!(draft.is_some(), !queued.is_empty(), "page {page}");
+        drafts += u32::from(draft.is_some());
+        messages += u32::from(!queued.is_empty());
+    }
+    assert!(drafts > 0 && messages > 0, "{drafts}, {messages}");
+}
+
 #[tokio::test]
 async fn typing_on_after_the_last_save_and_sending_at_once_leaves_no_draft() {
     let dir = tempfile::tempdir().unwrap();
