@@ -25,6 +25,8 @@ pub(crate) enum StorePoint {
     /// The write is committed; an error here is one that comes too late.
     AfterWrite,
     Lookup,
+    /// Before the stored draft is read for the next send.
+    ReadDraft,
     /// Before a stored draft is saved under a new id.
     NewId,
 }

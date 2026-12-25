@@ -65,7 +65,8 @@ pub enum DraftRefused {
     SessionEnded,
 }
 
-/// Result of [`ChatService::save_draft`]. An error means that the text is not kept.
+/// Result of [`ChatService::save_draft`]. After an error nobody knows whether the text is
+/// stored; the next save or send sorts it out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum DraftSaveOutcome {
@@ -73,6 +74,9 @@ pub enum DraftSaveOutcome {
     Saved,
     /// The text is too long to be kept; the version saved before stays.
     TooLong,
+    /// Nothing was written, because the last send has no answer yet: the stored text must
+    /// stay the one that send was made from. Repeat the send first, then save.
+    SendUnanswered,
     /// Nothing was done.
     Refused(DraftRefused),
 }
@@ -89,7 +93,8 @@ pub enum DraftSendOutcome {
         /// what the message box holds now, also if that is empty, replaces it.
         draft_kept: bool,
     },
-    /// The message is surely not stored and the text stays.
+    /// Nothing was queued and the text stays: storing failed, or the id belongs to another
+    /// message of this user. The engine never sends again by itself.
     NotSent {
         /// The id for the next attempt.
         send_id: ClientMessageId,
@@ -162,8 +167,9 @@ struct Owner {
     /// The id of the stored draft and of the next save.
     send_id: ClientMessageId,
     last_save: LastSave,
-    /// The send that nobody could tell the result of, with the text it was made from.
-    unanswered: Option<(ClientMessageId, SavedText)>,
+    /// Whether nobody could tell the result of the last send. Until its repeat has an answer
+    /// nothing is saved, so the stored draft stays the one that send was made from.
+    unanswered: bool,
 }
 
 /// The stored text; `None` when nothing is stored.
@@ -198,6 +204,8 @@ impl Owner {
         conversation_id: ConversationId,
     ) -> Result<SavedText, StorageError> {
         self.last_save = LastSave::Unknown;
+        #[cfg(test)]
+        work.at(super::store::StorePoint::ReadDraft)?;
         let mut found = work.store.draft(conversation_id, work.session_id)?;
         if let Some(draft) = &mut found
             && draft.send_id != self.send_id
@@ -220,6 +228,9 @@ impl Owner {
         conversation_id: ConversationId,
         text: String,
     ) -> Result<DraftSaveOutcome, StorageError> {
+        if self.unanswered {
+            return Ok(DraftSaveOutcome::SendUnanswered);
+        }
         let before = std::mem::replace(&mut self.last_save, LastSave::Unknown);
         #[cfg(test)]
         work.at(super::store::StorePoint::BeforeWrite)?;
@@ -252,43 +263,29 @@ impl Owner {
         Ok(DraftSaveOutcome::Saved)
     }
 
-    /// The saved text that `send` is made from. A repeated send passes that of the attempt
-    /// it repeats, because the user may have typed and saved more since.
-    fn made_from(
-        &mut self,
-        work: &mut Work<'_>,
-        send: &PendingSend,
-    ) -> Result<SavedText, StorageError> {
-        if let Some((id, saved)) = &self.unanswered
-            && *id == send.client_message_id
-        {
-            return Ok(saved.clone());
-        }
-        if let LastSave::Completed(saved) = &self.last_save {
-            return Ok(saved.clone());
-        }
-        self.adopt(work, send.conversation_id)
-    }
-
     fn queue(
         &mut self,
         work: &mut Work<'_>,
         send: &PendingSend,
         own: UserId,
     ) -> Result<DraftSent, StorageError> {
-        let saved = self.made_from(work, send)?;
+        // The text of the last completed save, which this send is made from.
+        let saved = match &self.last_save {
+            LastSave::Completed(saved) => saved.clone(),
+            LastSave::Unknown => self.adopt(work, send.conversation_id)?,
+        };
         #[cfg(test)]
         work.at(super::store::StorePoint::BeforeWrite)?;
         let sent = work
             .store
             .queue_draft(work.session_id, send, saved.as_deref(), own);
-        self.unanswered = Some((send.client_message_id, saved));
         #[cfg(test)]
         work.at(super::store::StorePoint::AfterWrite)?;
         sent
     }
 
     fn send(&mut self, work: &mut Work<'_>, send: &PendingSend, own: UserId) -> DraftSendOutcome {
+        self.unanswered = true;
         let same_message = match self.queue(work, send, own) {
             Ok(DraftSent::Queued { .. } | DraftSent::AlreadySent { .. }) => Some(true),
             Ok(DraftSent::IdTaken) => Some(false),
@@ -301,7 +298,7 @@ impl Owner {
                 Err(_) => return DraftSendOutcome::Unknown,
             },
         };
-        self.unanswered = None;
+        self.unanswered = false;
         if same_message.is_none() {
             return DraftSendOutcome::NotSent {
                 send_id: self.send_id,
@@ -351,6 +348,10 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
     /// It waits for the commands before it, so their result is in the answer, and refuses
     /// those that come later with an older ticket.
     ///
+    /// A caller that still waits for the answer to a send repeats it with its old id as the
+    /// first command after this one. The engine can't know of that send any more, and a save
+    /// in between could be removed together with it.
+    ///
     /// A stored text whose id was already sent was kept on purpose, so it stays, under a
     /// new id. An error leaves everything, also the present owner, as it was.
     pub async fn open_draft(
@@ -399,7 +400,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
                 ticket: DraftTicket(NEXT_TICKET.fetch_add(1, Ordering::Relaxed)),
                 send_id,
                 last_save: LastSave::Unknown,
-                unanswered: None,
+                unanswered: false,
             };
             let text = owner.adopt(&mut work, conversation_id)?.unwrap_or_default();
             let opened = OpenedDraft {
@@ -414,6 +415,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
     }
 
     /// Keeps `text` as typed in place of the version saved before; blank text removes it.
+    /// While a send has no answer, nothing is written ([`DraftSaveOutcome::SendUnanswered`]).
     ///
     /// `leaving`: the last save before the chat is left. The chat list is told once it is
     /// over, also if this text could not be kept: an earlier save was not announced.
@@ -440,8 +442,9 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
     /// transaction. `text` is passed as typed: this is the only place that trims it.
     ///
     /// `send_id` is the id the last answer named. After [`DraftSendOutcome::Unknown`], or
-    /// when no answer came, pass the same text and the same id again, also with the ticket
-    /// of a new `open_draft`. The message is then stored at most once (ADR-006).
+    /// when no answer came, pass the same text and the same id again before anything else,
+    /// also with the ticket of a new `open_draft`. The message is then stored at most once
+    /// (ADR-006).
     ///
     /// Blank or too long text is `InvalidInput`; nothing was done.
     pub async fn send_draft(

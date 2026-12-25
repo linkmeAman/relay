@@ -634,30 +634,139 @@ fn an_unknown_send_is_repeated_with_its_id_and_stored_once() {
     });
 }
 
+/// Otherwise the repeat would remove more than the save it was made from.
 #[test]
-fn text_typed_on_during_an_unknown_send_is_kept_under_a_new_id() {
+fn nothing_is_saved_while_a_send_has_no_answer() {
     limited(async {
         let dir = tempfile::tempdir().unwrap();
         let (_app, service) = app(dir.path()).await;
         let side = Side::open(&service).await;
         assert_eq!(side.save("one").await, SAVED);
-        // Not stored, but nobody can tell: the draft is still there.
         fail_at(&service, &[StorePoint::BeforeWrite, StorePoint::Lookup]);
         let sent = side.send(side.send_id, "one").await;
         assert_eq!(sent, DraftSendOutcome::Unknown);
-        fail_at(&service, &[StorePoint::AfterWrite, StorePoint::Lookup]);
+        service.hooks.set(|_, _| Ok(()));
+        for text in ["one two", ""] {
+            let saved = side.save(text).await;
+            assert_eq!(saved, Ok(DraftSaveOutcome::SendUnanswered));
+            assert_eq!(draft(&service).await, Some(("one".into(), side.send_id)));
+        }
+        // Another chat is not concerned.
+        let other = Side::open_chat(&service, other_chat()).await;
+        assert_eq!(other.save("other").await, SAVED);
+
+        let (next, kept) = side.sent(side.send_id, "one").await;
+        assert!(!kept);
+        assert_eq!(draft(&service).await, None);
+        assert_eq!(queued(&service).await, [("one".into(), side.send_id)]);
+        assert_eq!(side.save(" two").await, SAVED);
+        assert_eq!(draft(&service).await, Some((" two".into(), next)));
+    });
+}
+
+/// The engine was restarted, so it does not know that a send has no answer. The repeat is
+/// the first command after the open, and then what was typed on is saved.
+#[test]
+fn a_repeat_right_after_a_restart_loses_no_completed_save() {
+    for stored_first in [true, false] {
+        limited(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (first, service) = app(dir.path()).await;
+            let side = Side::open(&service).await;
+            assert_eq!(side.save("one").await, SAVED);
+            let failing: &[StorePoint] = if stored_first {
+                &[StorePoint::AfterWrite, StorePoint::Lookup]
+            } else {
+                &[StorePoint::BeforeWrite, StorePoint::Lookup]
+            };
+            fail_at(&service, failing);
+            let lost = side.send_id;
+            assert_eq!(side.send(lost, "one").await, DraftSendOutcome::Unknown);
+            let saved = side.save("one two").await;
+            assert_eq!(saved, Ok(DraftSaveOutcome::SendUnanswered));
+            drop((first, service, side));
+
+            let (_app, service) = app(dir.path()).await;
+            let side = Side::open(&service).await;
+            assert_eq!(side.text, if stored_first { "" } else { "one" });
+            let (next, kept) = side.sent(lost, "one").await;
+            assert!(!kept);
+            assert_eq!(draft(&service).await, None);
+            assert_eq!(side.save(" two").await, SAVED);
+            assert_eq!(draft(&service).await, Some((" two".into(), next)));
+            assert_eq!(queued(&service).await, [("one".into(), lost)]);
+        });
+    }
+}
+
+/// After a failed save the draft is read before the send. If that read fails too, the send
+/// has no answer either, and its repeat reads again.
+#[test]
+fn a_send_whose_draft_can_not_be_read_has_no_answer() {
+    limited(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (_app, service) = app(dir.path()).await;
+        let side = Side::open(&service).await;
+        fail_at(&service, &[StorePoint::AfterWrite]);
+        assert_eq!(side.save("one").await, Err(CoreError::Storage));
+        fail_at(&service, &[StorePoint::ReadDraft, StorePoint::Lookup]);
         let sent = side.send(side.send_id, "one").await;
         assert_eq!(sent, DraftSendOutcome::Unknown);
+        assert!(queued(&service).await.is_empty());
         service.hooks.set(|_, _| Ok(()));
-        assert_eq!(side.save("one two").await, SAVED);
+        let saved = side.save("one two").await;
+        assert_eq!(saved, Ok(DraftSaveOutcome::SendUnanswered));
+        assert_eq!(draft(&service).await, Some(("one".into(), side.send_id)));
+        let (_, kept) = side.sent(side.send_id, "one").await;
+        assert!(!kept);
+        assert_eq!(draft(&service).await, None);
+        assert_eq!(queued(&service).await, [("one".into(), side.send_id)]);
+
+        // With the lookup working the answer is certain, and saving goes on.
+        let side = Side::open(&service).await;
+        fail_at(&service, &[StorePoint::AfterWrite]);
+        assert_eq!(side.save("two").await, Err(CoreError::Storage));
+        fail_at(&service, &[StorePoint::ReadDraft]);
+        let not_sent = DraftSendOutcome::NotSent {
+            send_id: side.send_id,
+        };
+        assert_eq!(side.send(side.send_id, "two").await, not_sent);
+        service.hooks.set(|_, _| Ok(()));
+        assert_eq!(side.save("two three").await, SAVED);
+    });
+}
+
+/// With one owner no other text can be stored under the id of a send. If it is, for
+/// whatever reason, it stays, under the next id, and the answer says so.
+#[test]
+fn a_text_that_the_send_was_not_made_from_is_kept_and_reported() {
+    limited(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (_app, service) = app(dir.path()).await;
+        let side = Side::open(&service).await;
+        assert_eq!(side.save("one").await, SAVED);
+        let other = Draft {
+            conversation_id: conversation(),
+            session_id: stored("").session_id,
+            body: b"one two".to_vec(),
+            send_id: side.send_id,
+        };
+        let written = service.store.run(move |s| s.save_draft(&other)).await;
+        assert_eq!(written.unwrap(), DraftSaved::Stored);
         let (next, kept) = side.sent(side.send_id, "one").await;
         assert!(kept);
         assert_eq!(draft(&service).await, Some(("one two".into(), next)));
-        assert_eq!(queued(&service).await, [("one".into(), side.send_id)]);
-        // The box now holds the rest, which is sent before it was saved.
-        let (_, kept) = side.sent(next, "two").await;
-        assert!(!kept);
+        // The box is empty now, and saving that removes the text.
+        assert_eq!(side.save("").await, SAVED);
         assert_eq!(draft(&service).await, None);
+
+        // The same for a draft that an open had to give a new id: the old one is repeated.
+        let used = with_used_id(&service, "hello", "kept").await;
+        let side = Side::open(&service).await;
+        let (next, kept) = side.sent(used, "hello").await;
+        assert!(kept);
+        assert_eq!(next, side.send_id);
+        assert_eq!(draft(&service).await, Some(("kept".into(), next)));
     });
 }
 
@@ -983,8 +1092,11 @@ fn after_a_sign_out_every_command_is_refused() {
     });
 }
 
-/// The disk holds up a save, and behind it waits a second one. The sign-out waits for
-/// neither. Even without a mark, as when its own part fails, the second writes nothing.
+/// A save hangs right before its write, and behind it waits a second one. The sign-out waits
+/// for neither. Even without a mark, as when its own part fails, the second writes nothing.
+///
+/// Not covered: a disk that hangs inside the write holds the database, so the sign-out goes
+/// on at its limit without a mark, which ADR-061 allows.
 #[test]
 fn a_hanging_save_does_not_hold_up_a_sign_out() {
     limited(async {
