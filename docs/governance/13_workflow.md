@@ -122,9 +122,9 @@
 
 ### WF-015 — Add redacted observability to new execution paths
 - **Level:** MUST
-- **Rule:** New backend endpoints, outbox/sync workers, push paths, and client engine commands MUST emit structured `tracing` diagnostics and metrics, using server-local instrumentation for server metrics per ADR-028 while excluding message bodies, tokens, and keys per `SEC-001`.
+- **Rule:** New backend endpoints, outbox/sync workers, push paths, and client engine commands MUST emit structured `tracing` diagnostics and metrics, using server-local instrumentation for server metrics per ADR-028 while excluding message bodies, tokens, and keys per `SEC-001`. In client crates the duty to emit applies once `relay-observability` exists (ADR-068).
 - **Why:** Makes latency, errors, and queue saturation diagnosable in production without leaking secrets.
-- **Source:** doc 03 §9; doc 03 §6; ADR-028; GOV
+- **Source:** doc 03 §9; doc 03 §6; ADR-028; ADR-068; GOV
 - **Enforced by:** review:Do new execution paths emit structured tracing and metrics while respecting SEC-001 redaction?
 - **Gate:** G2
 
