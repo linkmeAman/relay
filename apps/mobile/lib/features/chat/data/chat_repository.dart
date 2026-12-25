@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'chat_models.dart';
+import 'draft_models.dart';
 
 /// Chat data as the screens need it. `main.dart` binds the bridge-backed
 /// implementation over the Rust engine; this default stays a placeholder so the
@@ -63,6 +64,32 @@ abstract class ChatRepository {
   Future<void> loadOlder(String conversationId);
 
   Future<void> send(String conversationId, String text);
+
+  /// Makes the caller the only owner of this chat's unsent text and hands it
+  /// the text (ADR-061). The owner waits for each answer before its next open,
+  /// save or send. A failure throws and leaves the owner before it in place.
+  Future<OpenedDraft> openDraft(String conversationId);
+
+  /// Keeps [text] as typed; blank text removes the stored one. [leaving] marks
+  /// the last save before the chat is left, which the chat list hears of.
+  ///
+  /// After a failure, which is thrown, nobody knows whether the text is stored:
+  /// tell the user and save again with the next change.
+  Future<DraftSaveResult> saveDraft(
+    String conversationId, {
+    required BigInt ticket,
+    required String text,
+    bool leaving = false,
+  });
+
+  /// Sends [text], passed as typed, under [sendId], the id the last answer
+  /// named. It never throws: a failure is one of the results.
+  Future<DraftSendResult> sendDraft(
+    String conversationId, {
+    required BigInt ticket,
+    required String sendId,
+    required String text,
+  });
 
   Future<void> retry(String conversationId, String clientMessageId);
 
@@ -144,6 +171,25 @@ class UnimplementedChatRepository implements ChatRepository {
 
   @override
   Future<void> send(String conversationId, String text) => _unavailable();
+
+  @override
+  Future<OpenedDraft> openDraft(String conversationId) => _unavailable();
+
+  @override
+  Future<DraftSaveResult> saveDraft(
+    String conversationId, {
+    required BigInt ticket,
+    required String text,
+    bool leaving = false,
+  }) => _unavailable();
+
+  @override
+  Future<DraftSendResult> sendDraft(
+    String conversationId, {
+    required BigInt ticket,
+    required String sendId,
+    required String text,
+  }) => _unavailable();
 
   @override
   Future<void> retry(String conversationId, String clientMessageId) =>
