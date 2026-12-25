@@ -80,6 +80,9 @@ class ConversationController extends Notifier<ConversationViewState> {
 
   static const Duration markReadDebounce = Duration(milliseconds: 300);
 
+  /// How often a failed `markRead` is sent again before the next event.
+  static const int markReadRetries = 3;
+
   final String _conversationId;
 
   Timer? _markRead;
@@ -91,6 +94,9 @@ class ConversationController extends Notifier<ConversationViewState> {
   int _visibleConfirmed = 0;
   int _lastMarked = 0;
   Set<int> _marking = {};
+
+  /// Marks that failed since the last event or success.
+  int _failures = 0;
 
   /// Open until a screen takes the gate over: without one there is nothing to
   /// report, so nothing is read.
@@ -115,6 +121,7 @@ class ConversationController extends Notifier<ConversationViewState> {
     _visibleConfirmed = 0;
     _lastMarked = 0;
     _marking = {};
+    _failures = 0;
     final summary = ref.listen(
       conversationSummaryProvider(_conversationId),
       (_, next) => _onSummary(next),
@@ -269,8 +276,15 @@ class ConversationController extends Notifier<ConversationViewState> {
       _captured != null &&
       _targetReadSequence > _covered;
 
+  /// Something happened that can make a mark due: starts the debounce, and a
+  /// mark that fails gets its retries back.
   void _schedule() {
+    _failures = 0;
     if (!_canSchedule) return;
+    _startDebounce();
+  }
+
+  void _startDebounce() {
     _markRead?.cancel();
     _markRead = Timer(markReadDebounce, _flush);
   }
@@ -288,13 +302,27 @@ class ConversationController extends Notifier<ConversationViewState> {
             (_) {
               marking.remove(upTo);
               if (!identical(marking, _marking)) return;
+              _failures = 0;
               if (upTo > _lastMarked) _lastMarked = upTo;
             },
             onError: (Object _) {
               marking.remove(upTo);
+              if (identical(marking, _marking)) _retry();
             },
           ),
     );
+  }
+
+  /// Sends a failed mark again while the same messages are still being read.
+  ///
+  /// The engine answers once the position is stored on this device and reports
+  /// it to the server by itself, so a failure means that nothing was stored
+  /// and nobody else will try. A failure that lasts ends after
+  /// [markReadRetries]; the next event starts afresh.
+  void _retry() {
+    _failures += 1;
+    if (_failures > markReadRetries || !_canFlush) return;
+    if (_markRead?.isActive != true) _startDebounce();
   }
 
   /// The read cursor of a loaded summary; 0 when the conversation isn't

@@ -153,7 +153,7 @@
   - When the list is within 600 px of its top (`extentAfter`, since the list is reversed), call `chatActions.loadOlder(id)` once per in-flight request.
   - Show a compact 24 dp spinner as the last list item while loading.
   - The reverse list keeps the scroll position when items are added.
-- **Mark read (ADR-032):** while the newest entry is within the viewport (scroll offset under 48 px), call `markRead(id, newestConfirmedSequence)`. Debounce it by 300 ms. Call again when new peer messages arrive while at the bottom, and when the app resumes.
+- **Mark read (ADR-032):** while the newest entry is within the viewport (scroll offset under 48 px), call `markRead(id, newestConfirmedSequence)`. Debounce it by 300 ms. Call again when new peer messages arrive while at the bottom, and when the app resumes. A call that fails stored nothing: send it again after the same 300 ms, at most three times until the next of these events, and never for an account that has ended.
 - **Covered chat:** while another page lies over the chat, it starts no new read mark.
   - It counts as covered from the push until that page has really gone. A cancelled back gesture uncovers nothing. Sheets, dialogs and menus don't cover it (`design/12` §4).
   - On cover: the timer stops, the highest visible message is forgotten, and scroll and measuring reports are ignored. A mark the engine already has may finish.
