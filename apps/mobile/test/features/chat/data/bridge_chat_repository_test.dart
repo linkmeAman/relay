@@ -1442,6 +1442,42 @@ void main() {
       );
     }
 
+    // A cancelled stream hands its last error to whoever cancelled it. Nobody
+    // looks there, so it would end up as an unhandled error.
+    for (final changes in [false, true]) {
+      final behind = changes ? ' behind a burst' : '';
+      test(
+        'a first read that fails$behind after its listener left is nobody\'s '
+        'error',
+        () async {
+          final gate = await blockedRead(first: true);
+          if (changes) await burst();
+          final left = subscription.cancel();
+          gate.completeError(failed);
+          await expectLater(left, completes);
+          expect(events, isEmpty);
+          expect(api.conversationCalls, 1);
+          expect(api.isFollowed, isFalse);
+        },
+      );
+    }
+
+    test('no other watcher fails once its listener left', () async {
+      for (final open in <Stream<Object?> Function()>[
+        repository.watchConversations,
+        () => repository.watchMessages('c-1'),
+        repository.watchMyHandle,
+      ]) {
+        final gate = api.configureGate = Completer<void>();
+        final left = open().listen(events.add, onError: events.add);
+        await pumpEventQueue();
+        final cancelled = left.cancel();
+        gate.completeError(failed);
+        await expectLater(cancelled, completes);
+        expect(events, isEmpty);
+      }
+    });
+
     test('a later read that fails behind a burst leaves one more', () async {
       final gate = await blockedRead(first: false);
       await burst();

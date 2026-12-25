@@ -207,7 +207,9 @@ class BridgeChatRepository implements ChatRepository {
         _openStreams.remove(close);
         final active = subscription;
         subscription = null;
-        return active?.cancel();
+        // A read still under way may fail once nobody listens, for example
+        // because the session ended. That is nobody's error any more.
+        return active?.cancel().catchError((Object _) {});
       },
     );
     return controller.stream;
