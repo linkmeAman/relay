@@ -1,4 +1,6 @@
 //! Local-first chat use cases.
+/// Unsent text: one owner per chat opens, saves and sends it.
+pub mod drafts;
 pub(crate) mod local_drafts;
 /// HTTP and sync transport adapters for chat.
 pub mod network;
@@ -84,6 +86,12 @@ impl Me {
     }
 }
 
+/// The part of a typed text that is sent; empty when nothing is worth keeping. U+FEFF is
+/// invisible and counts as a space here, as it always did for the user, whose app trimmed it.
+fn message_text(typed: &str) -> &str {
+    typed.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+}
+
 /// A new row of the outbox, created now.
 fn pending_send(
     id: ClientMessageId,
@@ -132,6 +140,7 @@ pub struct ChatService<A: ChatApi, B: AccountApi> {
     pub(crate) store: StoreHandle,
     outbound: Arc<Notify>,
     changes: broadcast::Sender<ChatChange>,
+    drafts: Option<drafts::Drafts>,
     /// Told when a conversation write has been queued and has to wait for the store.
     #[cfg(test)]
     pub(crate) write_waiting: Option<tokio::sync::mpsc::UnboundedSender<()>>,
@@ -155,6 +164,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             store,
             outbound: Arc::new(Notify::new()),
             changes: broadcast::channel(sync_driver::CHAT_CHANGE_CAPACITY).0,
+            drafts: None,
             #[cfg(test)]
             write_waiting: None,
             #[cfg(test)]
@@ -168,6 +178,11 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
     /// Publish local invalidations on `changes` (the runtime's chat stream).
     pub fn with_changes(mut self, changes: broadcast::Sender<ChatChange>) -> Self {
         self.changes = changes;
+        self
+    }
+    /// Without this, every draft command is refused as signed out.
+    pub(crate) fn with_drafts(mut self, drafts: drafts::Drafts) -> Self {
+        self.drafts = Some(drafts);
         self
     }
     /// Invalidations this service publishes for local writes.

@@ -160,7 +160,10 @@ impl EngineRuntime {
         Self::start_on(Self::create()?, config)
     }
 
-    fn start_on(engine: Arc<Self>, config: EngineConfig) -> Result<Arc<Self>, CoreError> {
+    pub(crate) fn start_on(
+        engine: Arc<Self>,
+        config: EngineConfig,
+    ) -> Result<Arc<Self>, CoreError> {
         if !matches!(config.platform.as_str(), "android" | "ios") {
             return Err(CoreError::InvalidInput);
         }

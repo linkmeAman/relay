@@ -128,7 +128,7 @@ impl LocalDrafts {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         AccountService, ChatService, CoreError, EngineRuntime, NetworkAccountApi, NetworkChatApi,
@@ -149,13 +149,13 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
 
     const TEXT: &str = "half a sentence";
-    const KEY: [u8; 32] = [7; 32];
+    pub(crate) const KEY: [u8; 32] = [7; 32];
 
-    fn conversation() -> ConversationId {
+    pub(crate) fn conversation() -> ConversationId {
         "00000000-0000-0000-0000-000000000010".parse().unwrap()
     }
 
-    fn draft(session: &StoredSession, text: &str) -> Draft {
+    pub(crate) fn draft(session: &StoredSession, text: &str) -> Draft {
         Draft {
             conversation_id: conversation(),
             session_id: session.session_id,
@@ -164,30 +164,30 @@ mod tests {
         }
     }
 
-    fn next_session() -> StoredSession {
+    pub(crate) fn next_session() -> StoredSession {
         StoredSession {
             session_id: "00000000-0000-0000-0000-000000000004".parse().unwrap(),
             ..stored("next")
         }
     }
 
-    fn api() -> NetworkChatApi {
+    pub(crate) fn api() -> NetworkChatApi {
         NetworkChatApi(relay_network::ApiClient::new("http://127.0.0.1:8080".into()).unwrap())
     }
 
     /// One start of the app: it hands over folder and key before it restores the session.
-    struct App {
-        fake: Fake,
-        account: Arc<AccountService<Fake>>,
-        chat: Arc<tokio::sync::Mutex<ChatRuntime<Fake>>>,
+    pub(crate) struct App {
+        pub(crate) fake: Fake,
+        pub(crate) account: Arc<AccountService<Fake>>,
+        pub(crate) chat: Arc<tokio::sync::Mutex<ChatRuntime<Fake>>>,
     }
 
     impl App {
-        fn start(dir: &Path) -> Self {
+        pub(crate) fn start(dir: &Path) -> Self {
             Self::start_hooked(dir, None)
         }
 
-        fn start_hooked(dir: &Path, hook: Option<StepHook>) -> Self {
+        pub(crate) fn start_hooked(dir: &Path, hook: Option<StepHook>) -> Self {
             let fake = Fake::default();
             let chat = ChatRuntime::default();
             let mut drafts = chat.local_drafts();
@@ -205,14 +205,14 @@ mod tests {
         }
 
         /// Restores `session` without a server.
-        async fn offline(dir: &Path, session: &StoredSession) -> Self {
+        pub(crate) async fn offline(dir: &Path, session: &StoredSession) -> Self {
             let app = Self::start(dir);
             app.fake.refresh_error(CoreError::Network);
             app.account.restore(session.clone()).await.unwrap();
             app
         }
 
-        async fn open(&self) -> Arc<ChatService<NetworkChatApi, Fake>> {
+        pub(crate) async fn open(&self) -> Arc<ChatService<NetworkChatApi, Fake>> {
             let mut chat = within("the chat lock", self.chat.lock()).await;
             within("opening", chat.get(self.account.clone(), api()))
                 .await
@@ -247,7 +247,7 @@ mod tests {
     }
 
     /// The files as they are now, which is what a killed app leaves behind.
-    fn killed(dir: &Path) -> tempfile::TempDir {
+    pub(crate) fn killed(dir: &Path) -> tempfile::TempDir {
         let copy = tempfile::tempdir().unwrap();
         for entry in std::fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
@@ -479,7 +479,7 @@ mod tests {
     }
 
     /// A step that reports where it is and waits before its commit, like a hanging disk.
-    fn gated() -> (
+    pub(crate) fn gated() -> (
         StepHook,
         mpsc::UnboundedReceiver<Step>,
         std::sync::mpsc::Sender<()>,
@@ -501,7 +501,7 @@ mod tests {
         app.chat.lock().await.local_drafts().opening
     }
 
-    fn is_waiting(future: std::pin::Pin<&mut impl Future>) -> bool {
+    pub(crate) fn is_waiting(future: std::pin::Pin<&mut impl Future>) -> bool {
         let mut context = Context::from_waker(Waker::noop());
         future.poll(&mut context).is_pending()
     }
@@ -735,16 +735,19 @@ mod tests {
     }
 
     /// The real engine without a server: port 9 refuses the connection.
-    fn engine() -> Arc<EngineRuntime> {
-        EngineRuntime::start_isolated(crate::EngineConfig {
+    pub(crate) fn engine() -> Arc<EngineRuntime> {
+        EngineRuntime::start_isolated(engine_config()).unwrap()
+    }
+
+    pub(crate) fn engine_config() -> crate::EngineConfig {
+        crate::EngineConfig {
             server_url: "http://127.0.0.1:9".into(),
             platform: "android".into(),
             device_name: None,
-        })
-        .unwrap()
+        }
     }
 
-    fn on_engine<T: Send + 'static>(
+    pub(crate) fn on_engine<T: Send + 'static>(
         engine: &Arc<EngineRuntime>,
         work: impl Future<Output = T> + Send + 'static,
     ) -> T {
@@ -755,7 +758,7 @@ mod tests {
         result.recv_timeout(Duration::from_secs(20)).unwrap()
     }
 
-    async fn engine_store(
+    pub(crate) async fn engine_store(
         engine: &EngineRuntime,
         dir: PathBuf,
     ) -> Arc<ChatService<NetworkChatApi, NetworkAccountApi>> {
