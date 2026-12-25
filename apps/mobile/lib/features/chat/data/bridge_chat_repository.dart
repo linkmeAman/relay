@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../../../bridge/generated/api.dart' as bridge;
 import '../../../bridge/generated/api/chat.dart' as bridge_chat;
+import '../../../bridge/generated/api/draft.dart' as bridge_draft;
 import '../../../core/errors/bridge_error_mapper.dart';
 import '../../../core/errors/relay_failure.dart';
 import '../../../services/local_storage/data_directory.dart';
@@ -10,6 +11,7 @@ import '../../../services/secure_storage/database_key_store.dart';
 import 'chat_bridge_api.dart';
 import 'chat_models.dart';
 import 'chat_repository.dart';
+import 'draft_models.dart';
 
 BridgeErrorFields? _unwrapBridgeError(Object error) {
   if (error is bridge.BridgeError) {
@@ -384,6 +386,94 @@ class BridgeChatRepository implements ChatRepository {
   Future<void> send(String conversationId, String text) async {
     await _ensureConfigured();
     await _call(() => _api.send(conversationId: conversationId, body: text));
+  }
+
+  @override
+  Future<OpenedDraft> openDraft(String conversationId) async {
+    await _ensureConfigured();
+    final opened = await _call(() => _api.openDraft(conversationId));
+    return OpenedDraft(
+      ticket: opened.ticket,
+      text: opened.text,
+      sendId: opened.sendId,
+    );
+  }
+
+  @override
+  Future<DraftSaveResult> saveDraft(
+    String conversationId, {
+    required BigInt ticket,
+    required String text,
+    bool leaving = false,
+  }) async {
+    try {
+      await _ensureConfigured();
+      final saved = await _call(
+        () => _api.saveDraft(
+          conversationId: conversationId,
+          ticket: ticket,
+          text: text,
+          leaving: leaving,
+        ),
+      );
+      return switch (saved) {
+        bridge_draft.DraftSaveResult.saved => DraftSaveResult.saved,
+        bridge_draft.DraftSaveResult.tooLong => DraftSaveResult.tooLong,
+        bridge_draft.DraftSaveResult.sendUnanswered =>
+          DraftSaveResult.sendUnanswered,
+        bridge_draft.DraftSaveResult.notOpen => DraftSaveResult.notOpen,
+        bridge_draft.DraftSaveResult.replaced => DraftSaveResult.replaced,
+        bridge_draft.DraftSaveResult.sessionEnded =>
+          DraftSaveResult.sessionEnded,
+      };
+    } on Object {
+      if (_accountEnded) return DraftSaveResult.sessionEnded;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<DraftSendResult> sendDraft(
+    String conversationId, {
+    required BigInt ticket,
+    required String sendId,
+    required String text,
+  }) async {
+    // Until the engine has the send, a failure means that nothing was done.
+    var handedOver = false;
+    try {
+      await _ensureConfigured();
+      final sent = await _call(() {
+        handedOver = true;
+        return _api.sendDraft(
+          conversationId: conversationId,
+          ticket: ticket,
+          sendId: sendId,
+          text: text,
+        );
+      });
+      return switch (sent.kind) {
+        bridge_draft.DraftSendKind.sent => DraftSent(
+          nextSendId: sent.sendId!,
+          draftKept: sent.draftKept,
+        ),
+        bridge_draft.DraftSendKind.notSent => DraftNotSent(
+          sendId: sent.sendId!,
+        ),
+        bridge_draft.DraftSendKind.unknown => const DraftSendUnknown(),
+        bridge_draft.DraftSendKind.notReached => const DraftSendNotReached(),
+        bridge_draft.DraftSendKind.notAccepted => const DraftNotAccepted(),
+        bridge_draft.DraftSendKind.notOpen => const DraftSendNotOpen(),
+        bridge_draft.DraftSendKind.replaced => const DraftSendReplaced(),
+        bridge_draft.DraftSendKind.sessionEnded =>
+          const DraftSendSessionEnded(),
+      };
+    } on Object {
+      if (_accountEnded) return const DraftSendSessionEnded();
+      return handedOver
+          ? const DraftSendNoAnswer()
+          : const DraftSendNotReached();
+    }
   }
 
   @override

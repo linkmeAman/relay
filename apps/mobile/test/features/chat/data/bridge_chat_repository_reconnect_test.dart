@@ -30,6 +30,10 @@ bridge_chat.ChatSummary summary({String peerHandle = 'alice'}) {
 /// bridge streams when it restarts (`services/engine/engine_service.dart`),
 /// and it answers `chat_not_configured` until it is configured again.
 class _FakeChatBridgeApi implements ChatBridgeApi {
+  /// Drafts have a test file of their own.
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+
   int configureCalls = 0;
   Object? configureError;
   bool configured = false;

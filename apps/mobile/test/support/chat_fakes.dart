@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/draft_models.dart';
 
 ConversationSummary conversation({
   String id = 'c-1',
@@ -250,6 +251,83 @@ class FakeChatRepository implements ChatRepository {
       ...list,
     ];
     _messages.add(conversationId);
+  }
+
+  /// The stored unsent text per conversation. A new owner refuses the one before
+  /// it, as in the engine.
+  final Map<String, String> drafts = {};
+  final Map<String, BigInt> _draftOwners = {};
+  final Map<String, int> _draftIds = {};
+  int _draftTickets = 0;
+
+  /// Every draft call in order: `open`, `save <text>`, `leave <text>` or
+  /// `send <id> <text>`.
+  final List<String> draftCalls = [];
+
+  /// The next answers, for a save and a send that do nothing but answer.
+  final List<DraftSaveResult> saveAnswers = [];
+  final List<DraftSendResult> sendAnswers = [];
+
+  /// When set, every draft call waits for it.
+  Completer<void>? draftGate;
+
+  String _draftId(String conversationId) =>
+      '$conversationId-send-${_draftIds[conversationId] ??= 1}';
+
+  @override
+  Future<OpenedDraft> openDraft(String conversationId) async {
+    draftCalls.add('open');
+    await draftGate?.future;
+    if (failures['openDraft'] case final failure?) throw failure;
+    return OpenedDraft(
+      ticket: _draftOwners[conversationId] = BigInt.from(++_draftTickets),
+      text: drafts[conversationId] ?? '',
+      sendId: _draftId(conversationId),
+    );
+  }
+
+  @override
+  Future<DraftSaveResult> saveDraft(
+    String conversationId, {
+    required BigInt ticket,
+    required String text,
+    bool leaving = false,
+  }) async {
+    draftCalls.add('${leaving ? 'leave' : 'save'} $text');
+    await draftGate?.future;
+    if (failures['saveDraft'] case final failure?) throw failure;
+    if (saveAnswers.isNotEmpty) return saveAnswers.removeAt(0);
+    final owner = _draftOwners[conversationId];
+    if (owner == null) return DraftSaveResult.notOpen;
+    if (owner != ticket) return DraftSaveResult.replaced;
+    text.trim().isEmpty
+        ? drafts.remove(conversationId)
+        : drafts[conversationId] = text;
+    return DraftSaveResult.saved;
+  }
+
+  @override
+  Future<DraftSendResult> sendDraft(
+    String conversationId, {
+    required BigInt ticket,
+    required String sendId,
+    required String text,
+  }) async {
+    draftCalls.add('send $sendId $text');
+    await draftGate?.future;
+    if (sendAnswers.isNotEmpty) return sendAnswers.removeAt(0);
+    final owner = _draftOwners[conversationId];
+    if (owner == null) return const DraftSendNotOpen();
+    if (owner != ticket) return const DraftSendReplaced();
+    if (text.trim().isEmpty) return const DraftNotAccepted();
+    sentTexts.add(text.trim());
+    setMessages(conversationId, [
+      message(id: sendId, text: text.trim(), at: DateTime.now()),
+      ...?messages[conversationId],
+    ]);
+    drafts.remove(conversationId);
+    _draftIds.update(conversationId, (id) => id + 1);
+    return DraftSent(nextSendId: _draftId(conversationId), draftKept: false);
   }
 
   @override
