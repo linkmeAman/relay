@@ -266,13 +266,68 @@ void main() {
       });
 
       testWidgets('is dropped when the field is gone', (tester) async {
-        await tester.pumpWidget(page());
-        focus[0].requestFocus();
+        var error = false;
+        var gone = false;
+        late StateSetter update;
+        await tester.pumpWidget(
+          harness(
+            scroll: false,
+            Align(
+              alignment: Alignment.topCenter,
+              child: SizedBox(
+                height: 200,
+                child: SingleChildScrollView(
+                  controller: scroll,
+                  child: StatefulBuilder(
+                    builder: (context, setState) {
+                      update = setState;
+                      return Column(
+                        children: [
+                          const SizedBox(height: 60),
+                          if (!gone)
+                            RelayTextField(
+                              key: const ValueKey('gone'),
+                              label: 'Field 0',
+                              controller: text[0],
+                              error: error ? 'Wrong' : null,
+                            ),
+                          RelayTextField(
+                            key: const ValueKey('focused'),
+                            label: 'Field 1',
+                            controller: text[1],
+                            focusNode: focus[1],
+                          ),
+                          const SizedBox(height: 600),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        focus[1].requestFocus();
         await tester.pumpAndSettle();
-        await tester.pumpWidget(page(first: 'Wrong'));
-        await tester.pumpWidget(const SizedBox());
-        await tester.pumpAndSettle();
+        final before = scroll.offset;
+
+        // In the frame that shows the error, the field is removed after layout
+        // and before the correction it has queued.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          update(() => gone = true);
+          tester.binding.buildOwner!
+            ..buildScope(tester.binding.rootElement!)
+            ..finalizeTree();
+          expect(find.text('Field 0'), findsNothing);
+          expect(focus[1].hasPrimaryFocus, isTrue);
+          tester.binding.rootPipelineOwner.flushLayout();
+          // Now only a scroll could show the focused field whole.
+          scroll.jumpTo(100);
+        });
+        update(() => error = true);
+        await tester.pump();
         expect(tester.takeException(), isNull);
+        expect(scroll.offset, 100, reason: 'was $before');
       });
 
       testWidgets('is dropped while the user drags', (tester) async {

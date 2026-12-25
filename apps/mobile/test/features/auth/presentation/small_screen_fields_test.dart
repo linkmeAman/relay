@@ -575,7 +575,8 @@ void main() {
     ]);
   });
 
-  // At 150 dp a strip of the button still shows, less than a touch target.
+  // At 150 dp there would be room for a strip of the button, less than a touch
+  // target: then nothing of the footer shows.
   for (final height in [150.0, 200.0]) {
     testWidgets('landscape: a footer without room for its button is out of '
         'reach until the keyboard closes, ${height.round()} dp', (
@@ -620,6 +621,76 @@ void main() {
       semantics.dispose();
     });
   }
+
+  testWidgets('landscape: where a strip of the footer would be, the form is', (
+    tester,
+  ) async {
+    final app = await _open(tester, _View.landscape, AppRoutes.signIn);
+    await _type(tester, authField('Username'), 'alice');
+    await _type(tester, authField('Password'), 'password123');
+    await _slide(tester, 150);
+    final form = tester.renderObject<RenderBox>(
+      find
+          .ancestor(
+            of: find.byType(AutofillGroup),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first,
+    );
+    expect(
+      form.localToGlobal(form.size.bottomLeft(Offset.zero)).dy,
+      360 - 150,
+      reason: 'the form reaches the keyboard',
+    );
+    final footer = [
+      for (final state in _footerStates(tester))
+        state.context.findRenderObject()!,
+    ];
+    for (var y = 82.0; y < 210; y += 4) {
+      for (final target in tester.hitTestOnBinding(Offset(320, y)).path) {
+        if (target.target case final RenderObject hit) {
+          expect(footer.any((button) => _within(hit, button)), isFalse);
+        }
+      }
+    }
+    await tester.tapAt(const Offset(320, 190));
+    await _rest(tester);
+    expect(app.auth.loginCalls, 0);
+
+    await _slide(tester, 0);
+    _expectVisible(tester, authCta('Sign in'));
+    await tester.tap(authCta('Sign in'));
+    await _rest(tester);
+    expect(app.auth.loginCalls, 1);
+  });
+
+  testWidgets('a very low page without keyboard keeps its footer in reach', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final app = await _open(tester, _View.landscape, AppRoutes.signIn);
+    await _type(tester, authField('Username'), 'alice');
+    await _type(tester, authField('Password'), 'password123');
+    // As in a split screen: 96 dp are left, so 48 for the footer.
+    tester.view.physicalSize = const Size(640, 200);
+    await _rest(tester);
+    expect(find.semantics.byLabel('Sign in'), findsOne);
+    expect(
+      await _tabStops(tester),
+      containsAll([
+        'Sign in',
+        'New here? Create account',
+        'Verify email',
+        startsWith('Server:'),
+      ]),
+    );
+    await tester.ensureVisible(authCta('Sign in'));
+    await _rest(tester);
+    await tester.tap(authCta('Sign in'));
+    await _rest(tester);
+    expect(app.auth.loginCalls, 1);
+    semantics.dispose();
+  });
 
   testWidgets('landscape: a drag closes the keyboard and the main button is '
       'back', (tester) async {

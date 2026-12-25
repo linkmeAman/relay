@@ -82,7 +82,7 @@ void main() {
         MediaQuery(
           data: const MediaQueryData(
             size: Size(640, 360),
-            viewInsets: EdgeInsets.only(bottom: 220),
+            viewInsets: EdgeInsets.only(bottom: 200),
           ),
           child: RelayScaffold(
             showAppBar: false,
@@ -118,13 +118,14 @@ void main() {
     expect(taps, 1);
     expect(
       tester.getBottomRight(find.text('Continue')).dy,
-      lessThanOrEqualTo(140),
+      lessThanOrEqualTo(160),
     );
   });
   for (final (name, height, inset, content) in [
     ('no keyboard, low page', 360.0, 0.0, 180.0),
     ('keyboard, page of a small phone', 560.0, 280.0, 140.0),
     ('keyboard, low page', 280.0, 200.0, 80.0),
+    ('keyboard, no room for a touch target', 360.0, 220.0, 140.0),
     ('keyboard, room for a touch target only', 380.0, 200.0, 108.0),
   ]) {
     testWidgets('a tall footer leaves the form its room: $name', (
