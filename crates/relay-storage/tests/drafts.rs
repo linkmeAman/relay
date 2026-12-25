@@ -12,6 +12,8 @@ use relay_storage::{
 use std::path::{Path, PathBuf};
 
 const KEY: [u8; 32] = [41; 32];
+const QUEUED: DraftSent = DraftSent::Queued { draft_kept: false };
+const ALREADY_SENT: DraftSent = DraftSent::AlreadySent { draft_kept: false };
 
 fn id(n: u64) -> String {
     format!("00000000-0000-0000-0000-{n:012x}")
@@ -85,6 +87,12 @@ fn new_store() -> (tempfile::TempDir, PathBuf, Store) {
 }
 fn save(store: &Store, draft: &Draft) {
     assert_eq!(store.save_draft(draft).unwrap(), DraftSaved::Stored);
+}
+/// Sends the text as it was last saved.
+fn queue(store: &mut Store, send: &PendingSend) -> DraftSent {
+    store
+        .queue_draft(session(1), send, Some(&send.body), own())
+        .unwrap()
 }
 fn raw(path: &Path) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(path).unwrap();
@@ -185,12 +193,7 @@ fn draft_belongs_to_the_session_that_wrote_it() {
     save(&store, &second);
     assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
     // A late send of the first session leaves the draft of the second one alone.
-    assert_eq!(
-        store
-            .queue_draft(session(1), &message(1, "late"), own())
-            .unwrap(),
-        DraftSent::Queued
-    );
+    assert_eq!(queue(&mut store, &message(1, "second session")), QUEUED);
     assert_eq!(store.draft(chat(1), session(2)).unwrap(), Some(second));
 }
 
@@ -199,12 +202,7 @@ fn queueing_removes_only_this_draft() {
     let (_dir, _path, mut store) = new_store();
     save(&store, &draft(1, "hello"));
     save(&store, &draft(2, "other"));
-    assert_eq!(
-        store
-            .queue_draft(session(1), &message(1, "hello"), own())
-            .unwrap(),
-        DraftSent::Queued
-    );
+    assert_eq!(queue(&mut store, &message(1, "hello")), QUEUED);
     assert_eq!(
         store.list_in_creation_order().unwrap(),
         vec![message(1, "hello")]
@@ -221,9 +219,9 @@ fn text_that_was_never_saved_can_be_queued() {
     let (_dir, _path, mut store) = new_store();
     assert_eq!(
         store
-            .queue_draft(session(1), &message(1, "quick"), own())
+            .queue_draft(session(1), &message(1, "quick"), None, own())
             .unwrap(),
-        DraftSent::Queued
+        QUEUED
     );
     assert_eq!(
         store.list_in_creation_order().unwrap(),
@@ -237,12 +235,7 @@ fn queueing_killed_at_any_moment_is_a_draft_or_a_message() {
     let text = "hello ".repeat(500);
     save(&store, &draft(1, &text));
     let before = common::wal_len(&path);
-    assert_eq!(
-        store
-            .queue_draft(session(1), &message(1, &text), own())
-            .unwrap(),
-        DraftSent::Queued
-    );
+    assert_eq!(queue(&mut store, &message(1, &text)), QUEUED);
     let (mut drafts, mut messages) = (0, 0);
     common::each_crash(&path, before, |copy| {
         let copy = Store::open(copy, &KEY).unwrap();
@@ -299,7 +292,7 @@ fn queueing_that_fails_halfway_changes_nothing() {
         .unwrap();
     assert!(
         store
-            .queue_draft(session(1), &message(1, "hello"), own())
+            .queue_draft(session(1), &message(1, "hello"), Some(b"hello"), own())
             .is_err()
     );
     assert!(store.delete_draft(chat(1), session(1)).is_err());
@@ -309,12 +302,7 @@ fn queueing_that_fails_halfway_changes_nothing() {
         Some(draft(1, "hello"))
     );
     raw(&path).execute_batch("DROP TRIGGER stop").unwrap();
-    assert_eq!(
-        store
-            .queue_draft(session(1), &message(1, "hello"), own())
-            .unwrap(),
-        DraftSent::Queued
-    );
+    assert_eq!(queue(&mut store, &message(1, "hello")), QUEUED);
 }
 
 /// The answer to a send was lost, so it is repeated with the same id (CE-035).
@@ -322,10 +310,7 @@ fn queueing_that_fails_halfway_changes_nothing() {
 fn repeated_queueing_with_one_id_makes_one_message() {
     let (_dir, _path, mut store) = new_store();
     let send = message(1, "hello");
-    assert_eq!(
-        store.queue_draft(session(1), &send, own()).unwrap(),
-        DraftSent::Queued
-    );
+    assert_eq!(queue(&mut store, &send), QUEUED);
     // While the message is queued, also after it has failed.
     for failed in [false, true] {
         if failed {
@@ -333,10 +318,7 @@ fn repeated_queueing_with_one_id_makes_one_message() {
         }
         save(&store, &draft(1, "hello"));
         let before = store.list_in_creation_order().unwrap();
-        assert_eq!(
-            store.queue_draft(session(1), &send, own()).unwrap(),
-            DraftSent::AlreadySent
-        );
+        assert_eq!(queue(&mut store, &send), ALREADY_SENT);
         assert_eq!(store.list_in_creation_order().unwrap(), before);
         assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
     }
@@ -345,10 +327,7 @@ fn repeated_queueing_with_one_id_makes_one_message() {
         .upsert_confirmed(&confirmed(own(), send_id(1), "hello"), own())
         .unwrap();
     save(&store, &draft(1, "hello"));
-    assert_eq!(
-        store.queue_draft(session(1), &send, own()).unwrap(),
-        DraftSent::AlreadySent
-    );
+    assert_eq!(queue(&mut store, &send), ALREADY_SENT);
     assert!(store.list_in_creation_order().unwrap().is_empty());
     assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
 }
@@ -365,12 +344,7 @@ fn a_parked_message_with_the_id_keeps_the_draft() {
     store.upsert_confirmed(&parked, own()).unwrap();
     for text in ["other text", ""] {
         save(&store, &draft(1, text));
-        assert_eq!(
-            store
-                .queue_draft(session(1), &message(1, text), own())
-                .unwrap(),
-            DraftSent::IdTaken
-        );
+        assert_eq!(queue(&mut store, &message(1, text)), DraftSent::IdTaken);
         assert_eq!(
             store.draft(chat(1), session(1)).unwrap(),
             Some(draft(1, text))
@@ -379,38 +353,93 @@ fn a_parked_message_with_the_id_keeps_the_draft() {
     assert!(store.list_in_creation_order().unwrap().is_empty());
 }
 
-/// The user typed on under the next id before the earlier send was repeated.
+/// The user typed on under the next id, perhaps the same words, before the earlier send was
+/// repeated.
 #[test]
 fn repeating_an_earlier_send_leaves_a_newer_draft_alone() {
+    for text in ["newer", "earlier"] {
+        let (_dir, _path, mut store) = new_store();
+        let earlier = message(1, "earlier");
+        let newer = Draft {
+            send_id: send_id(7),
+            ..draft(1, text)
+        };
+        save(&store, &newer);
+        assert_eq!(queue(&mut store, &earlier), QUEUED);
+        assert_eq!(
+            store.draft(chat(1), session(1)).unwrap(),
+            Some(newer.clone())
+        );
+        for is_confirmed in [false, true] {
+            if is_confirmed {
+                store
+                    .upsert_confirmed(&confirmed(own(), send_id(1), "earlier"), own())
+                    .unwrap();
+            }
+            assert_eq!(queue(&mut store, &earlier), ALREADY_SENT);
+            assert_eq!(
+                store.draft(chat(1), session(1)).unwrap(),
+                Some(newer.clone()),
+                "confirmed: {is_confirmed}"
+            );
+        }
+    }
+}
+
+/// A draft keeps its id while it is edited, so the id alone doesn't say which text a delayed
+/// or repeated send was made from.
+#[test]
+fn a_send_leaves_other_text_with_the_same_id_alone() {
     let (_dir, _path, mut store) = new_store();
-    let earlier = message(1, "earlier");
-    let newer = Draft {
-        send_id: send_id(7),
-        ..draft(1, "newer")
-    };
-    save(&store, &newer);
+    save(&store, &draft(1, "new"));
+    let old = message(1, "old");
     assert_eq!(
-        store.queue_draft(session(1), &earlier, own()).unwrap(),
-        DraftSent::Queued
+        queue(&mut store, &old),
+        DraftSent::Queued { draft_kept: true }
     );
     assert_eq!(
         store.draft(chat(1), session(1)).unwrap(),
-        Some(newer.clone())
+        Some(draft(1, "new"))
     );
     for is_confirmed in [false, true] {
         if is_confirmed {
             store
-                .upsert_confirmed(&confirmed(own(), send_id(1), "earlier"), own())
+                .upsert_confirmed(&confirmed(own(), send_id(1), "old"), own())
                 .unwrap();
         }
+        // Also when the caller knows of no save: it can't mean the text found here.
+        for saved in [Some(b"old".as_slice()), None] {
+            assert_eq!(
+                store.queue_draft(session(1), &old, saved, own()).unwrap(),
+                DraftSent::AlreadySent { draft_kept: true }
+            );
+            assert_eq!(
+                store.draft(chat(1), session(1)).unwrap(),
+                Some(draft(1, "new"))
+            );
+        }
+    }
+}
+
+/// The message is trimmed and can be further than the last save. The draft it was made from
+/// still goes, or the user would see sent text again.
+#[test]
+fn a_send_removes_the_save_it_was_made_from() {
+    for (saved, sent) in [("  hello \n", "hello"), ("hello wor", "hello world")] {
+        let (_dir, _path, mut store) = new_store();
+        for expected in [QUEUED, ALREADY_SENT] {
+            save(&store, &draft(1, saved));
+            assert_eq!(
+                store
+                    .queue_draft(session(1), &message(1, sent), Some(saved.as_bytes()), own())
+                    .unwrap(),
+                expected
+            );
+            assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
+        }
         assert_eq!(
-            store.queue_draft(session(1), &earlier, own()).unwrap(),
-            DraftSent::AlreadySent
-        );
-        assert_eq!(
-            store.draft(chat(1), session(1)).unwrap(),
-            Some(newer.clone()),
-            "confirmed: {is_confirmed}"
+            store.list_in_creation_order().unwrap(),
+            vec![message(1, sent)]
         );
     }
 }
@@ -440,7 +469,7 @@ fn refused_writes_change_nothing_and_work_again_later() {
         assert_eq!(stored.body, format!("text {}", last - 1).into_bytes());
         assert!(
             store
-                .queue_draft(session(1), &message(1, "text"), own())
+                .queue_draft(session(1), &message(1, "text"), Some(b"text"), own())
                 .is_err()
         );
         assert!(store.delete_draft(chat(1), session(1)).is_err());
@@ -471,44 +500,28 @@ fn refused_writes_change_nothing_and_work_again_later() {
     save(&store, &stored);
     assert!(store.delete_draft(chat(1), session(1)).unwrap());
     save(&store, &draft(1, "text"));
-    assert_eq!(
-        store
-            .queue_draft(session(1), &message(1, "text"), own())
-            .unwrap(),
-        DraftSent::Queued
-    );
+    assert_eq!(queue(&mut store, &message(1, "text")), QUEUED);
 }
 
 #[test]
 fn an_id_used_for_something_else_queues_nothing_and_keeps_the_draft() {
     let (_dir, _path, mut store) = new_store();
     let first = message(1, "first");
-    assert_eq!(
-        store.queue_draft(session(1), &first, own()).unwrap(),
-        DraftSent::Queued
-    );
+    assert_eq!(queue(&mut store, &first), QUEUED);
     save(&store, &draft(1, "second"));
     let other_chat = PendingSend {
         conversation_id: chat(2),
         ..first.clone()
     };
     for send in [message(1, "second"), other_chat] {
-        assert_eq!(
-            store.queue_draft(session(1), &send, own()).unwrap(),
-            DraftSent::IdTaken
-        );
+        assert_eq!(queue(&mut store, &send), DraftSent::IdTaken);
     }
     assert_eq!(store.list_in_creation_order().unwrap(), vec![first]);
     // The same once the earlier message is confirmed.
     store
         .upsert_confirmed(&confirmed(own(), send_id(1), "first"), own())
         .unwrap();
-    assert_eq!(
-        store
-            .queue_draft(session(1), &message(1, "second"), own())
-            .unwrap(),
-        DraftSent::IdTaken
-    );
+    assert_eq!(queue(&mut store, &message(1, "second")), DraftSent::IdTaken);
     assert!(store.list_in_creation_order().unwrap().is_empty());
     assert_eq!(
         store.draft(chat(1), session(1)).unwrap(),
@@ -523,12 +536,7 @@ fn the_peers_message_with_the_same_id_does_not_count_as_sent() {
     store
         .upsert_confirmed(&confirmed(peer(), send_id(1), "hello"), own())
         .unwrap();
-    assert_eq!(
-        store
-            .queue_draft(session(1), &message(1, "hello"), own())
-            .unwrap(),
-        DraftSent::Queued
-    );
+    assert_eq!(queue(&mut store, &message(1, "hello")), QUEUED);
 }
 
 #[test]

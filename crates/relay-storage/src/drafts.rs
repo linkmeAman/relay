@@ -46,10 +46,17 @@ pub enum DraftSaved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum DraftSent {
-    /// The message is queued and its draft removed.
-    Queued,
-    /// An earlier attempt had already stored this message; only its draft is removed.
-    AlreadySent,
+    /// The message is queued.
+    Queued {
+        /// A draft with the same id but other text stays. It needs a new id: this one is
+        /// used now.
+        draft_kept: bool,
+    },
+    /// An earlier attempt had already stored this message; nothing was queued.
+    AlreadySent {
+        /// As for [`DraftSent::Queued`].
+        draft_kept: bool,
+    },
     /// The id belongs to a message of this user that is not known to be this one: its text
     /// or conversation differs, or its text is withheld (ADR-022). Nothing changed. The
     /// draft needs a new id, and must be saved with it before the next attempt.
@@ -108,8 +115,18 @@ impl Store {
         )? > 0)
     }
     /// Queues `send` and removes its draft in ONE transaction, so an interruption leaves
-    /// either the draft or the message (ADR-061). Its draft is the one saved with the same
-    /// id; a newer draft of the conversation stays, and there need not be any.
+    /// either the draft or the message (ADR-061).
+    ///
+    /// `saved` is the text of the last completed save that this send follows, byte for byte,
+    /// or `None` when there was none. The draft is removed only if it still has the id of
+    /// `send` and exactly this text. The message itself can't be compared: it is trimmed, and
+    /// the user may have typed on since the save. After a save with an unknown result, read
+    /// the draft first and pass its text. A repeated send passes the same `saved` again.
+    ///
+    /// When a draft stays with the same id (`draft_kept`), save it under a new id before
+    /// anything else. An interruption can prevent that, so a draft found later with the id
+    /// of a stored message may be dropped only if its trimmed text equals that message;
+    /// otherwise it gets a new id too.
     ///
     /// A send whose result is unknown is repeated with the same `client_message_id`: when
     /// that message is already queued or confirmed, no second one is queued (CE-035).
@@ -117,30 +134,40 @@ impl Store {
         &mut self,
         session_id: SessionId,
         send: &PendingSend,
+        saved: Option<&[u8]>,
         self_user_id: UserId,
     ) -> Result<DraftSent, StorageError> {
         // Takes the write lock before reading, so another connection can't write between.
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = match stored_send(&tx, send, self_user_id)? {
+        let already_sent = match stored_send(&tx, send, self_user_id)? {
             Some(false) => return Ok(DraftSent::IdTaken),
-            Some(true) => DraftSent::AlreadySent,
+            Some(true) => true,
             None => {
                 crate::insert_pending(&tx, send)?;
-                DraftSent::Queued
+                false
             }
         };
+        let conversation_id = send.conversation_id.to_string();
+        let session_id = session_id.to_string();
+        let send_id = send.client_message_id.to_string();
+        // Without a known save the comparison is NULL, which removes nothing.
         tx.execute(
-            "DELETE FROM drafts WHERE conversation_id = ?1 AND session_id = ?2 AND send_id = ?3",
-            params![
-                send.conversation_id.to_string(),
-                session_id.to_string(),
-                send.client_message_id.to_string()
-            ],
+            "DELETE FROM drafts WHERE conversation_id = ?1 AND session_id = ?2 AND send_id = ?3 AND body = ?4",
+            params![conversation_id, session_id, send_id, saved],
+        )?;
+        let draft_kept = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM drafts WHERE conversation_id = ?1 AND session_id = ?2 AND send_id = ?3)",
+            params![conversation_id, session_id, send_id],
+            |r| r.get(0),
         )?;
         tx.commit()?;
-        Ok(result)
+        Ok(if already_sent {
+            DraftSent::AlreadySent { draft_kept }
+        } else {
+            DraftSent::Queued { draft_kept }
+        })
     }
 }
 
@@ -215,15 +242,21 @@ mod tests {
         // SQLite raises a limit below the present size to that size.
         limit(&store, 1);
         assert!(store.save_draft(&long).is_err());
-        assert!(store.queue_draft(id(2), &send, id(9)).is_err());
+        assert!(
+            store
+                .queue_draft(id(2), &send, Some(&send.body), id(9))
+                .is_err()
+        );
         assert_eq!(store.draft(id(1), id(2)).unwrap(), Some(old));
         assert!(store.list_in_creation_order().unwrap().is_empty());
         assert!(store.delete_draft(id(1), id(2)).unwrap());
         limit(&store, 100_000);
         assert_eq!(store.save_draft(&long).unwrap(), DraftSaved::Stored);
         assert_eq!(
-            store.queue_draft(id(2), &send, id(9)).unwrap(),
-            DraftSent::Queued
+            store
+                .queue_draft(id(2), &send, Some(&send.body), id(9))
+                .unwrap(),
+            DraftSent::Queued { draft_kept: false }
         );
         assert_eq!(store.draft(id(1), id(2)).unwrap(), None);
     }
