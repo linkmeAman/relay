@@ -474,23 +474,19 @@ fn recovery_with_drafts_restores_pending_sends_and_drops_the_drafts() {
     assert_eq!(drafts(&path), 0);
 }
 
-/// A confirmed reset that broke off after the main file was deleted still removes drafts
-/// from the log that was left behind (ADR-043, ADR-061).
+/// A confirmed reset broke off after it deleted the main file: a damaged copy that was kept
+/// before must not come back with its draft (ADR-043, ADR-061).
 #[test]
 fn interrupted_reset_leaves_no_draft() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
-    let store = Store::open(&path, &KEY).unwrap();
-    // After a read this connection uses the log, so the insert below does not tidy it up.
-    store.cursor().unwrap();
-    insert_draft(&path);
-    let wal = std::fs::read(dir.path().join("store.db-wal")).unwrap();
-    drop(store);
+    let kept = dir.path().join("store.db.corrupt");
+    drop(Store::open(&kept, &KEY).unwrap());
+    insert_draft(&kept);
     std::fs::write(dir.path().join("store.db.reset"), b"").unwrap();
-    std::fs::remove_file(&path).unwrap();
-    std::fs::write(dir.path().join("store.db-wal"), wal).unwrap();
     drop(open_or_recover(&path, &KEY).unwrap());
     assert_eq!(drafts(&path), 0);
+    assert!(!kept.exists());
 }
 
 fn insert_draft(path: &Path) {
