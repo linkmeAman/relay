@@ -582,6 +582,7 @@ mod tests {
             }
             tokio::time::resume();
             app.account.restore(next.clone()).await.unwrap();
+            assert!(opening_lock(&app).await.try_lock().is_err());
             {
                 let mut opening = Box::pin(app.open());
                 assert!(is_waiting(opening.as_mut()));
@@ -631,9 +632,11 @@ mod tests {
         app.account.restore(session.clone()).await.unwrap();
         let opening = opening_lock(&app).await;
         let held = opening.clone().lock_owned().await;
+        let users = Arc::strong_count(&opening);
         sign_out_past_the_limit(&app).await;
+        // Whoever still waited, or was about to, would hold a reference of its own.
+        assert_eq!(Arc::strong_count(&opening), users);
         drop(held);
-        // A waiter would have been given the lock now.
         assert!(opening.try_lock().is_ok());
         keeps_new_text(app, dir.path(), &session).await;
         assert!(steps.try_recv().is_err());
