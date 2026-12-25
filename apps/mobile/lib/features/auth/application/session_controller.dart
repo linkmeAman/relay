@@ -32,6 +32,10 @@ class SessionController extends Notifier<SessionState> {
 
   bool get _loggingOut => _logoutRun != null;
 
+  /// The run of the newest [logout] until it has cleared the credentials, which
+  /// is after [_logoutRun] ends.
+  int? _signOutRun;
+
   /// Set while a sign-out ends the session in the engine. The next sign-in and
   /// restore wait for it, so it can't reach their session.
   Future<void>? _engineEnding;
@@ -160,7 +164,11 @@ class SessionController extends Notifier<SessionState> {
   /// Reads or a refresh exceeding [restoreTimeout] fail with `network`; a
   /// stale result cannot change storage or state. Storage commits have no
   /// deadline.
+  ///
+  /// Does nothing while a sign-out runs: the user confirmed that one, so it wins
+  /// over every restore and retry. It gives way only to a later [login].
   Future<void> restore() async {
+    if (_signOutRun != null && _signOutRun == _restoreRun) return;
     final run = ++_restoreRun;
     final ending = _engineEnding;
     if (ending != null) {
@@ -531,6 +539,11 @@ class SessionController extends Notifier<SessionState> {
   Future<void> logout() async {
     final run = ++_restoreRun;
     _logoutRun = run;
+    _signOutRun = run;
+    if (state.status == SessionStatus.restoreFailed) {
+      // Turns off both buttons of that screen.
+      state = state.copyWith(busy: true);
+    }
     try {
       final store = ref.read(sessionStoreProvider);
       final engine = ref.read(engineServiceProvider);
@@ -562,9 +575,9 @@ class SessionController extends Notifier<SessionState> {
             'SessionController.logout: readServerUrl failed (${error.runtimeType})',
           );
         }
-        // The reads can be slow. A newer request owns the engine by then: a
-        // later sign-out ends the session itself, and after a sign-in this one
-        // would end the wrong session.
+        // The reads can be slow. A later sign-out ends the session itself, and
+        // after a sign-in this one would end the wrong session. A restore can't
+        // get in between.
         if (run != _restoreRun) return;
         if (serverUrl != null && serverUrl.isNotEmpty) {
           try {
@@ -611,6 +624,7 @@ class SessionController extends Notifier<SessionState> {
       );
     } finally {
       if (_logoutRun == run) _logoutRun = null;
+      if (_signOutRun == run) _signOutRun = null;
     }
   }
 

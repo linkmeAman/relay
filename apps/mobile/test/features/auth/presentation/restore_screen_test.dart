@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
@@ -9,6 +11,17 @@ import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../support/fakes.dart';
 import '../../../support/pump.dart';
+
+/// Holds the reads of the session until the test lets them go.
+class _SlowStore extends FakeSessionStore {
+  Completer<void>? gate;
+
+  @override
+  Future<StoredSession?> readSession() async {
+    await gate?.future;
+    return super.readSession();
+  }
+}
 
 /// Counts restore calls; top-level because notifiers keep no public fields.
 int _restores = 0;
@@ -28,7 +41,7 @@ class _Failed extends SessionController {
 
 void main() {
   late FakeAuthRepository auth;
-  late FakeSessionStore store;
+  late _SlowStore store;
   late _Failed session;
 
   Future<void> pump(
@@ -37,7 +50,7 @@ void main() {
     TextScaler textScaler = TextScaler.noScaling,
   }) async {
     auth = FakeAuthRepository();
-    store = FakeSessionStore()
+    store = _SlowStore()
       ..serverUrl = 'http://192.168.1.20:8080'
       ..session = sampleSession(serverUrl: 'http://192.168.1.20:8080');
     session = _Failed(failure);
@@ -123,6 +136,34 @@ void main() {
 
     expect(store.session, isNull);
     expect(store.clearCalls, 1);
+  });
+
+  testWidgets('neither button works while a confirmed sign out runs', (
+    tester,
+  ) async {
+    await pump(tester);
+    final gate = store.gate = Completer<void>();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Sign out'),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(AlertDialog), findsNothing);
+
+    await tester.tap(find.byType(FilledButton), warnIfMissed: false);
+    await tester.tap(find.text('Sign out'), warnIfMissed: false);
+    await tester.pump(const Duration(seconds: 1));
+    expect(_restores, 0);
+    expect(find.byType(AlertDialog), findsNothing);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(store.session, isNull);
   });
 
   testWidgets('restore fits at 200% text', (tester) async {
