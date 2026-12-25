@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -37,6 +38,23 @@ FakeProfileRepository _savedProfile({RelayErrorCode? failing}) =>
         email: 'saved@example.com',
       )
       ..failure = failing == null ? null : failure(failing);
+
+/// The text of every live region on screen by semantics node: what a screen
+/// reader announces when it appears or changes.
+Map<int, String> _liveRegions(WidgetTester tester) {
+  final found = <int, String>{};
+  void visit(SemanticsNode node) {
+    final data = node.getSemanticsData();
+    if (data.flagsCollection.isLiveRegion) found[node.id] = data.label;
+    node.visitChildren((child) {
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(tester.getSemantics(find.byType(MaterialApp)));
+  return found;
+}
 
 /// Pumps You inside a router with stand-ins for its two drill-downs.
 Future<GoRouter> _pumpRouted(
@@ -363,13 +381,79 @@ void main() {
       await tester.pump();
       expect(profile.meCalls, 2);
       expect(find.text('@alice_saved'), findsOneWidget);
-      expect(find.text(_offlineNote), findsNothing);
+      expect(find.text(_offlineNote), findsOneWidget);
 
       profile.gate!.complete();
       await tester.pumpAndSettle();
       expect(find.text('@alice'), findsOneWidget);
       expect(find.byType(RelayBanner), findsNothing);
     });
+
+    for (final (name, scaler) in [
+      ('100%', TextScaler.noScaling),
+      ('200%', doubleTextScaler),
+    ]) {
+      testWidgets('a retry leaves the note and the rows in place at $name', (
+        tester,
+      ) async {
+        final semantics = tester.ensureSemantics();
+        final profile = _savedProfile(failing: RelayErrorCode.network);
+        await tester.pumpWidget(
+          relayTestApp(
+            const YouScreen(),
+            overrides: _overrides(profile),
+            textScaler: scaler,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Retry'));
+        await tester.pumpAndSettle();
+        final note = tester.getRect(find.byType(RelayBanner));
+        final row = tester.getTopLeft(find.text('Devices'));
+        final announced = _liveRegions(tester);
+        expect(announced.values, [_offlineNote]);
+        final retry = find.widgetWithText(TextButton, 'Retry');
+        expect(
+          tester.getSemantics(retry),
+          isSemantics(label: 'Retry', isButton: true, isEnabled: true),
+        );
+
+        void expectInPlace() {
+          expect(tester.getRect(find.byType(RelayBanner)), note);
+          expect(tester.getTopLeft(find.text('Devices')), row);
+          // The same live region with the same words: a screen reader has
+          // nothing to announce again.
+          expect(_liveRegions(tester), announced);
+        }
+
+        profile.gate = Completer<void>();
+        await tester.tap(retry);
+        await tester.pump();
+        expect(find.text(_offlineNote), findsOneWidget);
+        expectInPlace();
+        expect(
+          tester.getSemantics(retry),
+          isSemantics(
+            label: 'Retry',
+            isButton: true,
+            hasEnabledState: true,
+            isEnabled: false,
+          ),
+        );
+        await tester.tap(retry, warnIfMissed: false);
+        await tester.pump();
+        expect(profile.meCalls, 2);
+
+        profile.gate!.complete();
+        await tester.pumpAndSettle();
+        expectInPlace();
+        expect(
+          tester.getSemantics(retry),
+          isSemantics(label: 'Retry', isButton: true, isEnabled: true),
+        );
+        semantics.dispose();
+      });
+    }
 
     testWidgets('they fit at 200% text on a small phone', (tester) async {
       tester.view.physicalSize = const Size(1080, 1920);

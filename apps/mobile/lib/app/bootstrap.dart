@@ -46,7 +46,18 @@ class AppServices {
                 (session.identity?.serverUrl, session.identity?.userId),
           ),
         );
-        return BridgeProfileRepository(userId: account.$2);
+        var active = true;
+        ref.onDispose(() => active = false);
+        return BridgeProfileRepository(
+          userId: account.$2,
+          isCurrentAccount: () =>
+              active &&
+              (
+                    ref.read(sessionControllerProvider).identity?.serverUrl,
+                    ref.read(sessionControllerProvider).identity?.userId,
+                  ) ==
+                  account,
+        );
       }),
       settingsRepositoryProvider.overrideWithValue(
         const BridgeSettingsRepository(),

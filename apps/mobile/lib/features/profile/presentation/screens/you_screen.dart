@@ -42,10 +42,15 @@ class YouScreen extends ConsumerWidget {
         children: [
           ...switch (profile) {
             ProfileLoading() => [_HeaderLoading(label: l10n.homeLoading)],
-            ProfileRefreshing(:final me) || ProfileFresh(:final me) => [
-              _Header(handle: me.handle, email: me.email),
-            ],
-            ProfileRefreshFailed(:final me, :final failure) => [
+            ProfileFresh(:final me) ||
+            ProfileRefreshing(
+              :final me,
+              lastFailure: null,
+            ) => [_Header(handle: me.handle, email: me.email)],
+            // One case, so a retry keeps the same note on screen: the rows
+            // don't move and a screen reader has nothing to announce again.
+            ProfileRefreshFailed(:final me, :final failure) ||
+            ProfileRefreshing(:final me, lastFailure: final failure?) => [
               _Header(handle: me.handle, email: me.email),
               const SizedBox(height: RelaySpacing.lg),
               _FailureBanner(
@@ -54,6 +59,7 @@ class YouScreen extends ConsumerWidget {
                     : l10n.youUpdateFailedSaved,
                 kind: RelayBannerKind.info,
                 failure: failure,
+                retrying: profile is ProfileRefreshing,
               ),
             ],
             ProfileUnavailable(:final failure) => [
@@ -148,17 +154,19 @@ class _HeaderLoading extends StatelessWidget {
 }
 
 /// Why the details could not be updated, with Retry when asking again could
-/// help (UID-017).
+/// help (UID-017). While [retrying], Retry stays in place but is disabled.
 class _FailureBanner extends ConsumerWidget {
   const _FailureBanner({
     required this.message,
     required this.kind,
     required this.failure,
+    this.retrying = false,
   });
 
   final String message;
   final RelayBannerKind kind;
   final RelayFailure failure;
+  final bool retrying;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -168,6 +176,7 @@ class _FailureBanner extends ConsumerWidget {
       actionLabel: relayFailureRetryable(failure)
           ? AppLocalizations.of(context).actionRetry
           : null,
+      actionEnabled: !retrying,
       onAction: () => ref.read(profileControllerProvider.notifier).retry(),
     );
   }

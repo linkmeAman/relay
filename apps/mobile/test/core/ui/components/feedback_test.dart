@@ -113,6 +113,42 @@ void main() {
       expect(taps, 1);
     });
 
+    testWidgets('a disabled action keeps its place and ignores taps', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      var taps = 0;
+      Widget banner({required bool enabled}) => harness(
+        RelayBanner(
+          message: 'Update available',
+          kind: RelayBannerKind.info,
+          actionLabel: 'Update',
+          onAction: () => taps += 1,
+          actionEnabled: enabled,
+        ),
+      );
+      await tester.pumpWidget(banner(enabled: true));
+      final place = tester.getRect(find.byType(RelayBanner));
+      final action = tester.getRect(find.byType(RelayButton));
+
+      await tester.pumpWidget(banner(enabled: false));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(RelayBanner)), place);
+      expect(tester.getRect(find.byType(RelayButton)), action);
+      expect(
+        tester.getSemantics(find.byType(TextButton)),
+        isSemantics(
+          label: 'Update',
+          isButton: true,
+          hasEnabledState: true,
+          isEnabled: false,
+        ),
+      );
+      await tester.tap(find.text('Update'), warnIfMissed: false);
+      expect(taps, 0);
+      semantics.dispose();
+    });
+
     testWidgets('no action without a callback', (tester) async {
       await tester.pumpWidget(
         harness(

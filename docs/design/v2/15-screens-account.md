@@ -23,12 +23,12 @@
 - **Data:** `profile/data/profile_repository.dart`, returning `Me {userId, handle, email}`:
   - `Future<Me?> cachedMe()` over bridge `account_me_cached`: the details saved on this device, without a network call.
   - `Future<Me> me()` over bridge `account_me`: the server's details, which the engine saves.
-  - The repository belongs to one account (server and user). Another account or a sign-out rebuilds it, so the old account's details and late answers are dropped.
+  - The repository belongs to one account (server and user). Another account or a sign-out rebuilds it, so the old account's details and late answers are dropped. An old repository asks and returns nothing any more, also when the new account has the same user id on another server.
   - Exposed through `profileControllerProvider` (a `Notifier.autoDispose` with the sealed `ProfileState`).
 - **States:**
   - **loading:** the header shows a skeleton circle (a 96 dp `surfaceContainerHighest` circle) plus `RelayLoadingView.compact`. The rows are already visible and usable.
-  - **saved, refreshing:** the header with the saved details while the server is asked; no note.
-  - **saved, refresh failed:** the header with the saved details and, below it, a `RelayBanner(info)`. Network error: `youOfflineSaved` "Offline · showing saved details". Any other error: `youUpdateFailedSaved` "Couldn't update · showing saved details". The saved details stay visible while a retry runs.
+  - **saved, refreshing:** the header with the saved details while the server is asked; no note, except during a retry (below).
+  - **saved, refresh failed:** the header with the saved details and, below it, a `RelayBanner(info)`. Network error: `youOfflineSaved` "Offline · showing saved details". Any other error: `youUpdateFailedSaved` "Couldn't update · showing saved details". While a retry runs, the details and the note stay where they are and Retry is disabled, so the rows don't move and a screen reader announces nothing twice.
   - **fresh:** the header with the server's details.
   - **error, nothing saved:** an inline `RelayBanner(error, mapped)` above the sections. The rows still work.
   - Both banners offer "Retry" (48 dp) only when the error can be retried.

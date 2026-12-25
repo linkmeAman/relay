@@ -48,7 +48,9 @@ void main() {
 
     expect(states, [
       isA<ProfileLoading>(),
-      isA<ProfileRefreshing>().having((s) => s.me, 'me', same(_saved)),
+      isA<ProfileRefreshing>()
+          .having((s) => s.me, 'me', same(_saved))
+          .having((s) => s.lastFailure, 'lastFailure', isNull),
       isA<ProfileFresh>().having((s) => s.me.handle, 'handle', 'alice'),
     ]);
   });
@@ -155,7 +157,14 @@ void main() {
       ..retry();
     await pumpEventQueue();
     expect(profile.meCalls, 2);
-    expect(states.last, isA<ProfileRefreshing>());
+    expect(
+      states.last,
+      isA<ProfileRefreshing>().having(
+        (s) => s.lastFailure?.code,
+        'lastFailure',
+        RelayErrorCode.network,
+      ),
+    );
 
     profile.failure = null;
     profile.gate!.complete();

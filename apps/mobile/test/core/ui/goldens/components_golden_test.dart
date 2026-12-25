@@ -307,6 +307,15 @@ final Map<String, GoldenCase> components = {
       onAction: _noop,
     ),
   ),
+  'banner_action_disabled': GoldenCase(
+    () => const RelayBanner(
+      message: 'Offline · showing saved details',
+      kind: RelayBannerKind.info,
+      actionLabel: 'Retry',
+      onAction: _noop,
+      actionEnabled: false,
+    ),
+  ),
   'connection_connecting': GoldenCase(
     () => const RelayConnectionBanner(
       phase: RelayConnectionPhase.connecting,

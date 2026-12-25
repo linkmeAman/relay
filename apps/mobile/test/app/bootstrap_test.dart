@@ -12,6 +12,7 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/features/profile/presentation/screens/you_screen.dart';
 import 'package:relay/services/engine/engine_service.dart';
 import 'package:relay/services/secure_storage/database_key_store.dart';
@@ -92,15 +93,21 @@ bridge_account.Me _me(String userId, String handle) => bridge_account.Me(
 );
 
 const _offline = bridge.BridgeError(code: 'network', message: '');
+const _otherServer = 'http://127.0.0.1:9090';
 
-/// Shows You over the repositories the app itself is built with, so a missing
-/// account binding in [AppServices.app] can't hide behind a test override.
-/// The screen stays mounted, so its provider keeps a listener throughout.
-Future<_FakeSession> _pumpYou(
-  WidgetTester tester,
-  FakeRustLibApi api, {
-  bool settle = true,
-}) async {
+final Matcher _notSignedIn = throwsA(
+  isA<RelayFailure>().having(
+    (error) => error.code,
+    'code',
+    RelayErrorCode.notSignedIn,
+  ),
+);
+
+/// The repositories the app itself is built with, so a missing account binding
+/// in [AppServices.app] can't hide behind a test override.
+Future<(ProviderContainer, _FakeSession)> _appContainer(
+  FakeRustLibApi api,
+) async {
   RustLib.initMock(api: api);
   addTearDown(RustLib.dispose);
   final services = await bootstrap(
@@ -119,6 +126,17 @@ Future<_FakeSession> _pumpYou(
   );
   // The app's router listens to the session for as long as the app runs.
   container.listen(sessionControllerProvider, (previous, next) {});
+  return (container, session);
+}
+
+/// Shows You over [_appContainer]. The screen stays mounted, so its provider
+/// keeps a listener throughout.
+Future<_FakeSession> _pumpYou(
+  WidgetTester tester,
+  FakeRustLibApi api, {
+  bool settle = true,
+}) async {
+  final (container, session) = await _appContainer(api);
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
@@ -361,12 +379,64 @@ void main() {
       final session = await _pumpYou(tester, api);
 
       current = _me('user-1', 'alice_elsewhere');
-      session.switchTo('user-1', serverUrl: 'http://127.0.0.1:9090');
+      session.switchTo('user-1', serverUrl: _otherServer);
       await tester.pumpAndSettle();
 
       expect(find.text('@alice_elsewhere'), findsOneWidget);
       expect(find.text('@alice'), findsNothing);
     });
+
+    // Someone may still hold the old repository, while the engine already
+    // answers for the new account; the user id alone can't tell them apart.
+    test(
+      'an old repository asks nothing after a same-id server switch',
+      () async {
+        var calls = 0;
+        Future<bridge_account.Me> answer() async {
+          calls += 1;
+          return _me('user-1', 'alice_elsewhere');
+        }
+
+        final (container, session) = await _appContainer(
+          FakeRustLibApi()
+            ..onMeCached = answer
+            ..onMe = answer,
+        );
+        final old = container.read(profileRepositoryProvider);
+
+        session.switchTo('user-1', serverUrl: _otherServer);
+
+        expect(await old.cachedMe(), isNull);
+        await expectLater(old.me(), _notSignedIn);
+        expect(calls, 0);
+        final current = container.read(profileRepositoryProvider);
+        expect((await current.cachedMe())?.handle, 'alice_elsewhere');
+        expect((await current.me()).handle, 'alice_elsewhere');
+      },
+    );
+
+    test(
+      'an old repository drops answers after a same-id server switch',
+      () async {
+        final cached = Completer<bridge_account.Me?>();
+        final fresh = Completer<bridge_account.Me>();
+        final (container, session) = await _appContainer(
+          FakeRustLibApi()
+            ..onMeCached = (() => cached.future)
+            ..onMe = () => fresh.future,
+        );
+        final old = container.read(profileRepositoryProvider);
+        final oldCached = old.cachedMe();
+        final oldFresh = expectLater(old.me(), _notSignedIn);
+
+        session.switchTo('user-1', serverUrl: _otherServer);
+        cached.complete(_me('user-1', 'alice'));
+        fresh.complete(_me('user-1', 'alice'));
+
+        expect(await oldCached, isNull);
+        await oldFresh;
+      },
+    );
 
     testWidgets('a session change of the same account asks nothing again', (
       tester,

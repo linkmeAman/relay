@@ -9,7 +9,10 @@ import '../../../support/fake_rust_lib_api.dart';
 
 void main() {
   late FakeRustLibApi api;
-  final repository = BridgeProfileRepository(userId: 'u-1');
+  final repository = BridgeProfileRepository(
+    userId: 'u-1',
+    isCurrentAccount: () => true,
+  );
 
   setUp(() {
     api = FakeRustLibApi();
@@ -98,7 +101,10 @@ void main() {
 
   test('without a signed-in user the engine is not asked', () async {
     // The fake throws a null-check error on a call that is not set up.
-    final signedOut = BridgeProfileRepository(userId: null);
+    final signedOut = BridgeProfileRepository(
+      userId: null,
+      isCurrentAccount: () => true,
+    );
 
     expect(await signedOut.cachedMe(), isNull);
     await expectLater(signedOut.me(), failsWith(RelayErrorCode.notSignedIn));

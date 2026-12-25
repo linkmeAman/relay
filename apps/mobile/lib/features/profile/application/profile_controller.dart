@@ -25,12 +25,13 @@ class ProfileController extends Notifier<ProfileState> {
     return const ProfileLoading();
   }
 
-  /// Asks the server again after a failure. Saved details stay visible.
+  /// Asks the server again after a failure. Saved details and the failure stay
+  /// visible until the answer arrives.
   void retry() {
     final repository = ref.read(profileRepositoryProvider);
     switch (state) {
-      case ProfileRefreshFailed(:final me):
-        state = ProfileRefreshing(me);
+      case ProfileRefreshFailed(:final me, :final failure):
+        state = ProfileRefreshing(me, lastFailure: failure);
         unawaited(_refresh(ref, repository, saved: me));
       case ProfileUnavailable():
         state = const ProfileLoading();

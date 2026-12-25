@@ -14,9 +14,13 @@ class ProfileLoading extends ProfileState {
 
 /// The details saved on this device, while the server is asked for newer ones.
 class ProfileRefreshing extends ProfileState {
-  const ProfileRefreshing(this.me);
+  const ProfileRefreshing(this.me, {this.lastFailure});
 
   final Me me;
+
+  /// Why the previous attempt failed, during a retry; its note stays on screen
+  /// until the answer arrives.
+  final RelayFailure? lastFailure;
 }
 
 /// The details saved on this device, after the server could not be asked.

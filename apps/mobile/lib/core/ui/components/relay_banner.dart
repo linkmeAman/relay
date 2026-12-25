@@ -12,7 +12,8 @@ enum RelayBannerKind { info, success, warning, error }
 /// Inline status banner (`design/11` §3). An icon always accompanies the
 /// container color, so status is never color alone (UID-013). It is a live
 /// region. The optional action sits on the right, or under the text when the
-/// text scale is large.
+/// text scale is large; with [actionEnabled] false it keeps its place but
+/// can't be used, for example while the action runs.
 class RelayBanner extends StatelessWidget {
   const RelayBanner({
     super.key,
@@ -20,12 +21,14 @@ class RelayBanner extends StatelessWidget {
     required this.kind,
     this.actionLabel,
     this.onAction,
+    this.actionEnabled = true,
   });
 
   final String message;
   final RelayBannerKind kind;
   final String? actionLabel;
   final VoidCallback? onAction;
+  final bool actionEnabled;
 
   @override
   Widget build(BuildContext context) {
@@ -69,7 +72,7 @@ class RelayBanner extends StatelessWidget {
             child: RelayButton(
               label: label,
               variant: RelayButtonVariant.text,
-              onPressed: onAction,
+              onPressed: actionEnabled ? onAction : null,
             ),
           );
     return Semantics(

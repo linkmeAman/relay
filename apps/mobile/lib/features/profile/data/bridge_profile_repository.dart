@@ -15,35 +15,44 @@ BridgeErrorFields? _unwrapBridgeError(Object error) {
 /// Bridge-backed [ProfileRepository] over `account_me_cached` and `account_me`
 /// (UIA-015, UIA-018, ADR-031).
 ///
-/// It serves the account [userId] only: details of any other user are never
-/// returned, and without a signed-in user the engine is not asked.
+/// It serves one account only. The engine answers for whoever is signed in
+/// when it is asked, so [isCurrentAccount] is checked before and after every
+/// call: the same [userId] on another server is another account.
 class BridgeProfileRepository implements ProfileRepository {
-  BridgeProfileRepository({required this.userId});
+  BridgeProfileRepository({
+    required this.userId,
+    required this.isCurrentAccount,
+  });
 
   final String? userId;
 
+  /// Whether the account this repository was built for is still signed in.
+  final bool Function() isCurrentAccount;
+
+  bool get _ownsAccount => userId != null && isCurrentAccount();
+
   @override
   Future<Me?> cachedMe() async {
-    if (userId == null) return null;
+    if (!_ownsAccount) return null;
     final dto = await guardBridgeCall(
       bridge_account.accountMeCached,
       unwrapBridgeError: _unwrapBridgeError,
     );
-    return dto == null || dto.userId != userId ? null : _me(dto);
+    return dto != null && _owns(dto) ? _me(dto) : null;
   }
 
   @override
   Future<Me> me() async {
-    if (userId == null) throw const RelayFailure(RelayErrorCode.notSignedIn);
+    if (!_ownsAccount) throw const RelayFailure(RelayErrorCode.notSignedIn);
     final dto = await guardBridgeCall(
       bridge_account.accountMe,
       unwrapBridgeError: _unwrapBridgeError,
     );
-    if (dto.userId != userId) {
-      throw const RelayFailure(RelayErrorCode.notSignedIn);
-    }
+    if (!_owns(dto)) throw const RelayFailure(RelayErrorCode.notSignedIn);
     return _me(dto);
   }
+
+  bool _owns(bridge_account.Me dto) => _ownsAccount && dto.userId == userId;
 
   static Me _me(bridge_account.Me dto) =>
       Me(userId: dto.userId, handle: dto.handle, email: dto.email);
