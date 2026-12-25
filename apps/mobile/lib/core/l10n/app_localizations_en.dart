@@ -444,6 +444,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get youSettingsSubtitle => 'Server, about, licenses';
 
   @override
+  String get youOfflineSaved => 'Offline · showing saved details';
+
+  @override
+  String get youUpdateFailedSaved => 'Couldn\'t update · showing saved details';
+
+  @override
   String get licensesTitle => 'Open-source licenses';
 
   @override

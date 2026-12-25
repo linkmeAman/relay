@@ -18,6 +18,7 @@ class FakeRustLibApi implements RustLibApi {
   onVerifyEmail;
   Future<void> Function({required String email})? onResendVerification;
   Future<Me> Function()? onMe;
+  Future<Me?> Function()? onMeCached;
   Future<StoredSession> Function({
     required String handle,
     required String password,
@@ -101,6 +102,9 @@ class FakeRustLibApi implements RustLibApi {
 
   @override
   Future<Me> crateApiAccountAccountMe() => onMe!();
+
+  @override
+  Future<Me?> crateApiAccountAccountMeCached() => onMeCached!();
 
   @override
   Future<Identity> crateApiAccountAccountWhoami() => onWhoami!();

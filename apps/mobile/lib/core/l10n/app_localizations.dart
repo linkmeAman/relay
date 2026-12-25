@@ -822,6 +822,18 @@ abstract class AppLocalizations {
   /// **'Server, about, licenses'**
   String get youSettingsSubtitle;
 
+  /// Note under the You header when the server can't be reached and the account details saved on this device are shown (design/15 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Offline · showing saved details'**
+  String get youOfflineSaved;
+
+  /// Note under the You header when updating the account details failed for another reason than the network and the saved ones are shown (design/15 §1).
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t update · showing saved details'**
+  String get youUpdateFailedSaved;
+
   /// Title of the licenses screen and its row in Settings (design/15 §3).
   ///
   /// In en, this message translates to:

@@ -86,14 +86,14 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 ## 3. Feedback and status
 
 ### RelayBanner (Upd)
-- **API:** `RelayBanner({required String message, required RelayBannerKind kind, String? actionLabel, VoidCallback? onAction})`
+- **API:** `RelayBanner({required String message, required RelayBannerKind kind, String? actionLabel, VoidCallback? onAction, bool actionEnabled = true})`
 - Kinds:
   - `info`: secondaryContainer + `info_rounded`.
   - `success`: success container + `check_circle_rounded`.
   - `warning`: tertiaryContainer + `warning_rounded`.
   - `error`: errorContainer + `error_rounded`.
-- Radius `md`, padding `md`/`lg`, a live region. The optional action is a `RelayButton.text` on the right, or below the text at 200% scale.
-- **Goldens:** `banners` (all 4), `banner_action`.
+- Radius `md`, padding `md`/`lg`, a live region. The optional action is a `RelayButton.text` on the right, or below the text at 200% scale. With `actionEnabled: false` it keeps its place but is disabled, for example while the action runs.
+- **Goldens:** `banners` (all 4), `banner_action`, `banner_action_disabled`.
 
 ### RelayConnectionBanner (Upd)
 - **v2 API** (legacy arguments omitted): `RelayConnectionBanner({RelayConnectionPhase? phase, Duration? notLiveFor, String? connectingLabel, String? updatingLabel, String? offlineLabel, String? serverUpdateLabel, String? replacedLabel, String? connectionFailedLabel, String? actionHint, VoidCallback? onAction, Duration threshold = const Duration(seconds: 2)})`, with `enum RelayConnectionPhase { live, connecting, updating, offline, serverUpdateNeeded, replaced, connectionFailed }`. v2 callers supply `phase`, `notLiveFor` and `connectingLabel`.

@@ -588,6 +588,14 @@
   "@youSettingsSubtitle": {
     "description": "Subtitle of the Settings row on You (design/15 §1)."
   },
+  "youOfflineSaved": "Offline · showing saved details",
+  "@youOfflineSaved": {
+    "description": "Note under the You header when the server can't be reached and the account details saved on this device are shown (design/15 §1)."
+  },
+  "youUpdateFailedSaved": "Couldn't update · showing saved details",
+  "@youUpdateFailedSaved": {
+    "description": "Note under the You header when updating the account details failed for another reason than the network and the saved ones are shown (design/15 §1)."
+  },
   "licensesTitle": "Open-source licenses",
   "@licensesTitle": {
     "description": "Title of the licenses screen and its row in Settings (design/15 §3)."
