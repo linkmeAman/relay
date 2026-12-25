@@ -23,6 +23,7 @@ import 'package:relay/features/auth/presentation/screens/update_required_screen.
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
@@ -38,6 +39,7 @@ import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../services/engine/engine_service_test.dart';
 import '../../support/chat_fakes.dart';
+import '../../support/chat_info_fakes.dart';
 import '../../support/fakes.dart';
 
 const _signedOutRoutes = [
@@ -53,6 +55,7 @@ const _signedInRoutes = [
   AppRoutes.chats,
   AppRoutes.newChat,
   '/conversations/c-1',
+  '/conversations/c-1/info',
   AppRoutes.you,
   AppRoutes.devices,
   AppRoutes.settings,
@@ -377,6 +380,34 @@ void main() {
       }
     });
 
+    test('CI-27, CI-28, CI-29 only the info segment may follow a chat', () {
+      for (final location in [
+        '/conversations/c-1/info/x',
+        '/conversations/c-1/info/',
+        '/conversations/c-1/infos',
+        '/conversations/c-1/INFO',
+        '/conversations//info',
+      ]) {
+        expect(
+          _redirect(SessionStatus.signedIn, location),
+          AppRoutes.chats,
+          reason: location,
+        );
+      }
+      for (final location in [
+        '/conversations/info',
+        '/conversations/info/info',
+        // One chat with a slash in its id, which this phone doesn't know.
+        '/conversations/c-1%2Finfo',
+      ]) {
+        expect(
+          _redirect(SessionStatus.signedIn, location),
+          isNull,
+          reason: location,
+        );
+      }
+    });
+
     test('restore failed always shows restore', () {
       expect(_redirect(SessionStatus.restoreFailed, AppRoutes.restore), isNull);
       for (final location in [
@@ -446,6 +477,7 @@ void main() {
         AppRoutes.chats: ChatsScreen,
         AppRoutes.newChat: NewChatScreen,
         '/conversations/c-1': ConversationScreen,
+        '/conversations/c-1/info': ChatInfoScreen,
         AppRoutes.you: YouScreen,
         AppRoutes.devices: DevicesScreen,
         AppRoutes.settings: SettingsScreen,
@@ -1087,6 +1119,243 @@ void main() {
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
       expect(app.location, AppRoutes.chats);
+    });
+  });
+
+  group('chat info (design/12 §2)', () {
+    const chat = '/conversations/c-1';
+    const info = '$chat/info';
+
+    /// Chats, then the chat, then its info page, as a user gets there.
+    Future<void> openInfo(WidgetTester tester, _App app) async {
+      await tester.tap(find.text('@alice'));
+      await tester.pumpAndSettle();
+      expect(app.location, chat);
+      await tester.tap(find.bySemanticsLabel('Chat info for @alice'));
+      await tester.pumpAndSettle();
+      expect(app.location, info);
+      expect(find.byType(ChatInfoScreen), findsOneWidget);
+    }
+
+    Future<(_App, FakeEngineBridge, EngineService, _FailingSessionStore)>
+    openWithEngine(WidgetTester tester) async {
+      final bridge = FakeEngineBridge();
+      final store = _FailingSessionStore()..session = sampleSession();
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+        retryDelay: (_) async {},
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final app = _App(store: store, engine: engine);
+      await app.pump(tester);
+      return (app, bridge, engine, store);
+    }
+
+    testWidgets('CI-32 opened directly, back gives this chat, then Chats', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      for (final back in [
+        () => tester.tap(find.byTooltip('Back')),
+        () => tester.binding.handlePopRoute(),
+      ]) {
+        app.router.go(info);
+        await tester.pumpAndSettle();
+        expect(app.location, info);
+        await back();
+        await tester.pumpAndSettle();
+        expect(app.location, chat);
+        expect(find.byType(ConversationScreen), findsOneWidget);
+        await back();
+        await tester.pumpAndSettle();
+        expect(app.location, AppRoutes.chats);
+      }
+    });
+
+    testWidgets('CI-33 it shows the chat of its path', (tester) async {
+      final app = _signedIn();
+      app.chat.conversations = [
+        conversation(),
+        conversation(id: 'c-2', peerHandle: 'bob'),
+      ];
+      await app.pump(tester);
+      await openInfo(tester, app);
+      app.router.go('/conversations/c-2/info');
+      await tester.pumpAndSettle();
+      expect(find.text('@bob'), findsOneWidget);
+      expect(find.text('@alice'), findsNothing);
+    });
+
+    testWidgets('CI-29 an encoded slash is a chat this phone does not know', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      app.router.go('/conversations/c-1%2Finfo');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ConversationScreen), findsOneWidget);
+      expect(find.byType(ChatInfoScreen), findsNothing);
+      expect(find.text('Chat'), findsWidgets);
+      expect(find.byTooltip('More chat options'), findsNothing);
+
+      app.router.go('$info/');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(app.location, isNot(contains('c-1%2F')));
+    });
+
+    testWidgets('CI-66 and (e): the credentials warning shows here, and the '
+        'header still works after that router refresh', (tester) async {
+      final (app, bridge, engine, store) = await openWithEngine(tester);
+      await openInfo(tester, app);
+      final page = tester.element(find.byType(ChatInfoScreen));
+      const warning =
+          'Your sign-in could not be saved on this device; '
+          'you may need to sign in again next time.';
+      expect(find.text(warning), findsNothing);
+
+      Future<void> rotate(String token, {required bool fails}) async {
+        store.failWrite = fails;
+        bridge.emit(
+          EngineSessionEvent.rotated(sampleSession(refreshToken: token)),
+        );
+        await engine.flushEvents();
+        await tester.pumpAndSettle();
+      }
+
+      await rotate('unsaved', fails: true);
+      expect(app.location, info);
+      expect(find.text(warning), findsOneWidget);
+      expect(
+        tester.getRect(find.text(warning)).top,
+        greaterThan(tester.getRect(find.byType(AppBar)).bottom),
+      );
+      expect(tester.element(find.byType(ChatInfoScreen)), same(page));
+
+      for (var round = 0; round < 2; round += 1) {
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(app.location, chat);
+        await rotate('round-$round', fails: round.isOdd);
+        await tester.tap(find.bySemanticsLabel('Chat info for @alice'));
+        await tester.pumpAndSettle();
+        expect(app.location, info);
+        expect(
+          find.byType(ChatInfoScreen, skipOffstage: false),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('More chat options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Chat info'));
+      await tester.pumpAndSettle();
+      expect(app.location, info);
+    });
+
+    for (final menu in [false, true]) {
+      testWidgets(
+        '${menu ? 'CI-55 with the options open' : 'CI-100 on the '
+                  'page'}: a remote sign-out leaves for Welcome',
+        (tester) async {
+          final (app, bridge, _, _) = await openWithEngine(tester);
+          if (menu) {
+            app.router.go(chat);
+            await tester.pumpAndSettle();
+            await tester.tap(find.byTooltip('More chat options'));
+            await tester.pumpAndSettle();
+            expect(find.text('Chat options'), findsOneWidget);
+          } else {
+            await openInfo(tester, app);
+          }
+
+          bridge.emit(const EngineSessionEvent.signedOut());
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(app.location, AppRoutes.welcome);
+          expect(
+            find.text(
+              'This device was signed out. Sign in again to keep chatting.',
+            ),
+            findsOneWidget,
+          );
+          expect(find.text('Chat options'), findsNothing);
+          expect(find.textContaining('@alice'), findsNothing);
+          expect(app.router.canPop(), isFalse);
+        },
+      );
+    }
+
+    testWidgets('CI-103 a replaced connection keeps the page and copying', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      await openInfo(tester, app);
+      final copied = captureClipboard(tester);
+      app.chat.setPhase(ConnectionPhase.replaced);
+      await tester.pumpAndSettle(const Duration(seconds: 3));
+      const strip = 'This device connected elsewhere. Tap to reconnect.';
+      expect(app.location, info);
+      expect(find.text(strip), findsNothing);
+      await tester.tap(find.text('Copy username'));
+      await tester.pumpAndSettle();
+      expect(copied, ['alice']);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle(const Duration(seconds: 3));
+      expect(find.text(strip), findsOneWidget);
+    });
+
+    testWidgets('CI-105 an update that is required closes it', (tester) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      await openInfo(tester, app);
+      app.chat.setPhase(ConnectionPhase.updateRequired);
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.updateRequired);
+      expect(find.byType(ChatInfoScreen), findsNothing);
+      expect(app.router.canPop(), isFalse);
+    });
+
+    testWidgets('CI-108 the chat is gone when the page is opened again', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      await openInfo(tester, app);
+      app.chat.conversations = const [];
+      app.router.go(AppRoutes.chats);
+      await tester.pumpAndSettle();
+      app.router.go(info);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Chat unavailable.'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(app.location, chat);
+      expect(find.byTooltip('More chat options'), findsNothing);
+    });
+
+    testWidgets('CI-109, CI-110 a start of the app on the page ends on Chats', (
+      tester,
+    ) async {
+      final app = _signedIn();
+      app.auth.restoreGate = Completer<void>();
+      await app.pump(tester, settle: false);
+      app.router.go(info);
+      await tester.pump();
+      expect(app.location, AppRoutes.boot);
+      app.auth.restoreGate!.complete();
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.chats);
+      expect(find.byType(ChatInfoScreen), findsNothing);
+      expect(tester.takeException(), isNull);
     });
   });
 

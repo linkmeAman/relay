@@ -13,6 +13,7 @@ abstract final class AppRoutes {
   static const String chatsName = 'chats';
   static const String newChatName = 'newChat';
   static const String conversationName = 'conversation';
+  static const String chatInfoName = 'chatInfo';
   static const String youName = 'you';
   static const String devicesName = 'devices';
   static const String settingsName = 'settings';
@@ -44,9 +45,10 @@ abstract final class AppRoutes {
   static const String handleParam = 'handle';
   static const String verifiedParam = 'verified';
 
-  // Nested segments: `/chats/new`, `/you/devices`, `/you/settings` and
-  // `/you/settings/licenses`.
+  // Nested segments: `/chats/new`, `/conversations/:conversationId/info`,
+  // `/you/devices`, `/you/settings` and `/you/settings/licenses`.
   static const String newChatSegment = 'new';
+  static const String chatInfoSegment = 'info';
   static const String devicesSegment = 'devices';
   static const String settingsSegment = 'settings';
   static const String licensesSegment = 'licenses';
