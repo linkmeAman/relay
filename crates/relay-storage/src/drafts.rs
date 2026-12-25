@@ -46,11 +46,13 @@ pub enum DraftSaved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum DraftSent {
-    /// The message is queued and the draft removed.
+    /// The message is queued and its draft removed.
     Queued,
-    /// An earlier attempt had already stored this message; only the draft is removed.
+    /// An earlier attempt had already stored this message; only its draft is removed.
     AlreadySent,
-    /// The id belongs to another message of this user; nothing changed.
+    /// The id belongs to a message of this user that is not known to be this one: its text
+    /// or conversation differs, or its text is withheld (ADR-022). Nothing changed. The
+    /// draft needs a new id, and must be saved with it before the next attempt.
     IdTaken,
 }
 
@@ -100,10 +102,14 @@ impl Store {
         conversation_id: ConversationId,
         session_id: SessionId,
     ) -> Result<bool, StorageError> {
-        delete_draft(&self.conn, conversation_id, session_id)
+        Ok(self.conn.execute(
+            "DELETE FROM drafts WHERE conversation_id = ?1 AND session_id = ?2",
+            params![conversation_id.to_string(), session_id.to_string()],
+        )? > 0)
     }
-    /// Queues `send` and removes the conversation's draft in ONE transaction, so an
-    /// interruption leaves either the draft or the message (ADR-061).
+    /// Queues `send` and removes its draft in ONE transaction, so an interruption leaves
+    /// either the draft or the message (ADR-061). Its draft is the one saved with the same
+    /// id; a newer draft of the conversation stays, and there need not be any.
     ///
     /// A send whose result is unknown is repeated with the same `client_message_id`: when
     /// that message is already queued or confirmed, no second one is queued (CE-035).
@@ -125,25 +131,22 @@ impl Store {
                 DraftSent::Queued
             }
         };
-        delete_draft(&tx, send.conversation_id, session_id)?;
+        tx.execute(
+            "DELETE FROM drafts WHERE conversation_id = ?1 AND session_id = ?2 AND send_id = ?3",
+            params![
+                send.conversation_id.to_string(),
+                session_id.to_string(),
+                send.client_message_id.to_string()
+            ],
+        )?;
         tx.commit()?;
         Ok(result)
     }
 }
 
-fn delete_draft(
-    conn: &Connection,
-    conversation_id: ConversationId,
-    session_id: SessionId,
-) -> Result<bool, StorageError> {
-    Ok(conn.execute(
-        "DELETE FROM drafts WHERE conversation_id = ?1 AND session_id = ?2",
-        params![conversation_id.to_string(), session_id.to_string()],
-    )? > 0)
-}
-
 /// Whether this user's queued or confirmed message with the id of `send` is that same
-/// message; `None` when there is none. A parked message has no text to compare (ADR-022).
+/// message; `None` when there is none. A parked message has no text to compare (ADR-022), so
+/// it never counts as the same.
 fn stored_send(
     conn: &Connection,
     send: &PendingSend,
@@ -153,7 +156,7 @@ fn stored_send(
         .query_row(
             "SELECT conversation_id = ?2 AND body = ?3 FROM pending_sends WHERE client_message_id = ?1 \
              UNION ALL \
-             SELECT conversation_id = ?2 AND (parked OR body = ?3) FROM messages WHERE client_message_id = ?1 AND sender_id = ?4 \
+             SELECT conversation_id = ?2 AND NOT parked AND body = ?3 FROM messages WHERE client_message_id = ?1 AND sender_id = ?4 \
              LIMIT 1",
             params![
                 send.client_message_id.to_string(),
