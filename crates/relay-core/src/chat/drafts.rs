@@ -287,7 +287,7 @@ impl Owner {
     fn send(&mut self, work: &mut Work<'_>, send: &PendingSend, own: UserId) -> DraftSendOutcome {
         self.unanswered = true;
         let same_message = match self.queue(work, send, own) {
-            Ok(DraftSent::Queued { .. } | DraftSent::AlreadySent { .. }) => Some(true),
+            Ok(DraftSent::Queued | DraftSent::AlreadySent) => Some(true),
             Ok(DraftSent::IdTaken) => Some(false),
             Ok(DraftSent::SessionEnded) => {
                 return DraftSendOutcome::Refused(DraftRefused::SessionEnded);

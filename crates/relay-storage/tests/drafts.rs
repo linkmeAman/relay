@@ -12,8 +12,8 @@ use relay_storage::{
 use std::path::{Path, PathBuf};
 
 const KEY: [u8; 32] = [41; 32];
-const QUEUED: DraftSent = DraftSent::Queued { draft_kept: false };
-const ALREADY_SENT: DraftSent = DraftSent::AlreadySent { draft_kept: false };
+const QUEUED: DraftSent = DraftSent::Queued;
+const ALREADY_SENT: DraftSent = DraftSent::AlreadySent;
 
 fn id(n: u64) -> String {
     format!("00000000-0000-0000-0000-{n:012x}")
@@ -394,10 +394,7 @@ fn a_send_leaves_other_text_with_the_same_id_alone() {
     let (_dir, _path, mut store) = new_store();
     save(&store, &draft(1, "new"));
     let old = message(1, "old");
-    assert_eq!(
-        queue(&mut store, &old),
-        DraftSent::Queued { draft_kept: true }
-    );
+    assert_eq!(queue(&mut store, &old), DraftSent::Queued);
     assert_eq!(
         store.draft(chat(1), session(1)).unwrap(),
         Some(draft(1, "new"))
@@ -412,7 +409,7 @@ fn a_send_leaves_other_text_with_the_same_id_alone() {
         for saved in [Some(b"old".as_slice()), None] {
             assert_eq!(
                 store.queue_draft(session(1), &old, saved, own()).unwrap(),
-                DraftSent::AlreadySent { draft_kept: true }
+                DraftSent::AlreadySent
             );
             assert_eq!(
                 store.draft(chat(1), session(1)).unwrap(),
