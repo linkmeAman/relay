@@ -136,11 +136,12 @@ jobs:
     name: Flutter Tests (Linux ${{ matrix.shard }}/3)
     needs: changes
     if: needs.changes.outputs.mobile == 'true'
-    # Golden (screenshot) baselines in test/core/ui/goldens/components/ are rendered on
-    # this runner, so Linux owns them (UIA-040, UID-040): regenerate a changed baseline
-    # on Linux with `flutter test --update-goldens test/core/ui/goldens`, never on macOS,
-    # whose anti-aliasing differs by about 0.2% of pixels. The image is pinned so a runner
-    # upgrade cannot silently re-render every baseline.
+    # Golden (screenshot) baselines in test/core/ui/goldens/ and
+    # test/features/*/presentation/goldens/ are rendered on this runner, so Linux owns
+    # them (UIA-040, UID-040): regenerate a changed baseline on Linux with
+    # update-goldens.yml, never on macOS, whose anti-aliasing differs by about 0.2% of
+    # pixels. The image is pinned so a runner upgrade cannot silently re-render every
+    # baseline.
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false

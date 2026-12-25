@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Regenerates the core/ui golden baselines in a Linux container (UIA-040, UID-040).
+# Regenerates the golden baselines, core/ui and the feature screens, in a Linux
+# container (UIA-040, UID-040).
 #
 # Linux owns the goldens: CI renders them on ubuntu-24.04 with Flutter 3.50.2, and
 # macOS anti-aliasing differs, so never update them on the Mac. This script builds a
@@ -19,7 +20,8 @@ readonly FLUTTER_VERSION=3.50.2
 readonly IMAGE="relay-flutter:${FLUTTER_VERSION}-r2"
 readonly PLATFORM=linux/amd64
 readonly TARBALL="https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
-readonly GOLDENS=test/core/ui/goldens
+# The container's shell expands the pattern, below apps/mobile.
+readonly GOLDENS='test/core/ui/goldens test/features/*/presentation/goldens'
 
 usage() {
   echo "usage: $0 [--verify]" >&2
