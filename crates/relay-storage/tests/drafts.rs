@@ -576,10 +576,17 @@ fn of_session(n: u64, chat_number: u64, text: &str) -> Draft {
     }
 }
 
+/// Drafts in the file, readable or not.
+fn rows(path: &Path) -> i64 {
+    raw(path)
+        .query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))
+        .unwrap()
+}
+
 /// A save or a send can wait behind the sign-out. It must not bring text back (ADR-061).
 #[test]
 fn ending_a_session_removes_its_drafts_and_refuses_what_comes_late() {
-    let (_dir, _path, mut store) = new_store();
+    let (_dir, path, mut store) = new_store();
     store.enqueue(&message(3, "waiting")).unwrap();
     save(&store, &draft(1, "one"));
     save(&store, &draft(2, "two"));
@@ -587,6 +594,8 @@ fn ending_a_session_removes_its_drafts_and_refuses_what_comes_late() {
     for n in [1, 2] {
         assert_eq!(store.draft(chat(n), session(1)).unwrap(), None);
     }
+    // Deleted already now, not only hidden by the mark.
+    assert_eq!(rows(&path), 0);
     assert_eq!(store.save_draft(&draft(1, "late")).unwrap(), ENDED_SAVE);
     assert_eq!(queue(&mut store, &message(1, "late")), ENDED_SEND);
     assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
@@ -687,10 +696,7 @@ fn beginning_a_session_deletes_the_drafts_of_every_other_one() {
     save(&store, &draft(1, "first session"));
     save(&store, &of_session(2, 2, "second session"));
     store.begin_session(session(2)).unwrap();
-    let left: i64 = raw(&path)
-        .query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(left, 1);
+    assert_eq!(rows(&path), 1);
     assert!(store.draft(chat(2), session(2)).unwrap().is_some());
     assert_eq!(store.list_in_creation_order().unwrap().len(), 1);
 }
