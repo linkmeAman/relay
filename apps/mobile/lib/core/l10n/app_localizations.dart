@@ -202,7 +202,7 @@ abstract class AppLocalizations {
   /// Warning before resetting local chat data.
   ///
   /// In en, this message translates to:
-  /// **'Messages that were not sent yet will be lost. Your other messages are downloaded again from the server. If the storage of this device is full, free some space and try again first.'**
+  /// **'Messages that were not sent yet will be lost. Your other messages are downloaded again from the server. If the storage of this device is full, free some space and try again first. Unsent text on this phone is removed.'**
   String get resetLocalDataBody;
 
   /// Confirms resetting local chat data.
@@ -283,10 +283,10 @@ abstract class AppLocalizations {
   /// **'Sign out of this device?'**
   String get signOutTitle;
 
-  /// Body of the sign-out confirmation on You (design/15 §1).
+  /// Body of the sign-out confirmation on You (design/15 §1) and on the storage error of Chats (design/14 §1).
   ///
   /// In en, this message translates to:
-  /// **'You\'ll need your username and password to sign back in. Your chats stay on the server.'**
+  /// **'You\'ll need your username and password to sign back in. Your chats stay on the server. Unsent text on this phone is removed.'**
   String get signOutBody;
 
   /// Banner shown once the connection has been offline for two seconds.
@@ -1251,7 +1251,7 @@ abstract class AppLocalizations {
   /// Body of the sign-out dialog on Restore (design/13 §9).
   ///
   /// In en, this message translates to:
-  /// **'You\'ll need your username and password to sign back in.'**
+  /// **'You\'ll need your username and password to sign back in. Unsent text on this phone is removed.'**
   String get restoreSignOutBody;
 
   /// Subtitle of the read-only server row in Settings (design/15 §3).

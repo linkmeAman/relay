@@ -35,7 +35,7 @@
   - A saved copy that can't be read counts as nothing saved; the server is still asked. When the session has ended (`unauthorized`, `token_reused`, `not_signed_in`), saved details are never shown.
   - There is no empty state: the account always exists.
 - **Sign out:**
-  - `RelayDialog.confirm(title: signOutTitle "Sign out of this device?", body: signOutBody "You'll need your username and password to sign back in. Your chats stay on the server.", confirm: "Sign out", destructive)`.
+  - `RelayDialog.confirm(title: signOutTitle "Sign out of this device?", body: signOutBody "You'll need your username and password to sign back in. Your chats stay on the server. Unsent text on this phone is removed.", confirm: "Sign out", destructive)`.
   - Then call the injected `onSignOut` (the session controller), and the guard moves to Welcome.
 - **Tests:**
   - The header data.

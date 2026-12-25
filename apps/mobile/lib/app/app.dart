@@ -7,6 +7,7 @@ import '../core/l10n/app_localizations.dart';
 import '../core/ui/theme/app_theme.dart';
 import '../features/auth/application/session_controller.dart';
 import '../features/auth/application/session_state.dart';
+import '../features/chat/application/chat_providers.dart';
 import '../services/engine/engine_service.dart';
 import 'router/app_router.dart';
 
@@ -46,6 +47,16 @@ class _RelayAppState extends ConsumerState<RelayApp> {
         }
         ref.read(engineServiceProvider)?.resume();
       },
+    );
+    // Unsent text belongs to one account and is dropped at once when it ends or
+    // changes. Watching the account from the chat would not do: a provider
+    // nobody listens to is refreshed only when it is read again, so the text
+    // would stay in memory after a sign-out.
+    ref.listenManual<(String?, String?)>(
+      sessionControllerProvider.select(
+        (session) => (session.identity?.serverUrl, session.identity?.userId),
+      ),
+      (_, _) => ref.invalidate(composerProvider),
     );
     Future<void>.microtask(
       () => ref.read(sessionControllerProvider.notifier).restore(),

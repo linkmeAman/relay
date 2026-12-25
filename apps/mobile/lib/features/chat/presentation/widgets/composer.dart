@@ -12,10 +12,11 @@ import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 
 /// The message composer of a chat (`design/14` §3.3): a 1–6 line field and
-/// Send, enabled for non-blank text up to 8,192 UTF-8 bytes. The draft lives
-/// in this widget's state, so it survives rebuilds but not leaving the chat.
-/// Only the text that was sent is cleared, and only once the engine stored
-/// it; a failure keeps the text and says why.
+/// Send, enabled for non-blank text up to 8,192 UTF-8 bytes. The unsent text
+/// lives in [composerProvider], so it survives leaving the chat; this widget
+/// only holds the field's controller (UID-034). Only the text that was sent is
+/// cleared, and only once the engine stored it; a failure keeps the text and
+/// says why.
 class Composer extends ConsumerStatefulWidget {
   const Composer({super.key, required this.conversationId, this.onSent});
 
@@ -29,12 +30,17 @@ class Composer extends ConsumerStatefulWidget {
 }
 
 class _ComposerState extends ConsumerState<Composer> {
-  final _text = TextEditingController();
+  late final TextEditingController _text;
+
+  ComposerController get _composer =>
+      ref.read(composerProvider(widget.conversationId).notifier);
 
   @override
   void initState() {
     super.initState();
-    _text.addListener(_onChanged);
+    _text = TextEditingController(
+      text: ref.read(composerProvider(widget.conversationId)).text,
+    )..addListener(_onChanged);
   }
 
   @override
@@ -44,19 +50,15 @@ class _ComposerState extends ConsumerState<Composer> {
     super.dispose();
   }
 
-  void _onChanged() => setState(() {});
+  void _onChanged() => _composer.edit(_text.text);
 
   Future<void> _send() async {
     final l10n = AppLocalizations.of(context);
     RelayHaptics.sent();
-    final submitted = _text.text;
-    final result = await ref
-        .read(composerProvider(widget.conversationId).notifier)
-        .send(submitted);
+    final result = await _composer.send(_text.text);
     if (!mounted) return;
     switch (result) {
       case SendSucceeded():
-        _removeSubmitted(submitted);
         widget.onSent?.call();
       case SendFailed(:final failure):
         RelaySnackbar.show(context, message: relayFailureText(l10n, failure));
@@ -65,23 +67,16 @@ class _ComposerState extends ConsumerState<Composer> {
     }
   }
 
-  /// Clears the field only if it still holds [submitted]; text typed during
-  /// the send stays, minus the submitted prefix when it starts with it.
-  void _removeSubmitted(String submitted) {
+  /// Follows a change that didn't come from the field: sent text was removed,
+  /// or the account ended. The cursor keeps its distance to the end.
+  void _show(String text) {
     final current = _text.value;
-    if (current.text == submitted) {
-      _text.clear();
-      return;
-    }
-    if (!current.text.startsWith(submitted)) return;
-    final rest = current.text.substring(submitted.length);
-    final offset = (current.selection.baseOffset - submitted.length).clamp(
-      0,
-      rest.length,
-    );
+    if (current.text == text) return;
+    final offset =
+        current.selection.baseOffset - (current.text.length - text.length);
     _text.value = TextEditingValue(
-      text: rest,
-      selection: TextSelection.collapsed(offset: offset),
+      text: text,
+      selection: TextSelection.collapsed(offset: offset.clamp(0, text.length)),
     );
   }
 
@@ -89,10 +84,12 @@ class _ComposerState extends ConsumerState<Composer> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final sending = ref.watch(
-      composerProvider(widget.conversationId).select((state) => state.sending),
+    final composer = composerProvider(widget.conversationId);
+    ref.listen(
+      composer.select((state) => state.text),
+      (_, text) => _show(text),
     );
-    final text = _text.text;
+    final ComposerState(:text, :sending) = ref.watch(composer);
     final bytes = ComposerController.byteLength(text);
     final tooLong = bytes > ComposerController.maxBytes;
     final canSend = text.trim().isNotEmpty && !tooLong && !sending;

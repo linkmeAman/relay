@@ -72,7 +72,7 @@
   "@actionResetLocalData": {
     "description": "Destructive action offered when local chat storage cannot open."
   },
-  "resetLocalDataBody": "Messages that were not sent yet will be lost. Your other messages are downloaded again from the server. If the storage of this device is full, free some space and try again first.",
+  "resetLocalDataBody": "Messages that were not sent yet will be lost. Your other messages are downloaded again from the server. If the storage of this device is full, free some space and try again first. Unsent text on this phone is removed.",
   "@resetLocalDataBody": {
     "description": "Warning before resetting local chat data."
   },
@@ -134,9 +134,9 @@
   "@signOutTitle": {
     "description": "Title of the sign-out confirmation on You (design/15 §1)."
   },
-  "signOutBody": "You'll need your username and password to sign back in. Your chats stay on the server.",
+  "signOutBody": "You'll need your username and password to sign back in. Your chats stay on the server. Unsent text on this phone is removed.",
   "@signOutBody": {
-    "description": "Body of the sign-out confirmation on You (design/15 §1)."
+    "description": "Body of the sign-out confirmation on You (design/15 §1) and on the storage error of Chats (design/14 §1)."
   },
   "connectionBanner": "Connecting…",
   "@connectionBanner": {
@@ -896,7 +896,7 @@
   "@restoreSignOutTitle": {
     "description": "Title of the sign-out dialog on Restore (design/13 §9)."
   },
-  "restoreSignOutBody": "You'll need your username and password to sign back in.",
+  "restoreSignOutBody": "You'll need your username and password to sign back in. Unsent text on this phone is removed.",
   "@restoreSignOutBody": {
     "description": "Body of the sign-out dialog on Restore (design/13 §9)."
   },

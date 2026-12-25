@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
@@ -10,6 +11,7 @@ import 'package:relay/core/ui/components/relay_badge.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_chat_row.dart';
 import 'package:relay/core/ui/components/relay_fab.dart';
+import 'package:relay/features/chat/application/chat_providers.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
@@ -593,6 +595,34 @@ void main() {
     await tester.pumpAndSettle();
     // The handle stream ended with the failed open as well.
     expect(repository.myHandleReads, 2);
+  });
+
+  testWidgets('a confirmed reset removes unsent text, a cancelled one not', (
+    tester,
+  ) async {
+    const label = 'Reset local data on this device';
+    final repository = _FailingChatRepository(
+      const RelayFailure(RelayErrorCode.storage),
+    )..resetAvailable = true;
+    await pumpChats(tester, repository);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ChatsScreen)),
+    );
+    container.read(composerProvider('c-1').notifier).edit('Half a thought');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(container.read(composerProvider('c-1')).text, 'Half a thought');
+
+    await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reset'));
+    await tester.pumpAndSettle();
+    expect(repository.resetCalls, 1);
+    expect(container.read(composerProvider('c-1').exists), isFalse);
   });
 
   testWidgets('failed reset leaves a retryable storage error', (tester) async {

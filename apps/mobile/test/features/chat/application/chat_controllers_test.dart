@@ -166,6 +166,83 @@ void main() {
     });
   });
 
+  group('unsent text', () {
+    test('is kept without a listener until it is emptied', () async {
+      final providers = container(FakeChatRepository());
+      final composer = composerProvider('c-1');
+
+      providers.read(composer.notifier).edit('Half a thought');
+      await providers.pump();
+      expect(providers.read(composer.exists), isTrue);
+      expect(providers.read(composer).text, 'Half a thought');
+
+      providers.read(composer.notifier).edit('');
+      await providers.pump();
+      expect(providers.read(composer.exists), isFalse);
+    });
+
+    test('of only spaces is not kept without a listener', () async {
+      final providers = container(FakeChatRepository());
+      final composer = composerProvider('c-1');
+
+      providers.read(composer.notifier).edit('   ');
+      await providers.pump();
+
+      expect(providers.read(composer.exists), isFalse);
+    });
+
+    test('is dropped once its send succeeded', () async {
+      final repository = FakeChatRepository()..sendGate = Completer<void>();
+      final providers = container(repository);
+      final composer = composerProvider('c-1');
+
+      final pending = providers.read(composer.notifier).send('Hello');
+      // Even with an empty field, the running send holds on.
+      providers.read(composer.notifier).edit('');
+      await providers.pump();
+      expect(providers.read(composer).submitted, 'Hello');
+
+      repository.sendGate!.complete();
+      expect(await pending, isA<SendSucceeded>());
+      await providers.pump();
+      expect(providers.read(composer.exists), isFalse);
+    });
+
+    test('stays, ready to send again, after a failure', () async {
+      final repository = FakeChatRepository()
+        ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
+      final providers = container(repository);
+      final composer = composerProvider('c-1');
+
+      await providers.read(composer.notifier).send('Hello ');
+      await providers.pump();
+
+      expect(providers.read(composer).text, 'Hello ');
+      expect(providers.read(composer).sending, isFalse);
+    });
+
+    test('is gone after an invalidation, with its running send', () async {
+      final repository = FakeChatRepository()..sendGate = Completer<void>();
+      final providers = container(repository);
+      final composer = composerProvider('c-1');
+
+      final pending = providers.read(composer.notifier).send('Hello');
+      providers.invalidate(composerProvider);
+      await providers.pump();
+      expect(providers.read(composer.exists), isFalse);
+
+      repository.sendGate!.complete();
+      expect(await pending, isA<SendSkipped>());
+      expect(providers.read(composer.exists), isFalse);
+    });
+
+    test('never shows in the text form of its state (SEC-001)', () {
+      const state = ComposerState(text: 'Secret', submitted: 'Secret');
+
+      expect('$state', isNot(contains('Secret')));
+    });
+  });
+
   group('new chat', () {
     test('waits 400 ms after the last keystroke before looking up', () {
       fakeAsync((async) {

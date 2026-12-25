@@ -207,6 +207,9 @@ class _ChatsErrorState extends ConsumerState<_ChatsError> {
     );
     if (!mounted) return;
     if (confirmed) {
+      // The dialog said so: unsent text doesn't survive a reset, not even one
+      // that is interrupted and finished later (ADR-043).
+      ref.invalidate(composerProvider);
       setState(() => _running = true);
       try {
         await reset.run();
@@ -230,6 +233,22 @@ class _ChatsErrorState extends ConsumerState<_ChatsError> {
         _running = false;
       });
     }
+  }
+
+  Future<void> _confirmSignOut(VoidCallback signOut) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await RelayDialog.confirm(
+      context,
+      title: l10n.signOutTitle,
+      body: l10n.signOutBody,
+      confirmLabel: l10n.actionSignOut,
+      cancelLabel: l10n.actionCancel,
+      destructive: true,
+    );
+    if (mounted) setState(() => _busy = false);
+    if (confirmed) signOut();
   }
 
   @override
@@ -289,7 +308,7 @@ class _ChatsErrorState extends ConsumerState<_ChatsError> {
               RelayButton(
                 label: l10n.actionSignOut,
                 variant: RelayButtonVariant.text,
-                onPressed: _busy ? null : signOut,
+                onPressed: _busy ? null : () => _confirmSignOut(signOut),
               ),
           ],
         ),
