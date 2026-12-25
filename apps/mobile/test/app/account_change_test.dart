@@ -22,7 +22,6 @@ import 'package:relay/services/secure_storage/database_key_store.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../services/engine/engine_service_test.dart';
-import '../support/chat_info_fakes.dart';
 import '../support/fake_rust_lib_api.dart';
 import '../support/fakes.dart';
 
@@ -34,6 +33,21 @@ class _KeyStore implements DatabaseKeyStore {
 
   @override
   Future<void> delete() async {}
+}
+
+/// A step that waits until the test lets it go on.
+class _Gate {
+  final _open = Completer<void>();
+
+  /// Whether something waits here, or has.
+  bool entered = false;
+
+  Future<void> pass() {
+    entered = true;
+    return _open.future;
+  }
+
+  void open() => _open.complete();
 }
 
 /// The engine of two accounts that both hold the chat c-1: user-1 with alice
@@ -79,7 +93,9 @@ class _Engine extends FakeRustLibApi {
       await _late(revokeGate);
     };
     onChatOpenOutcome = () async {
+      _finishReset();
       final broken = _isBroken;
+      outcomes += 1;
       await _late(outcomeGate);
       if (broken) throw _corrupt;
       return bridge_chat.ChatOpenOutcome(
@@ -88,6 +104,22 @@ class _Engine extends FakeRustLibApi {
         pendingLost: BigInt.zero,
       );
     };
+  }
+
+  /// How often the app asked how the local data opened.
+  int outcomes = 0;
+
+  String? _dataDir;
+
+  /// As the engine does when it opens the local data: a marker next to the
+  /// database asks for its deletion.
+  void _finishReset() {
+    final database = File('$_dataDir/relay-$user.db');
+    final marker = File('${database.path}.reset');
+    if (!marker.existsSync()) return;
+    if (database.existsSync()) database.deleteSync();
+    marker.deleteSync();
+    broken = false;
   }
 
   /// Whether the local data of user-1 is damaged.
@@ -99,12 +131,12 @@ class _Engine extends FakeRustLibApi {
   );
 
   /// When set, that answer for user-1 waits for it.
-  Completer<void>? configureGate;
-  Completer<void>? outcomeGate;
-  Completer<void>? revokeGate;
+  _Gate? configureGate;
+  _Gate? outcomeGate;
+  _Gate? revokeGate;
 
-  Future<void> _late(Completer<void>? gate) async {
-    if (user == 'user-1') await gate?.future;
+  Future<void> _late(_Gate? gate) async {
+    if (user == 'user-1') await gate?.pass();
   }
 
   var _states = StreamController<bridge_chat.ChatSyncState>.broadcast();
@@ -168,7 +200,10 @@ class _Engine extends FakeRustLibApi {
   Future<void> crateApiChatChatConfigure({
     required String dataDir,
     required List<int> dbKey,
-  }) => _late(configureGate);
+  }) {
+    _dataDir = dataDir;
+    return _late(configureGate);
+  }
 
   @override
   Future<List<bridge_chat.ChatSummary>> crateApiChatChatConversations() async =>
@@ -241,19 +276,19 @@ Future<void> _openYou(WidgetTester tester) =>
 /// Storage with steps that can take long. Like the storage of a phone it works
 /// in order: a read answers with what was stored when it was asked.
 class _Store extends FakeSessionStore {
-  Completer<void>? readGate;
-  Completer<void>? clearGate;
+  _Gate? readGate;
+  _Gate? clearGate;
 
   @override
   Future<StoredSession?> readSession() async {
     final stored = session;
-    await readGate?.future;
+    await readGate?.pass();
     return stored;
   }
 
   @override
   Future<void> clearSession() async {
-    await clearGate?.future;
+    await clearGate?.pass();
     await super.clearSession();
   }
 }
@@ -270,18 +305,38 @@ class _World {
     ..session = sampleSession()
     ..serverUrl = _server;
   final files = Directory.systemTemp.createTempSync('relay-account-change');
-  late final List<String> copied;
+
+  /// What was sent to the clipboard, from the moment it was sent. Only the
+  /// answer of the phone waits for [clipboardGate].
+  final copied = <String>[];
+  _Gate? clipboardGate;
   late final ProviderContainer container;
+
+  static const _users = ['user-1', 'user-2'];
+
+  /// Stands for the local data of [user]; it holds the name of its owner.
+  File _database(String user) => File('${files.path}/relay-$user.db');
 
   SessionState get session => container.read(sessionControllerProvider);
 
-  Future<void> start({Completer<void>? clipboardGate}) async {
+  Future<void> start() async {
+    for (final user in _users) {
+      _database(user).writeAsStringSync(user);
+    }
     addTearDown(() => files.deleteSync(recursive: true));
     const paths = MethodChannel('plugins.flutter.io/path_provider');
     final messenger = tester.binding.defaultBinaryMessenger
       ..setMockMethodCallHandler(paths, (_) async => files.path);
     addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
-    copied = captureClipboard(tester, gate: clipboardGate);
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method != 'Clipboard.setData') return null;
+      copied.add((call.arguments as Map)['text'] as String);
+      await clipboardGate?.pass();
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
     RustLib.initMock(api: engine);
     addTearDown(RustLib.dispose);
     final services = await bootstrap(
@@ -365,7 +420,10 @@ class _World {
     expect(session.status, SessionStatus.signedIn);
     expect(session.identity?.userId, 'user-2');
     expect(store.session?.userId, 'user-2');
-    expect(files.listSync(), isEmpty);
+    expect(files.listSync(), hasLength(_users.length));
+    for (final user in _users) {
+      expect(_database(user).readAsStringSync(), user);
+    }
     expect(_overlay, findsNothing);
     expect(find.byType(SnackBar), findsNothing);
     expect(find.text('@carol'), findsOneWidget);
@@ -392,18 +450,17 @@ class _Question {
   final String title;
   final String action;
 
-  /// Lets what follows the answer wait for the gate. The clipboard always
-  /// waits for it.
-  final void Function(_Engine engine, Completer<void> gate)? hold;
+  /// Lets what follows the answer wait for the gate.
+  final void Function(_World world, _Gate gate)? hold;
 
   /// Asked only while the local data is damaged.
   final bool broken;
 }
 
-void _holdClipboard(_Engine engine, Completer<void> gate) {}
+void _holdClipboard(_World world, _Gate gate) => world.clipboardGate = gate;
 
 /// The chat has to be configured again before the engine gets the call.
-void _holdChat(_Engine engine, Completer<void> gate) => engine
+void _holdChat(_World world, _Gate gate) => world.engine
   ..configureGate = gate
   ..restart();
 
@@ -465,7 +522,7 @@ final _questions = [
     },
     title: 'Sign out Old iPhone?',
     action: 'Sign out',
-    hold: (engine, gate) => engine.revokeGate = gate,
+    hold: (world, gate) => world.engine.revokeGate = gate,
   ),
   _Question(
     'the question before resetting local data',
@@ -475,7 +532,7 @@ final _questions = [
     },
     title: 'Reset local data on this device',
     action: 'Reset',
-    hold: (engine, gate) => engine.outcomeGate = gate,
+    hold: (world, gate) => world.engine.outcomeGate = gate,
     broken: true,
   ),
   _signOut,
@@ -522,26 +579,36 @@ void main() {
       if (question.hold case final hold?) {
         testWidgets('${question.name}, answered before, but what follows is '
             'only done after the next sign-in', (tester) async {
-          final gate = Completer<void>();
+          final gate = _Gate();
           final world = _World(tester)..engine.broken = question.broken;
-          await world.start(clipboardGate: gate);
+          await world.start();
           await world.open(question);
-          hold(world.engine, gate);
+          hold(world, gate);
           await tester.pump();
+          expect(gate.entered, isFalse);
           await tester.tap(_inOverlay(question.action));
+          // No time passes, so it is the answer that waits and nothing the app
+          // does by itself after a while.
+          await tester.pump();
+          expect(gate.entered, isTrue);
           for (var frame = 0; frame < 5; frame += 1) {
             await tester.pump(const Duration(milliseconds: 100));
           }
           final asked = [...world.engine.asked];
+          final copied = [...world.copied];
+          expect(copied, question.action == 'Copy username' ? ['alice'] : []);
           await world.forceSignOut();
           await world.expectNothingLeft();
           await world.submitNext();
           await world.openNext();
+          expect(world.copied, copied);
+          final outcomes = world.engine.outcomes;
 
-          expect(world.copied, isEmpty);
-          gate.complete();
+          gate.open();
           await world.expectNextUntouched();
           expect(world.engine.asked, asked);
+          expect(world.copied, copied);
+          expect(world.engine.outcomes, outcomes);
         });
       }
     }
@@ -549,7 +616,7 @@ void main() {
     // A sign-out asks storage before it asks the engine.
     testWidgets('${_signOut.name}, answered in the last moment, but storage '
         'only answers after the next sign-in', (tester) async {
-      final gate = Completer<void>();
+      final gate = _Gate();
       final world = _World(tester);
       await world.start();
       await world.open(_signOut);
@@ -557,12 +624,13 @@ void main() {
       world.store.readGate = gate;
       await tester.tap(_inOverlay(_signOut.action));
       await tester.idle();
+      expect(gate.entered, isTrue);
       world.store.readGate = null;
       await world.expectNothingLeft();
       await world.submitNext();
       await world.openNext();
 
-      gate.complete();
+      gate.open();
       await world.expectNextUntouched();
       expect(world.engine.asked, isEmpty);
     });
@@ -570,18 +638,19 @@ void main() {
 
   testWidgets('a sign-out that clears storage late does not take the session '
       'of the next user', (tester) async {
-    final gate = Completer<void>();
+    final gate = _Gate();
     final world = _World(tester);
     await world.start();
     await world.open(_signOut);
     world.store.clearGate = gate;
     await tester.tap(_inOverlay(_signOut.action));
     await world.expectNothingLeft();
+    expect(gate.entered, isTrue);
     await world.submitNext();
     await tester.pump(const Duration(seconds: 1));
     expect(world.session.status, SessionStatus.signedOut);
 
-    gate.complete();
+    gate.open();
     await world.openNext();
     await world.expectNextUntouched();
     expect(world.engine.asked, [('user-1', 'logout')]);
