@@ -1,0 +1,1517 @@
+// Read marking while a full page lies over an open chat (`design/14` §3.2).
+// The covering pages are stand-ins on real go_router routes.
+//
+// Every expectation describes the CORRECT behaviour, so a real fault is red.
+// Each case checks in this order: the preconditions, the positive control (the
+// same chat does mark messages), and only then the behaviour in question. A
+// red last assertion therefore cannot come from a broken rig.
+//
+// `--dart-define=COVER_TRACE=true` prints the timeline of every case.
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/app/app.dart';
+import 'package:relay/app/router/app_router.dart';
+import 'package:relay/app/router/routes.dart';
+import 'package:relay/core/l10n/app_localizations.dart';
+import 'package:relay/core/ui/components/relay_badge.dart';
+import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/features/auth/application/session_controller.dart';
+import 'package:relay/features/auth/application/session_state.dart';
+import 'package:relay/features/chat/data/chat_models.dart';
+import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
+import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
+import 'package:relay/services/secure_storage/session_store.dart';
+
+import '../../../support/chat_fakes.dart';
+
+const bool _printTrace = bool.fromEnvironment('COVER_TRACE');
+
+const String _chat = '/conversations/c-1';
+const String _info = '$_chat/info';
+const String _third = '$_chat/third';
+
+/// A page without a transition.
+const String _instant = '$_chat/instant';
+
+const String _otherChat = '/conversations/c-2';
+
+/// Peer messages that fit the 800 x 600 test screen, and that do not.
+const int _short = 4;
+const int _long = 40;
+
+/// [count] peer messages, newest first, one minute apart, sequences 1…count.
+List<ChatMessage> _history(int count) {
+  final start = DateTime.now().subtract(Duration(minutes: count));
+  return [
+    for (var sequence = count; sequence >= 1; sequence -= 1)
+      message(
+        id: 'm-$sequence',
+        mine: false,
+        text: 'Message $sequence',
+        sequence: sequence,
+        at: start.add(Duration(minutes: sequence)),
+      ),
+  ];
+}
+
+/// Reports each read mark at the moment it is made.
+class _LoggingChatRepository extends FakeChatRepository {
+  void Function(int upTo)? onMark;
+
+  @override
+  Future<void> markRead(String conversationId, int upToSequence) {
+    onMark?.call(upToSequence);
+    return super.markRead(conversationId, upToSequence);
+  }
+}
+
+/// A signed-in session whose state the test changes, as the engine would.
+class _TestSession extends SessionController {
+  @override
+  SessionState build() => const SessionState(
+    status: SessionStatus.signedIn,
+    serverConfigured: true,
+  );
+
+  @override
+  Future<void> restore() async {}
+
+  void change(SessionState Function(SessionState) update) =>
+      state = update(state);
+}
+
+class _Rig {
+  _Rig(this.tester, this.repository) : _start = tester.binding.clock.now() {
+    repository.onMark = (upTo) => log('MARK $upTo');
+  }
+
+  final WidgetTester tester;
+  final _LoggingChatRepository repository;
+  late final GoRouter router;
+  late final ProviderContainer container;
+
+  /// How often the router built the page of the chat.
+  int chatPageBuilds = 0;
+
+  /// How often the router ran its redirect.
+  int redirects = 0;
+
+  final List<String> _trace = [];
+  final DateTime _start;
+
+  /// Test time since the first event.
+  int get _elapsed =>
+      tester.binding.clock.now().difference(_start).inMilliseconds;
+
+  List<int> get marks => marksOf('c-1');
+
+  List<int> marksOf(String conversationId) => [
+    for (final mark in repository.markedRead)
+      if (mark.conversationId == conversationId) mark.upTo,
+  ];
+
+  String get trace => _trace.join('\n');
+
+  void log(String event) {
+    final top = _isBuilt('third')
+        ? 'third'
+        : _isBuilt('cover') || _anywhere(find.byType(NewChatScreen))
+        ? 'cover'
+        : 'chat';
+    final line =
+        '${_elapsed.toString().padLeft(5)} ms '
+        '[top: $top, chat on stage: ${_chatOnStage()}] $event';
+    _trace.add(line);
+    if (_printTrace) debugPrint(line);
+  }
+
+  bool _isBuilt(String text) => _anywhere(find.text(text, skipOffstage: false));
+
+  bool _anywhere(Finder finder) => finder.evaluate().isNotEmpty;
+
+  bool _chatOnStage() => _anywhere(find.byType(ConversationScreen));
+
+  /// The chat's own list: Chats, two pages below, has one too.
+  Finder get _list => find.descendant(
+    of: find.byType(ConversationScreen, skipOffstage: false),
+    matching: find.byType(ListView, skipOffstage: false),
+    skipOffstage: false,
+  );
+
+  ScrollPosition get position =>
+      tester.widget<ListView>(_list).controller!.position;
+
+  void expectShort() => expect(position.maxScrollExtent, 0, reason: trace);
+
+  void expectLong() =>
+      expect(position.maxScrollExtent, greaterThan(100), reason: trace);
+
+  void expectCovered([String page = 'cover']) {
+    expect(find.text(page), findsOneWidget, reason: trace);
+    expect(find.byType(ConversationScreen), findsNothing, reason: trace);
+    expect(
+      find.byType(ConversationScreen, skipOffstage: false),
+      findsOneWidget,
+      reason: trace,
+    );
+  }
+
+  /// The message is inside the list, on stage and not under another page.
+  void expectSeen(String text) {
+    expect(find.text(text).hitTestable(), findsOneWidget, reason: trace);
+    final list = tester.getRect(_list);
+    final row = tester.getRect(find.text(text));
+    expect(list.contains(row.topLeft), isTrue, reason: trace);
+    expect(list.contains(row.bottomRight), isTrue, reason: trace);
+  }
+
+  /// The row exists in the covered chat and has been laid out.
+  void expectLaidOutUnderCover(String text) {
+    final row = find.text(text, skipOffstage: false);
+    expect(row, findsOneWidget, reason: trace);
+    expect(tester.renderObject<RenderBox>(row).hasSize, isTrue);
+  }
+
+  /// Whether the chat has a row for the message, on stage or not.
+  void logRow(int sequence) => log(
+    'row "Message $sequence" exists: ${_isBuilt('Message $sequence')}, '
+    'chat extent ${position.maxScrollExtent}',
+  );
+
+  /// How far the covering page has come in.
+  void logSlide() {
+    final cover = find.text('cover');
+    final opacity = tester
+        .widgetList<FadeTransition>(
+          find.ancestor(of: cover, matching: find.byType(FadeTransition)),
+        )
+        .fold(1.0, (value, fade) => value * fade.opacity.value);
+    final left = tester
+        .getTopLeft(find.ancestor(of: cover, matching: find.byType(Scaffold)))
+        .dx;
+    log('covering page: left edge $left, opacity $opacity');
+  }
+
+  void setHistory(int count) {
+    log('messages: $count');
+    repository.setMessages('c-1', _history(count));
+  }
+
+  void push(String location) {
+    log('push $location');
+    unawaited(router.push<void>(location));
+  }
+
+  Future<void> cover() async {
+    push(_info);
+    await tester.pumpAndSettle();
+    expectCovered();
+  }
+
+  /// Pushes over a chat of which another copy lies below.
+  Future<void> pushOver(String location) async {
+    push(location);
+    await tester.pumpAndSettle();
+    expect(find.byType(ConversationScreen), findsNothing, reason: trace);
+  }
+
+  /// In the real app, New chat stands in for the info page.
+  Future<void> coverWithNewChat() async {
+    await pushOver(AppRoutes.newChat);
+    expect(find.byType(NewChatScreen), findsOneWidget);
+  }
+
+  /// Stores a second chat with [count] peer messages, "Other 1" and up.
+  void addOtherChat(int count) {
+    repository.conversations = [
+      ...repository.conversations,
+      conversation(id: 'c-2', peerHandle: 'bob'),
+    ];
+    repository.messages['c-2'] = [
+      for (var sequence = count; sequence >= 1; sequence -= 1)
+        message(
+          id: 'o-$sequence',
+          conversationId: 'c-2',
+          mine: false,
+          text: 'Other $sequence',
+          sequence: sequence,
+          at: DateTime.now(),
+        ),
+    ];
+  }
+
+  void signIn(String userId) {
+    log('session: $userId');
+    (container.read(sessionControllerProvider.notifier) as _TestSession).change(
+      (state) => state.copyWith(identity: _identity(userId)),
+    );
+  }
+
+  Future<void> pushThird() async {
+    push(_third);
+    await tester.pumpAndSettle();
+    expectCovered('third');
+  }
+
+  /// Closes the top page, lets its 450 ms movement end and the 300 ms timer
+  /// that may follow it.
+  Future<void> pop() async {
+    log('pop');
+    router.pop();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
+    log('pop finished');
+  }
+
+  /// Closes the last covering page.
+  Future<void> uncover() async {
+    await pop();
+    expect(find.text('cover', skipOffstage: false), findsNothing);
+    expect(find.byType(ConversationScreen), findsOneWidget, reason: trace);
+  }
+
+  Future<void> quiet() async {
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    log('quiet finished');
+  }
+
+  /// Positive control: with the chat in front, a new message is marked.
+  Future<void> expectMarkingWorks(int next) async {
+    setHistory(next);
+    await quiet();
+    expectSeen('Message $next');
+    expect(marks.last, next, reason: 'positive control\n$trace');
+  }
+
+  void lifecycle(List<AppLifecycleState> states) {
+    for (final state in states) {
+      log('lifecycle ${state.name}');
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+  }
+
+  void toBackground() => lifecycle(const [
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+  ]);
+
+  void toForeground() => lifecycle(const [
+    AppLifecycleState.hidden,
+    AppLifecycleState.inactive,
+    AppLifecycleState.resumed,
+  ]);
+
+  Future<void> backGesture(String method, [double? progress]) async {
+    log('$method ${progress ?? ''}');
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'flutter/backgesture',
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall(
+          method,
+          progress == null
+              ? null
+              : <String, dynamic>{
+                  'touchOffset': <double>[5 + 300 * progress, 300],
+                  'progress': progress,
+                  'swipeEdge': 0,
+                },
+        ),
+      ),
+      (_) {},
+    );
+  }
+}
+
+SessionIdentity _identity(String userId) =>
+    SessionIdentity(userId: userId, deviceId: 'device', sessionId: 'session');
+
+/// Drill-downs as the app router builds them.
+Page<void> _drillDown(GoRouterState state, Widget child) =>
+    MaterialPage<void>(key: state.pageKey, child: child);
+
+Widget _standIn(String text) => Scaffold(body: Center(child: Text(text)));
+
+/// Routes shaped like the app's, with two stand-in pages over the chat. The
+/// refresh and the redirect are wired like `appRouterProvider`; only the guard
+/// treats a stand-in path like its chat, because the app has no such route.
+GoRouter _testRouter(Ref ref, _Rig rig, String initialLocation) {
+  final refresh = ValueNotifier<int>(0);
+  final credentialsUnsaved = ValueNotifier<bool>(
+    ref.read(sessionControllerProvider).credentialsUnsaved,
+  );
+  ref.listen(sessionControllerProvider, (previous, next) {
+    refresh.value += 1;
+    if (credentialsUnsaved.value != next.credentialsUnsaved) {
+      credentialsUnsaved.value = next.credentialsUnsaved;
+    }
+  });
+  ref.onDispose(refresh.dispose);
+  ref.onDispose(credentialsUnsaved.dispose);
+  final router = GoRouter(
+    initialLocation: initialLocation,
+    refreshListenable: refresh,
+    redirect: (context, state) {
+      rig.redirects += 1;
+      final standIn = const [_info, _third, _instant].contains(state.uri.path);
+      return appRedirect(
+        status: ref.read(sessionControllerProvider).status,
+        updateRequired: false,
+        uri: standIn ? Uri.parse(_chat) : state.uri,
+      );
+    },
+    routes: [
+      GoRoute(
+        path: AppRoutes.chats,
+        name: AppRoutes.chatsName,
+        pageBuilder: (context, state) => _drillDown(state, _standIn('chats')),
+      ),
+      GoRoute(
+        path: AppRoutes.conversation,
+        name: AppRoutes.conversationName,
+        pageBuilder: (context, state) {
+          rig.chatPageBuilds += 1;
+          final id = state.pathParameters[AppRoutes.conversationIdParam] ?? '';
+          return _drillDown(
+            state,
+            ConversationScreen(
+              conversationId: id,
+              credentialsUnsaved: credentialsUnsaved,
+            ),
+          );
+        },
+        routes: [
+          GoRoute(
+            path: 'info',
+            pageBuilder: (context, state) =>
+                _drillDown(state, _standIn('cover')),
+          ),
+          GoRoute(
+            path: 'third',
+            pageBuilder: (context, state) =>
+                _drillDown(state, _standIn('third')),
+          ),
+          GoRoute(
+            path: 'instant',
+            pageBuilder: (context, state) => NoTransitionPage<void>(
+              key: state.pageKey,
+              child: _standIn('cover'),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+  ref.onDispose(router.dispose);
+  return router;
+}
+
+_LoggingChatRepository _repository(int messages, int lastRead) =>
+    _LoggingChatRepository()
+      ..conversations = [conversation(lastRead: lastRead)]
+      ..messages = {'c-1': _history(messages)};
+
+/// The chat under the test router, at [initialLocation], one frame pumped.
+Future<_Rig> _pumpAt(
+  WidgetTester tester,
+  String initialLocation, {
+  required int messages,
+  required int lastRead,
+}) async {
+  final repository = _repository(messages, lastRead);
+  final rig = _Rig(tester, repository);
+  final routerProvider = Provider<GoRouter>(
+    (ref) => _testRouter(ref, rig, initialLocation),
+  );
+  rig.container = ProviderContainer(
+    overrides: [
+      chatRepositoryProvider.overrideWithValue(repository),
+      sessionControllerProvider.overrideWith(_TestSession.new),
+    ],
+  );
+  addTearDown(rig.container.dispose);
+  rig.router = rig.container.read(routerProvider);
+  await tester.pumpWidget(_app(rig));
+  return rig;
+}
+
+Widget _app(_Rig rig) => UncontrolledProviderScope(
+  container: rig.container,
+  child: MaterialApp.router(
+    theme: AppTheme.light(),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    routerConfig: rig.router,
+  ),
+);
+
+/// Opens the chat over Chats and waits until its messages are marked.
+Future<_Rig> _open(
+  WidgetTester tester, {
+  required int messages,
+  int lastRead = 0,
+}) async {
+  final rig = await _pumpAt(
+    tester,
+    AppRoutes.chats,
+    messages: messages,
+    lastRead: lastRead,
+  );
+  await _openChat(rig, messages);
+  return rig;
+}
+
+Future<void> _openChat(_Rig rig, int messages) async {
+  await rig.tester.pumpAndSettle();
+  rig.push(_chat);
+  await rig.tester.pumpAndSettle();
+  await rig.tester.pump(const Duration(milliseconds: 400));
+  rig.expectSeen('Message $messages');
+  messages > 20 ? rig.expectLong() : rig.expectShort();
+  expect(rig.marks, [messages], reason: rig.trace);
+}
+
+/// The real app and its real router, with the chat open over Chats. With a
+/// [secondAccount] the repository belongs to the signed-in user, as in
+/// `bootstrap.dart`.
+Future<_Rig> _openApp(
+  WidgetTester tester, {
+  required int messages,
+  _LoggingChatRepository? secondAccount,
+  void Function(_LoggingChatRepository repository)? beforeOpen,
+}) async {
+  final repository = _repository(messages, messages);
+  beforeOpen?.call(repository);
+  final rig = _Rig(tester, repository);
+  rig.container = ProviderContainer(
+    overrides: [
+      chatRepositoryProvider.overrideWith((ref) {
+        final user = ref.watch(
+          sessionControllerProvider.select((state) => state.identity?.userId),
+        );
+        return secondAccount != null && user == 'user-2'
+            ? secondAccount
+            : repository;
+      }),
+      sessionControllerProvider.overrideWith(_TestSession.new),
+    ],
+  );
+  addTearDown(rig.container.dispose);
+  rig.router = rig.container.read(appRouterProvider);
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: rig.container,
+      child: const RelayApp(),
+    ),
+  );
+  await _openChat(rig, messages);
+  return rig;
+}
+
+void main() {
+  testWidgets('CI-01 short chat, covered: a new message is not marked', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await rig.cover();
+    rig.setHistory(5);
+    await rig.quiet();
+    rig.logRow(5);
+    rig.expectCovered();
+    final covered = rig.marks;
+
+    await rig.uncover();
+    await rig.expectMarkingWorks(6);
+
+    expect(covered, [4], reason: rig.trace);
+  });
+
+  testWidgets('CI-02 long chat, covered, all pages built again: not marked', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _long);
+    await rig.cover();
+    rig.setHistory(41);
+    await tester.pump();
+    await tester.pump();
+    rig.logRow(41);
+    final beforeThird = rig.marks;
+    final builds = rig.chatPageBuilds;
+
+    await rig.pushThird();
+    await rig.quiet();
+    expect(rig.chatPageBuilds, greaterThan(builds));
+    rig.logRow(41);
+    rig.expectLaidOutUnderCover('Message 41');
+    final underThird = rig.marks;
+
+    await rig.pop();
+    rig.expectCovered();
+    final underInfo = rig.marks;
+
+    await rig.uncover();
+    rig.expectSeen('Message 41');
+    expect(rig.marks.last, 41, reason: 'positive control\n${rig.trace}');
+
+    expect(beforeThird, [40], reason: rig.trace);
+    expect(underThird, [40], reason: rig.trace);
+    expect(underInfo, [40], reason: rig.trace);
+  });
+
+  // At 100 ms the 300 ms timer ends while the page still moves (450 ms); at
+  // 300 ms it ends when the chat is completely hidden.
+  for (final size in [_long, _short]) {
+    for (final arrival in [100, 300]) {
+      testWidgets(
+        'CI-03 ${size == _long ? 'long' : 'short'} chat, a message arrives '
+        '$arrival ms into the slide: not marked',
+        (tester) async {
+          final next = size + 1;
+          final rig = await _open(tester, messages: size, lastRead: size);
+          rig.push(_info);
+          await tester.pump();
+          await tester.pump(Duration(milliseconds: arrival));
+          expect(find.text('cover'), findsOneWidget);
+          expect(find.byType(ConversationScreen), findsOneWidget);
+
+          rig.setHistory(next);
+          await tester.pump();
+          await tester.pump();
+          expect(find.text('Message $next'), findsOneWidget);
+          expect(find.byType(ConversationScreen), findsOneWidget);
+          rig.log('Message $next laid out');
+          rig.logSlide();
+
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pumpAndSettle();
+          await rig.quiet();
+          rig.expectCovered();
+          final covered = rig.marks;
+
+          await rig.uncover();
+          rig.expectSeen('Message $next');
+          final returned = rig.marks;
+          await rig.expectMarkingWorks(next + 1);
+
+          expect(covered, [size], reason: rig.trace);
+          expect(returned, [size, next], reason: rig.trace);
+        },
+      );
+    }
+  }
+
+  testWidgets('CI-04 the 300 ms timer runs when the page opens: not marked', (
+    tester,
+  ) async {
+    final rig = await _pumpAt(tester, _chat, messages: _short, lastRead: 2);
+    for (var frame = 0; frame < 3; frame += 1) {
+      await tester.pump();
+    }
+    rig.expectSeen('Message 4');
+    rig.expectShort();
+    expect(rig.marks, isEmpty);
+    rig.log('Message 4 laid out');
+
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(rig.marks, isEmpty);
+    rig.push(_info);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    rig.expectCovered();
+    final covered = rig.marks;
+
+    await rig.uncover();
+    rig.expectSeen('Message 4');
+    expect(rig.marks, [4], reason: 'positive control\n${rig.trace}');
+
+    expect(covered, isEmpty, reason: rig.trace);
+  });
+
+  // The same steps without the page: the timer of CI-04 really was running.
+  testWidgets('CI-04 control: without a page the timer marks after 300 ms', (
+    tester,
+  ) async {
+    final rig = await _pumpAt(tester, _chat, messages: _short, lastRead: 2);
+    for (var frame = 0; frame < 3; frame += 1) {
+      await tester.pump();
+    }
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(rig.marks, isEmpty);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(rig.marks, [4], reason: rig.trace);
+  });
+
+  testWidgets('CI-05 a send that ends under the page marks nothing below', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _long);
+    await tester.drag(find.byType(ListView), const Offset(0, 900));
+    await tester.pumpAndSettle();
+    rig.setHistory(42);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Message 41'), findsNothing);
+    expect(find.text('Message 42'), findsNothing);
+    expect(find.text('2'), findsOneWidget);
+    expect(rig.position.pixels, greaterThan(500));
+    expect(rig.marks, [40], reason: rig.trace);
+
+    final gate = rig.repository.sendGate = Completer<void>();
+    await tester.enterText(find.widgetWithText(TextField, 'Message'), 'Hi');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(rig.repository.sentTexts, ['Hi']);
+    expect(rig.position.pixels, greaterThan(500));
+
+    await rig.cover();
+    expect(rig.marks, [40], reason: rig.trace);
+    rig.log('send finishes');
+    gate.complete();
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    rig.expectCovered();
+    rig.log('offset ${rig.position.pixels}');
+    final covered = rig.marks;
+
+    await rig.uncover();
+    rig.expectSeen('Hi');
+    rig.expectSeen('Message 42');
+    expect(rig.marks.last, 42, reason: 'positive control\n${rig.trace}');
+
+    expect(covered, [40], reason: rig.trace);
+  });
+
+  testWidgets('CI-06 short chat, built again, one more message: not marked', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await rig.cover();
+    rig.setHistory(5);
+    await tester.pump();
+    final builds = rig.chatPageBuilds;
+    await rig.pushThird();
+    expect(rig.chatPageBuilds, greaterThan(builds));
+    rig.expectLaidOutUnderCover('Message 5');
+    rig.setHistory(6);
+    await rig.quiet();
+    rig.expectCovered('third');
+    final covered = rig.marks;
+
+    await rig.pop();
+    rig.expectCovered();
+    final underInfo = rig.marks;
+    await rig.uncover();
+    rig.expectSeen('Message 6');
+    rig.expectShort();
+    final returned = rig.marks;
+    await rig.expectMarkingWorks(7);
+
+    expect(covered, [4], reason: rig.trace);
+    expect(underInfo, [4], reason: rig.trace);
+    expect(returned, [4, 6], reason: rig.trace);
+  });
+
+  testWidgets('CI-08 short chat: a message seen after coming back is marked', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await rig.cover();
+    rig.setHistory(5);
+    await rig.quiet();
+    rig.logRow(5);
+    rig.expectCovered();
+    final covered = rig.marks;
+
+    await rig.uncover();
+    rig.expectSeen('Message 5');
+    rig.expectShort();
+    rig.logRow(5);
+    // Time alone, without any input, is allowed to repair it.
+    await tester.pump(const Duration(seconds: 5));
+    final returned = rig.marks;
+    await rig.expectMarkingWorks(6);
+
+    expect(covered, [4], reason: rig.trace);
+    expect(returned, [4, 5], reason: rig.trace);
+  });
+
+  // T1 section 1: "background and back does not help either".
+  testWidgets('CI-08 then background and foreground: the message is marked', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await rig.cover();
+    rig.setHistory(5);
+    await rig.quiet();
+    await rig.uncover();
+    rig.toBackground();
+    await tester.pump(const Duration(seconds: 1));
+    rig.toForeground();
+    await rig.quiet();
+    rig.expectSeen('Message 5');
+    rig.expectShort();
+    final returned = rig.marks;
+    await rig.expectMarkingWorks(6);
+
+    expect(returned, [4, 5], reason: rig.trace);
+  });
+
+  // The same steps in a chat that scrolls, which T1 expects to repair itself.
+  testWidgets('CI-08 long chat: a message seen after coming back is marked', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _long, lastRead: _long);
+    await rig.cover();
+    rig.setHistory(41);
+    await rig.quiet();
+    rig.expectCovered();
+    final covered = rig.marks;
+    await rig.uncover();
+    rig.expectSeen('Message 41');
+
+    expect(covered, [40], reason: rig.trace);
+    expect(rig.marks, [40, 41], reason: rig.trace);
+  });
+
+  testWidgets('CI-09 background and foreground while covered', (tester) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await rig.cover();
+    rig.toBackground();
+    await tester.pump();
+    rig.setHistory(5);
+    await tester.pump();
+    rig.toForeground();
+    await rig.quiet();
+    rig.expectCovered();
+    final covered = rig.marks;
+
+    await rig.uncover();
+    rig.expectSeen('Message 5');
+    rig.expectShort();
+    final returned = rig.marks;
+    await rig.expectMarkingWorks(6);
+
+    expect(covered, [4], reason: rig.trace);
+    expect(returned, [4, 5], reason: rig.trace);
+  });
+
+  testWidgets('CI-10 a cancelled back gesture marks nothing', (tester) async {
+    final rig = await _open(tester, messages: _long);
+    await rig.cover();
+    rig.setHistory(41);
+    await rig.quiet();
+    rig.expectCovered();
+    final before = rig.marks;
+
+    await rig.backGesture('startBackGesture', 0);
+    await tester.pump();
+    await rig.backGesture('updateBackGestureProgress', 0.3);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    // Both pages are on stage: the gesture really is under way.
+    expect(find.text('cover'), findsOneWidget, reason: rig.trace);
+    expect(find.byType(ConversationScreen), findsOneWidget, reason: rig.trace);
+    expect(find.text('Message 41'), findsOneWidget, reason: rig.trace);
+    final during = rig.marks;
+
+    await rig.backGesture('cancelBackGesture');
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    rig.expectCovered();
+    final cancelled = rig.marks;
+
+    await rig.uncover();
+    rig.expectSeen('Message 41');
+    expect(rig.marks.last, 41, reason: 'positive control\n${rig.trace}');
+
+    expect(before, [40], reason: rig.trace);
+    expect(during, [40], reason: rig.trace);
+    expect(cancelled, [40], reason: rig.trace);
+  });
+
+  // A router with the refresh wiring of `appRouterProvider`. `busy` changes
+  // nothing that the chat shows, so it is the router refresh alone.
+  final changes = <String, SessionState Function(SessionState)>{
+    'credentials not saved': (state) =>
+        state.copyWith(credentialsUnsaved: true),
+    'busy': (state) => state.copyWith(busy: true),
+  };
+  for (final size in [_long, _short]) {
+    for (final MapEntry(key: name, value: update) in changes.entries) {
+      testWidgets(
+        'CI-19 ${size == _long ? 'long' : 'short'} chat, covered, the router '
+        'refreshes ($name): not marked',
+        (tester) async {
+          final next = size + 1;
+          final rig = await _open(tester, messages: size, lastRead: size);
+          await rig.cover();
+          rig.setHistory(next);
+          await rig.quiet();
+          rig.logRow(next);
+          final before = rig.marks;
+          final redirects = rig.redirects;
+          final builds = rig.chatPageBuilds;
+
+          rig.log('session: $name');
+          (rig.container.read(
+            sessionControllerProvider.notifier,
+          ) as _TestSession).change(update);
+          await tester.pumpAndSettle();
+          await rig.quiet();
+          rig.expectCovered();
+          expect(rig.redirects, greaterThan(redirects));
+          rig.logRow(next);
+          rig.log('chat page built ${rig.chatPageBuilds - builds} more times');
+          final refreshed = rig.marks;
+
+          await rig.uncover();
+          rig.expectSeen('Message $next');
+          await rig.expectMarkingWorks(next + 1);
+
+          expect(before, [size], reason: rig.trace);
+          expect(refreshed, [size], reason: rig.trace);
+        },
+      );
+    }
+  }
+
+  // The real app and its real router. The app has no page over a chat yet, so
+  // New chat, a drill-down like the planned page, is pushed over it.
+  for (final size in [_long, _short]) {
+    testWidgets('CI-19 real appRouterProvider, '
+        '${size == _long ? 'long' : 'short'} chat, credentials not saved: '
+        'not marked', (tester) async {
+      final next = size + 1;
+      final repository = _repository(size, size);
+      final rig = _Rig(tester, repository);
+      rig.container = ProviderContainer(
+        overrides: [
+          chatRepositoryProvider.overrideWithValue(repository),
+          sessionControllerProvider.overrideWith(_TestSession.new),
+        ],
+      );
+      addTearDown(rig.container.dispose);
+      rig.router = rig.container.read(appRouterProvider);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: rig.container,
+          child: const RelayApp(),
+        ),
+      );
+      await _openChat(rig, size);
+
+      rig.push(AppRoutes.newChat);
+      await tester.pumpAndSettle();
+      expect(find.byType(NewChatScreen), findsOneWidget);
+      expect(find.byType(ConversationScreen), findsNothing);
+      rig.setHistory(next);
+      await rig.quiet();
+      rig.logRow(next);
+      final before = rig.marks;
+
+      rig.log('session: credentials not saved');
+      (rig.container.read(sessionControllerProvider.notifier) as _TestSession)
+          .change((state) => state.copyWith(credentialsUnsaved: true));
+      await tester.pumpAndSettle();
+      await rig.quiet();
+      expect(find.byType(NewChatScreen), findsOneWidget);
+      expect(find.byType(ConversationScreen), findsNothing);
+      rig.logRow(next);
+      final refreshed = rig.marks;
+
+      await rig.pop();
+      expect(find.byType(NewChatScreen), findsNothing);
+      rig.expectSeen('Message $next');
+      await rig.expectMarkingWorks(next + 1);
+
+      expect(before, [size], reason: rig.trace);
+      expect(refreshed, [size], reason: rig.trace);
+    });
+  }
+
+  testWidgets('CI-11 long chat: a message under the page is marked once', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _long, lastRead: _long);
+    await rig.cover();
+    rig.setHistory(41);
+    await rig.quiet();
+    rig.expectCovered();
+    await rig.uncover();
+    rig.expectSeen('Message 41');
+    await rig.quiet();
+
+    expect(rig.marks, [40, 41], reason: rig.trace);
+  });
+
+  testWidgets('CI-12 the message options sheet does not cover the chat', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await tester.longPress(find.text('Message 4'));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy text'), findsOneWidget);
+    rig.setHistory(5);
+    await rig.quiet();
+
+    expect(find.text('Copy text'), findsOneWidget);
+    expect(find.text('Message 5'), findsOneWidget);
+    expect(rig.marks, [4, 5], reason: rig.trace);
+  });
+
+  testWidgets('CI-13 the delete dialog does not cover the chat', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    final failed = message(
+      id: 'failed',
+      text: 'Not out',
+      status: ChatMessageStatus.failed,
+      at: DateTime.now(),
+    );
+    rig.repository.setMessages('c-1', [failed, ..._history(4)]);
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Not out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete this message?'), findsOneWidget);
+    expect(rig.marks, [4], reason: rig.trace);
+    rig.repository.setMessages('c-1', [failed, ..._history(5)]);
+    await rig.quiet();
+
+    expect(find.text('Delete this message?'), findsOneWidget);
+    expect(find.text('Message 5'), findsOneWidget);
+    expect(rig.marks, [4, 5], reason: rig.trace);
+  });
+
+  testWidgets('CI-15 scrolled up and covered: two messages stay unread', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _long);
+    await tester.drag(find.byType(ListView), const Offset(0, 900));
+    await tester.pumpAndSettle();
+    final offset = rig.position.pixels;
+    expect(offset, greaterThan(500));
+    await rig.cover();
+    rig.setHistory(42);
+    await rig.quiet();
+    rig.expectCovered();
+
+    await rig.uncover();
+    await rig.quiet();
+    expect(rig.marks, [40], reason: rig.trace);
+    expect(rig.position.pixels, offset);
+    expect(
+      find.descendant(of: find.byType(RelayBadge), matching: find.text('2')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byTooltip('Jump to latest'));
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    expect(rig.marks.last, 42, reason: 'positive control\n${rig.trace}');
+  });
+
+  testWidgets('CI-16 two pages over the chat: closing one is not enough', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await rig.cover();
+    await rig.pushThird();
+    rig.setHistory(5);
+    await rig.quiet();
+    await rig.pop();
+    await rig.quiet();
+    rig.expectCovered();
+    final underInfo = rig.marks;
+    await rig.uncover();
+    rig.expectSeen('Message 5');
+
+    expect(underInfo, [4], reason: rig.trace);
+    expect(rig.marks, [4, 5], reason: rig.trace);
+  });
+
+  for (final size in [_long, _short]) {
+    testWidgets('CI-17 ${size == _long ? 'long' : 'short'} chat, nothing new: '
+        'coming back marks nothing again', (tester) async {
+      final rig = await _open(tester, messages: size);
+      await rig.cover();
+      await rig.quiet();
+      await rig.uncover();
+      await rig.quiet();
+      expect(rig.marks, [size], reason: rig.trace);
+      await rig.expectMarkingWorks(size + 1);
+    });
+  }
+
+  testWidgets('CI-18 a page opened directly: the chat below marks nothing '
+      'until it is seen', (tester) async {
+    final rig = await _pumpAt(tester, _info, messages: _short, lastRead: 2);
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    rig.expectCovered();
+    final covered = rig.marks;
+    expect(tester.takeException(), isNull);
+
+    await rig.uncover();
+    rig.expectSeen('Message 4');
+
+    expect(covered, isEmpty, reason: rig.trace);
+    expect(rig.marks, [4], reason: rig.trace);
+  });
+
+  testWidgets('a page opened directly, back gesture cancelled: not marked', (
+    tester,
+  ) async {
+    final rig = await _pumpAt(tester, _info, messages: _short, lastRead: 2);
+    await tester.pumpAndSettle();
+    rig.expectCovered();
+    await rig.backGesture('startBackGesture', 0);
+    await tester.pump();
+    await rig.backGesture('updateBackGestureProgress', 0.3);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    // The chat below was laid out for the first time, under the finger.
+    expect(find.byType(ConversationScreen), findsOneWidget, reason: rig.trace);
+    expect(find.text('Message 4'), findsOneWidget, reason: rig.trace);
+    rig.setHistory(5);
+    await rig.quiet();
+    final during = rig.marks;
+    await rig.backGesture('cancelBackGesture');
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    rig.expectCovered();
+    final cancelled = rig.marks;
+
+    await rig.uncover();
+    rig.expectSeen('Message 5');
+
+    expect(during, isEmpty, reason: rig.trace);
+    expect(cancelled, isEmpty, reason: rig.trace);
+    expect(rig.marks, [5], reason: rig.trace);
+  });
+
+  testWidgets('a back gesture dragged to the end marks nothing before the '
+      'page has gone', (tester) async {
+    final rig = await _open(tester, messages: _long);
+    await rig.cover();
+    await rig.backGesture('startBackGesture', 0);
+    await tester.pump();
+    await rig.backGesture('updateBackGestureProgress', 0.5);
+    await tester.pump();
+    await rig.backGesture('updateBackGestureProgress', 1);
+    await tester.pump();
+    rig.setHistory(41);
+    await rig.quiet();
+    expect(find.text('cover', skipOffstage: false), findsOneWidget);
+    expect(find.text('Message 41'), findsOneWidget, reason: rig.trace);
+    final held = rig.marks;
+
+    await rig.backGesture('commitBackGesture');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('cover', skipOffstage: false), findsNothing);
+    rig.expectSeen('Message 41');
+
+    expect(held, [40], reason: rig.trace);
+    expect(rig.marks, [40, 41], reason: rig.trace);
+  });
+
+  testWidgets('the page is removed while a sheet is open on it', (
+    tester,
+  ) async {
+    final rig = await _pumpAt(tester, _chat, messages: _short, lastRead: 2);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(rig.marks, [4]);
+    await rig.cover();
+    unawaited(
+      showModalBottomSheet<void>(
+        context: tester.element(find.text('cover')),
+        builder: (context) => const Text('sheet'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('sheet'), findsOneWidget);
+    rig.setHistory(5);
+    await rig.quiet();
+    final covered = rig.marks;
+
+    rig.log('go $_chat');
+    rig.router.go(_chat);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('sheet', skipOffstage: false), findsNothing);
+    expect(find.text('cover', skipOffstage: false), findsNothing);
+    rig.expectSeen('Message 5');
+
+    expect(covered, [4], reason: rig.trace);
+    expect(rig.marks, [4, 5], reason: rig.trace);
+  });
+
+  testWidgets('a second page opens while the first is closing: not marked', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await rig.cover();
+    rig.router.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    rig.setHistory(5);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Message 5'), findsOneWidget, reason: rig.trace);
+    await rig.pushThird();
+    await rig.quiet();
+    rig.expectCovered('third');
+    final covered = rig.marks;
+    await rig.uncover();
+    rig.expectSeen('Message 5');
+
+    expect(covered, [4], reason: rig.trace);
+    expect(rig.marks, [4, 5], reason: rig.trace);
+  });
+
+  testWidgets('a page replaced by another keeps the chat covered', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _long);
+    await rig.cover();
+    rig.log('replace with $_third');
+    unawaited(rig.router.pushReplacement<void>(_third));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    // Both pages are there: the old one waits for the new one.
+    expect(find.text('cover', skipOffstage: false), findsOneWidget);
+    expect(find.text('third', skipOffstage: false), findsOneWidget);
+    rig.setHistory(41);
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    rig.expectCovered('third');
+    expect(find.text('cover', skipOffstage: false), findsNothing);
+    final covered = rig.marks;
+    await rig.uncover();
+    rig.expectSeen('Message 41');
+
+    expect(covered, [40], reason: rig.trace);
+    expect(rig.marks, [40, 41], reason: rig.trace);
+  });
+
+  testWidgets('another chat opened while a page is closing marks in the end', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    rig.addOtherChat(3);
+    await rig.cover();
+    rig.router.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    rig.setHistory(5);
+    rig.push(_otherChat);
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    expect(find.text('cover', skipOffstage: false), findsNothing);
+    expect(find.text('Other 3').hitTestable(), findsOneWidget);
+    final other = rig.marksOf('c-2');
+    final covered = rig.marks;
+    await rig.uncover();
+    rig.expectSeen('Message 5');
+
+    expect(other, [3], reason: rig.trace);
+    expect(covered, [4], reason: rig.trace);
+    expect(rig.marks, [4, 5], reason: rig.trace);
+  });
+
+  testWidgets('the page closes in the background: marked once in front', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await rig.cover();
+    rig.toBackground();
+    await tester.pump();
+    rig.setHistory(5);
+    rig.router.pop();
+    await rig.quiet();
+    final background = rig.marks;
+    rig.toForeground();
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    expect(find.text('cover', skipOffstage: false), findsNothing);
+    rig.expectSeen('Message 5');
+
+    expect(background, [4], reason: rig.trace);
+    expect(rig.marks, [4, 5], reason: rig.trace);
+  });
+
+  for (final page in [_info, _instant]) {
+    testWidgets(
+      'without movement (${page == _info ? 'reduced motion' : 'page without '
+                'transition'}): the same rule',
+      (tester) async {
+        if (page == _info) {
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(disableAnimations: true);
+          addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+          );
+        }
+        final rig = await _open(tester, messages: _short, lastRead: _short);
+        rig.push(page);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        rig.expectCovered();
+        rig.setHistory(5);
+        await rig.quiet();
+        final covered = rig.marks;
+        await rig.uncover();
+        rig.expectSeen('Message 5');
+        rig.expectShort();
+
+        expect(covered, [4], reason: rig.trace);
+        expect(rig.marks, [4, 5], reason: rig.trace);
+      },
+    );
+  }
+
+  testWidgets('two copies of one chat: only the uncovered one reports', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _long, lastRead: _long);
+    await tester.drag(find.byType(ListView), const Offset(0, 900));
+    await tester.pumpAndSettle();
+    rig.push(_chat);
+    await tester.pumpAndSettle();
+    expect(
+      find.byType(ConversationScreen, skipOffstage: false),
+      findsNWidgets(2),
+    );
+    // The lower copy is scrolled up, the upper one shows the newest message.
+    rig.setHistory(41);
+    await rig.quiet();
+    expect(find.text('Message 41').hitTestable(), findsOneWidget);
+    final upper = rig.marks;
+
+    // Under a page neither copy reports.
+    await rig.pushOver(_info);
+    rig.setHistory(42);
+    await rig.quiet();
+    final covered = rig.marks;
+    await rig.pop();
+    expect(find.text('Message 42').hitTestable(), findsOneWidget);
+    final returned = rig.marks;
+
+    await rig.uncover();
+    rig.setHistory(43);
+    await rig.quiet();
+    expect(find.text('Message 43'), findsNothing);
+    final scrolledUp = rig.marks;
+    await tester.tap(find.byTooltip('Jump to latest'));
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    rig.expectSeen('Message 43');
+
+    expect(upper, [40, 41], reason: rig.trace);
+    expect(covered, [40, 41], reason: rig.trace);
+    expect(returned, [40, 41, 42], reason: rig.trace);
+    expect(scrolledUp, [40, 41, 42], reason: rig.trace);
+    expect(rig.marks, [40, 41, 42, 43], reason: rig.trace);
+  });
+
+  testWidgets('a closed copy leaves the gate of the other open', (
+    tester,
+  ) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    rig.push(_chat);
+    await tester.pumpAndSettle();
+    rig.setHistory(5);
+    await rig.quiet();
+    expect(rig.marks, [4, 5], reason: rig.trace);
+    await rig.uncover();
+    await rig.expectMarkingWorks(6);
+    expect(rig.marks, [4, 5, 6], reason: rig.trace);
+  });
+
+  testWidgets('a navigator that is built anew keeps the rule', (tester) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await rig.cover();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(_app(rig));
+    await tester.pumpAndSettle();
+    rig.expectCovered();
+    rig.setHistory(5);
+    await rig.quiet();
+    final covered = rig.marks;
+    await rig.uncover();
+    rig.expectSeen('Message 5');
+
+    expect(covered, [4], reason: rig.trace);
+    expect(rig.marks, [4, 5], reason: rig.trace);
+  });
+
+  // The app's own router and wiring; New chat stands in for the info page.
+  group('CI-20 real appRouterProvider:', () {
+    testWidgets('CI-02 pages over the chat are built again', (tester) async {
+      final rig = await _openApp(tester, messages: _long);
+      await rig.coverWithNewChat();
+      rig.setHistory(41);
+      await tester.pump();
+      rig.push(AppRoutes.newChat);
+      await tester.pumpAndSettle();
+      await rig.quiet();
+      rig.expectLaidOutUnderCover('Message 41');
+      await rig.pop();
+      expect(find.byType(NewChatScreen), findsOneWidget);
+      final covered = rig.marks;
+      await rig.pop();
+      rig.expectSeen('Message 41');
+
+      expect(covered, [40], reason: rig.trace);
+      expect(rig.marks, [40, 41], reason: rig.trace);
+    });
+
+    testWidgets('CI-03 a message arrives while the page slides in', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      rig.push(AppRoutes.newChat);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      rig.setHistory(41);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(NewChatScreen), findsOneWidget);
+      expect(find.text('Message 41'), findsOneWidget);
+      await tester.pumpAndSettle();
+      await rig.quiet();
+      final covered = rig.marks;
+      await rig.pop();
+      rig.expectSeen('Message 41');
+
+      expect(covered, [40], reason: rig.trace);
+      expect(rig.marks, [40, 41], reason: rig.trace);
+    });
+
+    testWidgets('CI-08 short chat: seen after coming back means read', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _short);
+      await rig.coverWithNewChat();
+      rig.setHistory(5);
+      await rig.quiet();
+      final covered = rig.marks;
+      await rig.pop();
+      rig.expectSeen('Message 5');
+      rig.expectShort();
+
+      expect(covered, [4], reason: rig.trace);
+      expect(rig.marks, [4, 5], reason: rig.trace);
+    });
+  });
+
+  testWidgets('from one chat to another: neither state nor text moves along', (
+    tester,
+  ) async {
+    final rig = await _openApp(tester, messages: _short);
+    rig.addOtherChat(3);
+    rig.router.go(_chat);
+    await tester.pumpAndSettle();
+    final field = find.descendant(
+      of: find.byType(ConversationScreen),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(field, 'Only for alice');
+    await tester.pump();
+    final first = tester.state(find.byType(ConversationScreen));
+
+    rig.router.go(_otherChat);
+    await tester.pumpAndSettle();
+    await rig.quiet();
+    expect(find.text('Other 3').hitTestable(), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(rig.marksOf('c-2'), [3], reason: rig.trace);
+    expect(tester.state(find.byType(ConversationScreen)), isNot(same(first)));
+
+    rig.router.go(_chat);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'Only for alice');
+  });
+
+  // Both accounts have the chat; the second one has read 28 of 30.
+  group('another account signs in:', () {
+    Future<(_Rig, _LoggingChatRepository)> open(WidgetTester tester) async {
+      final second = _repository(30, 28);
+      final rig = await _openApp(
+        tester,
+        messages: _long,
+        secondAccount: second,
+        beforeOpen: (repository) =>
+            repository.markReadGates[_long] = Completer<void>(),
+      );
+      expect(find.text('New messages'), findsNothing);
+      return (rig, second);
+    }
+
+    List<int> marksOf(_LoggingChatRepository repository) => [
+      for (final mark in repository.markedRead) mark.upTo,
+    ];
+
+    testWidgets('while the chat is open, nothing of the old state is used', (
+      tester,
+    ) async {
+      final (rig, second) = await open(tester);
+      rig.setHistory(41);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Message 41'), findsOneWidget);
+      expect(rig.marks, [40], reason: rig.trace);
+
+      rig.signIn('user-2');
+      // Without a frame in between, as when the phone is busy.
+      await tester.binding.delayed(const Duration(milliseconds: 400));
+      expect(rig.marks, [40], reason: rig.trace);
+      expect(marksOf(second), isEmpty, reason: rig.trace);
+      // The old account's running mark ends late.
+      rig.repository.markReadGates[_long]!.complete();
+      await tester.pumpAndSettle();
+      await rig.quiet();
+      rig.expectSeen('Message 30');
+
+      expect(rig.marks, [40], reason: rig.trace);
+      expect(marksOf(second), [30], reason: rig.trace);
+      // The divider follows the new account's read position.
+      expect(find.text('New messages'), findsOneWidget);
+    });
+
+    testWidgets('while the chat is covered, it stays covered', (tester) async {
+      final (rig, second) = await open(tester);
+      await rig.coverWithNewChat();
+      rig.setHistory(41);
+      await rig.quiet();
+      rig.signIn('user-2');
+      await tester.pumpAndSettle();
+      await rig.quiet();
+      expect(find.byType(NewChatScreen), findsOneWidget);
+      final covered = marksOf(second);
+      await rig.pop();
+      rig.expectSeen('Message 30');
+
+      expect(covered, isEmpty, reason: rig.trace);
+      expect(rig.marks, [40], reason: rig.trace);
+      expect(marksOf(second), [30], reason: rig.trace);
+    });
+  });
+}
