@@ -5,6 +5,7 @@ use crate::{
     account::session::{SessionSnapshot, SessionStamp},
     chat::{
         Me,
+        local_drafts::{ChatConfig, LocalDrafts, SharedConfig},
         store::RetiredStore,
         sync_driver::{CHAT_CHANGE_CAPACITY, ChatChange},
     },
@@ -57,14 +58,8 @@ pub use relay_storage::{
     PendingStatus, PreviewKind, PreviewState, ReceiptCursors, ReportedCursors,
 };
 
-#[derive(Clone, PartialEq, Eq)]
-struct ChatConfig {
-    data_dir: PathBuf,
-    key: [u8; 32],
-}
-
 pub(crate) struct ChatRuntime<B: AccountApi> {
-    config: Option<ChatConfig>,
+    config: SharedConfig,
     session: Option<SessionStamp>,
     service: Option<(SessionStamp, Arc<ChatService<NetworkChatApi, B>>)>,
     /// One slot is enough: `get` waits for it and empties it before installing another service.
@@ -102,7 +97,7 @@ impl<B: AccountApi> ChatRuntime<B> {
     /// Services publish their local invalidations on `changes`.
     pub(crate) fn with_changes(changes: tokio::sync::broadcast::Sender<ChatChange>) -> Self {
         Self {
-            config: None,
+            config: SharedConfig::default(),
             session: None,
             service: None,
             retired: None,
@@ -119,12 +114,17 @@ impl<B: AccountApi> ChatRuntime<B> {
         }
     }
 
+    /// What a sign-out needs of this runtime without its lock.
+    pub(crate) fn local_drafts(&self) -> LocalDrafts {
+        LocalDrafts::new(self.config.clone(), self.recovery.clone())
+    }
+
     pub(crate) fn clear(&mut self) {
         self.stop_driver();
         self.started_for = None;
         self.session = None;
         self.drop_service();
-        self.config = None;
+        self.config.set(None);
     }
 
     /// The only way a service is dropped: the next open must wait for its store.
@@ -163,7 +163,7 @@ impl<B: AccountApi> ChatRuntime<B> {
 
     fn me_cleanup(&self) -> MeCleanup {
         MeCleanup {
-            config: self.config.clone(),
+            config: self.config.get(),
             changes: self.changes.clone(),
             me_clear: self.me_clear.clone(),
             #[cfg(test)]
@@ -219,27 +219,27 @@ impl<B: AccountApi> ChatRuntime<B> {
         )
     }
 
-    fn configure(&mut self, data_dir: PathBuf, key: Vec<u8>) -> Result<(), CoreError> {
+    pub(crate) fn configure(&mut self, data_dir: PathBuf, key: Vec<u8>) -> Result<(), CoreError> {
         let key = key.try_into().map_err(|_| CoreError::InvalidInput)?;
         if data_dir.as_os_str().is_empty() {
             return Err(CoreError::InvalidInput);
         }
-        let config = ChatConfig { data_dir, key };
-        if self.config.as_ref() != Some(&config) {
+        let config = Some(ChatConfig { data_dir, key });
+        if self.config.get() != config {
             self.stop_driver();
             self.drop_service();
-            self.config = Some(config);
+            self.config.set(config);
         }
         Ok(())
     }
 
     // The caller holds the chat mutex across open, serializing recovery and configuration.
-    async fn get(
+    pub(crate) async fn get(
         &mut self,
         account: Arc<AccountService<B>>,
         api: NetworkChatApi,
     ) -> Result<Arc<ChatService<NetworkChatApi, B>>, CoreError> {
-        self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
+        let config = self.config.get().ok_or(CoreError::ChatNotConfigured)?;
         let stamp = match account.active_stamp().await {
             Ok(stamp) => stamp,
             Err(error) => {
@@ -270,10 +270,7 @@ impl<B: AccountApi> ChatRuntime<B> {
         }
         self.stop_driver();
         self.drop_service();
-        let config = self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
-        let recovery_path = config
-            .data_dir
-            .join(format!("relay-{}.db", stamp.identity.user_id));
+        let recovery_path = config.database(stamp.identity.user_id);
         let key = config.key;
         // An old write that already passed its session check finishes before the new open.
         if let Some(retired) = &self.retired {
@@ -286,12 +283,20 @@ impl<B: AccountApi> ChatRuntime<B> {
             self.retired = None;
         }
         let exclusive = self.recovery.clone().lock_owned().await;
+        let opening_account = account.clone();
         let opened = tokio::task::spawn_blocking(move || {
             // Recovery cannot be aborted; retain serialization after caller cancellation.
             let _exclusive = exclusive;
             std::fs::create_dir_all(recovery_path.parent().ok_or(CoreError::InvalidInput)?)
                 .map_err(|_| CoreError::Storage)?;
-            relay_storage::open_or_recover(&recovery_path, &key).map_err(CoreError::from)
+            let (mut store, outcome) = relay_storage::open_or_recover(&recovery_path, &key)?;
+            // A sign-out that has begun keeps its mark. It writes the mark under the lock
+            // held here, so it can't begin unseen between this question and the clean-up.
+            if opening_account.may_begin(stamp) {
+                // A failure leaves the mark, which hides the drafts, and the chats still open.
+                let _ = store.begin_session(stamp.identity.session_id);
+            }
+            Ok::<_, CoreError>((store, outcome))
         })
         .await
         .map_err(|_| CoreError::Internal);
@@ -373,7 +378,7 @@ impl MeCleanup {
         user_id: relay_domain::UserId,
     ) -> Result<(), CoreError> {
         let config = self.config.as_ref().ok_or(CoreError::ChatNotConfigured)?;
-        let path = config.data_dir.join(format!("relay-{user_id}.db"));
+        let path = config.database(user_id);
         let probe = path.clone();
         let exists = tokio::task::spawn_blocking(move || probe.try_exists())
             .await
@@ -407,7 +412,7 @@ impl EngineRuntime {
             .lock()
             .await
             .config
-            .as_ref()
+            .get()
             .ok_or(CoreError::ChatNotConfigured)?;
         Ok(())
     }

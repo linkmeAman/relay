@@ -1,4 +1,5 @@
 //! Local-first chat use cases.
+pub(crate) mod local_drafts;
 /// HTTP and sync transport adapters for chat.
 pub mod network;
 /// Chat ports the use cases depend on.

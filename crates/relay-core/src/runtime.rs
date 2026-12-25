@@ -1,6 +1,7 @@
 use crate::{
     AccountService, CoreError, NetworkAccountApi, NetworkChatApi,
-    chat::supervisor::DriverSupervisor, chat_runtime::ChatRuntime,
+    chat::{local_drafts::LocalDrafts, supervisor::DriverSupervisor},
+    chat_runtime::ChatRuntime,
 };
 use relay_network::ApiClient;
 use std::{
@@ -88,6 +89,8 @@ pub struct EngineRuntime {
     tasks: Mutex<Tasks>,
     listener: Mutex<CancellationToken>,
     pub(crate) chat: Arc<tokio::sync::Mutex<ChatRuntime<NetworkAccountApi>>>,
+    /// Handed to every account service, which must not wait for `chat` (ADR-061).
+    local_drafts: LocalDrafts,
     #[cfg(test)]
     pub(crate) resume_gates: Mutex<std::collections::VecDeque<ResumeGate>>,
     #[cfg(test)]
@@ -109,6 +112,7 @@ impl EngineRuntime {
         let mut chat = ChatRuntime::with_changes(chat_changes.clone());
         let chat_supervisor = DriverSupervisor::new(chat_changes, chat_state.clone());
         chat.paused = chat_supervisor.paused.clone();
+        let local_drafts = chat.local_drafts();
         Ok(Arc::new_cyclic(|me| Self {
             me: me.clone(),
             runtime,
@@ -125,6 +129,7 @@ impl EngineRuntime {
             }),
             listener: Mutex::new(CancellationToken::new()),
             chat: Arc::new(tokio::sync::Mutex::new(chat)),
+            local_drafts,
             chat_supervisor,
             chat_state,
             #[cfg(test)]
@@ -186,7 +191,10 @@ impl EngineRuntime {
             }
             life.generation = life.generation.wrapping_add(1);
             life.state = EngineState::Starting;
-            life.account = Some(Arc::new(AccountService::new(NetworkAccountApi(client))));
+            life.account = Some(Arc::new(
+                AccountService::new(NetworkAccountApi(client))
+                    .with_local_drafts(engine.local_drafts.clone()),
+            ));
             life.config = Some(config);
             // A shutdown can end a paused engine.
             engine.chat_supervisor.resume();
