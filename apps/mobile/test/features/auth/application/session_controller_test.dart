@@ -693,6 +693,64 @@ void main() {
       );
     });
 
+    for (final (name, engineAnswers) in [
+      ('a server that never answers', true),
+      ('an engine that never answers', false),
+    ]) {
+      testWidgets('$name does not hold up a sign-out with an unreadable '
+          'address', (tester) async {
+        final bridge = FakeEngineBridge();
+        final store = _ThrowingUrlReadStore()
+          ..serverUrl = 'http://127.0.0.1:8080';
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(() => tester.runAsync(engine.dispose));
+        await engine.ensureStarted();
+        final auth = FakeAuthRepository();
+        final container = _container(auth, store, engine: engine);
+        final controller = container.read(sessionControllerProvider.notifier);
+        await controller.login(
+          serverUrl: 'http://127.0.0.1:8080',
+          handle: 'alice',
+          password: 'password123',
+        );
+        auth
+          ..engineIdentity = sampleSession().identity
+          ..engineSignOutGate = Completer<void>()
+          ..onEngineSignOut = () {
+            if (!engineAnswers) return;
+            auth.engineIdentity = null;
+            bridge.emit(const EngineSessionEvent.signedOut());
+          };
+        store.throwOnReadUrl = true;
+        var left = false;
+        unawaited(controller.logout().then((_) => left = true));
+        await tester.pump();
+
+        if (!engineAnswers) {
+          expect(left, isFalse);
+          await tester.pump(SessionController.engineSignOutLimit);
+          // Cancelling the old native stream completes outside the fake clock.
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+        expect(left, isTrue);
+        expect(auth.engineSignOutCalls, 1);
+        expect(store.session, isNull);
+        expect(
+          bridge.calls.where((call) => call == 'shutdown'),
+          hasLength(engineAnswers ? 0 : 1),
+        );
+        expect(
+          container.read(sessionControllerProvider).status,
+          SessionStatus.signedOut,
+        );
+      });
+    }
+
     test('a revoked session does not restart the engine', () async {
       final bridge = FakeEngineBridge();
       final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';

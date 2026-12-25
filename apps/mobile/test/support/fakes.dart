@@ -214,10 +214,14 @@ class FakeAuthRepository implements AuthRepository {
   /// session, as when it can't be reached.
   void Function()? onEngineSignOut;
 
+  /// Holds `signOutRunningEngine`, as an unreachable server does.
+  Completer<void>? engineSignOutGate;
+
   @override
   Future<void> signOutRunningEngine() async {
     engineSignOutCalls += 1;
     onEngineSignOut?.call();
+    await engineSignOutGate?.future;
     final failure = _failure('engineSignOut');
     if (failure != null) throw failure;
   }

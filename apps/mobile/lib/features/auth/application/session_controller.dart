@@ -22,6 +22,10 @@ class SessionController extends Notifier<SessionState> {
   /// instead (`design/13` §1).
   static const Duration restoreTimeout = Duration(seconds: 10);
 
+  /// How long a sign-out waits for the engine to end its own session before it
+  /// stops the engine. Longer than the engine waits for its database.
+  static const Duration engineSignOutLimit = Duration(seconds: 3);
+
   bool _loggingOut = false;
 
   /// Bumped by each [restore] and by its timeout, so a late result never
@@ -545,14 +549,9 @@ class SessionController extends Notifier<SessionState> {
           }
         }
       }
-      if (!revoked && await _engineHoldsSession()) {
-        try {
-          await ref.read(authRepositoryProvider).signOutRunningEngine();
-        } on Object {
-          // The server can't be told, or the engine does not run.
-        }
-      }
-      if (!revoked && await _engineHoldsSession()) {
+      if (!revoked &&
+          await _engineHoldsSession() &&
+          !await _signOutRunningEngine(engine)) {
         try {
           await engine?.endLocalSession();
         } on Object catch (error) {
@@ -592,6 +591,31 @@ class SessionController extends Notifier<SessionState> {
       );
     } finally {
       _loggingOut = false;
+    }
+  }
+
+  /// Asks the engine to end its own session, and returns whether it has. The
+  /// engine tells the server afterwards; nobody waits for that.
+  Future<bool> _signOutRunningEngine(EngineService? engine) async {
+    final answered = Completer<void>();
+    void answer() {
+      if (!answered.isCompleted) answered.complete();
+    }
+
+    final signedOut = engine?.signedOutStream.listen((_) => answer());
+    unawaited(
+      ref
+          .read(authRepositoryProvider)
+          .signOutRunningEngine()
+          .then((_) => answer(), onError: (Object _) => answer()),
+    );
+    try {
+      await answered.future.timeout(engineSignOutLimit);
+      return !await _engineHoldsSession();
+    } on TimeoutException {
+      return false;
+    } finally {
+      unawaited(signedOut?.cancel());
     }
   }
 
