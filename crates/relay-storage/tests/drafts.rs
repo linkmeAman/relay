@@ -590,7 +590,7 @@ fn ending_a_session_removes_its_drafts_and_refuses_what_comes_late() {
     store.enqueue(&message(3, "waiting")).unwrap();
     save(&store, &draft(1, "one"));
     save(&store, &draft(2, "two"));
-    store.end_session(session(1)).unwrap();
+    assert!(store.end_session(session(1), || true).unwrap());
     for n in [1, 2] {
         assert_eq!(store.draft(chat(n), session(1)).unwrap(), None);
     }
@@ -611,7 +611,7 @@ fn ending_killed_at_any_moment_keeps_the_draft_or_the_mark() {
     let long = draft(1, &"hello ".repeat(2_000));
     save(&store, &long);
     let before = common::wal_len(&path);
-    store.end_session(session(1)).unwrap();
+    assert!(store.end_session(session(1), || true).unwrap());
     let (mut signed_in, mut ended) = (0, 0);
     common::each_crash(&path, before, |copy| {
         let copy = Store::open(copy, &KEY).unwrap();
@@ -634,7 +634,7 @@ fn ending_killed_at_any_moment_keeps_the_draft_or_the_mark() {
 #[test]
 fn beginning_the_ended_session_again_starts_without_a_draft() {
     let (_dir, path, mut store) = new_store();
-    store.end_session(session(1)).unwrap();
+    assert!(store.end_session(session(1), || true).unwrap());
     // As left behind when the clean-up fails: never readable, whatever the reason.
     raw(&path)
         .execute(
@@ -660,7 +660,7 @@ fn beginning_the_ended_session_again_starts_without_a_draft() {
 #[test]
 fn a_mark_does_not_matter_to_another_session() {
     let (_dir, _path, mut store) = new_store();
-    store.end_session(session(1)).unwrap();
+    assert!(store.end_session(session(1), || true).unwrap());
     store.begin_session(session(2)).unwrap();
     let second = of_session(2, 1, "second session");
     save(&store, &second);
@@ -683,7 +683,7 @@ fn a_late_end_leaves_the_drafts_of_the_next_session_alone() {
     save(&store, &draft(2, "first session"));
     let second = of_session(2, 1, "second session");
     save(&store, &second);
-    store.end_session(session(1)).unwrap();
+    assert!(store.end_session(session(1), || true).unwrap());
     assert_eq!(store.draft(chat(2), session(1)).unwrap(), None);
     assert_eq!(store.draft(chat(1), session(2)).unwrap(), Some(second));
 }
@@ -710,17 +710,40 @@ fn ending_that_fails_halfway_changes_nothing() {
             "CREATE TRIGGER stop BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'full'); END",
         )
         .unwrap();
-    assert!(store.end_session(session(1)).is_err());
+    assert!(store.end_session(session(1), || true).is_err());
     assert_eq!(
         store.draft(chat(1), session(1)).unwrap(),
         Some(draft(1, "hello"))
     );
 }
 
+/// After its time limit the step may meet a session that was restored (ADR-061).
+#[test]
+fn ending_that_is_not_wanted_any_more_changes_nothing() {
+    let (_dir, path, mut store) = new_store();
+    save(&store, &draft(1, "hello"));
+    let other = raw(&path);
+    other.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let mut locked = false;
+    let ended = store
+        .end_session(session(1), || {
+            // Asked under the write lock: nobody can save between the answer and the commit.
+            locked = other.execute_batch("BEGIN IMMEDIATE").is_err();
+            false
+        })
+        .unwrap();
+    assert!(locked && !ended);
+    assert_eq!(
+        store.draft(chat(1), session(1)).unwrap(),
+        Some(draft(1, "hello"))
+    );
+    save(&store, &draft(1, "more"));
+}
+
 #[test]
 fn a_server_reset_keeps_the_mark() {
     let (_dir, _path, mut store) = new_store();
-    store.end_session(session(1)).unwrap();
+    assert!(store.end_session(session(1), || true).unwrap());
     store
         .reset_snapshot(
             &Snapshot {

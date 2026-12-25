@@ -5,6 +5,7 @@ use crate::account::session::SessionIdentity;
 use relay_domain::UserId;
 use relay_storage::Store;
 use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
 
 /// Longest wait for the local part, so that a hanging disk can't block a sign-out.
 pub(crate) const SIGN_OUT_LIMIT: Duration = Duration::from_secs(2);
@@ -77,34 +78,50 @@ impl LocalDrafts {
     }
 
     /// Deletes the drafts of this session and marks it as ended, in one transaction. The
-    /// sign-out goes on whatever happens here: a failure is not reported, and after
-    /// [`SIGN_OUT_LIMIT`] the transaction is left to finish on its own.
+    /// sign-out goes on whatever happens here, and a failure is not reported.
+    ///
+    /// After [`SIGN_OUT_LIMIT`], or when the sign-out is dropped, the step is cancelled and
+    /// changes nothing any more: the same session may be restored then and write a new
+    /// draft. A commit that has begun can't be called back, but it still holds `opening`,
+    /// so that session can't open its database, and can't save, before the commit is over.
     pub(crate) async fn end_session(&self, session: SessionIdentity) {
         let Some(config) = self.config.get() else {
             return;
         };
-        let opening = self.opening.clone();
+        let cancelled = CancellationToken::new();
+        let _cancel_at_the_end = cancelled.clone().drop_guard();
         #[cfg(test)]
         let hook = self.hook.clone();
-        let step = tokio::task::spawn_blocking(move || {
-            let _exclusive = opening.blocking_lock_owned();
-            let path = config.database(session.user_id);
-            // Without a database there are no drafts, and opening would create one.
-            if matches!(path.try_exists(), Ok(false)) {
-                return Ok(());
-            }
-            let mut store = Store::open(path, &config.key)?;
-            #[cfg(test)]
-            if let Some(hook) = &hook {
-                hook(Step::BeforeCommit)?;
-            }
-            store.end_session(session.session_id)?;
-            #[cfg(test)]
-            if let Some(hook) = &hook {
-                hook(Step::Committed)?;
-            }
-            Ok::<_, relay_storage::StorageError>(())
-        });
+        let step = async {
+            // Not on the blocking thread, where the limit could not end the wait.
+            let exclusive = self.opening.clone().lock_owned().await;
+            tokio::task::spawn_blocking(move || {
+                // Given back on every way out, also after a failure or a panic.
+                let _exclusive = exclusive;
+                let path = config.database(session.user_id);
+                // Without a database there are no drafts, and opening would create one.
+                if cancelled.is_cancelled() || matches!(path.try_exists(), Ok(false)) {
+                    return Ok(());
+                }
+                let mut store = Store::open(path, &config.key)?;
+                let _committed = store.end_session(session.session_id, || {
+                    #[cfg(test)]
+                    if hook
+                        .as_ref()
+                        .is_some_and(|h| h(Step::BeforeCommit).is_err())
+                    {
+                        return false;
+                    }
+                    !cancelled.is_cancelled()
+                })?;
+                #[cfg(test)]
+                if let (true, Some(hook)) = (_committed, &hook) {
+                    hook(Step::Committed)?;
+                }
+                Ok::<_, relay_storage::StorageError>(())
+            })
+            .await
+        };
         let _ = tokio::time::timeout(SIGN_OUT_LIMIT, step).await;
     }
 }
@@ -461,20 +478,59 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
-    #[tokio::test]
-    async fn a_hanging_disk_delays_the_sign_out_only_up_to_the_limit() {
-        let session = stored("first");
-        let dir = with_draft(&session).await;
-        let (entered_tx, mut entered) = mpsc::unbounded_channel();
+    /// A step that reports where it is and waits before its commit, like a hanging disk.
+    fn gated() -> (
+        StepHook,
+        mpsc::UnboundedReceiver<Step>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (steps_tx, steps) = mpsc::unbounded_channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = Mutex::new(released);
-        let hanging: StepHook = Arc::new(move |step| {
-            entered_tx.send(step).unwrap();
+        let hook: StepHook = Arc::new(move |step| {
+            steps_tx.send(step).unwrap();
             if step == Step::BeforeCommit {
                 released.lock().unwrap().recv().unwrap();
             }
             Ok(())
         });
+        (hook, steps, release)
+    }
+
+    async fn opening_lock(app: &App) -> Arc<tokio::sync::Mutex<()>> {
+        app.chat.lock().await.local_drafts().opening
+    }
+
+    fn is_waiting(future: std::pin::Pin<&mut impl Future>) -> bool {
+        let mut context = Context::from_waker(Waker::noop());
+        future.poll(&mut context).is_pending()
+    }
+
+    /// Signs out while the step can't finish, until the limit has passed.
+    async fn sign_out_past_the_limit(app: &App) {
+        tokio::time::pause();
+        let mut leaving = Box::pin(app.account.logout());
+        assert!(is_waiting(leaving.as_mut()));
+        tokio::time::advance(SIGN_OUT_LIMIT + Duration::from_millis(1)).await;
+        tokio::time::resume();
+        within("the sign-out", leaving).await.unwrap();
+        assert_eq!(app.account.whoami().await, Err(CoreError::NotSignedIn));
+    }
+
+    /// `session` signs in on the running app and keeps what it writes.
+    async fn keeps_new_text(app: App, dir: &Path, session: &StoredSession) {
+        app.account.restore(session.clone()).await.unwrap();
+        assert_eq!(app.save(draft(session, "new")).await, DraftSaved::Stored);
+        drop(app);
+        let found = after_restart(dir, session).await;
+        assert_eq!(found.as_deref(), Some("new"));
+    }
+
+    #[tokio::test]
+    async fn a_hanging_disk_delays_the_sign_out_only_up_to_the_limit() {
+        let session = stored("first");
+        let dir = with_draft(&session).await;
+        let (hanging, mut entered, release) = gated();
         let app = App::start_hooked(dir.path(), Some(hanging));
         app.account.restore(session.clone()).await.unwrap();
         tokio::time::pause();
@@ -491,12 +547,113 @@ mod tests {
         tokio::time::resume();
         within("the sign-out", leaving).await.unwrap().unwrap();
         assert_eq!(app.account.whoami().await, Err(CoreError::NotSignedIn));
-        // The step still finishes when the disk answers.
         release.send(()).unwrap();
-        let finished = within("the late step", entered.recv()).await;
-        assert_eq!(finished, Some(Step::Committed));
-        let files = killed(dir.path());
-        assert_eq!(after_restart(files.path(), &session).await, None);
+    }
+
+    /// The step holds the lock that every open needs, so the next session waits for it and
+    /// can't save before it is over.
+    #[tokio::test]
+    async fn a_step_that_outlives_its_sign_out_changes_nothing() {
+        let session = stored("first");
+        let other_user = StoredSession {
+            user_id: "00000000-0000-0000-0000-000000000091".parse().unwrap(),
+            ..next_session()
+        };
+        for (dropped, next) in [
+            (false, &session),
+            (true, &session),
+            (false, &other_user),
+            (true, &other_user),
+        ] {
+            let dir = with_draft(&session).await;
+            let (hook, mut steps, release) = gated();
+            let app = App::start_hooked(dir.path(), Some(hook));
+            app.account.restore(session.clone()).await.unwrap();
+            tokio::time::pause();
+            {
+                let mut leaving = Box::pin(app.account.logout());
+                assert!(is_waiting(leaving.as_mut()));
+                let started = within("the step", steps.recv()).await;
+                assert_eq!(started, Some(Step::BeforeCommit));
+                if !dropped {
+                    tokio::time::advance(SIGN_OUT_LIMIT + Duration::from_millis(1)).await;
+                    within("the sign-out", leaving).await.unwrap();
+                }
+            }
+            tokio::time::resume();
+            app.account.restore(next.clone()).await.unwrap();
+            {
+                let mut opening = Box::pin(app.open());
+                assert!(is_waiting(opening.as_mut()));
+                release.send(()).unwrap();
+                within("the opening", opening).await;
+            }
+            assert!(steps.try_recv().is_err(), "committed, dropped: {dropped}");
+            keeps_new_text(app, dir.path(), next).await;
+            if next.user_id != session.user_id {
+                let found = after_restart(dir.path(), &session).await;
+                assert_eq!(found.as_deref(), Some(TEXT));
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_that_has_not_started_by_the_limit_never_starts() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let session = stored("first");
+            let dir = with_draft(&session).await;
+            let (hook, mut steps, release) = gated();
+            release.send(()).unwrap();
+            let app = App::start_hooked(dir.path(), Some(hook));
+            app.account.restore(session.clone()).await.unwrap();
+            let (free, occupied) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || occupied.recv());
+            sign_out_past_the_limit(&app).await;
+            free.send(()).unwrap();
+            within("the only thread", busy).await.unwrap().unwrap();
+            keeps_new_text(app, dir.path(), &session).await;
+            assert!(steps.try_recv().is_err());
+        });
+    }
+
+    #[tokio::test]
+    async fn a_step_that_waits_for_the_lock_gives_up_at_the_limit() {
+        let session = stored("first");
+        let dir = with_draft(&session).await;
+        let (hook, mut steps, release) = gated();
+        release.send(()).unwrap();
+        let app = App::start_hooked(dir.path(), Some(hook));
+        app.account.restore(session.clone()).await.unwrap();
+        let opening = opening_lock(&app).await;
+        let held = opening.clone().lock_owned().await;
+        sign_out_past_the_limit(&app).await;
+        drop(held);
+        // A waiter would have been given the lock now.
+        assert!(opening.try_lock().is_ok());
+        keeps_new_text(app, dir.path(), &session).await;
+        assert!(steps.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_lock_is_given_back_however_the_step_ends() {
+        let ways: [StepHook; 3] = [
+            Arc::new(|_| Ok(())),
+            Arc::new(|_| Err(StorageError::Database)),
+            Arc::new(|_| panic!("the step panics")),
+        ];
+        for hook in ways {
+            let session = stored("first");
+            let dir = with_draft(&session).await;
+            let app = App::start_hooked(dir.path(), Some(hook));
+            sign_out(&app, Way::ByTheUser).await;
+            assert!(opening_lock(&app).await.try_lock().is_ok());
+            keeps_new_text(app, dir.path(), &session).await;
+        }
     }
 
     /// Opening a chat holds the chat lock and waits for the session, which the refused
@@ -637,5 +794,29 @@ mod tests {
             engine.shutdown().unwrap();
             assert_eq!(found.as_deref(), expected);
         }
+    }
+
+    /// As without the step: an open that waits for the disk is aborted at the drain limit.
+    #[test]
+    fn a_hanging_step_does_not_hold_up_the_engine_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine();
+        let (runner, path) = (engine.clone(), dir.path().to_path_buf());
+        let held = on_engine(&engine, async move {
+            runner.chat_configure(path, KEY.to_vec()).await.unwrap();
+            let account = runner.account().unwrap();
+            account.restore(stored("first")).await.unwrap();
+            let drafts = runner.chat.lock().await.local_drafts();
+            drafts.opening.lock_owned().await
+        });
+        let (runner, chat) = (engine.clone(), engine.chat.clone());
+        let opening = engine.spawn(async move { runner.chat().await.map(|_| ()) });
+        while chat.try_lock().is_ok() {
+            std::thread::yield_now();
+        }
+        engine.shutdown_with_timeout(Duration::ZERO).unwrap();
+        assert!(opening.is_finished());
+        assert_eq!(engine.state(), Ok(crate::EngineState::Stopped));
+        drop(held);
     }
 }

@@ -345,7 +345,7 @@ impl EngineRuntime {
         self.shutdown_with_timeout(Duration::from_secs(5))
     }
 
-    fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), CoreError> {
+    pub(crate) fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), CoreError> {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(CoreError::InvalidState);
         }

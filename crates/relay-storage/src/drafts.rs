@@ -135,9 +135,15 @@ impl Store {
     }
     /// The first step of a sign-out: deletes the drafts of `session_id` and marks it as
     /// ended, in ONE transaction. From then on its saves and sends are refused, also those
-    /// that already wait on another connection. Drafts of other sessions stay, because this
-    /// can finish after the next sign-in.
-    pub fn end_session(&mut self, session_id: SessionId) -> Result<(), StorageError> {
+    /// that already wait on another connection. Drafts of other sessions stay.
+    ///
+    /// `still_wanted` is asked right before the commit, while this holds the write lock. If
+    /// it says no, nothing changes and the result is `false`.
+    pub fn end_session(
+        &mut self,
+        session_id: SessionId,
+        still_wanted: impl FnOnce() -> bool,
+    ) -> Result<bool, StorageError> {
         let session_id = session_id.to_string();
         let tx = self
             .conn
@@ -147,7 +153,11 @@ impl Store {
             "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [ENDED_SESSION_KEY, &session_id],
         )?;
-        Ok(tx.commit()?)
+        if !still_wanted() {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
     }
     /// Call when `session_id` opens the database, before anything reads a draft. Deletes the
     /// drafts of every other session. If the mark names this session, its sign-out was
