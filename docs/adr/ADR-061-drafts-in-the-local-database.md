@@ -3,62 +3,62 @@
 - **Status:** Proposed
 - **Date:** 2026-12-25
 - **Deciders:** project owner
+- **Supersedes:** ADR-032, only the clause of Decision 2 named under "Chat list" below
 
 ## Context
 
-Text that was typed but not sent is kept only in the app's memory. It is lost when the app is closed, when the phone ends the app, or when the phone restarts. Users of messengers expect to find it again.
+Text that was typed but not sent is kept only in the app's memory and is lost when the app ends. Users of messengers expect to find it again.
 
-ADR-010 describes the local database as a cache of server state plus the queue of pending sends. A draft is neither: the server does not know it, so nobody can give it back. Keeping it is a new kind of local data and needs its own rules for encryption, removal and failure. `DEC-001` asks for a decision before code is written.
+ADR-010 describes the local database as a cache of server state plus the queue of pending sends. A draft is neither: the server does not know it and can't give it back. Storing it is a new kind of local data, so it needs a decision (`DEC-001`).
 
 ## Decision
 
-**What and where.** `relay-storage` gets one new table, `drafts`, in the existing SQLCipher database of the signed-in user, added by a forward-only migration (`CE-023`). It holds at most one row per conversation: conversation id, session id, text, a revision number and the time of the last change. It has no foreign key, so replacing the synced data (`sync.reset_required`) does not touch drafts. No other file, preference store or platform state holds a draft.
+**Relay keeps at most one draft per conversation in the signed-in user's existing SQLCipher database, and nowhere else.**
 
-**Encryption.** Drafts are protected exactly like messages: SQLCipher, with the key in Keychain or Android Keystore (`CE-019`, `CE-020`, `SEC-026`). There is no new key and no new cryptography.
+**Storage.** A forward-only migration adds a table `drafts` (`CE-023`). Drafts are encrypted with the same key as messages (`CE-019`, `CE-020`, `SEC-026`). A sync reset does not change them.
 
-**Never leaves the phone.** A draft is not sent to the server, not synced to other devices, and not part of notifications. It leaves the phone only when the user sends it as a message. Drafts count as message text for `SEC-001`: they never appear in logs, traces, metrics, error texts or debug output. Only the message box and the chat list read them; search and other features do not.
+**Privacy.** Relay does not send a draft to the server or to other devices, and does not show it in notifications or search. Drafts count as message text for `SEC-001`.
 
-**Writing.** The app saves while the user types, and at once when the chat is left or the app goes to the background. While the storage works, a forced close, crash or power loss loses at most about the last three seconds of typing. Text up to 64 KiB is saved, which is more than the 8 KiB that can be sent, so a text that is still too long is not cut. Text with only whitespace is not a draft.
+**Durability.** A draft is kept up to the last completed save. Text typed after that can be lost when the app ends. If a save fails, the text stays in the message box and the app says that it is not saved.
 
-**Sending.** Putting the message into `pending_sends` and emptying the draft happen in one transaction. After any interruption the saved text is therefore either still a draft or a queued message, never both and never neither. The engine orders the writes with the revision number: a late, older save is ignored and cannot bring sent text back. The emptied row keeps only its number, no text.
+**One owner.** For each conversation and account, exactly one owner in the app reads, saves and sends the draft. The engine carries out its commands one after the other and refuses commands of an earlier owner.
 
-**Removal.** A draft is removed when it is sent, when the user empties the box, at every sign-out (also one forced from elsewhere) and by a confirmed reset (ADR-043). Each row is bound to the session that wrote it. Rows of an earlier session are never shown and are deleted when the database is next opened. So a sign-out that was interrupted cannot bring drafts back, not even for the same user. If the app ends during the sign-out and nobody signs in again, the encrypted row stays in the file but is not shown.
+**Sending.** Queueing the message and removing the draft are one transaction. The `client_message_id` is chosen before the first attempt and stored with the draft. A send whose result is unknown is repeated with the same id, so ADR-006 prevents a second message.
 
-**Failures.**
-- If a save fails, for example because the storage is full, the text stays in the box, the app says that it is not saved, and it tries again.
-- If the database is damaged, recovery copies the drafts it can read. That is an attempt only: drafts never block, delay or change the recovery of pending sends (`CE-025`), and a lost draft is no reason to keep damaged files. A damaged copy that is kept for other reasons (ADR-043) may still contain encrypted drafts; they are not shown.
-- An older app version refuses the newer database and changes nothing (`CE-024`).
+**Sign-out.** Before the engine reports a sign-out, and before the credentials are cleared, one transaction deletes the drafts and stores a mark for that session. This applies to every sign-out, also a forced or offline one. While the mark exists, late saves of that session are refused. If the same session is opened again after an interruption, its drafts are deleted before any can be read. Each draft also belongs to the session that wrote it and is never shown in another one. If this transaction can't be completed, the sign-out still proceeds.
 
-**Rule texts** changed with the first implementation pull request: `CE-022` gets the sentence "`relay-storage` also keeps the local-only table `drafts` (ADR-061)."; `CE-025` gets the sentence "Recovery SHOULD also copy readable `drafts` rows, and a failure to do so MUST NOT affect `pending_sends` (ADR-061)."
+**Meaning of "removed".** Sending, emptying the box, signing out and a confirmed reset (ADR-043) remove a draft from normal use. This is not a promise of physical erasure. Encrypted remains can stay in SQLite's write-ahead log, in retained copies of a damaged database (ADR-043), in the database file if the sign-out transaction failed, and in a device backup where the platform includes app data. Android backup is excluded; iOS has not been verified.
 
-This adds to ADR-010 and ADR-032 and changes none of their rules. The chat list may get an additional preview field for the draft.
+**Damaged database.** Recovery is unchanged and rescues pending sends (`CE-025`). Drafts may be lost.
+
+**Chat list.** This replaces one clause of ADR-032, Decision 2, first bullet: that the preview is "the newest pending send if one exists, otherwise the newest confirmed message". `last_message_preview` is still computed that way, and a separate field carries the draft's preview. The row shows the draft instead of `last_message_preview` only when the conversation has no unread messages and its newest item is not a failed send. The rest of ADR-032 stays in force, and the order of the list does not change.
+
+The first implementation pull request adds this sentence to `CE-022`: "`relay-storage` also keeps the local-only table `drafts` (ADR-061)." On acceptance, the status line of ADR-032 links here.
 
 ## Consequences
 
-- **Positive:** Unsent text survives closing the app, a crash and a restart. It can be neither sent twice nor lost by an interruption while sending. The server learns nothing new.
-- **Negative:** Unfinished thoughts are now stored, encrypted, on the phone until they are sent or removed. Typing causes small regular writes. The database holds more data that no resync can restore. After the update, an older app version can't open the database, as with every migration. Drafts differ between a user's devices.
+- **Positive:** Unsent text survives closing the app and restarting the phone. Repeating an uncertain send can't create a second message. The server learns nothing new.
+- **Negative:** Unfinished thoughts are stored on the phone, encrypted, until they are removed. Typing causes regular small writes that share the database with sending. A resync can't restore drafts. Every sign-out gets one more local step. If that step fails and the app also ends before the credentials are cleared, a draft can reappear when the same session is restored. An older app version can't open the migrated database (`CE-024`).
 
 ## Alternatives considered
 
-- **Memory only (today):** Simple and leaves no trace, but the text is lost whenever the phone ends the app.
-- **A file or the platform's preference store:** A second place to encrypt, clear and recover, no common transaction with `pending_sends`, and against `UID-033`.
-- **A draft as a `pending_sends` row with its own status:** One table less, but one mistake in a filter would send unfinished text.
-- **The existing `settings` table:** No migration, but message text would sit among technical values, without its own rules for removal and order.
-- **Sync drafts through the server:** Text follows the user to other devices, but the server would receive text that nobody decided to send.
-- **Keep drafts after sign-out:** Friendlier after a forced sign-out, but private text would wait on a phone that may have changed hands, and the sign-out dialog says that unsent text is removed.
+- **Memory only (today):** Simple and leaves no trace, but text is lost whenever the app ends.
+- **A file or the platform's preference store:** A second place to encrypt and clear, and no common transaction with `pending_sends`.
+- **A `pending_sends` row with its own status:** No new table, but one wrong filter would send unfinished text.
+- **Session binding without a sign-out mark:** Simpler, but an interrupted sign-out can restore the same session and show the draft again.
+- **Sync through the server:** Text follows the user to other devices, but the server would receive text nobody decided to send.
+- **Rescue drafts from a damaged database:** Loses less, but adds work to the recovery that protects pending sends.
 
 ## Revisit when
 
-- Drafts are to appear on several devices, or end-to-end encryption (ADR-013) makes syncing them possible without the server reading them.
-- Drafts get more than text, for example attachments or a reply reference.
-- Group conversations, an app lock or a second visible chat beside the list are added.
-- Measurements on a slow phone show that saving disturbs typing.
+- Drafts should appear on several devices, or contain more than text.
+- Losing drafts with a damaged database turns out to matter in practice.
+- Saving measurably slows typing or sending.
 
 ## Related rules
 
-- `docs/governance/01_decision_governance.md` (`DEC-001`, `DEC-003`, `DEC-004`, `DEC-011`)
-- `docs/governance/06_client_engine.md` (`CE-004`, `CE-008`, `CE-019`–`CE-027`)
-- `docs/governance/07_ui_structure.md` (`UIA-017`, `UIA-027`), `docs/governance/08_ui_design_and_decisions.md` (`UID-033`, `UID-042`, `UID-043`)
-- `docs/governance/09_security_privacy.md` (`SEC-001`, `SEC-026`, `SEC-046`)
-- `docs/governance/10_testing_quality.md` (`TST-014`)
-- ADR-010, ADR-022, ADR-032, ADR-043
+- `docs/governance/01_decision_governance.md` (`DEC-001`, `DEC-003`, `DEC-004`, `DEC-010`–`DEC-012`)
+- `docs/governance/06_client_engine.md` (`CE-008`, `CE-019`–`CE-027`, `CE-035`)
+- `docs/governance/07_ui_structure.md` (`UIA-017`), `docs/governance/08_ui_design_and_decisions.md` (`UID-033`, `UID-042`)
+- `docs/governance/09_security_privacy.md` (`SEC-001`, `SEC-026`)
+- ADR-006, ADR-010, ADR-032, ADR-043
