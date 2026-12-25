@@ -378,8 +378,7 @@ class ComposerController extends Notifier<ComposerState> {
     return result;
   }
 
-  /// Hands out the failure of the last send once, so two screens of this chat
-  /// (one still closing) don't both show it.
+  /// Hands out the failure of the last send once, so it is never shown twice.
   RelayFailure? takeFailure() {
     final failure = state.failure;
     if (failure != null) {

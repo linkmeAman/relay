@@ -32,15 +32,42 @@ class Composer extends ConsumerStatefulWidget {
 class _ComposerState extends ConsumerState<Composer> {
   late final TextEditingController _text;
 
+  /// The route this chat is in, and whether it was in front at the last look.
+  ModalRoute<Object?>? _route;
+  bool _wasInFront = true;
+
+  /// Whether nothing lies over this chat and it isn't closing.
+  bool get _inFront => _route?.isCurrent ?? true;
+
   ComposerController get _composer =>
       ref.read(composerProvider(widget.conversationId).notifier);
 
   @override
   void initState() {
     super.initState();
-    _text = TextEditingController(
-      text: ref.read(composerProvider(widget.conversationId)).text,
-    )..addListener(_onChanged);
+    final ComposerState(:text, :failure) = ref.read(
+      composerProvider(widget.conversationId),
+    );
+    _text = TextEditingController(text: text)..addListener(_onChanged);
+    if (failure != null) {
+      // From before this screen opened: it is not shown any more.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _composer.takeFailure();
+      });
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    final cameBack = _inFront && !_wasInFront;
+    _wasInFront = _inFront;
+    if (cameBack) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showFailure();
+      });
+    }
   }
 
   @override
@@ -59,8 +86,10 @@ class _ComposerState extends ConsumerState<Composer> {
   }
 
   /// Says why a send failed, also when an earlier screen of this chat sent it.
-  /// Only a failure that arrives while this screen is open gets here.
+  /// The message would show on whatever is in front, so while something lies
+  /// over this chat the failure waits, and a closing chat leaves it alone.
   void _showFailure() {
+    if (!_inFront) return;
     final failure = _composer.takeFailure();
     if (failure == null) return;
     RelaySnackbar.show(

@@ -182,8 +182,8 @@
   5. Tests: a repository failure keeps the text; an edit while sending survives; success clears it.
 - **Unsent text:**
   - `ComposerState` holds the text and the text being sent, outside the screen, one per conversation. The field's controller stays in the widget (UID-034).
-  - Text that isn't blank survives leaving the chat. Only spaces or line breaks are not kept.
-  - A send goes on when the chat is closed. Success removes the submitted text there; a failure keeps it. If the chat is open again when the send fails, its screen shows the usual snackbar, once. With no screen of this chat open there is no message; the text is simply still there on return. Until the send has ended, Send stays off for this chat, also after coming back.
+  - Text survives leaving the chat. Text with only whitespace is not kept.
+  - A send goes on when the chat is closed. Success removes the submitted text there; a failure keeps it. If the chat is open again when the send fails, its screen shows the usual snackbar, once. The snackbar shows only while this chat is in front. If something lies over the open chat, the snackbar waits until that has closed. If the chat is closing or closed, there is no message, then or later; the text is simply still there on return. Until the send has ended, Send stays off for this chat, also after coming back.
   - It is kept in memory only: never written to storage, never logged (SEC-001). It is gone when the app is closed, and nothing in the app promises otherwise. Persistent drafts are out of scope.
   - It ends with its account: any sign-out, a forced one too, a change of account and a confirmed reset of the local data remove it, even if the same user signs in again.
 
@@ -201,7 +201,7 @@
 - Jump-to-latest visibility and badge.
 - Send clears the field only after a successful result, and only the submitted text. Failure keeps the text; an edit during a send survives.
 - Failed-message Delete shows a confirmation and calls `discard`.
-- Unsent text: leave and return, a send that ends after leaving, a failure with the chat open again, deleting and typing again during a send, two chats, only spaces or line breaks, and every way the account can end.
+- Unsent text: leave and return, a send that ends after leaving, a failure with the chat open again, while it is closing and while it is covered, deleting and typing again during a send, two chats, text with only whitespace, and every way the account can end.
 - The byte limit.
 - Long-press: copy, and retry on failed.
 - The connection banner, including the `connectionFailed` threshold, retry button semantics/action and retained session.

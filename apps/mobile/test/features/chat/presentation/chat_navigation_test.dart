@@ -50,7 +50,8 @@ Future<GoRouter> _pump(
       GoRoute(
         path: AppRoutes.you,
         name: AppRoutes.youName,
-        builder: (context, state) => const Text('you route'),
+        // A page of its own, so a snackbar can show on it.
+        builder: (context, state) => const Scaffold(body: Text('you route')),
       ),
     ],
   );
@@ -431,6 +432,108 @@ void main() {
       expect(_composerText(tester), 'Hello there');
     });
 
+    testWidgets(
+      'a send that fails while the chat is closing shows no message',
+      (tester) async {
+        final repository = _twoChats()
+          ..sendGate = Completer<void>()
+          ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
+        await _pump(tester, AppRoutes.chats, repository: repository);
+
+        await _open(tester, 'alice');
+        await _type(tester, 'Hello there');
+        await _send(tester);
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        // Still on screen, moving away.
+        expect(find.byType(ConversationScreen), findsOneWidget);
+        repository.sendGate!.complete();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.byType(ConversationScreen), findsOneWidget);
+        expect(find.byType(SnackBar), findsNothing);
+        await tester.pumpAndSettle();
+        expect(find.byType(ConversationScreen), findsNothing);
+        expect(find.byType(SnackBar), findsNothing);
+
+        // Nor later: not on return, and not when a page over the chat closes.
+        await _open(tester, 'alice');
+        expect(find.byType(SnackBar), findsNothing);
+        expect(_composerText(tester), 'Hello there');
+        final chat = tester.element(find.byType(ConversationScreen));
+        unawaited(GoRouter.of(chat).pushNamed(AppRoutes.youName));
+        await tester.pumpAndSettle();
+        GoRouter.of(chat).pop();
+        await tester.pumpAndSettle();
+        expect(find.byType(SnackBar), findsNothing);
+      },
+    );
+
+    for (final (name, settled) in [
+      ('covered', true),
+      ('being covered', false),
+    ]) {
+      testWidgets('a send that fails while the chat is $name says so once, '
+          'after the page over it has closed', (tester) async {
+        final repository = _twoChats()
+          ..sendGate = Completer<void>()
+          ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
+        final router = await _pump(
+          tester,
+          AppRoutes.chats,
+          repository: repository,
+        );
+
+        await _open(tester, 'alice');
+        await _type(tester, 'Hello there');
+        await _send(tester);
+        unawaited(router.pushNamed(AppRoutes.youName));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        if (settled) await tester.pumpAndSettle();
+        repository.sendGate!.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('you route'), findsOneWidget);
+        expect(find.byType(SnackBar), findsNothing);
+
+        router.pop();
+        await tester.pumpAndSettle();
+        expect(find.byType(SnackBar), findsOneWidget);
+        expect(_composerText(tester), 'Hello there');
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        expect(find.byType(SnackBar), findsNothing);
+      });
+    }
+
+    testWidgets('a send that fails under a dialog says so after it closed', (
+      tester,
+    ) async {
+      final repository = _twoChats()
+        ..sendGate = Completer<void>()
+        ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello there');
+      await _send(tester);
+      final chat = tester.element(find.byType(ConversationScreen));
+      unawaited(
+        showDialog<void>(context: chat, builder: (_) => const Text('dialog')),
+      );
+      await tester.pumpAndSettle();
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('dialog'), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+
+      Navigator.of(chat, rootNavigator: true).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(_composerText(tester), 'Hello there');
+    });
+
     testWidgets('each failed send says so, in the same chat again', (
       tester,
     ) async {
@@ -493,7 +596,11 @@ void main() {
       expect(_composerText(tester), 'For Alice');
     });
 
-    for (final (name, text) in [('spaces', '   '), ('line breaks', '\n \n')]) {
+    for (final (name, text) in [
+      ('spaces', '   '),
+      ('line breaks', '\n \n'),
+      ('tabs', '\t\t'),
+    ]) {
       testWidgets('only $name are not kept', (tester) async {
         await _pump(tester, AppRoutes.chats, repository: _twoChats());
 
