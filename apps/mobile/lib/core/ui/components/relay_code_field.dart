@@ -163,6 +163,18 @@ class _RelayCodeFieldState extends State<RelayCodeField>
       autofillHints: const [AutofillHints.oneTimeCode],
       inputFormatters: [RelayCodeFormatter(widget.length)],
       showCursor: false,
+      // Flutter scrolls to the caret, a tiny line at the top of the boxes; ask
+      // for the boxes and the error row under them too (UID-011).
+      scrollPadding: EdgeInsets.only(
+        top: RelaySpacing.sm,
+        bottom:
+            RelaySize.field +
+            RelaySpacing.sm +
+            (error == null
+                ? 0
+                : MediaQuery.textScalerOf(context)
+                      .scale(RelaySize.fieldErrorText)),
+      ),
       enableInteractiveSelection: false,
       autocorrect: false,
       enableSuggestions: false,

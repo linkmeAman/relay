@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens/relay_layout.dart';
+import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
 import 'relay_app_bar.dart';
 
@@ -16,7 +19,10 @@ enum RelayContentWidth {
 /// Shared page shell (`design/11` §4): a [RelayAppBar], an optional banner
 /// under it, safe areas, keyboard-aware scrolling, the content centred at its
 /// [width] with its gutter, and an optional pinned [bottomBar] for the screen's
-/// hero action, lifted above the keyboard with `lg` padding. With [scroll]
+/// hero action, lifted above the keyboard with `lg` padding. The bar takes at
+/// most half the page and scrolls inside itself; over the keyboard on a very
+/// low page it takes less, so the focused field still fits, and without room
+/// for a button it is not there until the keyboard closes. With [scroll]
 /// false the child owns the layout (for lists that scroll themselves).
 class RelayScaffold extends StatelessWidget {
   const RelayScaffold({
@@ -63,6 +69,33 @@ class RelayScaffold extends StatelessWidget {
     RelayContentWidth.list => RelaySpacing.lg,
   };
 
+  static const double _barTop = RelaySpacing.sm;
+  static const double _barBottom = RelaySpacing.lg;
+
+  /// The lowest [bottomBar] that shows a whole touch target (UID-008).
+  static const double _minBarHeight = _barTop + RelaySize.touch + _barBottom;
+
+  /// The tallest [bottomBar] on a page of [height]: half of it. With the
+  /// keyboard open it leaves one field its room: always the field itself and a
+  /// line of text around the caret, and the error row under it as long as the
+  /// bar still shows a touch target. When even that does not fit, it is 0: the
+  /// form gets the room, and no strip of a button is left to tap.
+  double _maxBarHeight(BuildContext context, double height) {
+    final half = height / 2;
+    if (MediaQuery.viewInsetsOf(context).bottom == 0) return half;
+    final text = MediaQuery.textScalerOf(context);
+    final line = text.scale(RelaySpacing.xl);
+    final error = RelaySpacing.xs + text.scale(RelaySize.fieldErrorText);
+    final overField = height - RelaySize.field - line;
+    // The field's own line of text grows with the scale, too.
+    final overError = overField + RelaySpacing.xl - error;
+    final bar = math.min(
+      half,
+      math.min(overField, math.max(overError, _minBarHeight)),
+    );
+    return bar < _minBarHeight ? 0 : bar;
+  }
+
   Widget _column(Widget content) {
     return Center(
       child: ConstrainedBox(
@@ -104,28 +137,48 @@ class RelayScaffold extends StatelessWidget {
             ?topBanner,
             Expanded(
               child: LayoutBuilder(
-                builder: (context, constraints) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(child: content),
-                    if (bottomBar != null)
+                builder: (_, constraints) {
+                  if (bottomBar == null) return content;
+                  // The outer context: Scaffold hides the keyboard inset from
+                  // its body.
+                  final barHeight = _maxBarHeight(
+                    context,
+                    constraints.maxHeight,
+                  );
+                  final padding = EdgeInsets.fromLTRB(
+                    _gutter,
+                    _barTop,
+                    _gutter,
+                    _barBottom,
+                  );
+                  // Without room it stays in the tree, to keep its state.
+                  final outOfReach = barHeight == 0;
+                  // Focus moves by position, and what is scrolled out of view
+                  // in one area lies behind the other: keep the two apart
+                  // (UID-010).
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: FocusTraversalGroup(child: content)),
+                      // Keep the form reachable while a tall footer scrolls.
                       ConstrainedBox(
-                        constraints: BoxConstraints(
-                          // Keep the form reachable while a tall footer scrolls.
-                          maxHeight: constraints.maxHeight / 2,
-                        ),
-                        child: SingleChildScrollView(
-                          padding: EdgeInsets.fromLTRB(
-                            _gutter,
-                            RelaySpacing.sm,
-                            _gutter,
-                            RelaySpacing.lg,
+                        constraints: BoxConstraints(maxHeight: barHeight),
+                        child: ExcludeFocus(
+                          excluding: outOfReach,
+                          child: ExcludeSemantics(
+                            excluding: outOfReach,
+                            child: FocusTraversalGroup(
+                              child: SingleChildScrollView(
+                                padding: padding,
+                                child: _column(bottomBar),
+                              ),
+                            ),
                           ),
-                          child: _column(bottomBar),
                         ),
                       ),
-                  ],
-                ),
+                    ],
+                  );
+                },
               ),
             ),
           ],

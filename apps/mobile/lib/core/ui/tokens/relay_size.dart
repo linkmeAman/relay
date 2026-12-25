@@ -25,6 +25,10 @@ abstract final class RelaySize {
   static const double field = 56;
   static const double codeBoxWidth = 48;
 
+  /// Height of three lines of error text (`bodySmall`), the longest a field
+  /// shows on a small phone at 200% text; scale it with the text.
+  static const double fieldErrorText = 48;
+
   /// Chat row minimum height; settings row heights.
   static const double chatRow = 76;
   static const double settingsRow = 56;

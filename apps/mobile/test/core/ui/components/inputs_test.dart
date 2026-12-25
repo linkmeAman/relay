@@ -165,6 +165,189 @@ void main() {
       expect(find.text('That handle is taken'), findsOneWidget);
     });
 
+    testWidgets('only an error asks for more room when scrolled into view', (
+      tester,
+    ) async {
+      EdgeInsets room() =>
+          tester.widget<TextField>(find.byType(TextField)).scrollPadding;
+      Widget field(String? error) => RelayTextField(
+        label: 'Handle',
+        error: error,
+        controller: TextEditingController(),
+      );
+      await tester.pumpWidget(harness(field(null)));
+      expect(room(), const TextField().scrollPadding);
+
+      await tester.pumpWidget(harness(field('That handle is taken')));
+      expect(
+        room().bottom,
+        greaterThan(const TextField().scrollPadding.bottom),
+      );
+    });
+
+    group('the scroll to the focused field on a new error', () {
+      late ScrollController scroll;
+      late List<FocusNode> focus;
+      late List<TextEditingController> text;
+
+      setUp(() {
+        scroll = ScrollController();
+        focus = [FocusNode(), FocusNode()];
+        text = [TextEditingController(), TextEditingController()];
+      });
+      tearDown(() {
+        scroll.dispose();
+        for (final item in [...focus, ...text]) {
+          item.dispose();
+        }
+      });
+
+      /// Two fields in a 200 dp high page; [gap] dp between them.
+      Widget page({String? first, String? second, double gap = 0}) => harness(
+        scroll: false,
+        Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            height: 200,
+            child: SingleChildScrollView(
+              controller: scroll,
+              child: Column(
+                children: [
+                  const SizedBox(height: 90),
+                  for (final (i, error) in [first, second].indexed) ...[
+                    if (i == 1) SizedBox(height: gap),
+                    RelayTextField(
+                      label: 'Field $i',
+                      controller: text[i],
+                      focusNode: focus[i],
+                      error: error,
+                    ),
+                  ],
+                  const SizedBox(height: 600),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      testWidgets('happens once for two errors at the same time', (
+        tester,
+      ) async {
+        await tester.pumpWidget(page());
+        focus[1].requestFocus();
+        await tester.pumpAndSettle();
+        var moves = 0;
+        scroll.addListener(() => moves++);
+        await tester.pumpWidget(page(first: 'Wrong', second: 'Wrong'));
+        await tester.pumpAndSettle();
+        expect(moves, 1);
+        expect(tester.getRect(find.text('Wrong').last).bottom, lessThan(200.1));
+
+        // The user scrolls away; the same errors never pull the page back.
+        scroll.jumpTo(300);
+        await tester.pumpWidget(page(first: 'Wrong', second: 'Wrong'));
+        await tester.pumpAndSettle();
+        expect(scroll.offset, 300);
+      });
+
+      testWidgets('is dropped when the focus has moved on', (tester) async {
+        await tester.pumpWidget(page(gap: 400));
+        focus[0].requestFocus();
+        await tester.pumpAndSettle();
+        final before = scroll.offset;
+        // Runs in the same frame, before the field's own callback.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          focus[1].requestFocus();
+          FocusManager.instance.applyFocusChangesIfNeeded();
+        });
+        await tester.pumpWidget(page(first: 'Wrong', gap: 400));
+        expect(scroll.offset, before);
+      });
+
+      testWidgets('is dropped when the field is gone', (tester) async {
+        var error = false;
+        var gone = false;
+        late StateSetter update;
+        await tester.pumpWidget(
+          harness(
+            scroll: false,
+            Align(
+              alignment: Alignment.topCenter,
+              child: SizedBox(
+                height: 200,
+                child: SingleChildScrollView(
+                  controller: scroll,
+                  child: StatefulBuilder(
+                    builder: (context, setState) {
+                      update = setState;
+                      return Column(
+                        children: [
+                          const SizedBox(height: 60),
+                          if (!gone)
+                            RelayTextField(
+                              key: const ValueKey('gone'),
+                              label: 'Field 0',
+                              controller: text[0],
+                              error: error ? 'Wrong' : null,
+                            ),
+                          RelayTextField(
+                            key: const ValueKey('focused'),
+                            label: 'Field 1',
+                            controller: text[1],
+                            focusNode: focus[1],
+                          ),
+                          const SizedBox(height: 600),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        focus[1].requestFocus();
+        await tester.pumpAndSettle();
+        final before = scroll.offset;
+
+        // In the frame that shows the error, the field is removed after layout
+        // and before the correction it has queued.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          update(() => gone = true);
+          tester.binding.buildOwner!
+            ..buildScope(tester.binding.rootElement!)
+            ..finalizeTree();
+          expect(find.text('Field 0'), findsNothing);
+          expect(focus[1].hasPrimaryFocus, isTrue);
+          tester.binding.rootPipelineOwner.flushLayout();
+          // Now only a scroll could show the focused field whole.
+          scroll.jumpTo(100);
+        });
+        update(() => error = true);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(scroll.offset, 100, reason: 'was $before');
+      });
+
+      testWidgets('is dropped while the user drags', (tester) async {
+        await tester.pumpWidget(page());
+        focus[1].requestFocus();
+        await tester.pumpAndSettle();
+        final drag = await tester.startGesture(const Offset(400, 20));
+        await drag.moveBy(const Offset(0, -30));
+        await drag.moveBy(const Offset(0, -270));
+        await tester.pump();
+        final held = scroll.offset;
+        expect(held, greaterThan(200));
+        expect(focus[1].hasFocus, isTrue);
+        await tester.pumpWidget(page(first: 'Wrong'));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(scroll.offset, held);
+        await drag.up();
+      });
+    });
+
     testWidgets('an error is an icon plus text, never color alone', (
       tester,
     ) async {
