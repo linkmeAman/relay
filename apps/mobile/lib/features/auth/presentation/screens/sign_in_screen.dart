@@ -179,22 +179,14 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
                 ? null
                 : () => context.pushReplacementNamed(AppRoutes.signUpName),
           ),
-          // One screen does both; each has its own label (design/13 §5).
-          Wrap(
-            alignment: WrapAlignment.center,
-            children: [
-              for (final label in [
-                l10n.signInEnterCode,
-                l10n.actionSendNewCode,
-              ])
-                RelayButton(
-                  label: label,
-                  variant: RelayButtonVariant.text,
-                  onPressed: busy
-                      ? null
-                      : () => context.pushNamed(AppRoutes.verifyEmailName),
-                ),
-            ],
+          // Always offered; that screen also sends a new code (design/13 §5).
+          RelayButton(
+            label: l10n.signInEnterCode,
+            variant: RelayButtonVariant.text,
+            expand: true,
+            onPressed: busy
+                ? null
+                : () => context.pushNamed(AppRoutes.verifyEmailName),
           ),
           ServerChip(releaseMode: widget.releaseMode, enabled: !busy),
         ],

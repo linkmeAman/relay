@@ -1155,7 +1155,7 @@ abstract class AppLocalizations {
   /// Opens Verify email from Sign in and from the reset success state; always offered (design/13 §5, §8).
   ///
   /// In en, this message translates to:
-  /// **'Enter email code'**
+  /// **'Verify email'**
   String get signInEnterCode;
 
   /// Success banner on Sign in after sign-up verified the email but the automatic sign-in failed (design/13 §4.5, §5).

@@ -164,7 +164,8 @@ void main() {
 
     expect(app.auth.loginCalls, 0);
     expect(app.auth.verifyCalls, 0);
-    await tester.tap(find.widgetWithText(TextButton, 'Enter email code'));
+    expect(find.text('Enter email code'), findsNothing);
+    await tester.tap(find.widgetWithText(TextButton, 'Verify email'));
     await tester.pumpAndSettle();
     expect(app.location, '/verify-email?email=alice%40example.com');
   });

@@ -200,7 +200,7 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 │                          │
 │ [        Sign in       ] │   bottomBar primary large
 │  New here? Create account│   RelayButton.text
-│  Enter email code / Send a new code   RelayButton.text (small)
+│       Verify email       │   RelayButton.text
 │   ⓢ relay.example.com ›  │   server chip
 └──────────────────────────┘
 ```
@@ -212,7 +212,7 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 | Password | `RelayTextField(label: fieldPassword, obscure, toggle, autofill [password], action done → submit)` |
 | Forgot | `actionForgotPassword` "Forgot password?" → `pushNamed(forgotPassword)` |
 | Create account | `RelayButton.text` `signInCreateAccount` "New here? Create account" → `pushReplacementNamed(signUp)` |
-| Verify link | two `RelayButton.text`: `signInEnterCode` “Enter email code” / `actionSendNewCode` “Send a new code”, both → `pushNamed(verifyEmail)`; always available independently of login outcome, asking for email locally and never probing account state |
+| Verify link | one `RelayButton.text`: `signInEnterCode` “Verify email” → `pushNamed(verifyEmail)`, where “Send me a code” is there at once (§6); always available independently of login outcome, asking for email locally and never probing account state |
 | Server chip | the same chip and sheet as Welcome (§2–3) |
 | CTA | `actionSignIn` "Sign in" → `login`. Busy state on the button. |
 | Errors (banner above the fields) | `invalid_credentials` → `errorInvalidCredentials` "Wrong username or password." · `device_limit` → `errorDeviceLimit` "You're signed in on 5 devices, the most Relay allows. Remove one from another phone (You → Devices), or reset your password to sign out everywhere." plus action "Reset password" → `pushNamed(forgotPassword)` · `invalid_request` → field-level local validation (shouldn't reach the server) · `network` → `errorServerUnreachable` plus a "Server" action · `internal` → `errorGeneric` |
@@ -253,7 +253,7 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
   - `RelayIllustration.success`.
   - `resetDoneTitle` "Password updated".
   - `resetDoneBody` “Password updated. If you haven't verified your email, enter a verification code and choose your sign-in password to finish.”
-  - CTA "Sign in" → `goNamed(signIn)`; offer verification to everyone via `signInEnterCode` “Enter email code” → `verifyEmail` without probing account state. Reset never verifies/claims a handle, auto-signs in a pending account or skips verification password entry.
+  - CTA "Sign in" → `goNamed(signIn)`; offer verification to everyone via `signInEnterCode` “Verify email” → `verifyEmail` without probing account state. Reset never verifies/claims a handle, auto-signs in a pending account or skips verification password entry.
 - **Errors:** `invalid_code` → `errorInvalidCode` (shake, clear only the code, show "Send a new code"); `invalid_request` → `validationPasswordLength`; `network`; `internal`.
 
 ## 9. RestoreScreen (`/restore`)
