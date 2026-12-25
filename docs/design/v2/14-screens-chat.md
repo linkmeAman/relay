@@ -4,7 +4,7 @@
 
 - **`ChatRepository` additions** (data layer, behind the `ChatBridgeApi` seam):
   - `Future<ConversationSummary?> conversation(String id)`, from bridge `chat_conversation`
-  - `Stream<ConversationSummary?> watchConversation(String id)`: the same stored row now, and again after every `conversations` change and after a resync. It reads this phone only and never asks the server. It does not follow `messages` and `pending` changes, so its preview can be behind. The first read that fails is an error; a later one changes nothing, and the next change reads again.
+  - `Stream<ConversationSummary?> watchConversation(String id)`: the same stored row now, and again after a `conversations` change or a resync. Changes that arrive during a read lead to one more read, so the last state always comes. It reads this phone only and never asks the server. It does not follow `messages` and `pending` changes, so its preview can be behind. The first read that fails is an error; a later one changes nothing, and the next change reads again.
   - `Future<void> markRead(String conversationId, int upToSequence)`, from bridge `chat_mark_read`
   - `Stream<String?> watchMyHandle()`. It emits `account_me_cached()` first, then calls `account_me()` to refresh, and re-reads the cache on each `me` change event (ADR-031 engine persistence). There's no Dart-side cache (UIA-028). Exposed through `myHandleProvider` (a `StreamProvider.autoDispose`).
   - `Future<void> discard(String conversationId, String clientMessageId)`, from bridge `chat_discard` (failed sends only)

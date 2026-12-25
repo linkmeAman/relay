@@ -300,23 +300,34 @@ class BridgeChatRepository implements ChatRepository {
   /// Attached before the first read, like [watchConversations]. A change of
   /// messages or pending sends touches neither the name nor the start of a
   /// chat, and the engine announces what else it stored as `conversations`.
+  /// However many changes arrive during a read, one more read follows it.
   Stream<ConversationSummary?> _watchConversation(
     String conversationId,
   ) async* {
     await _ensureConfigured();
     final reads = StreamController<void>();
+    // Whether a read waits that has not started: it will see every change so
+    // far. The read under way may have missed the last one.
+    var waiting = false;
     final subscription = _invalidations
         .where(
           (invalidation) =>
               invalidation.kind == 'conversations' ||
               invalidation.kind == _resyncAll,
         )
-        .listen((_) => reads.add(null));
+        .listen((_) {
+          if (waiting) return;
+          waiting = true;
+          reads.add(null);
+        });
     try {
       yield await conversation(conversationId);
       // A short restart of the engine must not take away what is on screen.
       yield* reads.stream
-          .asyncMap((_) => conversation(conversationId))
+          .asyncMap((_) {
+            waiting = false;
+            return conversation(conversationId);
+          })
           .handleError((Object _) {}, test: (_) => !_accountEnded);
     } finally {
       await subscription.cancel();

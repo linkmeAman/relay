@@ -1202,11 +1202,12 @@ void main() {
 
   group('watchConversation', () {
     late List<Object?> events;
+    late StreamSubscription<ConversationSummary?> subscription;
 
     /// The start of the chat in each answer, or what was sent instead.
     void watch() {
       events = [];
-      final subscription = repository
+      subscription = repository
           .watchConversation('c-1')
           .listen(
             (chat) => events.add(chat == null ? 'no chat' : chat.startedAt),
@@ -1303,6 +1304,90 @@ void main() {
         expect(events, [null, start]);
       },
     );
+
+    /// Five changes in a row; the last one leaves [start] in the store.
+    Future<void> burst() async {
+      for (var day = 7; day >= 3; day -= 1) {
+        store('2026-05-0${day}T08:00:00Z');
+        await pumpEventQueue();
+      }
+    }
+
+    /// A watcher whose read is under way, the first one or one after a change.
+    Future<Completer<void>> blockedRead({required bool first}) async {
+      api.summaries = [summary()];
+      if (!first) {
+        watch();
+        await pumpEventQueue();
+        expect(events, [null]);
+        api.conversationCalls = 0;
+      }
+      final gate = api.conversationGate = Completer<void>();
+      first ? watch() : api.emitChange('conversations');
+      await pumpEventQueue();
+      expect(api.conversationCalls, 1);
+      events.clear();
+      return gate;
+    }
+
+    for (final first in [true, false]) {
+      final read = first ? 'the first read' : 'a later read';
+
+      test(
+        'a burst during $read is one more read, of the last state',
+        () async {
+          final gate = await blockedRead(first: first);
+          await burst();
+          expect(api.conversationCalls, 1);
+          gate.complete();
+          await pumpEventQueue();
+          expect(events, [null, start]);
+          expect(api.conversationCalls, 2);
+
+          // The next burst starts over.
+          final next = api.conversationGate = Completer<void>();
+          await burst();
+          expect(api.conversationCalls, 3);
+          next.complete();
+          await pumpEventQueue();
+          expect(events.last, start);
+          expect(api.conversationCalls, 4);
+        },
+      );
+
+      test('nothing follows when $read outlives its listener', () async {
+        final gate = await blockedRead(first: first);
+        await burst();
+        unawaited(subscription.cancel());
+        await burst();
+        gate.complete();
+        await pumpEventQueue();
+        expect(events, isEmpty);
+        expect(api.conversationCalls, 1);
+        expect(api.isFollowed, isFalse);
+      });
+
+      test('nothing follows when $read outlives its account', () async {
+        final gate = await blockedRead(first: first);
+        await burst();
+        repository.endAccount();
+        await burst();
+        gate.complete();
+        await pumpEventQueue();
+        expect(events, isEmpty);
+        expect(api.conversationCalls, 1);
+        expect(api.isFollowed, isFalse);
+      });
+    }
+
+    test('a later read that fails behind a burst leaves one more', () async {
+      final gate = await blockedRead(first: false);
+      await burst();
+      gate.completeError(failed);
+      await pumpEventQueue();
+      expect(events, [start]);
+      expect(api.conversationCalls, 2);
+    });
   });
 
   test('markRead passes the sequence to the bridge as is', () async {
