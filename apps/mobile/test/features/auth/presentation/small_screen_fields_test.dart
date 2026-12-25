@@ -413,6 +413,20 @@ void main() {
       _expectVisible(tester, find.text('This is required.'));
     });
 
+    testWidgets('${view.label}: going back to a field with an error shows '
+        'both', (tester) async {
+      await _open(tester, view, AppRoutes.signIn);
+      await _type(tester, authField('Username'), 'alice');
+      await tester.tap(authCta('Sign in'));
+      await _rest(tester);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await _rest(tester);
+      await tester.showKeyboard(authField('Password'));
+      await _slide(tester, view.inset);
+      _expectField(tester, authField('Password'));
+      _expectVisible(tester, find.text('This is required.'));
+    });
+
     testWidgets('${view.label}: an email error keeps the focused code boxes '
         'in view', (tester) async {
       await _open(tester, view, AppRoutes.verifyEmail);
