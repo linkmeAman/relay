@@ -264,11 +264,14 @@ pub async fn account_lookup(handle: String) -> Result<User, BridgeError> {
     })
     .await
 }
-/// Revoke this device and sign out, including already-revoked sessions.
-pub async fn account_logout() -> Result<(), BridgeError> {
+/// Revoke this device and sign out of the session named, including already-revoked sessions.
+/// With another session signed in, it is refused with `not_signed_in` and nothing is done: a
+/// late call must not end the next session.
+pub async fn account_logout(session_id: String) -> Result<(), BridgeError> {
     guard_async(async {
+        let session_id = session_id.parse().map_err(|_| CoreError::InvalidInput)?;
         let _switch = super::ACCOUNT_SWITCH.write().await;
-        Ok(service()?.logout().await?)
+        Ok(service()?.logout_session(session_id).await?)
     })
     .await
 }

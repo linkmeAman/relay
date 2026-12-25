@@ -46,8 +46,10 @@ Future<void>  accountRevokeDevice({required String id }) => RustLib.instance.api
 /// Resolve a verified handle.
 Future<User>  accountLookup({required String handle }) => RustLib.instance.api.crateApiAccountAccountLookup(handle: handle);
 
-/// Revoke this device and sign out, including already-revoked sessions.
-Future<void>  accountLogout() => RustLib.instance.api.crateApiAccountAccountLogout();
+/// Revoke this device and sign out of the session named, including already-revoked sessions.
+/// With another session signed in, it is refused with `not_signed_in` and nothing is done: a
+/// late call must not end the next session.
+Future<void>  accountLogout({required String sessionId }) => RustLib.instance.api.crateApiAccountAccountLogout(sessionId: sessionId);
 
 /// Request a password-reset email without revealing account existence.
 Future<void>  accountForgotPassword({required String email }) => RustLib.instance.api.crateApiAccountAccountForgotPassword(email: email);

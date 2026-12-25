@@ -355,7 +355,7 @@ fn a_hanging_save_does_not_hold_up_a_sign_out_or_its_local_step() {
     });
     let saving = Hanging::start(&world, async move { save(ticket, "late").await });
     run(async {
-        account_logout().await.unwrap();
+        account_logout(session_id(3)).await.unwrap();
         assert_eq!(account_whoami().await.unwrap_err().code, "not_signed_in");
     });
     saving.release();
@@ -365,6 +365,27 @@ fn a_hanging_save_does_not_hold_up_a_sign_out_or_its_local_step() {
     run(async {
         sign_in(3).await;
         assert_eq!(stored_text().await, "");
+    });
+}
+
+/// The call of an app side that is gone may still wait when the next session begins.
+#[test]
+fn a_late_sign_out_for_an_ended_session_leaves_the_next_one_alone() {
+    let _world = World::signed_in("late-sign-out");
+    run(async {
+        sign_in(4).await;
+        let ticket = draft_open(CHAT.into()).await.unwrap().ticket;
+        assert_eq!(save(ticket, "next").await, Ok(DraftSaveResult::Saved));
+
+        let late = account_logout(session_id(3)).await;
+        assert_eq!(late.unwrap_err().code, "not_signed_in");
+        assert_eq!(account_whoami().await.unwrap().session_id, session_id(4));
+        assert_eq!(stored_text().await, "next");
+
+        account_logout(session_id(4)).await.unwrap();
+        assert_eq!(account_whoami().await.unwrap_err().code, "not_signed_in");
+        // Ended already, so there is nothing left to do.
+        account_logout(session_id(4)).await.unwrap();
     });
 }
 

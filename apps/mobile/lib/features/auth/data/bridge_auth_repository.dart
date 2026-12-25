@@ -202,16 +202,18 @@ class BridgeAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<void> logout({required String serverUrl}) async {
+  Future<void> logout({
+    required String serverUrl,
+    required String sessionId,
+  }) async {
     await _engineService.ensureStarted(serverUrl);
-    await _logout();
+    await signOutRunningEngine(sessionId: sessionId);
   }
 
   @override
-  Future<void> signOutRunningEngine() => _logout();
-
-  Future<void> _logout() => guardBridgeCall(
-    bridge_account.accountLogout,
-    unwrapBridgeError: _unwrapBridgeError,
-  );
+  Future<void> signOutRunningEngine({required String sessionId}) =>
+      guardBridgeCall(
+        () => bridge_account.accountLogout(sessionId: sessionId),
+        unwrapBridgeError: _unwrapBridgeError,
+      );
 }

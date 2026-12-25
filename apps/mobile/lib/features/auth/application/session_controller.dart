@@ -549,11 +549,11 @@ class SessionController extends Notifier<SessionState> {
       final engine = ref.read(engineServiceProvider);
       // Best-effort lookup: a secure-store read failure must not abort
       // local clearing, leaving the stored session untouched.
-      var hasSession = state.identity != null;
+      var sessionId = state.identity?.sessionId;
       var sessionUnreadable = false;
-      if (!hasSession) {
+      if (sessionId == null) {
         try {
-          hasSession = await store.readSession() != null;
+          sessionId = (await store.readSession())?.sessionId;
         } on Object catch (error) {
           sessionUnreadable = true;
           debugPrint(
@@ -562,8 +562,8 @@ class SessionController extends Notifier<SessionState> {
         }
       }
       // An unreadable session may still be open in the engine.
-      var revoked = !hasSession && !sessionUnreadable;
-      if (hasSession) {
+      var revoked = sessionId == null && !sessionUnreadable;
+      if (sessionId != null) {
         String? serverUrl;
         try {
           serverUrl =
@@ -581,7 +581,9 @@ class SessionController extends Notifier<SessionState> {
         if (run != _restoreRun) return;
         if (serverUrl != null && serverUrl.isNotEmpty) {
           try {
-            await ref.read(authRepositoryProvider).logout(serverUrl: serverUrl);
+            await ref
+                .read(authRepositoryProvider)
+                .logout(serverUrl: serverUrl, sessionId: sessionId);
             revoked = true;
           } on Object {
             // Local sign-out proceeds even when the server is unreachable.
@@ -590,8 +592,10 @@ class SessionController extends Notifier<SessionState> {
       }
       if (run != _restoreRun) return;
       if (!revoked) {
-        await (_engineEnding ??= _endEngineSession(engine)
-            .whenComplete(() => _engineEnding = null));
+        await (_engineEnding ??= _endEngineSession(
+          engine,
+          sessionId,
+        ).whenComplete(() => _engineEnding = null));
       }
       var credentialsNotCleared = false;
       if (run != _restoreRun) return;
@@ -642,7 +646,9 @@ class SessionController extends Notifier<SessionState> {
   ///
   /// A call still open at the limit can't reach the next session: the call is
   /// with the engine when it returns its future, and the stop ends it.
-  Future<void> _endEngineSession(EngineService? engine) async {
+  ///
+  /// [meant] is the session to end when the engine can't say which one it holds.
+  Future<void> _endEngineSession(EngineService? engine, String? meant) async {
     final answered = Completer<void>();
     void answer() {
       if (!answered.isCompleted) answered.complete();
@@ -650,13 +656,20 @@ class SessionController extends Notifier<SessionState> {
 
     var inTime = true;
     Future<bool> signOut() async {
-      if (!await _engineHoldsSession()) return true;
+      var sessionId = meant;
+      try {
+        final held = await ref.read(authRepositoryProvider).signedInIdentity();
+        if (held == null) return true;
+        sessionId = held.sessionId;
+      } on Object {
+        // It is treated as still signed in.
+      }
       // No wait between this check and the call.
-      if (!inTime) return false;
+      if (!inTime || sessionId == null) return false;
       unawaited(
         ref
             .read(authRepositoryProvider)
-            .signOutRunningEngine()
+            .signOutRunningEngine(sessionId: sessionId)
             .then((_) => answer(), onError: (Object _) => answer()),
       );
       await answered.future;

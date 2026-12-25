@@ -63,7 +63,7 @@ class _Engine extends FakeRustLibApi {
       return bridge_account.Identity(
         userId: user,
         deviceId: 'device-$user',
-        sessionId: 'session-$user',
+        sessionId: _sessionId,
       );
     };
     onLogin = ({required handle, required password}) async {
@@ -75,9 +75,12 @@ class _Engine extends FakeRustLibApi {
         refreshToken: 'refresh-token-456',
       );
     };
-    onLogout = () async {
+    onLogout = ({required sessionId}) async {
       _ask('logout');
       await _late(logoutGate);
+      if (user != null && sessionId != _sessionId) {
+        throw const bridge.BridgeError(code: 'not_signed_in', message: '');
+      }
       user = null;
     };
     onMe = () async => _me;
@@ -152,6 +155,7 @@ class _Engine extends FakeRustLibApi {
   }
 
   String? user = 'user-1';
+  String get _sessionId => user == 'user-1' ? 'session-1' : 'session-$user';
 
   /// What the chat partner of user-1 is called.
   String alice = 'alice';
@@ -676,6 +680,33 @@ void main() {
     await world.openNext();
     await world.expectNextUntouched();
     expect(world.engine.asked, [('user-1', 'logout')]);
+  });
+
+  testWidgets('a sign-out still on its way to the engine leaves the session of '
+      'the next user alone', (tester) async {
+    final world = _World(tester);
+    await world.start();
+    final gate = world.engine.logoutGate = _Gate();
+    final controller = world.container.read(sessionControllerProvider.notifier);
+    final signedOut = controller.logout();
+    await tester.pumpAndSettle();
+    expect(gate.entered, isTrue);
+
+    // The session ends for another reason, and the next one begins.
+    world.engine.user = null;
+    final signedIn = controller.login(
+      serverUrl: _server,
+      handle: 'bob',
+      password: 'password123',
+    );
+    await tester.pumpAndSettle();
+    expect(await signedIn, isTrue);
+
+    gate.open();
+    await signedOut;
+    expect(world.engine.user, 'user-2');
+    expect(world.session.status, SessionStatus.signedIn);
+    expect(world.session.identity?.userId, 'user-2');
   });
 
   // The engine deletes the drafts before it ends the session, so a sign-out can

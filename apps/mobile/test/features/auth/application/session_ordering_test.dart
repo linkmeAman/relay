@@ -70,9 +70,12 @@ class _NativeSessionAuth extends FakeAuthRepository {
   }
 
   @override
-  Future<void> logout({required String serverUrl}) async {
+  Future<void> logout({
+    required String serverUrl,
+    required String sessionId,
+  }) async {
     revoke();
-    await super.logout(serverUrl: serverUrl);
+    await super.logout(serverUrl: serverUrl, sessionId: sessionId);
   }
 }
 
