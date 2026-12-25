@@ -133,6 +133,9 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   String openDirectResult = 'c-1';
   String? openedHandle;
+
+  /// When set, `openDirect` waits on it before it answers.
+  Completer<void>? openDirectGate;
   final List<({String conversationId, String body})> sent = [];
   final List<({String conversationId, String clientMessageId})> retried = [];
   Object? sendError;
@@ -163,6 +166,9 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
       bridge_chat.ChatChangeEvent(kind: kind, conversationId: conversationId),
     );
   }
+
+  /// Whether anything still listens to one of the engine's streams.
+  bool get isFollowed => _changes.hasListener || _states.hasListener;
 
   void emitState(String state) {
     _states.add(bridge_chat.ChatSyncState(state: state));
@@ -244,6 +250,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   @override
   Future<String> openDirect(String handle) async {
     openedHandle = handle;
+    await openDirectGate?.future;
     return openDirectResult;
   }
 
@@ -1606,8 +1613,8 @@ void main() {
     });
   });
 
-  // The engine answers for whoever is signed in when it is asked, so an
-  // operation that waited while the account changed must not reach it.
+  // The engine works for whoever is signed in, so an operation that still
+  // waits in the app when the account changes must not be handed to it.
   group('an operation of an ended account never reaches the engine', () {
     late bool currentAccount;
     late int retryDelays;
@@ -1669,9 +1676,12 @@ void main() {
       'conversation': () => repository.conversation('c-1'),
       'lookup': () => repository.lookup('alice'),
       'openOutcome': () => repository.openOutcome(),
-      'watchConversations': () => repository.watchConversations().first,
-      'watchMessages': () => repository.watchMessages('c-1').first,
-      'watchMyHandle': () => repository.watchMyHandle().first,
+    };
+    final watchers = <String, Stream<Object?> Function()>{
+      'watchConversations': () => repository.watchConversations(),
+      'watchMessages': () => repository.watchMessages('c-1'),
+      'watchMyHandle': () => repository.watchMyHandle(),
+      'watchConnection': () => repository.watchConnection(),
     };
 
     for (final MapEntry(key: name, value: operation) in operations.entries) {
@@ -1735,29 +1745,121 @@ void main() {
 
     test('the second step of an operation', () async {
       await repository.reconnect();
+      api.openDirectGate = Completer<void>();
       final opened = expectLater(repository.openDirect('alice'), notSignedIn);
-      // The engine has the first call; the read after it is not asked.
+      await pumpEventQueue();
+      expect(api.openedHandle, 'alice');
+      expect(api.conversationCalls, 0);
+
       currentAccount = false;
+      api.openDirectGate!.complete();
       await opened;
 
       expect(api.conversationCalls, 0);
     });
 
-    test('the connection is not followed', () async {
-      api.configureGate = Completer<void>();
-      final phases = <ConnectionPhase>[];
-      final subscription = repository.watchConnection().listen(phases.add);
-      await pumpEventQueue();
+    // A sign-out is not a failure: the screens get no error from it.
+    for (final MapEntry(key: name, value: watch) in watchers.entries) {
+      test('$name waiting for the engine, which ends quietly', () async {
+        api.configureGate = Completer<void>();
+        final events = <Object?>[];
+        var done = false;
+        final subscription = watch().listen(
+          events.add,
+          onError: (Object error) => events.add(error),
+          onDone: () => done = true,
+        );
+        addTearDown(subscription.cancel);
+        await pumpEventQueue();
+        expect(api.configureCalls, 1);
+
+        currentAccount = false;
+        api.configureGate!.complete();
+        await pumpEventQueue();
+        api.emitState('live');
+        await pumpEventQueue();
+
+        expect(events, isEmpty);
+        expect(done, isTrue);
+        expect(engineCalls(), 0);
+        expect(retryDelays, 0);
+      });
+
+      test('$name while the engine keeps its streams open', () async {
+        final events = <Object?>[];
+        var done = false;
+        final subscription = watch().listen(
+          events.add,
+          onError: (Object error) => events.add(error),
+          onDone: () => done = true,
+        );
+        addTearDown(subscription.cancel);
+        await pumpEventQueue();
+        api.emitState('connecting');
+        await pumpEventQueue();
+        expect(events, isNotEmpty);
+        expect(api.isFollowed, isTrue);
+        final before = (events.length, engineCalls());
+
+        currentAccount = false;
+        api
+          ..emitState('live')
+          ..emitChange('conversations')
+          ..emitChange('messages', conversationId: 'c-1')
+          ..emitChange('me');
+        await pumpEventQueue();
+
+        expect((events.length, engineCalls()), before);
+        expect(done, isTrue);
+        expect(api.isFollowed, isFalse);
+      });
+    }
+
+    test('a list read that is still running ends without an error', () async {
+      final gate = api.readGate = Completer<void>();
+      api.readStarted = Completer<void>();
+      final events = <Object?>[];
+      var done = false;
+      final subscription = repository.watchConversations().listen(
+        events.add,
+        onError: (Object error) => events.add(error),
+        onDone: () => done = true,
+      );
+      addTearDown(subscription.cancel);
+      await api.readStarted!.future;
 
       currentAccount = false;
-      api.configureGate!.complete();
-      await pumpEventQueue();
-      api.emitState('live');
+      gate.complete();
       await pumpEventQueue();
 
-      expect(api.statesCalls, 0);
-      expect(phases, isEmpty);
-      await subscription.cancel();
+      expect(events, isEmpty);
+      expect(done, isTrue);
+    });
+
+    test('endAccount closes a stream whose read never returns', () async {
+      final gate = api.readGate = Completer<void>();
+      api.readStarted = Completer<void>();
+      final events = <Object?>[];
+      var done = false;
+      final subscription = repository.watchConversations().listen(
+        events.add,
+        onError: (Object error) => events.add(error),
+        onDone: () => done = true,
+      );
+      addTearDown(subscription.cancel);
+      await api.readStarted!.future;
+      expect(api.isFollowed, isTrue);
+
+      repository.endAccount();
+      await pumpEventQueue();
+      expect(done, isTrue);
+      expect(api.isFollowed, isFalse);
+
+      gate.complete();
+      await pumpEventQueue();
+      expect(events, isEmpty);
+      await expectLater(repository.send('c-1', 'For Alice'), notSignedIn);
+      expect(api.sent, isEmpty);
     });
 
     test('streams that end are not followed again', () async {

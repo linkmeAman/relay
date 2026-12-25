@@ -69,19 +69,18 @@ class AppServices {
                 (session.identity?.serverUrl, session.identity?.userId),
           ),
         );
-        var active = true;
-        ref.onDispose(() => active = false);
-        return BridgeChatRepository(
+        final repository = BridgeChatRepository(
           keyStore: ref.watch(databaseKeyStoreProvider),
           userId: account.$2,
           isCurrentAccount: () =>
-              active &&
               (
-                    ref.read(sessionControllerProvider).identity?.serverUrl,
-                    ref.read(sessionControllerProvider).identity?.userId,
-                  ) ==
-                  account,
+                ref.read(sessionControllerProvider).identity?.serverUrl,
+                ref.read(sessionControllerProvider).identity?.userId,
+              ) ==
+              account,
         );
+        ref.onDispose(repository.endAccount);
+        return repository;
       }),
     ],
     child: child,
