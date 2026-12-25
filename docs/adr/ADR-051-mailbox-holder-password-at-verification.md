@@ -1,6 +1,6 @@
 # ADR-051: Mailbox Holder Chooses the Password at Verification
 
-- **Status:** Accepted (by the project owner, 2026-12-23); Superseded by [ADR-058](ADR-058-email-code-proof-outside-the-transaction.md) (only "Atomic promotion and retries" steps 1–2 insofar as they require holding locks through code verification and password hashing; the rest stays in force)
+- **Status:** Accepted (by the project owner, 2026-12-23); Superseded by [ADR-058](ADR-058-email-code-proof-outside-the-transaction.md) (only "Atomic promotion and retries" steps 1–2 insofar as they require holding locks through code verification and password hashing; the rest stays in force); Superseded by [ADR-060](ADR-060-account-screen-wording.md) (only the two quoted texts that say "handle"; the rest stays in force)
 - **Date:** 2026-12-23
 - **Deciders:** project owner, 2026-12-23 (owner rule: accept when Claude, codex and codex2 agree; they agreed after a recorded multi-round review)
 - **Supersedes:** ADR-023, ADR-031 and ADR-050, only in the clauses listed below
