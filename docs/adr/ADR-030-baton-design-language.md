@@ -1,6 +1,6 @@
 # ADR-030: "Baton" Design Language, Bundled Fonts, Single-Stack Navigation and Icon Pipeline
 
-- **Status:** Accepted (owner, 2026-12-09)
+- **Status:** Accepted (owner, 2026-12-09); Decision 5 superseded by ADR-067 only while the Memes build switch is on
 - **Date:** 2026-12-09
 - **Deciders:** project owner
 
