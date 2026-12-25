@@ -607,6 +607,9 @@ void main() {
       before,
       reason: 'the footer keeps its state',
     );
+    // Tab has scrolled the footer to its end.
+    await tester.ensureVisible(authCta('Sign in'));
+    await _rest(tester);
     await tester.tap(authCta('Sign in'));
     await _rest(tester);
     expect(app.auth.loginCalls, 1);

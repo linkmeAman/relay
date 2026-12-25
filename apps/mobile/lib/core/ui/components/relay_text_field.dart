@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -93,22 +94,28 @@ class _RelayTextFieldState extends State<RelayTextField> {
   void didUpdateWidget(RelayTextField oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.error != null && oldWidget.error == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _showFocusedField());
+      final focus = FocusManager.instance.primaryFocus;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && focus != null && focus.hasPrimaryFocus) {
+          _showFocusedField(focus);
+        }
+      });
     }
   }
 
   /// A new error row pushes everything under it down, but Flutter scrolls only
   /// when the focus or the text changes. So the field being typed in, this one
-  /// or one below, is shown again, once.
-  static void _showFocusedField() {
-    FocusManager.instance.primaryFocus?.context?.visitAncestorElements((
-      element,
-    ) {
+  /// or one below, is shown again, once, unless the user is scrolling.
+  static void _showFocusedField(FocusNode focus) {
+    focus.context?.visitAncestorElements((element) {
       if (element.widget is! RelayTextField &&
           element.widget is! RelayCodeField) {
         return true;
       }
-      element.renderObject?.showOnScreen();
+      final scroll = Scrollable.maybeOf(element)?.position;
+      if (scroll?.userScrollDirection == ScrollDirection.idle) {
+        element.renderObject?.showOnScreen();
+      }
       return false;
     });
   }
@@ -150,6 +157,13 @@ class _RelayTextFieldState extends State<RelayTextField> {
       inputFormatters: widget.inputFormatters,
       onChanged: widget.onChanged,
       onSubmitted: widget.onSubmitted,
+      // Who handles "next" also moves the focus. Flutter would move it first,
+      // to whatever comes after the last field, even the back arrow.
+      onEditingComplete:
+          widget.textInputAction == TextInputAction.next &&
+              widget.onSubmitted != null
+          ? widget.controller.clearComposing
+          : null,
       enabled: widget.enabled,
       autofocus: widget.autofocus,
       textCapitalization: widget.textCapitalization,

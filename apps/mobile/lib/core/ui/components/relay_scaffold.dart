@@ -21,7 +21,8 @@ enum RelayContentWidth {
 /// [width] with its gutter, and an optional pinned [bottomBar] for the screen's
 /// hero action, lifted above the keyboard with `lg` padding. The bar takes at
 /// most half the page and scrolls inside itself; over the keyboard on a very
-/// low page it takes less, so the focused field still fits. With [scroll]
+/// low page it takes less, so the focused field still fits, and without room
+/// for a button it is out of reach until the keyboard closes. With [scroll]
 /// false the child owns the layout (for lists that scroll themselves).
 class RelayScaffold extends StatelessWidget {
   const RelayScaffold({
@@ -68,14 +69,29 @@ class RelayScaffold extends StatelessWidget {
     RelayContentWidth.list => RelaySpacing.lg,
   };
 
-  /// The tallest [bottomBar] on a page of [height]: half of it, and with the
-  /// keyboard open no more than one field leaves over. A field needs its own
-  /// height and one line of text, which Flutter keeps free around the caret.
+  static const double _barTop = RelaySpacing.sm;
+  static const double _barBottom = RelaySpacing.lg;
+
+  /// The lowest [bottomBar] that shows a whole touch target (UID-008).
+  static const double _minBarHeight = _barTop + RelaySize.touch + _barBottom;
+
+  /// The tallest [bottomBar] on a page of [height]: half of it. With the
+  /// keyboard open it leaves one field its room: always the field itself and a
+  /// line of text around the caret, and the error row under it as long as the
+  /// bar still shows a touch target.
   double _maxBarHeight(BuildContext context, double height) {
     final half = height / 2;
     if (MediaQuery.viewInsetsOf(context).bottom == 0) return half;
-    final line = MediaQuery.textScalerOf(context).scale(RelaySpacing.xl);
-    return math.max(0, math.min(half, height - RelaySize.field - line));
+    final text = MediaQuery.textScalerOf(context);
+    final line = text.scale(RelaySpacing.xl);
+    final error = RelaySpacing.xs + text.scale(RelaySize.fieldErrorText);
+    final overField = height - RelaySize.field - line;
+    // The field's own line of text grows with the scale, too.
+    final overError = overField + RelaySpacing.xl - error;
+    return math.max(
+      0,
+      math.min(half, math.min(overField, math.max(overError, _minBarHeight))),
+    );
   }
 
   Widget _column(Widget content) {
@@ -119,33 +135,47 @@ class RelayScaffold extends StatelessWidget {
             ?topBanner,
             Expanded(
               child: LayoutBuilder(
-                builder: (_, constraints) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(child: content),
-                    if (bottomBar != null)
+                builder: (_, constraints) {
+                  if (bottomBar == null) return content;
+                  // The outer context: Scaffold hides the keyboard inset from
+                  // its body.
+                  final barHeight = _maxBarHeight(
+                    context,
+                    constraints.maxHeight,
+                  );
+                  final padding = EdgeInsets.fromLTRB(
+                    _gutter,
+                    _barTop,
+                    _gutter,
+                    _barBottom,
+                  );
+                  final outOfReach = barHeight < _minBarHeight;
+                  // Focus moves by position, and what is scrolled out of view
+                  // in one area lies behind the other: keep the two apart
+                  // (UID-010).
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: FocusTraversalGroup(child: content)),
+                      // Keep the form reachable while a tall footer scrolls.
                       ConstrainedBox(
-                        constraints: BoxConstraints(
-                          // Keep the form reachable while a tall footer scrolls.
-                          // The outer context: Scaffold hides the keyboard
-                          // inset from its body.
-                          maxHeight: _maxBarHeight(
-                            context,
-                            constraints.maxHeight,
+                        constraints: BoxConstraints(maxHeight: barHeight),
+                        child: ExcludeFocus(
+                          excluding: outOfReach,
+                          child: ExcludeSemantics(
+                            excluding: outOfReach,
+                            child: FocusTraversalGroup(
+                              child: SingleChildScrollView(
+                                padding: padding,
+                                child: _column(bottomBar),
+                              ),
+                            ),
                           ),
-                        ),
-                        child: SingleChildScrollView(
-                          padding: EdgeInsets.fromLTRB(
-                            _gutter,
-                            RelaySpacing.sm,
-                            _gutter,
-                            RelaySpacing.lg,
-                          ),
-                          child: _column(bottomBar),
                         ),
                       ),
-                  ],
-                ),
+                    ],
+                  );
+                },
               ),
             ),
           ],
