@@ -461,6 +461,13 @@ fn recovery_with_drafts_restores_pending_sends_and_drops_the_drafts() {
     let path = dir.path().join("store.db");
     let rows = broken_migration(&path);
     insert_draft(&path);
+    // As left by a sign-out that broke off.
+    connection(&path)
+        .execute(
+            "INSERT INTO settings (key, value) VALUES ('signed_out_session', 's')",
+            [],
+        )
+        .unwrap();
     let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
     assert_eq!(
         outcome,
