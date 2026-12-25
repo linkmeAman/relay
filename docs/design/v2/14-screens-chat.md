@@ -163,7 +163,7 @@
   - After the page has gone, and when the app comes to the front: wait for a frame, read the scroll position, measure what is visible, and only then mark again.
   - Two copies of one chat share one controller. Only the uncovered copy reports; a covered or closed one never stops it.
   - When the account changes, marking stops at once and starts again from nothing.
-  - When the user has scrolled up and messages arrive under the page, the message that was being read is at the same height after coming back.
+  - When the user has scrolled up and messages arrive under the page, the message that was being read is at the same height after coming back, unless the user takes the list before that is done.
 - **Jump to latest:**
   - Shown when the scroll offset exceeds one viewport height.
   - A 48 dp `RelayIconButton(tonal, arrow_downward_rounded, tooltip "Jump to latest")` with a `RelayBadge` counting peer messages that arrived while scrolled up.
@@ -237,7 +237,7 @@
 ```
 
 - `RelayScaffold(width: list)`; `xl` above the avatar, `lg` to the name, `xl` to the row.
-- It shows only what this phone holds and sends no request. It has no connection strip; the "credentials not saved" banner does appear. It reads the stored summary once, when the chat opens, and again after Retry or an account change. So a chat that is unavailable then stays so until it is opened again; following the stored summary live comes in the next step.
+- It shows only what this phone holds and sends no request. It has no connection strip; the "credentials not saved" banner does appear. It reads the stored summary once, when the chat opens, and again after Retry or an account change. So a chat that is unavailable then stays so until the conversation is left and opened again; reopening only this page is not enough, because the open conversation keeps the summary. Following the stored summary live comes in the next step.
 - **Copy username** copies the name without the `@`, as New chat accepts it. The name is the one the signed-in account holds when the row is tapped, here and in the chat options (§3.1); if there is none then, the copy counts as failed. The snackbar comes after the phone has answered: `usernameCopied` "Username copied." or `usernameCopyFailed` "Couldn't copy username." The row menu on Chats (§1) uses the same function.
 - **States (UID-017):**
   - **loading:** `RelayLoadingView(chatInfoLoading "Loading chat info…")`.
