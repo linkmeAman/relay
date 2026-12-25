@@ -392,6 +392,8 @@ class BridgeChatRepository implements ChatRepository {
   Future<OpenedDraft> openDraft(String conversationId) async {
     await _ensureConfigured();
     final opened = await _call(() => _api.openDraft(conversationId));
+    // The account can end while the engine answers; its text goes nowhere then.
+    _requireAccount();
     return OpenedDraft(
       ticket: opened.ticket,
       text: opened.text,
