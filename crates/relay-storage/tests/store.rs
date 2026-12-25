@@ -158,6 +158,19 @@ fn repositories_are_atomic_and_persistent() {
     assert_eq!(reopened.cursor().unwrap(), EventSeq(7));
 }
 
+/// The same with released code, checked by hand on 2026-12-25, because the old code is not
+/// part of this repository. To repeat it for a new schema version:
+/// 1. `git archive v0.2.0` into an empty folder. Give its `relay-domain` and `relay-storage`
+///    another version (`0.0.9`), so that they can stand next to today's crates.
+/// 2. Add today's `relay-storage` to the old one's dev-dependencies, by path and with
+///    another name.
+/// 3. In a test there: create a database with a queued send with the old code, open it with
+///    today's code, save a draft and close it. Keep the bytes of every file in the folder.
+/// 4. Open it with the old `Store::open` and `open_or_recover`, compare the bytes, then open
+///    it with today's code again.
+///
+/// Result for v0.2.0 (schema 3) and schema 4: both old functions returned `NewerSchema`, no
+/// file changed, and today's code still read the queued send and the draft.
 #[test]
 fn newer_schema_is_refused_without_modifying_data() {
     let dir = tempfile::tempdir().unwrap();

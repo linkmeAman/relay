@@ -176,7 +176,9 @@ mod tests {
         format!("00000000-0000-0000-0000-{n:012x}").parse().unwrap()
     }
 
-    /// The page limit gives SQLite's real "database or disk is full" error.
+    /// The page limit gives SQLite's real "database or disk is full" error. It refuses only
+    /// new pages, so deleting a draft, which needs none, works under it, as shown here. The
+    /// test `refused_writes_change_nothing_and_work_again_later` covers a delete that fails.
     #[test]
     fn full_storage_changes_nothing_and_works_again_later() {
         let dir = tempfile::tempdir().unwrap();
@@ -213,6 +215,7 @@ mod tests {
         assert!(store.queue_draft(id(2), &send, id(9)).is_err());
         assert_eq!(store.draft(id(1), id(2)).unwrap(), Some(old));
         assert!(store.list_in_creation_order().unwrap().is_empty());
+        assert!(store.delete_draft(id(1), id(2)).unwrap());
         limit(&store, 100_000);
         assert_eq!(store.save_draft(&long).unwrap(), DraftSaved::Stored);
         assert_eq!(

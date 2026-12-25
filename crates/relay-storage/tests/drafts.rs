@@ -185,12 +185,10 @@ fn draft_belongs_to_the_session_that_wrote_it() {
     save(&store, &second);
     assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
     // A late send of the first session leaves the draft of the second one alone.
-    let late = PendingSend {
-        client_message_id: send_id(8),
-        ..message(1, "late")
-    };
     assert_eq!(
-        store.queue_draft(session(1), &late, own()).unwrap(),
+        store
+            .queue_draft(session(1), &message(1, "late"), own())
+            .unwrap(),
         DraftSent::Queued
     );
     assert_eq!(store.draft(chat(1), session(2)).unwrap(), Some(second));
@@ -342,32 +340,143 @@ fn repeated_queueing_with_one_id_makes_one_message() {
         assert_eq!(store.list_in_creation_order().unwrap(), before);
         assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
     }
-    // After the server has confirmed it, also when the text is parked (ADR-022).
-    for parked in [false, true] {
-        let mut row = confirmed(own(), send_id(1), "hello");
-        if parked {
-            store
-                .reset_snapshot(
-                    &Snapshot {
-                        conversations: vec![conversation(1)],
-                        messages: vec![],
-                    },
-                    EventSeq(0),
-                )
-                .unwrap();
-            row.parked = true;
-            row.body = Vec::new();
-        }
-        store.upsert_confirmed(&row, own()).unwrap();
-        save(&store, &draft(1, "hello"));
+    // After the server has confirmed it.
+    store
+        .upsert_confirmed(&confirmed(own(), send_id(1), "hello"), own())
+        .unwrap();
+    save(&store, &draft(1, "hello"));
+    assert_eq!(
+        store.queue_draft(session(1), &send, own()).unwrap(),
+        DraftSent::AlreadySent
+    );
+    assert!(store.list_in_creation_order().unwrap().is_empty());
+    assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
+}
+
+/// The text of a parked message is withheld (ADR-022), so it can't be shown to be this one.
+#[test]
+fn a_parked_message_with_the_id_keeps_the_draft() {
+    let (_dir, _path, mut store) = new_store();
+    let parked = ConfirmedMessage {
+        parked: true,
+        body: Vec::new(),
+        ..confirmed(own(), send_id(1), "")
+    };
+    store.upsert_confirmed(&parked, own()).unwrap();
+    for text in ["other text", ""] {
+        save(&store, &draft(1, text));
         assert_eq!(
-            store.queue_draft(session(1), &send, own()).unwrap(),
-            DraftSent::AlreadySent,
-            "parked: {parked}"
+            store
+                .queue_draft(session(1), &message(1, text), own())
+                .unwrap(),
+            DraftSent::IdTaken
         );
-        assert!(store.list_in_creation_order().unwrap().is_empty());
-        assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
+        assert_eq!(
+            store.draft(chat(1), session(1)).unwrap(),
+            Some(draft(1, text))
+        );
     }
+    assert!(store.list_in_creation_order().unwrap().is_empty());
+}
+
+/// The user typed on under the next id before the earlier send was repeated.
+#[test]
+fn repeating_an_earlier_send_leaves_a_newer_draft_alone() {
+    let (_dir, _path, mut store) = new_store();
+    let earlier = message(1, "earlier");
+    let newer = Draft {
+        send_id: send_id(7),
+        ..draft(1, "newer")
+    };
+    save(&store, &newer);
+    assert_eq!(
+        store.queue_draft(session(1), &earlier, own()).unwrap(),
+        DraftSent::Queued
+    );
+    assert_eq!(
+        store.draft(chat(1), session(1)).unwrap(),
+        Some(newer.clone())
+    );
+    for is_confirmed in [false, true] {
+        if is_confirmed {
+            store
+                .upsert_confirmed(&confirmed(own(), send_id(1), "earlier"), own())
+                .unwrap();
+        }
+        assert_eq!(
+            store.queue_draft(session(1), &earlier, own()).unwrap(),
+            DraftSent::AlreadySent
+        );
+        assert_eq!(
+            store.draft(chat(1), session(1)).unwrap(),
+            Some(newer.clone()),
+            "confirmed: {is_confirmed}"
+        );
+    }
+}
+
+/// The operating system refuses to let the log grow, as on a full disk: saving, queueing
+/// and deleting all fail, change nothing, and work once there is room again.
+///
+/// The test runs itself again under a file size limit. The shell ignores the signal that
+/// comes with it, so SQLite gets a write error instead.
+#[cfg(unix)]
+#[test]
+fn refused_writes_change_nothing_and_work_again_later() {
+    const CHILD: &str = "RELAY_TEST_LIMITED_DB";
+    let kept = |store: &Store| {
+        assert!(store.list_in_creation_order().unwrap().is_empty());
+        let draft = store.draft(chat(1), session(1)).unwrap().unwrap();
+        assert!(draft.body.starts_with(b"text "));
+        draft
+    };
+    if let Some(path) = std::env::var_os(CHILD) {
+        let mut store = Store::open(path, &KEY).unwrap();
+        // One page each, until the log may not grow any more.
+        let last = (0..1_000)
+            .find(|n| store.save_draft(&draft(1, &format!("text {n}"))).is_err())
+            .unwrap();
+        let stored = kept(&store);
+        assert_eq!(stored.body, format!("text {}", last - 1).into_bytes());
+        assert!(
+            store
+                .queue_draft(session(1), &message(1, "text"), own())
+                .is_err()
+        );
+        assert!(store.delete_draft(chat(1), session(1)).is_err());
+        assert_eq!(kept(&store), stored);
+        println!("all three refused");
+        return;
+    }
+    let (_dir, path, mut store) = new_store();
+    save(&store, &draft(1, "text of the parent"));
+    let child = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 400; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "refused_writes_change_nothing_and_work_again_later",
+            "--nocapture",
+        ])
+        .env(CHILD, &path)
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && output.contains("all three refused"),
+        "{output}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    let stored = kept(&store);
+    save(&store, &stored);
+    assert!(store.delete_draft(chat(1), session(1)).unwrap());
+    save(&store, &draft(1, "text"));
+    assert_eq!(
+        store
+            .queue_draft(session(1), &message(1, "text"), own())
+            .unwrap(),
+        DraftSent::Queued
+    );
 }
 
 #[test]
