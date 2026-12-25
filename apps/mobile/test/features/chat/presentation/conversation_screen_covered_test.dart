@@ -10,6 +10,7 @@
 // `--dart-define=COVER_TRACE=true` prints the timeline of every case.
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1624,6 +1625,56 @@ void main() {
         );
       }
     }
+
+    // The copy belongs to the account that is signed in when it is chosen.
+    for (final page in [false, true]) {
+      for (final (name, frame, broken, copies, notice) in [
+        ('at once', false, false, <String>[], "Couldn't copy username."),
+        ('later', true, false, ['carol'], 'Username copied.'),
+        (
+          'later, when the new chat is unreadable',
+          true,
+          true,
+          <String>[],
+          "Couldn't copy username.",
+        ),
+      ]) {
+        // The page then has nothing to copy; CI-101 above covers it.
+        if (page && broken) continue;
+        testWidgets(
+          'CI-101 Copy username ${page ? 'on the page' : 'in the open options'} '
+          'never copies the old name: tapped $name',
+          (tester) async {
+            final (rig, second) = await open(tester);
+            final copied = captureClipboard(tester);
+            second.conversations = [conversation(peerHandle: 'carol')];
+            if (broken) {
+              second.summaryFailure = const RelayFailure(
+                RelayErrorCode.storage,
+              );
+            }
+            if (page) {
+              await rig.openInfo();
+            } else {
+              await tester.tap(find.byTooltip('More chat options'));
+              await tester.pumpAndSettle();
+            }
+
+            rig.signIn('user-2');
+            if (frame) await tester.pumpAndSettle();
+            await tester.tap(find.text('Copy username'));
+            await tester.pumpAndSettle();
+
+            expect(copied, copies);
+            expect(find.text(notice), findsOneWidget);
+            expect(find.text('Chat options'), findsNothing);
+            rig.repository.markReadGates[_long]!.complete();
+            await tester.pumpAndSettle();
+            await rig.quiet();
+          },
+        );
+      }
+    }
   });
 
   // The way to the info page and back loses nothing (I7).
@@ -1719,6 +1770,66 @@ void main() {
       rig.expectReadingPlace(reading);
       expect(rig.marks, [_long], reason: rig.trace);
     });
+
+    // So many messages that finding the place takes several frames.
+    for (final (user, name) in [
+      (null, 'it is found'),
+      (PointerDeviceKind.touch, 'a finger on the list ends it'),
+      (PointerDeviceKind.mouse, 'a mouse wheel ends it'),
+    ]) {
+      testWidgets('CI-93 the place is looked for over several frames: $name', (
+        tester,
+      ) async {
+        final rig = await _openApp(tester, messages: _long);
+        await tester.drag(rig._list, const Offset(0, 900));
+        await tester.pumpAndSettle();
+        final reading = rig.readingPlace();
+        await rig.openInfo();
+        rig.setHistory(_long + 160);
+        final before = rig.position.pixels;
+        rig.router.pop();
+        for (var frame = 0; frame < 60; frame += 1) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (rig.position.pixels != before) break;
+        }
+        expect(rig.position.pixels, greaterThan(before), reason: rig.trace);
+        expect(find.text(reading.$1), findsNothing, reason: 'still looking');
+
+        Future<void> expectStill() async {
+          final still = rig.position.pixels;
+          for (var frame = 0; frame < 20; frame += 1) {
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(rig.position.pixels, still, reason: 'frame $frame');
+          }
+        }
+
+        final center = tester.getCenter(rig._list);
+        if (user == PointerDeviceKind.touch) {
+          // Beside the bubbles a finger that still rests holds the list too.
+          final finger = await tester.startGesture(
+            tester.getRect(rig._list).centerRight - const Offset(8, 0),
+          );
+          await expectStill();
+          final dragged = rig.position.pixels;
+          await finger.moveBy(const Offset(0, 40));
+          expect(rig.position.pixels, closeTo(dragged + 40, 1));
+          await finger.up();
+          await tester.pumpAndSettle();
+          expect(find.text(reading.$1), findsNothing);
+        } else if (user == PointerDeviceKind.mouse) {
+          final wheel = TestPointer(1, PointerDeviceKind.mouse);
+          await tester.sendEventToBinding(wheel.hover(center));
+          final before = rig.position.pixels;
+          await tester.sendEventToBinding(wheel.scroll(const Offset(0, 30)));
+          expect(rig.position.pixels, isNot(before));
+          await expectStill();
+        } else {
+          await tester.pumpAndSettle();
+          rig.expectReadingPlace(reading);
+        }
+        await rig.quiet();
+      });
+    }
 
     testWidgets('CI-93 a change that moves nothing leaves no trace: later the '
         'user scrolls freely', (tester) async {

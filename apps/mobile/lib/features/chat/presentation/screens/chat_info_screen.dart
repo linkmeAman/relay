@@ -41,7 +41,10 @@ class ChatInfoScreen extends ConsumerWidget {
       topBanner: topBanner,
       scroll: handle != null,
       child: handle != null
-          ? _Identity(handle: handle)
+          ? _Identity(
+              handle: handle,
+              onCopy: () => copyPeerUsername(context, ref, conversationId),
+            )
           : Center(
               child: SingleChildScrollView(
                 child: switch (peer) {
@@ -69,9 +72,10 @@ class ChatInfoScreen extends ConsumerWidget {
 }
 
 class _Identity extends StatelessWidget {
-  const _Identity({required this.handle});
+  const _Identity({required this.handle, required this.onCopy});
 
   final String handle;
+  final VoidCallback onCopy;
 
   @override
   Widget build(BuildContext context) {
@@ -104,7 +108,7 @@ class _Identity extends StatelessWidget {
               RelaySettingsRow(
                 title: AppLocalizations.of(context).actionCopyUsername,
                 icon: Icons.content_copy_rounded,
-                onTap: () => copyUsername(context, handle),
+                onTap: onCopy,
               ),
             ],
           ),

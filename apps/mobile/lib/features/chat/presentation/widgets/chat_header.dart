@@ -95,11 +95,11 @@ class ChatOptionsButton extends ConsumerWidget {
     return RelayIconButton(
       icon: Icons.more_vert_rounded,
       tooltip: AppLocalizations.of(context).moreChatOptions,
-      onPressed: () => _show(context, handle),
+      onPressed: () => _show(context, ref),
     );
   }
 
-  Future<void> _show(BuildContext context, String handle) async {
+  Future<void> _show(BuildContext context, WidgetRef ref) async {
     if (!_isChatOnTop(context, conversationId)) return;
     final l10n = AppLocalizations.of(context);
     final option = await RelaySheet.show<_ChatOption>(
@@ -129,7 +129,7 @@ class ChatOptionsButton extends ConsumerWidget {
       case _ChatOption.info:
         _openInfo(context, conversationId);
       case _ChatOption.copyUsername:
-        await copyUsername(context, handle);
+        await copyPeerUsername(context, ref, conversationId);
       case null:
     }
   }
