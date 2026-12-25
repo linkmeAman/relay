@@ -28,6 +28,7 @@ fn store(dir: &tempfile::TempDir) -> Store {
             peer_handle: "bob".into(),
             last_sequence: SequenceNumber(0),
             last_activity: "2026-12-01T00:00:00Z".into(),
+            created_at: None,
             reported: ReportedCursors::default(),
         })
         .unwrap();
@@ -227,6 +228,7 @@ fn row(n: u64, last_sequence: u64) -> ConversationRow {
         peer_handle: format!("peer{n}"),
         last_sequence: SequenceNumber(last_sequence),
         last_activity: "2026-12-01T00:00:00Z".into(),
+        created_at: None,
         reported: ReportedCursors::default(),
     }
 }
@@ -285,4 +287,46 @@ fn reset_snapshot_and_replay_keep_read_cursors() {
         .upsert_confirmed(&confirmed(7, peer(), "hi"), own())
         .unwrap();
     assert_eq!(cursor(&store, 0xc), (4, 2));
+}
+
+#[test]
+fn every_read_of_a_chat_has_its_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut dated = row(1, 0);
+    dated.created_at = Some("2026-05-03T08:00:00Z".into());
+    store.upsert_conversation(&dated).unwrap();
+    store
+        .upsert_confirmed(&confirmed(1, peer(), "hi"), own())
+        .unwrap();
+
+    let expected = [(conversation_id(), None), (dated.id, dated.created_at)];
+    let mut rows = store.conversations().unwrap();
+    rows.sort_by_key(|c| c.id != conversation_id());
+    assert_eq!(
+        rows.into_iter()
+            .map(|c| (c.id, c.created_at))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let mut list = store.overviews(own()).unwrap();
+    list.sort_by_key(|o| o.conversation.id != conversation_id());
+    assert_eq!(
+        list.iter()
+            .map(|o| (o.conversation.id, o.conversation.created_at.clone()))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for overview in list {
+        let single = store
+            .overview(own(), overview.conversation.id)
+            .unwrap()
+            .unwrap();
+        // Every other column is still read from its own place.
+        assert_eq!(single, overview);
+        if single.conversation.id == conversation_id() {
+            assert_eq!(single.preview.as_deref(), Some("hi"));
+            assert_eq!((single.unread_count, single.kind), (1, PreviewKind::Peer));
+        }
+    }
 }

@@ -69,11 +69,12 @@ fn open_error(error: rusqlite::Error) -> StorageError {
 }
 
 /// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_read_state.sql"),
     include_str!("../migrations/0003_receipt_cursors.sql"),
     include_str!("../migrations/0004_drafts.sql"),
+    include_str!("../migrations/0005_conversation_created_at.sql"),
 ];
 
 /// The newest `user_version` this build can open (CE-024).
@@ -119,6 +120,9 @@ pub struct ConversationRow {
     pub last_sequence: SequenceNumber,
     /// Local activity time used to order the chat list.
     pub last_activity: String,
+    /// When the server created the conversation, as it sent it. `None` while this device has
+    /// not learned it; nothing else, such as the last activity, stands in for it.
+    pub created_at: Option<String>,
     /// Cursors the server reported with this summary; empty on rows read back from the
     /// store, where [`Store::receipt_cursors`] returns the confirmed values.
     pub reported: ReportedCursors,
@@ -440,7 +444,7 @@ impl Store {
     }
     /// All conversation rows, newest activity first.
     pub fn conversations(&self) -> Result<Vec<ConversationRow>, StorageError> {
-        let mut s = self.conn.prepare("SELECT id, peer_user_id, peer_handle, last_sequence, last_activity FROM conversations ORDER BY last_activity DESC, id")?;
+        let mut s = self.conn.prepare("SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at FROM conversations ORDER BY last_activity DESC, id")?;
         let rows = s.query_map([], |r| {
             Ok(ConversationRow {
                 id: decode_id(r, 0)?,
@@ -448,6 +452,7 @@ impl Store {
                 peer_handle: r.get(2)?,
                 last_sequence: SequenceNumber(decode_sequence(r, 3)?),
                 last_activity: r.get(4)?,
+                created_at: r.get(5)?,
                 reported: ReportedCursors::default(),
             })
         })?;
@@ -504,7 +509,7 @@ impl Store {
         let mut s = self.conn.prepare(
             "SELECT c.id, c.peer_user_id, c.peer_handle, c.last_sequence, c.last_activity, c.last_read_sequence, \
              p.body, p.status, m.id, m.body, m.sender_id, m.parked, \
-             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence \
+             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence, c.created_at \
              FROM conversations c \
              LEFT JOIN pending_sends p ON p.rowid = (SELECT rowid FROM pending_sends WHERE conversation_id = c.id ORDER BY rowid DESC LIMIT 1) \
              LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages WHERE conversation_id = c.id ORDER BY sequence_number DESC LIMIT 1) \
@@ -521,6 +526,7 @@ impl Store {
                     peer_handle: r.get(2)?,
                     last_sequence: SequenceNumber(decode_sequence(r, 3)?),
                     last_activity: r.get(4)?,
+                    created_at: r.get(15)?,
                     reported: ReportedCursors::default(),
                 };
                 let pending: Option<Vec<u8>> = r.get(6)?;
@@ -916,6 +922,13 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?
         };
+        // Neither can this device make up when a chat was created, if the snapshot omits it.
+        let starts: HashMap<String, String> = {
+            let mut s = tx
+                .prepare("SELECT id, created_at FROM conversations WHERE created_at IS NOT NULL")?;
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
         tx.execute("DELETE FROM messages", [])?;
         tx.execute("DELETE FROM conversations", [])?;
         for conversation in &snapshot.conversations {
@@ -924,6 +937,12 @@ impl Store {
             // row written here, not on the state from before the reset.
             let id = conversation.id.to_string();
             let written = reset_cursors(&tx, conversation, known.get(&id))?;
+            if let Some(start) = starts.get(&id) {
+                tx.execute(
+                    "UPDATE conversations SET created_at = coalesce(created_at, ?2) WHERE id = ?1",
+                    [&id, start],
+                )?;
+            }
             known.insert(id, written);
         }
         for message in &snapshot.messages {
@@ -988,13 +1007,15 @@ fn set_receipts_applied(conn: &Connection) -> Result<(), StorageError> {
 /// Inserts or updates a summary. It can be older than events already applied, so neither
 /// `last_sequence` nor a cursor moves backwards. What this user read on another device is
 /// read here too, so a reported own read also raises the local read cursor. `min` with an
-/// absent (NULL) report is NULL, which counts as 0 here.
+/// absent (NULL) report is NULL, which counts as 0 here. An unknown creation time never
+/// replaces a known one.
 fn upsert_conversation(conn: &Connection, c: &ConversationRow) -> Result<(), StorageError> {
     conn.execute(
-        "INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity, last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence) \
-         VALUES (?1, ?2, ?3, ?4, ?5, coalesce(min(?6, ?4), 0), coalesce(min(?6, ?4), 0), coalesce(min(?7, ?4), 0), coalesce(min(?8, ?4), 0)) \
+        "INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity, last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, coalesce(min(?6, ?4), 0), coalesce(min(?6, ?4), 0), coalesce(min(?7, ?4), 0), coalesce(min(?8, ?4), 0), ?9) \
          ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, \
          last_sequence=max(last_sequence, excluded.last_sequence), last_activity=max(last_activity, excluded.last_activity), \
+         created_at=coalesce(excluded.created_at, created_at), \
          last_read_sequence=max(last_read_sequence, coalesce(min(?6, max(last_sequence, excluded.last_sequence)), 0)), \
          synced_read_sequence=max(synced_read_sequence, coalesce(min(?6, max(last_sequence, excluded.last_sequence)), 0)), \
          peer_delivered_sequence=max(peer_delivered_sequence, coalesce(min(?7, max(last_sequence, excluded.last_sequence)), 0)), \
@@ -1008,6 +1029,7 @@ fn upsert_conversation(conn: &Connection, c: &ConversationRow) -> Result<(), Sto
             reported_cursor(c.reported.last_read_sequence),
             reported_cursor(c.reported.peer_delivered_sequence),
             reported_cursor(c.reported.peer_read_sequence),
+            c.created_at,
         ],
     )?;
     Ok(())

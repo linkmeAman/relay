@@ -241,6 +241,7 @@ fn seed(path: &Path, chats: &[u8], repaired: bool) {
                 last_sequence: SequenceNumber(12),
                 // Lists the chats in the order of their numbers.
                 last_activity: format!("2026-12-09T00:00:{:02}Z", 59 - n),
+                created_at: None,
                 reported: ReportedCursors::default(),
             })
             .unwrap();

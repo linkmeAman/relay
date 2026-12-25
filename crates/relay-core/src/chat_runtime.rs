@@ -2619,6 +2619,7 @@ mod tests {
                 peer_handle: "peer".into(),
                 last_sequence: relay_domain::SequenceNumber(0),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
             };
             let mut new_session = relay_storage::Store::open(&path, &[7; 32]).unwrap();
@@ -2849,6 +2850,7 @@ mod tests {
             peer_handle: "peer".into(),
             last_sequence: relay_domain::SequenceNumber(0),
             last_activity: "2026-12-09T00:00:00Z".into(),
+            created_at: None,
             reported: relay_storage::ReportedCursors::default(),
         };
         let row = conversation.clone();
@@ -3036,6 +3038,7 @@ mod tests {
                     peer_handle: "peer".into(),
                     last_sequence: relay_domain::SequenceNumber(1),
                     last_activity: "2026-12-09T00:00:00Z".into(),
+                    created_at: None,
                     reported: relay_storage::ReportedCursors::default(),
                 })
                 .unwrap();

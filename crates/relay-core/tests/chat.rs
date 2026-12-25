@@ -244,6 +244,7 @@ async fn history_service_with_account(
             peer_handle: summary.peer.handle,
             last_sequence: summary.last_sequence,
             last_activity: summary.created_at,
+            created_at: None,
             reported: relay_storage::ReportedCursors::default(),
         })
         .unwrap();
@@ -792,6 +793,7 @@ async fn a_backfilled_page_comes_with_the_receipt_cursors() {
             peer_handle: "bob".into(),
             last_sequence: SequenceNumber(5),
             last_activity: conversation().created_at,
+            created_at: None,
             reported: relay_storage::ReportedCursors {
                 last_read_sequence: None,
                 peer_delivered_sequence: Some(SequenceNumber(4)),
@@ -825,6 +827,7 @@ async fn first_read_of_a_chat_from_a_reset_wakes_the_sender_once() {
             peer_handle: "bob".into(),
             last_sequence: SequenceNumber(8),
             last_activity: "2026-12-09T00:00:00Z".into(),
+            created_at: None,
             reported: relay_storage::ReportedCursors {
                 last_read_sequence: Some(SequenceNumber(2)),
                 peer_delivered_sequence: Some(SequenceNumber(2)),

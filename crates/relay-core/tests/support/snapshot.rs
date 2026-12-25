@@ -138,6 +138,7 @@ fn row(c: &ConversationSummary) -> ConversationRow {
         peer_handle: c.peer.handle.clone(),
         last_sequence: c.last_sequence,
         last_activity: c.created_at.clone(),
+        created_at: None,
         reported: ReportedCursors::default(),
     }
 }

@@ -93,6 +93,7 @@ fn conversation_row(summary: ConversationSummary) -> ConversationRow {
         peer_handle: summary.peer.handle,
         last_sequence: summary.last_sequence,
         last_activity: summary.created_at,
+        created_at: None,
         reported: ReportedCursors {
             last_read_sequence: summary.last_read_sequence,
             peer_delivered_sequence: summary.peer_delivered_sequence,
