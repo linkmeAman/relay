@@ -79,6 +79,8 @@ Driven by `sessionControllerProvider` (`refreshListenable` as today).
 | You → Sign out | confirm dialog, then `logout()` | the guard moves to `/welcome` |
 
 - **Android predictive back:** add `android:enableOnBackInvokedCallback="true"` to `<application>` in `AndroidManifest.xml`. Use `PopScope`, never `WillPopScope`. Use `canPop: false` only where §4 says so, or where a form has unsaved input that would be lost (sign-up steps 2–3 only).
+- **Pages over a chat:** `PageStackObserver` (`app/router/`), given to the one router, knows which page lies over which. A page counts until its route has completed, so also while it closes. An open chat uses it to stop marking messages as read (`design/14` §3.2). Sheets, dialogs and menus are not pages.
+- **Chat to chat:** the router gives `ConversationScreen` the conversation ID as its key, so one chat never takes over the state of another.
 - **iOS:** keep the edge swipe working. No full-width horizontal gestures on any screen.
 
 ## 5. System states and where they surface

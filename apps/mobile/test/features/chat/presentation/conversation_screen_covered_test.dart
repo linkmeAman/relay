@@ -16,6 +16,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/app.dart';
 import 'package:relay/app/router/app_router.dart';
+import 'package:relay/app/router/page_stack_observer.dart';
 import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_badge.dart';
@@ -93,6 +94,7 @@ class _Rig {
 
   final WidgetTester tester;
   final _LoggingChatRepository repository;
+  final PageStackObserver pages = PageStackObserver();
   late final GoRouter router;
   late final ProviderContainer container;
 
@@ -359,6 +361,7 @@ GoRouter _testRouter(Ref ref, _Rig rig, String initialLocation) {
   ref.onDispose(credentialsUnsaved.dispose);
   final router = GoRouter(
     initialLocation: initialLocation,
+    observers: [rig.pages],
     refreshListenable: refresh,
     redirect: (context, state) {
       rig.redirects += 1;
@@ -384,8 +387,10 @@ GoRouter _testRouter(Ref ref, _Rig rig, String initialLocation) {
           return _drillDown(
             state,
             ConversationScreen(
+              key: ValueKey(id),
               conversationId: id,
               credentialsUnsaved: credentialsUnsaved,
+              pages: rig.pages,
             ),
           );
         },
@@ -1160,6 +1165,28 @@ void main() {
 
     expect(covered, [4], reason: rig.trace);
     expect(rig.marks, [4, 5], reason: rig.trace);
+  });
+
+  testWidgets('a page that is closing still covers the chat', (tester) async {
+    final rig = await _open(tester, messages: _long, lastRead: _long);
+    await rig.cover();
+    rig.setHistory(41);
+    await rig.quiet();
+    rig.router.pop();
+    await tester.pump();
+    for (var frame = 0; frame < 8; frame += 1) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    // 400 ms: longer than the 300 ms timer, shorter than the movement.
+    expect(find.text('cover'), findsOneWidget, reason: rig.trace);
+    expect(find.text('Message 41'), findsOneWidget, reason: rig.trace);
+    final closing = rig.marks;
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
+    rig.expectSeen('Message 41');
+
+    expect(closing, [40], reason: rig.trace);
+    expect(rig.marks, [40, 41], reason: rig.trace);
   });
 
   testWidgets('a second page opens while the first is closing: not marked', (

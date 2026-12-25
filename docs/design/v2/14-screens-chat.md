@@ -154,6 +154,12 @@
   - Show a compact 24 dp spinner as the last list item while loading.
   - The reverse list keeps the scroll position when items are added.
 - **Mark read (ADR-032):** while the newest entry is within the viewport (scroll offset under 48 px), call `markRead(id, newestConfirmedSequence)`. Debounce it by 300 ms. Call again when new peer messages arrive while at the bottom, and when the app resumes.
+- **Covered chat:** while another page lies over the chat, it starts no new read mark.
+  - It counts as covered from the push until that page has really gone. A cancelled back gesture uncovers nothing. Sheets, dialogs and menus don't cover it (`design/12` §4).
+  - On cover: the timer stops, the highest visible message is forgotten, and scroll and measuring reports are ignored. A mark the engine already has may finish.
+  - After the page has gone, and when the app comes to the front: wait for a frame, read the scroll position, measure what is visible, and only then mark again.
+  - Two copies of one chat share one controller. Only the uncovered copy reports; a covered or closed one never stops it.
+  - When the account changes, marking stops at once and starts again from nothing.
 - **Jump to latest:**
   - Shown when the scroll offset exceeds one viewport height.
   - A 48 dp `RelayIconButton(tonal, arrow_downward_rounded, tooltip "Jump to latest")` with a `RelayBadge` counting peer messages that arrived while scrolled up.
@@ -198,6 +204,7 @@
 - Date chips and the unread divider placement.
 - Load-older triggers once and shows the spinner.
 - markRead is called with the newest sequence, debounced, and not called when scrolled up.
+- A covered chat marks nothing, and what is seen after coming back is marked once: pages opened directly, closed, replaced, removed or dragged, with and without movement, and across a router refresh, the background and an account change.
 - Jump-to-latest visibility and badge.
 - Send clears the field only after a successful result, and only the submitted text. Failure keeps the text; an edit during a send survives.
 - Failed-message Delete shows a confirmation and calls `discard`.

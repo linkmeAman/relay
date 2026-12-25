@@ -22,6 +22,7 @@ class ConversationViewState {
     this.lastReadAtOpen,
     this.newWhileAway = 0,
     this.loadingOlder = false,
+    this.generation = 0,
   });
 
   /// The summary's read cursor, captured once when the screen opened, before
@@ -34,11 +35,16 @@ class ConversationViewState {
   /// An older page is being fetched; the timeline shows a spinner on top.
   final bool loadingOlder;
 
+  /// Counts the restarts for another account; after one, a screen has to open
+  /// the gate again.
+  final int generation;
+
   ConversationViewState copyWith({int? newWhileAway, bool? loadingOlder}) {
     return ConversationViewState(
       lastReadAtOpen: lastReadAtOpen,
       newWhileAway: newWhileAway ?? this.newWhileAway,
       loadingOlder: loadingOlder ?? this.loadingOlder,
+      generation: generation,
     );
   }
 
@@ -47,10 +53,12 @@ class ConversationViewState {
       other is ConversationViewState &&
       other.lastReadAtOpen == lastReadAtOpen &&
       other.newWhileAway == newWhileAway &&
-      other.loadingOlder == loadingOlder;
+      other.loadingOlder == loadingOlder &&
+      other.generation == generation;
 
   @override
-  int get hashCode => Object.hash(lastReadAtOpen, newWhileAway, loadingOlder);
+  int get hashCode =>
+      Object.hash(lastReadAtOpen, newWhileAway, loadingOlder, generation);
 }
 
 final conversationControllerProvider = NotifierProvider.autoDispose
@@ -63,6 +71,10 @@ final conversationControllerProvider = NotifierProvider.autoDispose
 /// newest confirmed sequence read, debounced by [markReadDebounce], again when
 /// new peer messages arrive at the bottom, and when the app resumes. Widgets
 /// only report the scroll position and the lifecycle.
+///
+/// Two screens can show the same chat and share this controller. Reading is
+/// behind a gate that belongs to the screen no other page lies over: it opens
+/// the gate with what it shows, and closes it when a page comes over it.
 class ConversationController extends Notifier<ConversationViewState> {
   ConversationController(this._conversationId);
 
@@ -78,11 +90,31 @@ class ConversationController extends Notifier<ConversationViewState> {
   int _newestConfirmed = 0;
   int _visibleConfirmed = 0;
   int _lastMarked = 0;
-  final Set<int> _marking = {};
+  Set<int> _marking = {};
+
+  /// Open until a screen takes the gate over: without one there is nothing to
+  /// report, so nothing is read.
+  bool _gateOpen = true;
+  Object? _viewer;
+  int _generation = -1;
 
   @override
   ConversationViewState build() {
-    ref.onDispose(() => _markRead?.cancel());
+    // Runs at once when the account changes (`app.dart`), so no mark of the old
+    // account can start before the next build.
+    ref.onDispose(() {
+      _markRead?.cancel();
+      _gateOpen = false;
+      _viewer = null;
+    });
+    _generation += 1;
+    _atBottom = true;
+    _loaded = false;
+    _captured = null;
+    _newestConfirmed = 0;
+    _visibleConfirmed = 0;
+    _lastMarked = 0;
+    _marking = {};
     final summary = ref.listen(
       conversationSummaryProvider(_conversationId),
       (_, next) => _onSummary(next),
@@ -93,13 +125,43 @@ class ConversationController extends Notifier<ConversationViewState> {
     );
     final opened = summary.read();
     _captured = _captureOf(opened);
-    final items = messages.read().value;
+    final loaded = messages.read();
+    final items = _isStale(loaded) ? null : loaded.value;
     if (items != null) {
       _loaded = true;
       _newestConfirmed = _newestOf(items);
     }
     _schedule();
-    return ConversationViewState(lastReadAtOpen: _captured);
+    return ConversationViewState(
+      lastReadAtOpen: _captured,
+      generation: _generation,
+    );
+  }
+
+  /// [viewer] shows the chat with no other page over it: from here on its
+  /// reports count, starting with where it is scrolled to and the highest
+  /// confirmed sequence in its viewport.
+  void openGate(
+    Object viewer, {
+    required bool atBottom,
+    required int visibleConfirmed,
+  }) {
+    _viewer = viewer;
+    _gateOpen = true;
+    setAtBottom(atBottom);
+    setVisibleConfirmed(visibleConfirmed);
+  }
+
+  /// A page lies over [viewer], or it has closed. No new mark starts and what
+  /// it reported is forgotten; a mark the engine already has may finish.
+  /// Ignored when another screen has the gate. It is called while Flutter
+  /// builds, so it leaves [state] alone.
+  void closeGate(Object viewer) {
+    if (!identical(_viewer, viewer)) return;
+    _viewer = null;
+    _gateOpen = false;
+    _visibleConfirmed = 0;
+    _markRead?.cancel();
   }
 
   /// Whether the newest message is in view (scroll offset under 48 px).
@@ -160,13 +222,14 @@ class ConversationController extends Notifier<ConversationViewState> {
       lastReadAtOpen: captured,
       newWhileAway: state.newWhileAway,
       loadingOlder: state.loadingOlder,
+      generation: state.generation,
     );
     _schedule();
   }
 
   void _onMessages(AsyncValue<List<MessageItem>> next) {
     final items = next.value;
-    if (items == null) return;
+    if (items == null || _isStale(next)) return;
     var arrived = 0;
     if (_loaded) {
       for (final item in items) {
@@ -193,9 +256,14 @@ class ConversationController extends Notifier<ConversationViewState> {
   int get _covered => _marking.fold(_lastMarked, (max, n) => n > max ? n : max);
 
   bool get _canSchedule =>
-      _atBottom && _resumed && _captured != null && _newestConfirmed > _covered;
+      _gateOpen &&
+      _atBottom &&
+      _resumed &&
+      _captured != null &&
+      _newestConfirmed > _covered;
 
   bool get _canFlush =>
+      _gateOpen &&
       _atBottom &&
       _resumed &&
       _captured != null &&
@@ -210,18 +278,20 @@ class ConversationController extends Notifier<ConversationViewState> {
   void _flush() {
     if (!_canFlush) return;
     final upTo = _targetReadSequence;
-    _marking.add(upTo);
+    // Another account gets its own set, which a late answer must not touch.
+    final marking = _marking..add(upTo);
     unawaited(
       ref
           .read(chatRepositoryProvider)
           .markRead(_conversationId, upTo)
           .then(
             (_) {
-              _marking.remove(upTo);
+              marking.remove(upTo);
+              if (!identical(marking, _marking)) return;
               if (upTo > _lastMarked) _lastMarked = upTo;
             },
             onError: (Object _) {
-              _marking.remove(upTo);
+              marking.remove(upTo);
             },
           ),
     );
@@ -231,9 +301,14 @@ class ConversationController extends Notifier<ConversationViewState> {
   /// stored or failed to load, which shows no divider.
   static int? _captureOf(AsyncValue<ConversationItem?> summary) {
     if (summary.hasError) return 0;
-    if (!summary.hasValue) return null;
+    if (!summary.hasValue || _isStale(summary)) return null;
     return summary.value?.lastReadSequence ?? 0;
   }
+
+  /// Whether [value] is what the old account left: a provider keeps showing it
+  /// while it reads the chat for the new one.
+  static bool _isStale(AsyncValue<Object?> value) =>
+      value.isReloading && value.hasValue;
 
   static int _newestOf(List<MessageItem> items) {
     var newest = 0;

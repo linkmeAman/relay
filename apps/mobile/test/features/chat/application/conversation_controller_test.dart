@@ -312,4 +312,115 @@ void main() {
     await afterDebounce();
     expect(repository.markedRead.map((call) => call.upTo), [3, 4]);
   });
+
+  group('the gate', () {
+    ConversationController controllerOf(ProviderContainer providers) =>
+        providers.read(conversationControllerProvider('c-1').notifier);
+
+    List<int> marks() => [for (final call in repository.markedRead) call.upTo];
+
+    /// What [open] does, with [viewer] in front and [visible] in view.
+    Future<ConversationController> openWith(Object viewer, int visible) async {
+      final controller = controllerOf(await open(repository));
+      return controller
+        ..setVisibleConfirmed(0)
+        ..openGate(viewer, atBottom: true, visibleConfirmed: visible);
+    }
+
+    test('closed, it starts nothing and forgets what was visible', () async {
+      final screen = Object();
+      final controller = await openWith(screen, 4);
+      controller.closeGate(screen);
+      await afterDebounce();
+      expect(marks(), isEmpty);
+
+      repository.setMessages('c-1', [peer(5), ...repository.messages['c-1']!]);
+      await afterDebounce();
+      controller.setResumed(false);
+      controller.setResumed(true);
+      controller.setAtBottom(false);
+      controller.setAtBottom(true);
+      await afterDebounce();
+      expect(marks(), isEmpty);
+
+      // Old numbers are not trusted: only what is measured now counts.
+      controller.openGate(screen, atBottom: true, visibleConfirmed: 0);
+      await afterDebounce();
+      expect(marks(), isEmpty);
+      controller.setVisibleConfirmed(5);
+      await afterDebounce();
+      expect(marks(), [5]);
+    });
+
+    test('a mark the engine already has may finish', () async {
+      final gate = repository.markReadGates[4] = Completer<void>();
+      final screen = Object();
+      final controller = await openWith(screen, 4);
+      await afterDebounce();
+      expect(marks(), [4]);
+      controller.closeGate(screen);
+      gate.complete();
+      await pumpEventQueue();
+      controller.openGate(screen, atBottom: true, visibleConfirmed: 4);
+      await afterDebounce();
+      expect(marks(), [4]);
+    });
+
+    test('a mark that failed meanwhile is tried again once', () async {
+      final gate = repository.markReadGates[4] = Completer<void>();
+      final screen = Object();
+      final controller = await openWith(screen, 4);
+      await afterDebounce();
+      controller.closeGate(screen);
+      gate.completeError(StateError('write failed'));
+      await pumpEventQueue();
+      repository.markReadGates.clear();
+      await afterDebounce();
+      expect(marks(), [4]);
+
+      controller.openGate(screen, atBottom: true, visibleConfirmed: 4);
+      await afterDebounce();
+      await afterDebounce();
+      expect(marks(), [4, 4]);
+    });
+
+    test('only the screen that has it can close it', () async {
+      final lower = Object();
+      final upper = Object();
+      final controller = await openWith(lower, 0);
+      controller.closeGate(lower);
+      controller.openGate(upper, atBottom: true, visibleConfirmed: 4);
+      controller.closeGate(lower);
+      await afterDebounce();
+      expect(marks(), [4]);
+    });
+
+    test('a restart for another account closes it and forgets all', () async {
+      final late = repository.markReadGates[4] = Completer<void>();
+      final screen = Object();
+      final providers = await open(repository);
+      final provider = conversationControllerProvider('c-1');
+      final controller = controllerOf(providers)
+        ..openGate(screen, atBottom: true, visibleConfirmed: 4);
+      await afterDebounce();
+      expect(marks(), [4]);
+      repository.setMessages('c-1', [peer(5), ...repository.messages['c-1']!]);
+      await pumpEventQueue();
+      controller.setVisibleConfirmed(5);
+      final generation = providers.read(provider).generation;
+
+      providers.invalidate(provider);
+      controller.setVisibleConfirmed(5);
+      await afterDebounce();
+      late.complete();
+      await afterDebounce();
+      expect(marks(), [4]);
+      expect(providers.read(provider).generation, generation + 1);
+
+      // The old account had read 4; the new one starts from nothing.
+      controller.openGate(screen, atBottom: true, visibleConfirmed: 3);
+      await afterDebounce();
+      expect(marks(), [4, 3]);
+    });
+  });
 }
