@@ -94,7 +94,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Sign out of this device?'), findsOneWidget);
     expect(
-      find.text("You'll need your username and password to sign back in."),
+      find.text(
+        "You'll need your username and password to sign back in. "
+        'Unsent text on this phone is removed.',
+      ),
       findsOneWidget,
     );
     await tester.tap(find.text('Cancel'));

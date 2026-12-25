@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/router/routes.dart';
+import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_avatar_button.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
@@ -15,7 +19,11 @@ import '../../../support/chat_fakes.dart';
 
 /// Pumps the chat screens under a router shaped like the app's chat routes
 /// (`design/12` §2), starting at [location].
-Future<GoRouter> _pump(WidgetTester tester, String location) async {
+Future<GoRouter> _pump(
+  WidgetTester tester,
+  String location, {
+  FakeChatRepository? repository,
+}) async {
   final router = GoRouter(
     initialLocation: location,
     routes: [
@@ -50,7 +58,9 @@ Future<GoRouter> _pump(WidgetTester tester, String location) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
-        chatRepositoryProvider.overrideWithValue(FakeChatRepository()),
+        chatRepositoryProvider.overrideWithValue(
+          repository ?? FakeChatRepository(),
+        ),
       ],
       child: MaterialApp.router(
         theme: AppTheme.light(),
@@ -63,6 +73,53 @@ Future<GoRouter> _pump(WidgetTester tester, String location) async {
   await tester.pumpAndSettle();
   return router;
 }
+
+/// Two chats without messages, so every text on screen is the composer's.
+FakeChatRepository _twoChats() => FakeChatRepository()
+  ..conversations = [
+    conversation(preview: null, kind: PreviewKind.none),
+    conversation(
+      id: 'c-2',
+      peerHandle: 'bob',
+      preview: null,
+      kind: PreviewKind.none,
+    ),
+  ]
+  ..messages = {'c-1': const [], 'c-2': const []};
+
+Future<void> _open(WidgetTester tester, String handle) async {
+  await tester.tap(find.text('@$handle'));
+  await tester.pumpAndSettle();
+  expect(find.byType(ConversationScreen), findsOneWidget);
+}
+
+Future<void> _leave(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Back'));
+  await tester.pumpAndSettle();
+  expect(find.byType(ConversationScreen), findsNothing);
+}
+
+Future<void> _type(WidgetTester tester, String text) async {
+  await tester.enterText(find.byType(TextField), text);
+  await tester.pump();
+}
+
+Future<void> _send(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Send'));
+  await tester.pump();
+}
+
+String _composerText(WidgetTester tester) =>
+    tester.widget<TextField>(find.byType(TextField)).controller!.text;
+
+VoidCallback? _sendAction(WidgetTester tester) => tester
+    .widget<IconButton>(
+      find.ancestor(
+        of: find.byTooltip('Send'),
+        matching: find.byType(IconButton),
+      ),
+    )
+    .onPressed;
 
 void main() {
   testWidgets('the avatar on Chats opens You', (tester) async {
@@ -139,5 +196,213 @@ void main() {
 
     expect(handled, isTrue);
     expect(router.state.uri.path, AppRoutes.chats);
+  });
+
+  group('text kept when leaving a chat (UX-30)', () {
+    testWidgets('it is still there after leaving and returning', (
+      tester,
+    ) async {
+      await _pump(tester, AppRoutes.chats, repository: _twoChats());
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Half a thought');
+      await _leave(tester);
+      await _open(tester, 'alice');
+
+      expect(_composerText(tester), 'Half a thought');
+      expect(_sendAction(tester), isNotNull);
+    });
+
+    testWidgets('a send that fails after leaving keeps the text', (
+      tester,
+    ) async {
+      final repository = _twoChats()
+        ..sendGate = Completer<void>()
+        ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello there');
+      await _send(tester);
+      await _leave(tester);
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+      await _open(tester, 'alice');
+
+      expect(repository.sentTexts, ['Hello there']);
+      expect(_composerText(tester), 'Hello there');
+      expect(_sendAction(tester), isNotNull);
+    });
+
+    testWidgets('a send that succeeds after leaving removes the text', (
+      tester,
+    ) async {
+      final repository = _twoChats()..sendGate = Completer<void>();
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello there');
+      await _send(tester);
+      await _leave(tester);
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+      await _open(tester, 'alice');
+
+      expect(repository.sentTexts, ['Hello there']);
+      expect(_composerText(tester), isEmpty);
+    });
+
+    testWidgets('Send stays off after coming back until the send has ended', (
+      tester,
+    ) async {
+      final repository = _twoChats()..sendGate = Completer<void>();
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello there');
+      await _send(tester);
+      await _leave(tester);
+      await _open(tester, 'alice');
+
+      expect(_composerText(tester), 'Hello there');
+      expect(_sendAction(tester), isNull);
+      await tester.tap(find.byTooltip('Send'), warnIfMissed: false);
+      await tester.tap(find.byTooltip('Send'), warnIfMissed: false);
+      await tester.pump();
+      expect(repository.sentTexts, ['Hello there']);
+
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+      expect(_composerText(tester), isEmpty);
+      expect(repository.sentTexts, ['Hello there']);
+    });
+
+    testWidgets('a double tap on Send after coming back sends once', (
+      tester,
+    ) async {
+      final repository = _twoChats()..sendGate = Completer<void>();
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello there');
+      await _leave(tester);
+      await _open(tester, 'alice');
+      final send = _sendAction(tester)!;
+      send();
+      send();
+      await tester.pump();
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+
+      expect(repository.sentTexts, ['Hello there']);
+      expect(_composerText(tester), isEmpty);
+    });
+
+    testWidgets('text added while a send runs stays, without the sent part', (
+      tester,
+    ) async {
+      final repository = _twoChats()..sendGate = Completer<void>();
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello');
+      await _send(tester);
+      await _leave(tester);
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello, and more');
+      await _leave(tester);
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+      await _open(tester, 'alice');
+
+      expect(repository.sentTexts, ['Hello']);
+      expect(_composerText(tester), ', and more');
+    });
+
+    testWidgets('other text typed while a send runs is not touched', (
+      tester,
+    ) async {
+      final repository = _twoChats()..sendGate = Completer<void>();
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello');
+      await _send(tester);
+      await _type(tester, 'Something else');
+      await _leave(tester);
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+      await _open(tester, 'alice');
+
+      expect(_composerText(tester), 'Something else');
+    });
+
+    testWidgets('each chat keeps its own text', (tester) async {
+      await _pump(tester, AppRoutes.chats, repository: _twoChats());
+
+      await _open(tester, 'alice');
+      await _type(tester, 'For Alice');
+      await _leave(tester);
+      await _open(tester, 'bob');
+      expect(_composerText(tester), isEmpty);
+      await _type(tester, 'For Bob');
+      await _leave(tester);
+
+      await _open(tester, 'alice');
+      expect(_composerText(tester), 'For Alice');
+      await _leave(tester);
+      await _open(tester, 'bob');
+      expect(_composerText(tester), 'For Bob');
+    });
+
+    testWidgets('a link into another chat does not carry the text over', (
+      tester,
+    ) async {
+      final repository = _twoChats();
+      final router = await _pump(
+        tester,
+        '/conversations/c-1',
+        repository: repository,
+      );
+      await _type(tester, 'For Alice');
+
+      router.go('/conversations/c-2');
+      await tester.pumpAndSettle();
+      expect(_composerText(tester), isEmpty);
+      await _type(tester, 'For Bob');
+      await _send(tester);
+      await tester.pumpAndSettle();
+      expect(repository.messages['c-1'], isEmpty);
+      expect(repository.messages['c-2'], hasLength(1));
+
+      router.go('/conversations/c-1');
+      await tester.pumpAndSettle();
+      expect(_composerText(tester), 'For Alice');
+    });
+
+    testWidgets('only spaces are not kept', (tester) async {
+      await _pump(tester, AppRoutes.chats, repository: _twoChats());
+
+      await _open(tester, 'alice');
+      await _type(tester, '   ');
+      await _leave(tester);
+      await _open(tester, 'alice');
+
+      expect(_composerText(tester), isEmpty);
+    });
+
+    testWidgets('text the user deleted does not come back', (tester) async {
+      await _pump(tester, AppRoutes.chats, repository: _twoChats());
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Never mind');
+      await _leave(tester);
+      await _open(tester, 'alice');
+      await _type(tester, '');
+      await _leave(tester);
+      await _open(tester, 'alice');
+
+      expect(_composerText(tester), isEmpty);
+    });
   });
 }

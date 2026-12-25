@@ -430,17 +430,82 @@ void main() {
     expect(find.text('Sign out'), findsNothing);
   });
 
-  testWidgets('a storage error adds sign out next to retry', (tester) async {
-    var signedOut = false;
+  testWidgets('a storage error adds sign out next to retry, and asks first', (
+    tester,
+  ) async {
+    var signOuts = 0;
     await pumpChats(
       tester,
       _FailingChatRepository(const RelayFailure(RelayErrorCode.storage)),
-      onSignOut: () => signedOut = true,
+      onSignOut: () => signOuts += 1,
     );
 
     expect(find.text('Retry'), findsOneWidget);
+    final button = tester.widget<RelayButton>(
+      find.widgetWithText(RelayButton, 'Sign out'),
+    );
+    button.onPressed!();
+    button.onPressed!();
+    await tester.pumpAndSettle();
+    expect(signOuts, 0);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('Sign out of this device?'), findsOneWidget);
+    expect(
+      find.text(
+        "You'll need your username and password to sign back in. "
+        'Your chats stay on the server. '
+        'Unsent text on this phone is removed.',
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Sign out'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(signOuts, 1);
+  });
+
+  testWidgets('cancelling sign out on a storage error does nothing', (
+    tester,
+  ) async {
+    var signOuts = 0;
+    await pumpChats(
+      tester,
+      _FailingChatRepository(const RelayFailure(RelayErrorCode.storage)),
+      onSignOut: () => signOuts += 1,
+    );
+
     await tester.tap(find.text('Sign out'));
-    expect(signedOut, isTrue);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(signOuts, 0);
+    expect(find.byType(AlertDialog), findsNothing);
+    // The page still offers it.
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+  });
+
+  testWidgets('the sign-out question fits at 200% text', (tester) async {
+    await pumpChats(
+      tester,
+      _FailingChatRepository(const RelayFailure(RelayErrorCode.storage)),
+      onSignOut: () {},
+      textScaler: doubleTextScaler,
+    );
+    await tester.ensureVisible(find.text('Sign out'));
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('a storage error shows at once and is not retried', (
@@ -506,7 +571,8 @@ void main() {
       find.text(
         'Messages that were not sent yet will be lost. Your other messages '
         'are downloaded again from the server. If the storage of this device '
-        'is full, free some space and try again first.',
+        'is full, free some space and try again first. '
+        'Unsent text on this phone is removed.',
       ),
       findsOneWidget,
     );
