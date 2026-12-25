@@ -125,8 +125,8 @@ impl Store {
     ///
     /// When a draft stays with the same id (`draft_kept`), save it under a new id before
     /// anything else. An interruption can prevent that, so a draft found later with the id
-    /// of a stored message may be dropped only if its trimmed text equals that message;
-    /// otherwise it gets a new id too.
+    /// of a stored message gets a new id too. Never drop it, also when its text looks like
+    /// that message: the draft a send was made from is already gone, in the same transaction.
     ///
     /// A send whose result is unknown is repeated with the same `client_message_id`: when
     /// that message is already queued or confirmed, no second one is queued (CE-035).
