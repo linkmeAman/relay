@@ -192,6 +192,8 @@ class BridgeChatRepository implements ChatRepository {
     controller = StreamController<T>(
       sync: true,
       onListen: () {
+        // Nothing to wait for: the account ended before anyone listened.
+        if (_accountEnded) return close();
         _openStreams.add(close);
         subscription = source.listen(
           (value) => _accountEnded ? endAccount() : controller.add(value),

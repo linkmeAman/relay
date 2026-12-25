@@ -1862,6 +1862,37 @@ void main() {
       expect(api.sent, isEmpty);
     });
 
+    for (final MapEntry(key: name, value: watch) in watchers.entries) {
+      test('$name closes at once for a listener that comes after the end, '
+          'while the engine is still being configured', () async {
+        api.configureGate = Completer<void>();
+        final waiting = expectLater(repository.reconnect(), notSignedIn);
+        await pumpEventQueue();
+        expect(api.configureCalls, 1);
+
+        repository.endAccount();
+        final events = <Object?>[];
+        var done = false;
+        final subscription = watch().listen(
+          events.add,
+          onError: (Object error) => events.add(error),
+          onDone: () => done = true,
+        );
+        addTearDown(subscription.cancel);
+        await pumpEventQueue();
+        final closedWhileWaiting = done;
+
+        api.configureGate!.complete();
+        await waiting;
+        await pumpEventQueue();
+
+        expect(closedWhileWaiting, isTrue);
+        expect(events, isEmpty);
+        expect(engineCalls(), 0);
+        expect(api.configureCalls, 1);
+      });
+    }
+
     test('streams that end are not followed again', () async {
       final connection = repository.watchConnection().listen((_) {});
       final conversations = repository.watchConversations().listen((_) {});
