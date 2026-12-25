@@ -50,26 +50,32 @@ class _FakeSession extends SessionController {
   @override
   SessionState build() => _signedIn('user-1');
 
-  void switchTo(String? userId, {String serverUrl = _server}) =>
-      state = userId == null
+  void switchTo(
+    String? userId, {
+    String serverUrl = _server,
+    String sessionId = 'session-1',
+  }) => state = userId == null
       ? const SessionState(status: SessionStatus.signedOut)
-      : _signedIn(userId, serverUrl: serverUrl);
+      : _signedIn(userId, serverUrl: serverUrl, sessionId: sessionId);
 
   void reportUnsavedCredentials() =>
       state = state.copyWith(credentialsUnsaved: true);
 
   static const String _server = 'http://127.0.0.1:8080';
 
-  static SessionState _signedIn(String userId, {String serverUrl = _server}) =>
-      SessionState(
-        status: SessionStatus.signedIn,
-        identity: SessionIdentity(
-          userId: userId,
-          deviceId: 'device-1',
-          sessionId: 'session-1',
-          serverUrl: serverUrl,
-        ),
-      );
+  static SessionState _signedIn(
+    String userId, {
+    String serverUrl = _server,
+    String sessionId = 'session-1',
+  }) => SessionState(
+    status: SessionStatus.signedIn,
+    identity: SessionIdentity(
+      userId: userId,
+      deviceId: 'device-1',
+      sessionId: sessionId,
+      serverUrl: serverUrl,
+    ),
+  );
 }
 
 /// Only the signed-in account's repository reads the key for a reset.
@@ -282,6 +288,43 @@ void main() {
 
     session.switchTo(null);
     await container.read(chatRepositoryProvider).canResetLocalData();
+    expect(keys.reads, 2);
+  });
+
+  test('a chat repository ends with its session, also for the same user '
+      'signing in again', () async {
+    final services = await bootstrap(
+      sessionStore: FakeSessionStore(),
+      bridge: FakeEngineBridge(),
+      platform: 'android',
+      deviceName: 'Relay Android',
+    );
+    addTearDown(services.engineService.dispose);
+    final session = _FakeSession();
+    final keys = _UnreadableKeyStore();
+    final container = ProviderContainer.test(
+      overrides: [
+        ...services.app(const SizedBox.shrink()).overrides,
+        sessionControllerProvider.overrideWith(() => session),
+        databaseKeyStoreProvider.overrideWithValue(keys),
+      ],
+    );
+    // Only the session is listened to, as while no chat screen is visible.
+    container.listen(sessionControllerProvider, (previous, next) {});
+    final old = container.read(chatRepositoryProvider);
+
+    session.reportUnsavedCredentials();
+    expect(container.read(chatRepositoryProvider), same(old));
+    await old.canResetLocalData();
+    expect(keys.reads, 1);
+
+    session.switchTo(null);
+    session.switchTo('user-1', sessionId: 'session-2');
+    await old.canResetLocalData();
+    expect(keys.reads, 1);
+    final current = container.read(chatRepositoryProvider);
+    expect(current, isNot(same(old)));
+    await current.canResetLocalData();
     expect(keys.reads, 2);
   });
 
