@@ -1608,7 +1608,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         let own = self.session.identity.user_id;
         let stored = self
             .write(move |s| {
-                let before = stored_starts(s)?;
+                let before = stored_details(s)?;
                 let changed = match purpose {
                     ListPurpose::Repair => s.repair_receipts(&rows)?,
                     // No events: the stored event cursor stays, because it never moves back.
@@ -1617,12 +1617,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             .affected_conversations
                     }
                 };
-                Ok((changed, stored_starts(s)? != before))
+                Ok((changed, stored_details(s)? != before))
             })
             .await?;
-        Ok(stored.map(|(changed, starts_changed)| {
-            // Only the summary shows when a chat started, so no message is announced for it.
-            if changed.is_empty() && starts_changed {
+        Ok(stored.map(|(changed, details_changed)| {
+            // Only the summary shows a name or a start, so no message is announced for it.
+            if changed.is_empty() && details_changed {
                 let _ = self.changes.send(ChatChange::ConversationsChanged);
             }
             self.announce(changed);
@@ -1795,12 +1795,16 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
     }
 }
 
-/// When each stored chat started, to notice that a chat list brought a missing one.
-fn stored_starts(
+/// The peer's name and the start of each stored chat: what only a summary can change, to
+/// notice that a chat list brought something new.
+fn stored_details(
     store: &relay_storage::Store,
-) -> Result<HashMap<ConversationId, Option<String>>, relay_storage::StorageError> {
+) -> Result<HashMap<ConversationId, (String, Option<String>)>, relay_storage::StorageError> {
     let rows = store.conversations()?;
-    Ok(rows.into_iter().map(|c| (c.id, c.created_at)).collect())
+    Ok(rows
+        .into_iter()
+        .map(|c| (c.id, (c.peer_handle, c.created_at)))
+        .collect())
 }
 
 /// Why the connected loop loads the chat list.

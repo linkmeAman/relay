@@ -1508,6 +1508,56 @@ async fn a_list_load_that_only_brings_a_start_is_announced_once() {
     }
 }
 
+/// A list load of the sync driver that only brings another name of the peer is announced
+/// once, for the header of an open chat. The name it already has is no news.
+#[tokio::test(start_paused = true)]
+async fn a_list_load_that_only_renames_the_peer_is_announced_once() {
+    for (repaired, stored) in [
+        (false, "before"),
+        (true, "before"),
+        (false, "peer1"),
+        (true, "peer1"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        seed(&path, &[1], repaired);
+        let store = Store::open(&path, &KEY).unwrap();
+        let mut row = store.conversations().unwrap().remove(0);
+        row.peer_handle = stored.into();
+        row.created_at = Some(START.into());
+        store.upsert_conversation(&row).unwrap();
+        drop(store);
+        let api = Api::default();
+        api.answer([page(vec![summary(1, 12, all(0))], None)]);
+        let mut app = App::start(&path, &api).await;
+        app.expect_sent([Sent::Hello(5)]).await;
+        app.caught_up(5).await;
+        app.expect_sent([Sent::Ack(5)]).await;
+        if repaired {
+            app.read(1, 9).await;
+            app.expect_sent([Sent::Read(chat(1), 9)]).await;
+        }
+        app.settle(6).await;
+        support::within("the name from the list", async {
+            while app.store().conversations().unwrap()[0].peer_handle != "peer1" {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        app.settle(7).await;
+        assert_eq!(api.requests(), cursors(&[None]));
+        let mut changes = Vec::new();
+        while let Ok(change) = app.handle.changes.try_recv() {
+            changes.push(change);
+        }
+        // One for each of the two events, and one more for a new name.
+        let expected = if stored == "peer1" { 2 } else { 3 };
+        let expected = vec![ChatChange::ConversationsChanged; expected];
+        assert_eq!(changes, expected, "repaired: {repaired}, stored: {stored}");
+        app.stop().await;
+    }
+}
+
 /// A chat fetched for an event is stored with its creation time, also when the list has it
 /// twice and the later page has no usable one.
 #[tokio::test(start_paused = true)]
