@@ -1342,15 +1342,29 @@ fn no_answer_shows_text_in_its_debug_output() {
         let side = Side::open(&service).await;
         let mut seen = vec![format!("{:?}", side.save(marker).await)];
         seen.push(format!("{:?}", service.open_draft(conversation()).await));
+        fail_at(&service, &[StorePoint::ReadDraft]);
+        let error = service.open_draft(conversation()).await.unwrap_err();
+        seen.push(format!("{error} {error:?}"));
+        service.store.hooks.set(|_, _| Ok(()));
         let side = Side::open(&service).await;
         fail_at(&service, &[StorePoint::BeforeWrite]);
-        seen.push(format!("{:?}", side.save(marker).await));
+        let error = side.save(marker).await.unwrap_err();
+        seen.push(format!("{error} {error:?}"));
         seen.push(format!("{:?}", side.sending(side.send_id, marker).await));
         fail_at(&service, &[StorePoint::BeforeWrite, StorePoint::Lookup]);
-        seen.push(format!("{:?}", side.sending(side.send_id, marker).await));
+        let unknown = side.send(side.send_id, marker).await;
+        assert_eq!(unknown, DraftSendOutcome::Unknown);
+        seen.push(format!("{unknown:?}"));
+        let unanswered = side.save(marker).await;
+        assert_eq!(unanswered, Ok(DraftSaveOutcome::SendUnanswered));
+        seen.push(format!("{unanswered:?}"));
         service.store.hooks.set(|_, _| Ok(()));
         seen.push(format!("{:?}", side.sending(side.send_id, marker).await));
-        seen.push(format!("{:?}", side.sending(side.send_id, " ").await));
+        let error = side.sending(side.send_id, " ").await.unwrap_err();
+        seen.push(format!("{error} {error:?}"));
+        let too_long = marker.repeat(1024);
+        let error = side.sending(side.send_id, &too_long).await.unwrap_err();
+        seen.push(format!("{error} {error:?}"));
         for output in seen {
             assert!(!output.contains("zebra"), "{output}");
         }
