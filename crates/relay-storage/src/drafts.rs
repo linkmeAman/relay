@@ -213,7 +213,13 @@ impl Store {
         if ended {
             return Ok(DraftSent::SessionEnded);
         }
-        let already_sent = match stored_send(&tx, send, self_user_id)? {
+        let already_sent = match stored_send(
+            &tx,
+            send.client_message_id,
+            send.conversation_id,
+            &send.body,
+            self_user_id,
+        )? {
             Some(false) => return Ok(DraftSent::IdTaken),
             Some(true) => true,
             None => {
@@ -240,14 +246,28 @@ impl Store {
             DraftSent::Queued { draft_kept }
         })
     }
+    /// Looks up this user's queued or confirmed message with this id: `None` when there is
+    /// none, otherwise whether it is known to be this very message. A parked message has no
+    /// text to compare (ADR-022), so it never counts as the same.
+    ///
+    /// Queueing can report an error after its commit. This tells whether the message is there.
+    pub fn own_send(
+        &self,
+        id: ClientMessageId,
+        conversation_id: ConversationId,
+        body: &[u8],
+        self_user_id: UserId,
+    ) -> Result<Option<bool>, StorageError> {
+        stored_send(&self.conn, id, conversation_id, body, self_user_id)
+    }
 }
 
-/// Whether this user's queued or confirmed message with the id of `send` is that same
-/// message; `None` when there is none. A parked message has no text to compare (ADR-022), so
-/// it never counts as the same.
+/// See [`Store::own_send`].
 fn stored_send(
     conn: &Connection,
-    send: &PendingSend,
+    id: ClientMessageId,
+    conversation_id: ConversationId,
+    body: &[u8],
     self_user_id: UserId,
 ) -> Result<Option<bool>, StorageError> {
     Ok(conn
@@ -257,9 +277,9 @@ fn stored_send(
              SELECT conversation_id = ?2 AND NOT parked AND body = ?3 FROM messages WHERE client_message_id = ?1 AND sender_id = ?4 \
              LIMIT 1",
             params![
-                send.client_message_id.to_string(),
-                send.conversation_id.to_string(),
-                send.body,
+                id.to_string(),
+                conversation_id.to_string(),
+                body,
                 self_user_id.to_string()
             ],
             |r| r.get(0),

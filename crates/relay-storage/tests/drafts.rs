@@ -541,6 +541,33 @@ fn the_peers_message_with_the_same_id_does_not_count_as_sent() {
 }
 
 #[test]
+fn a_send_is_found_while_it_waits_and_after_its_confirmation() {
+    let (_dir, _path, mut store) = new_store();
+    let look_up = |store: &Store, chat_number: u64, text: &str| {
+        let sent = store.own_send(send_id(1), chat(chat_number), text.as_bytes(), own());
+        sent.unwrap()
+    };
+    assert_eq!(look_up(&store, 1, "hello"), None);
+    // The other person's message with the same id is not this user's send.
+    let theirs = confirmed(peer(), send_id(1), "hello");
+    store.apply_batch(&[theirs], EventSeq(1), own()).unwrap();
+    assert_eq!(look_up(&store, 1, "hello"), None);
+
+    store.enqueue(&message(1, "hello")).unwrap();
+    assert_eq!(look_up(&store, 1, "hello"), Some(true));
+    assert_eq!(look_up(&store, 1, "other"), Some(false));
+    assert_eq!(look_up(&store, 2, "hello"), Some(false));
+
+    let mut mine = confirmed(own(), send_id(1), "hello");
+    mine.id = id(0x1002).parse().unwrap();
+    mine.sequence_number = SequenceNumber(2);
+    store.apply_batch(&[mine], EventSeq(2), own()).unwrap();
+    assert!(store.list_in_creation_order().unwrap().is_empty());
+    assert_eq!(look_up(&store, 1, "hello"), Some(true));
+    assert_eq!(look_up(&store, 1, "other"), Some(false));
+}
+
+#[test]
 fn server_reset_keeps_drafts_also_of_a_chat_that_is_gone() {
     let (_dir, _path, mut store) = new_store();
     save(&store, &draft(1, "still listed"));
