@@ -575,46 +575,51 @@ void main() {
     ]);
   });
 
-  testWidgets('landscape: a footer without room for its button is out of '
-      'reach until the keyboard closes', (tester) async {
-    final semantics = tester.ensureSemantics();
-    final app = await _open(tester, _View.landscape, AppRoutes.signIn);
-    await _type(tester, authField('Username'), 'alice');
-    await _type(tester, authField('Password'), 'password123');
-    final before = [
-      for (final state in _footerStates(tester)) identityHashCode(state),
-    ];
-    expect(find.semantics.byLabel('Sign in'), findsOne);
+  // At 150 dp a strip of the button still shows, less than a touch target.
+  for (final height in [150.0, 200.0]) {
+    testWidgets('landscape: a footer without room for its button is out of '
+        'reach until the keyboard closes, ${height.round()} dp', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final app = await _open(tester, _View.landscape, AppRoutes.signIn);
+      await _type(tester, authField('Username'), 'alice');
+      await _type(tester, authField('Password'), 'password123');
+      final before = [
+        for (final state in _footerStates(tester)) identityHashCode(state),
+      ];
+      expect(find.semantics.byLabel('Sign in'), findsOne);
 
-    await _slide(tester, 200);
-    final open = await _tabStops(tester);
-    expect(open, contains('Forgot password?'));
-    for (final label in [
-      'Sign in',
-      'New here? Create account',
-      'Verify email',
-    ]) {
-      expect(open, isNot(contains(label)));
-      expect(find.semantics.byLabel(label), findsNothing);
-    }
-    expect(find.semantics.byLabel('Forgot password?'), findsOne);
+      await _slide(tester, height);
+      final open = await _tabStops(tester);
+      expect(open, contains('Forgot password?'));
+      for (final label in [
+        'Sign in',
+        'New here? Create account',
+        'Verify email',
+      ]) {
+        expect(open, isNot(contains(label)));
+        expect(find.semantics.byLabel(label), findsNothing);
+      }
+      expect(find.semantics.byLabel('Forgot password?'), findsOne);
 
-    await _slide(tester, 0);
-    expect(await _tabStops(tester), contains('Sign in'));
-    expect(find.semantics.byLabel('Sign in'), findsOne);
-    expect(
-      [for (final state in _footerStates(tester)) identityHashCode(state)],
-      before,
-      reason: 'the footer keeps its state',
-    );
-    // Tab has scrolled the footer to its end.
-    await tester.ensureVisible(authCta('Sign in'));
-    await _rest(tester);
-    await tester.tap(authCta('Sign in'));
-    await _rest(tester);
-    expect(app.auth.loginCalls, 1);
-    semantics.dispose();
-  });
+      await _slide(tester, 0);
+      expect(await _tabStops(tester), contains('Sign in'));
+      expect(find.semantics.byLabel('Sign in'), findsOne);
+      expect(
+        [for (final state in _footerStates(tester)) identityHashCode(state)],
+        before,
+        reason: 'the footer keeps its state',
+      );
+      // Tab has scrolled the footer to its end.
+      await tester.ensureVisible(authCta('Sign in'));
+      await _rest(tester);
+      await tester.tap(authCta('Sign in'));
+      await _rest(tester);
+      expect(app.auth.loginCalls, 1);
+      semantics.dispose();
+    });
+  }
 
   testWidgets('landscape: a drag closes the keyboard and the main button is '
       'back', (tester) async {
