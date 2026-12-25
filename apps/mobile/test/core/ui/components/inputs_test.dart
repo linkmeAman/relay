@@ -185,6 +185,114 @@ void main() {
       );
     });
 
+    group('the scroll to the focused field on a new error', () {
+      late ScrollController scroll;
+      late List<FocusNode> focus;
+      late List<TextEditingController> text;
+
+      setUp(() {
+        scroll = ScrollController();
+        focus = [FocusNode(), FocusNode()];
+        text = [TextEditingController(), TextEditingController()];
+      });
+      tearDown(() {
+        scroll.dispose();
+        for (final item in [...focus, ...text]) {
+          item.dispose();
+        }
+      });
+
+      /// Two fields in a 200 dp high page; [gap] dp between them.
+      Widget page({String? first, String? second, double gap = 0}) => harness(
+        scroll: false,
+        Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            height: 200,
+            child: SingleChildScrollView(
+              controller: scroll,
+              child: Column(
+                children: [
+                  const SizedBox(height: 90),
+                  for (final (i, error) in [first, second].indexed) ...[
+                    if (i == 1) SizedBox(height: gap),
+                    RelayTextField(
+                      label: 'Field $i',
+                      controller: text[i],
+                      focusNode: focus[i],
+                      error: error,
+                    ),
+                  ],
+                  const SizedBox(height: 600),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      testWidgets('happens once for two errors at the same time', (
+        tester,
+      ) async {
+        await tester.pumpWidget(page());
+        focus[1].requestFocus();
+        await tester.pumpAndSettle();
+        var moves = 0;
+        scroll.addListener(() => moves++);
+        await tester.pumpWidget(page(first: 'Wrong', second: 'Wrong'));
+        await tester.pumpAndSettle();
+        expect(moves, 1);
+        expect(tester.getRect(find.text('Wrong').last).bottom, lessThan(200.1));
+
+        // The user scrolls away; the same errors never pull the page back.
+        scroll.jumpTo(300);
+        await tester.pumpWidget(page(first: 'Wrong', second: 'Wrong'));
+        await tester.pumpAndSettle();
+        expect(scroll.offset, 300);
+      });
+
+      testWidgets('is dropped when the focus has moved on', (tester) async {
+        await tester.pumpWidget(page(gap: 400));
+        focus[0].requestFocus();
+        await tester.pumpAndSettle();
+        final before = scroll.offset;
+        // Runs in the same frame, before the field's own callback.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          focus[1].requestFocus();
+          FocusManager.instance.applyFocusChangesIfNeeded();
+        });
+        await tester.pumpWidget(page(first: 'Wrong', gap: 400));
+        expect(scroll.offset, before);
+      });
+
+      testWidgets('is dropped when the field is gone', (tester) async {
+        await tester.pumpWidget(page());
+        focus[0].requestFocus();
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(page(first: 'Wrong'));
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('is dropped while the user drags', (tester) async {
+        await tester.pumpWidget(page());
+        focus[1].requestFocus();
+        await tester.pumpAndSettle();
+        final drag = await tester.startGesture(const Offset(400, 20));
+        await drag.moveBy(const Offset(0, -30));
+        await drag.moveBy(const Offset(0, -270));
+        await tester.pump();
+        final held = scroll.offset;
+        expect(held, greaterThan(200));
+        expect(focus[1].hasFocus, isTrue);
+        await tester.pumpWidget(page(first: 'Wrong'));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(scroll.offset, held);
+        await drag.up();
+      });
+    });
+
     testWidgets('an error is an icon plus text, never color alone', (
       tester,
     ) async {

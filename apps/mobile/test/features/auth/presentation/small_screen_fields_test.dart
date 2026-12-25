@@ -3,7 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_code_field.dart';
+import 'package:relay/core/ui/components/relay_icon_button.dart';
 import 'package:relay/core/ui/components/relay_text_field.dart';
 import 'package:relay/features/auth/presentation/screens/forgot_password_screen.dart';
 import 'package:relay/features/auth/presentation/screens/reset_password_screen.dart';
@@ -233,12 +235,18 @@ void main() {
         _expectField(tester, authField('Email'));
         await _type(tester, authField('Email'), 'alice@example.com');
         await _key(tester, TextInputAction.next);
-        if (view == _View.landscape) {
-          // Here "next" focuses the back arrow, not the new step's field.
-          await tester.showKeyboard(authField('Password'));
-          await _rest(tester);
-        }
         _expectField(tester, authField('Password'));
+      });
+
+      testWidgets('sign up: next on a wrong username stays in the field', (
+        tester,
+      ) async {
+        await _open(tester, view, AppRoutes.signUp);
+        await _slide(tester, view.inset);
+        await _type(tester, authField('Username'), 'ab');
+        await _key(tester, TextInputAction.next);
+        expect(find.text(_badHandle), findsOneWidget);
+        _expectField(tester, authField('Username'));
       });
 
       testWidgets('sign up: code boxes', (tester) async {
@@ -377,8 +385,7 @@ void main() {
         await _type(tester, _newPassword, 'x' * 128);
         await _type(tester, _newPassword, 'x' * 129);
         _expectField(tester, _newPassword);
-        // With the keyboard and 200% text, 2 dp are missing for both.
-        if (view case _View.keyboard || _View.text200) {
+        if (view != _View.landscape) {
           _expectVisible(tester, find.text(_tooLong));
         }
       });
@@ -550,6 +557,62 @@ void main() {
     });
   }
 
+  testWidgets('keyboard: Tab goes through the whole form, then the footer', (
+    tester,
+  ) async {
+    await _open(tester, _View.keyboard, AppRoutes.signIn);
+    await _slide(tester, 280);
+    expect(await _tabStops(tester), [
+      'Username',
+      'Password',
+      'Show password',
+      'Forgot password?',
+      'Sign in',
+      'New here? Create account',
+      'Verify email',
+      startsWith('Server:'),
+      'Back',
+    ]);
+  });
+
+  testWidgets('landscape: a footer without room for its button is out of '
+      'reach until the keyboard closes', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final app = await _open(tester, _View.landscape, AppRoutes.signIn);
+    await _type(tester, authField('Username'), 'alice');
+    await _type(tester, authField('Password'), 'password123');
+    final before = [
+      for (final state in _footerStates(tester)) identityHashCode(state),
+    ];
+    expect(find.semantics.byLabel('Sign in'), findsOne);
+
+    await _slide(tester, 200);
+    final open = await _tabStops(tester);
+    expect(open, contains('Forgot password?'));
+    for (final label in [
+      'Sign in',
+      'New here? Create account',
+      'Verify email',
+    ]) {
+      expect(open, isNot(contains(label)));
+      expect(find.semantics.byLabel(label), findsNothing);
+    }
+    expect(find.semantics.byLabel('Forgot password?'), findsOne);
+
+    await _slide(tester, 0);
+    expect(await _tabStops(tester), contains('Sign in'));
+    expect(find.semantics.byLabel('Sign in'), findsOne);
+    expect(
+      [for (final state in _footerStates(tester)) identityHashCode(state)],
+      before,
+      reason: 'the footer keeps its state',
+    );
+    await tester.tap(authCta('Sign in'));
+    await _rest(tester);
+    expect(app.auth.loginCalls, 1);
+    semantics.dispose();
+  });
+
   testWidgets('landscape: a drag closes the keyboard and the main button is '
       'back', (tester) async {
     final app = await _open(tester, _View.landscape, AppRoutes.signIn);
@@ -566,6 +629,40 @@ void main() {
     expect(app.auth.loginCalls, 1);
   });
 }
+
+/// The names of what Tab reaches, once around, from the focused control on.
+Future<List<String>> _tabStops(WidgetTester tester) async {
+  FocusNode at() => FocusManager.instance.primaryFocus!;
+  String name(FocusNode node) {
+    var name = '$node';
+    node.context!.visitAncestorElements((element) {
+      final found = switch (element.widget) {
+        final RelayTextField field => field.label,
+        final RelayButton button => button.label,
+        final IconButton button => button.tooltip,
+        final RelayIconButton button => button.tooltip,
+        _ => null,
+      };
+      if (found != null) name = found;
+      return found == null;
+    });
+    return name;
+  }
+
+  final first = at();
+  final stops = <String>[];
+  do {
+    stops.add(name(at()));
+    at().nextFocus();
+    await tester.pump(const Duration(milliseconds: 16));
+  } while (at() != first && stops.length < 30);
+  return stops;
+}
+
+Iterable<State> _footerStates(WidgetTester tester) => [
+  for (final label in ['Sign in', 'New here? Create account', 'Verify email'])
+    tester.state(find.widgetWithText(RelayButton, label)),
+];
 
 /// Fills the three steps of sign-up with the keyboard's own key.
 Future<void> _toCode(WidgetTester tester) async {
