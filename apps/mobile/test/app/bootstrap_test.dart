@@ -318,7 +318,11 @@ void main() {
 
       await container
           .read(authRepositoryProvider)
-          .restore(serverUrl: _FakeSession._server, session: sampleSession());
+          .restore(
+            serverUrl: _FakeSession._server,
+            session: sampleSession(),
+            isCurrent: () => true,
+          );
 
       expect(calls, ['configure /tmp/relay-chat-test 32', 'restore']);
     },

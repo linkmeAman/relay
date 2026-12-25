@@ -22,11 +22,19 @@ class SessionController extends Notifier<SessionState> {
   /// instead (`design/13` §1).
   static const Duration restoreTimeout = Duration(seconds: 10);
 
-  /// How long a sign-out waits for the engine to end its own session before it
-  /// stops the engine. Longer than the engine waits for its database.
+  /// How long a sign-out waits in all for the engine to end its own session
+  /// before it stops the engine. Longer than the engine waits for its database.
   static const Duration engineSignOutLimit = Duration(seconds: 3);
 
-  bool _loggingOut = false;
+  /// The run of the newest [logout] that is not over. An older one that ends
+  /// meanwhile must not clear it.
+  int? _logoutRun;
+
+  bool get _loggingOut => _logoutRun != null;
+
+  /// Set while a sign-out ends the session in the engine. The next sign-in and
+  /// restore wait for it, so it can't reach their session.
+  Future<void>? _engineEnding;
 
   /// Bumped by each [restore] and by its timeout, so a late result never
   /// overwrites a newer state.
@@ -154,6 +162,11 @@ class SessionController extends Notifier<SessionState> {
   /// deadline.
   Future<void> restore() async {
     final run = ++_restoreRun;
+    final ending = _engineEnding;
+    if (ending != null) {
+      await ending;
+      if (run != _restoreRun) return;
+    }
     try {
       await _restore(run);
     } on TimeoutException {
@@ -282,7 +295,11 @@ class SessionController extends Notifier<SessionState> {
       final rotated =
           (await ref
                   .read(authRepositoryProvider)
-                  .restore(serverUrl: serverUrl, session: stored)
+                  .restore(
+                    serverUrl: serverUrl,
+                    session: stored,
+                    isCurrent: () => run == _restoreRun,
+                  )
                   .timeout(restoreTimeout))
               .issuedBy(serverUrl);
       if (run != _restoreRun) return;
@@ -429,6 +446,11 @@ class SessionController extends Notifier<SessionState> {
   }) async {
     final run = ++_restoreRun;
     state = state.copyWith(busy: true, clearFailure: true);
+    final ending = _engineEnding;
+    if (ending != null) {
+      await ending;
+      if (run != _restoreRun) return false;
+    }
     final engine = ref.read(engineServiceProvider);
     final signOutsSeen = engine?.signOutCount ?? 0;
     try {
@@ -508,7 +530,7 @@ class SessionController extends Notifier<SessionState> {
   /// credentials and sync driver are gone (ADR-017, CE-043, UIA-033).
   Future<void> logout() async {
     final run = ++_restoreRun;
-    _loggingOut = true;
+    _logoutRun = run;
     try {
       final store = ref.read(sessionStoreProvider);
       final engine = ref.read(engineServiceProvider);
@@ -540,6 +562,10 @@ class SessionController extends Notifier<SessionState> {
             'SessionController.logout: readServerUrl failed (${error.runtimeType})',
           );
         }
+        // The reads can be slow. A newer request owns the engine by then: a
+        // later sign-out ends the session itself, and after a sign-in this one
+        // would end the wrong session.
+        if (run != _restoreRun) return;
         if (serverUrl != null && serverUrl.isNotEmpty) {
           try {
             await ref.read(authRepositoryProvider).logout(serverUrl: serverUrl);
@@ -549,16 +575,10 @@ class SessionController extends Notifier<SessionState> {
           }
         }
       }
-      if (!revoked &&
-          await _engineHoldsSession() &&
-          !await _signOutRunningEngine(engine)) {
-        try {
-          await engine?.endLocalSession();
-        } on Object catch (error) {
-          debugPrint(
-            'SessionController.logout: endLocalSession failed (${error.runtimeType})',
-          );
-        }
+      if (run != _restoreRun) return;
+      if (!revoked) {
+        await (_engineEnding ??= _endEngineSession(engine)
+            .whenComplete(() => _engineEnding = null));
       }
       var credentialsNotCleared = false;
       if (run != _restoreRun) return;
@@ -571,7 +591,7 @@ class SessionController extends Notifier<SessionState> {
             state.serverConfigured || (engine?.serverConfigured ?? false),
         credentialsNotCleared: state.credentialsNotCleared,
       );
-      _loggingOut = false;
+      _logoutRun = null;
       try {
         await _enqueueStorage(() async {
           if (run != _restoreRun) return;
@@ -590,32 +610,56 @@ class SessionController extends Notifier<SessionState> {
         credentialsNotCleared: credentialsNotCleared,
       );
     } finally {
-      _loggingOut = false;
+      if (_logoutRun == run) _logoutRun = null;
     }
   }
 
-  /// Asks the engine to end its own session, and returns whether it has. The
-  /// engine tells the server afterwards; nobody waits for that.
-  Future<bool> _signOutRunningEngine(EngineService? engine) async {
+  /// Lets the engine end its own session, or stops it when that has not
+  /// happened within [engineSignOutLimit]. Never throws.
+  ///
+  /// The engine tells the server afterwards. Nobody waits for that here, but the
+  /// engine takes the next sign-in only after it: at most 30 s, three requests
+  /// (revoke, refresh, revoke) with the HTTP client's limit of 10 s each.
+  ///
+  /// A call still open at the limit can't reach the next session: the call is
+  /// with the engine when it returns its future, and the stop ends it.
+  Future<void> _endEngineSession(EngineService? engine) async {
     final answered = Completer<void>();
     void answer() {
       if (!answered.isCompleted) answered.complete();
     }
 
-    final signedOut = engine?.signedOutStream.listen((_) => answer());
-    unawaited(
-      ref
-          .read(authRepositoryProvider)
-          .signOutRunningEngine()
-          .then((_) => answer(), onError: (Object _) => answer()),
-    );
-    try {
-      await answered.future.timeout(engineSignOutLimit);
+    var inTime = true;
+    Future<bool> signOut() async {
+      if (!await _engineHoldsSession()) return true;
+      // No wait between this check and the call.
+      if (!inTime) return false;
+      unawaited(
+        ref
+            .read(authRepositoryProvider)
+            .signOutRunningEngine()
+            .then((_) => answer(), onError: (Object _) => answer()),
+      );
+      await answered.future;
       return !await _engineHoldsSession();
+    }
+
+    final signedOut = engine?.signedOutStream.listen((_) => answer());
+    try {
+      if (await signOut().timeout(engineSignOutLimit)) return;
     } on TimeoutException {
-      return false;
+      // The engine is stopped below.
     } finally {
+      inTime = false;
+      answer();
       unawaited(signedOut?.cancel());
+    }
+    try {
+      await engine?.endLocalSession();
+    } on Object catch (error) {
+      debugPrint(
+        'SessionController.logout: endLocalSession failed (${error.runtimeType})',
+      );
     }
   }
 

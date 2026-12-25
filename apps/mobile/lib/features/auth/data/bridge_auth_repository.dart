@@ -114,9 +114,17 @@ class BridgeAuthRepository implements AuthRepository {
   Future<StoredSession> restore({
     required String serverUrl,
     required StoredSession session,
+    required bool Function() isCurrent,
   }) async {
     await _engineService.ensureStarted(serverUrl);
-    await _configureStorage();
+    // Each wait above and below can outlive the caller's time limit. Without
+    // this, the old account could then replace the next one in the engine, or
+    // its token could reach another server.
+    bool wanted() =>
+        isCurrent() && _engineService.currentServerUrl == serverUrl;
+    await _configureStorage(wanted);
+    if (!wanted()) throw const RelayFailure(RelayErrorCode.network);
+    // No wait between the check and this call.
     final dto = await guardBridgeCall(
       () => bridge_account.accountRestore(
         stored: bridge_account.StoredSession(
@@ -134,10 +142,11 @@ class BridgeAuthRepository implements AuthRepository {
   /// Tells the engine where the local database is before it restores a session:
   /// a refused restore is a sign-out, which removes the drafts first (ADR-061).
   /// A failure does not stop the restore; the chats report it when they open.
-  Future<void> _configureStorage() async {
+  Future<void> _configureStorage(bool Function() wanted) async {
     try {
       final dbKey = await _keyStore.readOrCreate();
       final dataDir = await _dataDirectory();
+      if (!wanted()) return;
       await bridge_chat.chatConfigure(dataDir: dataDir, dbKey: dbKey);
     } on Object {
       // See above.

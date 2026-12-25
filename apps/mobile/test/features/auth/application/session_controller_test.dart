@@ -751,6 +751,192 @@ void main() {
       });
     }
 
+    group('a sign-out that is overtaken', () {
+      const server = 'http://127.0.0.1:8080';
+      late FakeEngineBridge bridge;
+      late _ThrowingUrlReadStore store;
+      late _NextAccountAuth auth;
+      late ProviderContainer container;
+      late SessionController controller;
+
+      SessionState state() => container.read(sessionControllerProvider);
+      int stops() => bridge.calls.where((call) => call == 'shutdown').length;
+
+      Future<bool> login(String handle) => controller.login(
+        serverUrl: server,
+        handle: handle,
+        password: 'password123',
+      );
+
+      Future<void> signIn(WidgetTester tester) async {
+        bridge = FakeEngineBridge();
+        store = _ThrowingUrlReadStore()..serverUrl = server;
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(() => tester.runAsync(engine.dispose));
+        await engine.ensureStarted();
+        auth = _NextAccountAuth(stops);
+        container = _container(auth, store, engine: engine);
+        controller = container.read(sessionControllerProvider.notifier);
+        await login('alice');
+        auth.engineIdentity = sampleSession().identity;
+      }
+
+      Future<void> passLimit(WidgetTester tester) async {
+        await tester.pump(SessionController.engineSignOutLimit);
+        // Cancelling the old native stream completes outside the fake clock.
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+      }
+
+      testWidgets('has one limit in the engine, also while the first look at '
+          'the session hangs', (tester) async {
+        await signIn(tester);
+        store.throwOnReadUrl = true;
+        final gate = auth.identityGate = Completer<void>();
+        var left = false;
+        unawaited(controller.logout().then((_) => left = true));
+        await tester.pump();
+        expect(left, isFalse);
+
+        await passLimit(tester);
+        expect(left, isTrue);
+        expect(state().status, SessionStatus.signedOut);
+        expect(store.session, isNull);
+        expect(stops(), 1);
+
+        // The answer comes when the engine may hold the next account.
+        gate.complete();
+        await tester.pump();
+        expect(auth.engineSignOutCalls, 0);
+      });
+
+      testWidgets('has one limit in the engine, also while the second look at '
+          'the session hangs', (tester) async {
+        await signIn(tester);
+        store.throwOnReadUrl = true;
+        auth.onEngineSignOut = () {
+          auth.identityGate = Completer<void>();
+          bridge.emit(const EngineSessionEvent.signedOut());
+        };
+        var left = false;
+        unawaited(controller.logout().then((_) => left = true));
+        await tester.pump();
+        expect(auth.engineSignOutCalls, 1);
+        expect(left, isFalse);
+
+        await passLimit(tester);
+        expect(left, isTrue);
+        expect(state().status, SessionStatus.signedOut);
+        expect(stops(), 1);
+      });
+
+      for (final restoring in [false, true]) {
+        final next = restoring ? 'restore' : 'sign-in';
+        testWidgets('is over in the engine before the next $next reaches '
+            'it', (tester) async {
+          await signIn(tester);
+          store.throwOnReadUrl = true;
+          final gate = auth.engineSignOutGate = Completer<void>();
+          unawaited(controller.logout());
+          await tester.pump();
+          expect(auth.engineSignOutCalls, 1);
+          store.throwOnReadUrl = false;
+
+          unawaited(restoring ? controller.restore() : login('bob'));
+          await tester.pump();
+          expect(auth.stopsBefore, isEmpty);
+
+          await passLimit(tester);
+          expect(auth.stopsBefore, [1]);
+          expect(state().status, SessionStatus.signedIn);
+
+          gate.complete();
+          await tester.pump();
+          expect(stops(), 1);
+          expect(state().status, SessionStatus.signedIn);
+        });
+      }
+
+      testWidgets('leaves the engine alone when the server answers after the '
+          'next sign-in', (tester) async {
+        await signIn(tester);
+        final gate = auth.logoutGate = Completer<void>();
+        auth.failures['logout'] = failure(RelayErrorCode.network);
+        unawaited(controller.logout());
+        await tester.pump();
+        final next = login('bob');
+        await tester.pump();
+        expect(await next, isTrue);
+
+        gate.complete();
+        await passLimit(tester);
+        expect(auth.engineSignOutCalls, 0);
+        expect(stops(), 0);
+        expect(state().status, SessionStatus.signedIn);
+      });
+
+      for (final slow in ['session', 'address']) {
+        testWidgets('leaves the engine alone when the stored $slow is read '
+            'after the next sign-in', (tester) async {
+          await signIn(tester);
+          // Forced: the engine reports it, the user signs out all the same.
+          auth.engineIdentity = null;
+          bridge.emit(const EngineSessionEvent.signedOut());
+          await tester.pump();
+          expect(state().status, SessionStatus.signedOut);
+          store.session = sampleSession();
+          final gate = Completer<void>();
+          slow == 'session' ? store.readGate = gate : store.urlGate = gate;
+          unawaited(controller.logout());
+          await tester.pump();
+
+          final next = login('bob');
+          await tester.pump();
+          expect(await next, isTrue);
+          auth.engineIdentity = sampleSession().identity;
+
+          gate.complete();
+          await passLimit(tester);
+          expect(auth.logoutCalls, 0);
+          expect(auth.engineSignOutCalls, 0);
+          expect(stops(), 0);
+          expect(store.session, isNotNull);
+          expect(state().status, SessionStatus.signedIn);
+        });
+      }
+
+      testWidgets('by a second tap still signs out', (tester) async {
+        await signIn(tester);
+        auth.onLogout = () {
+          auth.engineIdentity = null;
+          bridge.emit(const EngineSessionEvent.signedOut());
+        };
+        final first = store.urlGate = Completer<void>();
+        unawaited(controller.logout());
+        await tester.pump();
+        final second = store.urlGate = Completer<void>();
+        unawaited(controller.logout());
+        await tester.pump();
+
+        first.complete();
+        await tester.pump();
+        // The engine's own report is still part of the second sign-out.
+        bridge.emit(const EngineSessionEvent.signedOut());
+        await tester.pump();
+        second.complete();
+        await tester.pump();
+
+        expect(auth.logoutCalls, 1);
+        expect(store.session, isNull);
+        expect(state().status, SessionStatus.signedOut);
+        expect(state().failure, isNull);
+      });
+    });
+
     test('a revoked session does not restart the engine', () async {
       final bridge = FakeEngineBridge();
       final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
@@ -2175,12 +2361,71 @@ class _GatedReadStore extends FakeSessionStore {
 }
 
 /// A store whose server URL read can be made to fail.
+/// Notes how often the engine had been stopped when the next account came.
+class _NextAccountAuth extends FakeAuthRepository {
+  _NextAccountAuth(this._stops);
+
+  final int Function() _stops;
+  final List<int> stopsBefore = [];
+
+  void _note() {
+    if (engineSignOutCalls > 0) stopsBefore.add(_stops());
+  }
+
+  @override
+  Future<StoredSession> login({
+    required String serverUrl,
+    required String handle,
+    required String password,
+    required String platform,
+    String? deviceName,
+  }) {
+    _note();
+    return super.login(
+      serverUrl: serverUrl,
+      handle: handle,
+      password: password,
+      platform: platform,
+      deviceName: deviceName,
+    );
+  }
+
+  @override
+  Future<StoredSession> restore({
+    required String serverUrl,
+    required StoredSession session,
+    required bool Function() isCurrent,
+  }) {
+    _note();
+    return super.restore(
+      serverUrl: serverUrl,
+      session: session,
+      isCurrent: isCurrent,
+    );
+  }
+}
+
 class _ThrowingUrlReadStore extends FakeSessionStore {
   bool throwOnReadUrl = false;
   bool throwOnWriteUrl = false;
 
+  /// Holds the next read of the session or of the address.
+  Completer<void>? readGate;
+  Completer<void>? urlGate;
+
+  @override
+  Future<StoredSession?> readSession() async {
+    final gate = readGate;
+    readGate = null;
+    await gate?.future;
+    return super.readSession();
+  }
+
   @override
   Future<String?> readServerUrl() async {
+    final gate = urlGate;
+    urlGate = null;
+    await gate?.future;
     if (throwOnReadUrl) throw StateError('secret-url-in-exception');
     return super.readServerUrl();
   }

@@ -149,6 +149,7 @@ class FakeAuthRepository implements AuthRepository {
   Future<StoredSession> restore({
     required String serverUrl,
     required StoredSession session,
+    required bool Function() isCurrent,
   }) async {
     restoreCalls += 1;
     if (restoreGate != null) await restoreGate!.future;
@@ -194,16 +195,26 @@ class FakeAuthRepository implements AuthRepository {
   /// What the engine reports from `whoami`; null when it holds no session.
   SessionIdentity? engineIdentity;
 
+  /// Holds `signedInIdentity`, as a request that uses the session does.
+  Completer<void>? identityGate;
+
+  /// Holds `logout`, as an unreachable server does.
+  Completer<void>? logoutGate;
+
   /// Runs as `logout` starts, before any configured failure is thrown.
   void Function()? onLogout;
 
   @override
-  Future<SessionIdentity?> signedInIdentity() async => engineIdentity;
+  Future<SessionIdentity?> signedInIdentity() async {
+    await identityGate?.future;
+    return engineIdentity;
+  }
 
   @override
   Future<void> logout({required String serverUrl}) async {
     logoutCalls += 1;
     onLogout?.call();
+    await logoutGate?.future;
     final failure = _failure('logout');
     if (failure != null) throw failure;
   }

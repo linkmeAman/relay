@@ -41,9 +41,12 @@ abstract class AuthRepository {
   });
 
   /// Refreshes an existing session on app start and returns the rotated one.
+  /// [isCurrent] is asked right before the engine gets the session: the caller
+  /// may have given up meanwhile, and the engine may hold another account.
   Future<StoredSession> restore({
     required String serverUrl,
     required StoredSession session,
+    required bool Function() isCurrent,
   });
 
   Future<void> forgotPassword({
