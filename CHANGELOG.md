@@ -5,6 +5,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 ## [Unreleased]
 
 ### Changed
+- The sign-in screen has one entry, "Verify email", for people who still have to confirm their email. It replaces "Enter email code".
 - Without a connection, "You" now shows your username and email saved on the phone, with a note and Retry, instead of only an error.
 - Text you typed but did not send stays in its chat when you leave the chat and come back. It is kept until you send or delete it, close the app or sign out.
 - Signing out from the page that says your local data couldn't be opened now asks first. Every sign-out question, and the one for resetting local data, says that unsent text on this phone is removed.
