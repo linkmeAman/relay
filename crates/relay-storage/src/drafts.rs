@@ -9,6 +9,10 @@ use std::fmt;
 /// long is not cut.
 pub const DRAFT_MAX_BYTES: usize = 65_536;
 
+/// Settings key of the session whose sign-out has begun. One value is enough: an older
+/// session can't be restored any more once a newer one has signed out.
+const ENDED_SESSION_KEY: &str = "signed_out_session";
+
 /// Text that was typed but not sent. `Debug` leaves the text out (`SEC-001`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Draft {
@@ -40,6 +44,8 @@ pub enum DraftSaved {
     Stored,
     /// The text is longer than [`DRAFT_MAX_BYTES`]; the draft stored before is unchanged.
     TooLong,
+    /// The session has signed out; nothing was stored.
+    SessionEnded,
 }
 
 /// Result of [`Store::queue_draft`].
@@ -61,10 +67,12 @@ pub enum DraftSent {
     /// or conversation differs, or its text is withheld (ADR-022). Nothing changed. The
     /// draft needs a new id, and must be saved with it before the next attempt.
     IdTaken,
+    /// The session has signed out; nothing was queued.
+    SessionEnded,
 }
 
 impl Store {
-    /// The draft that `session_id` wrote in this conversation.
+    /// The draft that `session_id` wrote in this conversation; none once it has ended.
     pub fn draft(
         &self,
         conversation_id: ConversationId,
@@ -73,8 +81,13 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT conversation_id, session_id, body, send_id FROM drafts WHERE conversation_id = ?1 AND session_id = ?2",
-                params![conversation_id.to_string(), session_id.to_string()],
+                "SELECT conversation_id, session_id, body, send_id FROM drafts WHERE conversation_id = ?1 AND session_id = ?2 \
+                 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?3 AND value = ?2)",
+                params![
+                    conversation_id.to_string(),
+                    session_id.to_string(),
+                    ENDED_SESSION_KEY
+                ],
                 |r| {
                     Ok(Draft {
                         conversation_id: decode_id(r, 0)?,
@@ -91,17 +104,23 @@ impl Store {
         if draft.body.len() > DRAFT_MAX_BYTES {
             return Ok(DraftSaved::TooLong);
         }
-        self.conn.execute(
-            "INSERT INTO drafts (conversation_id, session_id, body, send_id) VALUES (?1, ?2, ?3, ?4) \
+        let stored = self.conn.execute(
+            "INSERT INTO drafts (conversation_id, session_id, body, send_id) SELECT ?1, ?2, ?3, ?4 \
+             WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = ?5 AND value = ?2) \
              ON CONFLICT(conversation_id) DO UPDATE SET session_id = excluded.session_id, body = excluded.body, send_id = excluded.send_id",
             params![
                 draft.conversation_id.to_string(),
                 draft.session_id.to_string(),
                 draft.body,
-                draft.send_id.to_string()
+                draft.send_id.to_string(),
+                ENDED_SESSION_KEY
             ],
         )?;
-        Ok(DraftSaved::Stored)
+        Ok(if stored == 0 {
+            DraftSaved::SessionEnded
+        } else {
+            DraftSaved::Stored
+        })
     }
     /// Removes the draft that `session_id` wrote here; true only when there was one.
     pub fn delete_draft(
@@ -113,6 +132,50 @@ impl Store {
             "DELETE FROM drafts WHERE conversation_id = ?1 AND session_id = ?2",
             params![conversation_id.to_string(), session_id.to_string()],
         )? > 0)
+    }
+    /// The first step of a sign-out: deletes the drafts of `session_id` and marks it as
+    /// ended, in ONE transaction. From then on its saves and sends are refused, also those
+    /// that already wait on another connection. Drafts of other sessions stay.
+    ///
+    /// `still_wanted` is asked right before the commit, while this holds the write lock. If
+    /// it says no, nothing changes and the result is `false`.
+    pub fn end_session(
+        &mut self,
+        session_id: SessionId,
+        still_wanted: impl FnOnce() -> bool,
+    ) -> Result<bool, StorageError> {
+        let session_id = session_id.to_string();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM drafts WHERE session_id = ?1", [&session_id])?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [ENDED_SESSION_KEY, &session_id],
+        )?;
+        if !still_wanted() {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+    /// Call when `session_id` opens the database, before anything reads a draft. Deletes the
+    /// drafts of every other session. If the mark names this session, its sign-out was
+    /// interrupted: its drafts are deleted once more, and it may save again.
+    pub fn begin_session(&mut self, session_id: SessionId) -> Result<(), StorageError> {
+        let session_id = session_id.to_string();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM drafts WHERE session_id <> ?2 OR EXISTS (SELECT 1 FROM settings WHERE key = ?1 AND value = ?2)",
+            [ENDED_SESSION_KEY, &session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM settings WHERE key = ?1 AND value = ?2",
+            [ENDED_SESSION_KEY, &session_id],
+        )?;
+        Ok(tx.commit()?)
     }
     /// Queues `send` and removes its draft in ONE transaction, so an interruption leaves
     /// either the draft or the message (ADR-061).
@@ -141,6 +204,15 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let session_id = session_id.to_string();
+        let ended = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1 AND value = ?2)",
+            [ENDED_SESSION_KEY, &session_id],
+            |r| r.get(0),
+        )?;
+        if ended {
+            return Ok(DraftSent::SessionEnded);
+        }
         let already_sent = match stored_send(&tx, send, self_user_id)? {
             Some(false) => return Ok(DraftSent::IdTaken),
             Some(true) => true,
@@ -150,7 +222,6 @@ impl Store {
             }
         };
         let conversation_id = send.conversation_id.to_string();
-        let session_id = session_id.to_string();
         let send_id = send.client_message_id.to_string();
         // Without a known save the comparison is NULL, which removes nothing.
         tx.execute(

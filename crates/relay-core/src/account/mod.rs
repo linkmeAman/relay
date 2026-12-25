@@ -8,7 +8,7 @@ pub mod ports;
 /// Secure-storage DTOs and credential-free identity/event contracts.
 pub mod session;
 
-use crate::CoreError;
+use crate::{CoreError, chat::local_drafts::LocalDrafts};
 use ports::AccountApi;
 use relay_domain::{Clock, DeviceId, SystemClock, UserId};
 use relay_protocol::http::*;
@@ -55,6 +55,10 @@ pub struct AccountService<A: AccountApi> {
     /// it holds for every user of this engine. Memory only (PRO-018).
     pub(crate) connect_pause:
         std::sync::Arc<std::sync::Mutex<Option<crate::chat::sync_driver::PauseUntil>>>,
+    /// Where a sign-out finds the drafts it removes first (ADR-061).
+    drafts: LocalDrafts,
+    /// The session whose sign-out has begun, noted before its local part is written.
+    ending: std::sync::Mutex<Option<SessionGeneration>>,
     clock: Box<dyn Clock + Send + Sync>,
 }
 
@@ -63,6 +67,29 @@ struct RestoreGuard<'a>(&'a std::sync::Mutex<bool>);
 impl Drop for RestoreGuard<'_> {
     fn drop(&mut self) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
+}
+
+/// A sign-out that waits for its local part. If it is dropped meanwhile, the session ends
+/// anyway, because its mark may be written already.
+struct SigningOut<'a, A: AccountApi> {
+    account: &'a AccountService<A>,
+    session: Option<&'a mut Option<Session>>,
+}
+
+impl<A: AccountApi> SigningOut<'_, A> {
+    fn finish(mut self) -> Option<Session> {
+        self.session
+            .take()
+            .and_then(|session| self.account.end_session(session))
+    }
+}
+
+impl<A: AccountApi> Drop for SigningOut<'_, A> {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            self.account.end_session(session);
+        }
     }
 }
 
@@ -93,8 +120,23 @@ impl<A: AccountApi> AccountService<A> {
             pending_me_clear: std::sync::Mutex::new(HashMap::new()),
             send_pause: Default::default(),
             connect_pause: Default::default(),
+            drafts: LocalDrafts::default(),
+            ending: std::sync::Mutex::new(None),
             clock: Box::new(clock),
         }
+    }
+
+    /// Without this, a sign-out has no drafts to remove.
+    pub(crate) fn with_local_drafts(mut self, drafts: LocalDrafts) -> Self {
+        self.drafts = drafts;
+        self
+    }
+
+    /// Whether `stamp` is signed in and no sign-out of it has begun. Only then may the mark
+    /// of an earlier, interrupted sign-out be removed (ADR-061).
+    pub(crate) fn may_begin(&self, stamp: SessionStamp) -> bool {
+        let ending = *self.ending.lock().unwrap_or_else(|e| e.into_inner());
+        ending != Some(stamp.generation) && self.session_snapshot().active() == Some(stamp)
     }
 
     /// Subscribe to the latest session, including the current value on reattach.
@@ -323,7 +365,7 @@ impl<A: AccountApi> AccountService<A> {
         self.authenticated(&mut session, |access| self.api.revoke_device(access, id))
             .await?;
         if session.as_ref().is_some_and(|s| s.stored.device_id == id) {
-            self.sign_out(&mut session);
+            self.sign_out(&mut session).await;
         }
         Ok(())
     }
@@ -338,7 +380,7 @@ impl<A: AccountApi> AccountService<A> {
     /// Sign out locally before attempting remote revocation, even if it fails.
     pub async fn logout(&self) -> Result<(), CoreError> {
         let mut session = self.session.lock().await;
-        let current = self.sign_out(&mut session);
+        let current = self.sign_out(&mut session).await;
         drop(session);
         let Some(current) = current else {
             return Ok(());
@@ -465,7 +507,7 @@ impl<A: AccountApi> AccountService<A> {
     pub(crate) async fn clear_if(&self, expected: SessionStamp) {
         let mut session = self.session.lock().await;
         if session.as_ref().is_some_and(|s| s.stamp() == expected) {
-            self.sign_out(&mut session);
+            self.sign_out(&mut session).await;
         }
     }
 
@@ -567,7 +609,7 @@ impl<A: AccountApi> AccountService<A> {
                 HttpErrorCode::Unauthorized | HttpErrorCode::TokenReused
             ))
         ) {
-            self.sign_out(session);
+            self.sign_out(session).await;
         }
         result.map(Some)
     }
@@ -604,18 +646,36 @@ impl<A: AccountApi> AccountService<A> {
                             | HttpErrorCode::InvalidToken
                     )
                 ) {
-                    self.sign_out(session);
+                    self.sign_out(session).await;
                 }
                 Err(error)
             }
         }
     }
 
+    /// Forgets the session because the engine stops. That is no sign-out: the drafts stay.
     pub(crate) async fn clear(&self) {
-        self.sign_out(&mut *self.session.lock().await);
+        self.end_session(&mut *self.session.lock().await);
     }
 
-    fn sign_out(&self, session: &mut Option<Session>) -> Option<Session> {
+    /// Every real sign-out. The drafts go first, before anyone can see that the session
+    /// ended: whoever stops the app after that and restores the same session finds none
+    /// (ADR-061).
+    async fn sign_out(&self, session: &mut Option<Session>) -> Option<Session> {
+        let stamp = session.as_ref().map(Session::stamp);
+        let signing_out = SigningOut {
+            account: self,
+            session: Some(session),
+        };
+        if let Some(stamp) = stamp {
+            *self.ending.lock().unwrap_or_else(|e| e.into_inner()) = Some(stamp.generation);
+            self.drafts.end_session(stamp.identity).await;
+        }
+        signing_out.finish()
+    }
+
+    /// Ends the session in memory and reports it.
+    fn end_session(&self, session: &mut Option<Session>) -> Option<Session> {
         if let Some(prev) = session.as_ref() {
             self.pending_me_clear
                 .lock()

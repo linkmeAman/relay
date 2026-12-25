@@ -1,12 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:path_provider/path_provider.dart';
-
 import '../../../bridge/generated/api.dart' as bridge;
 import '../../../bridge/generated/api/chat.dart' as bridge_chat;
 import '../../../core/errors/bridge_error_mapper.dart';
 import '../../../core/errors/relay_failure.dart';
+import '../../../services/local_storage/data_directory.dart';
 import '../../../services/secure_storage/database_key_store.dart';
 import 'chat_bridge_api.dart';
 import 'chat_models.dart';
@@ -17,15 +16,6 @@ BridgeErrorFields? _unwrapBridgeError(Object error) {
     return (code: error.code, message: error.message);
   }
   return null;
-}
-
-/// Resolves the private directory the engine keeps its SQLite database in
-/// (CE-020).
-typedef ChatDataDirectory = Future<String> Function();
-
-Future<String> _applicationSupportDirectory() async {
-  final directory = await getApplicationSupportDirectory();
-  return directory.path;
 }
 
 /// Waits [delay] before the engine is configured and subscribed again after
@@ -81,7 +71,7 @@ class BridgeChatRepository implements ChatRepository {
   BridgeChatRepository({
     ChatBridgeApi api = const FrbChatBridgeApi(),
     required DatabaseKeyStore keyStore,
-    ChatDataDirectory dataDirectory = _applicationSupportDirectory,
+    DataDirectory dataDirectory = applicationSupportDirectory,
     ChatRetryDelay retryDelay = _wait,
     String? userId,
     bool Function()? isCurrentAccount,
@@ -131,7 +121,7 @@ class BridgeChatRepository implements ChatRepository {
 
   final ChatBridgeApi _api;
   final DatabaseKeyStore _keyStore;
-  final ChatDataDirectory _dataDirectory;
+  final DataDirectory _dataDirectory;
   final ChatRetryDelay _retryDelay;
   final String? _userId;
   final bool Function()? _isCurrentAccount;

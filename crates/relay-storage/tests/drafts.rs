@@ -565,3 +565,193 @@ fn server_reset_keeps_drafts_also_of_a_chat_that_is_gone() {
         vec![message(3, "waiting")]
     );
 }
+
+const ENDED_SAVE: DraftSaved = DraftSaved::SessionEnded;
+const ENDED_SEND: DraftSent = DraftSent::SessionEnded;
+
+fn of_session(n: u64, chat_number: u64, text: &str) -> Draft {
+    Draft {
+        session_id: session(n),
+        ..draft(chat_number, text)
+    }
+}
+
+/// Drafts in the file, readable or not.
+fn rows(path: &Path) -> i64 {
+    raw(path)
+        .query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// A save or a send can wait behind the sign-out. It must not bring text back (ADR-061).
+#[test]
+fn ending_a_session_removes_its_drafts_and_refuses_what_comes_late() {
+    let (_dir, path, mut store) = new_store();
+    store.enqueue(&message(3, "waiting")).unwrap();
+    save(&store, &draft(1, "one"));
+    save(&store, &draft(2, "two"));
+    assert!(store.end_session(session(1), || true).unwrap());
+    for n in [1, 2] {
+        assert_eq!(store.draft(chat(n), session(1)).unwrap(), None);
+    }
+    // Deleted already now, not only hidden by the mark.
+    assert_eq!(rows(&path), 0);
+    assert_eq!(store.save_draft(&draft(1, "late")).unwrap(), ENDED_SAVE);
+    assert_eq!(queue(&mut store, &message(1, "late")), ENDED_SEND);
+    assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
+    assert_eq!(
+        store.list_in_creation_order().unwrap(),
+        vec![message(3, "waiting")]
+    );
+}
+
+#[test]
+fn ending_killed_at_any_moment_keeps_the_draft_or_the_mark() {
+    let (_dir, path, mut store) = new_store();
+    let long = draft(1, &"hello ".repeat(2_000));
+    save(&store, &long);
+    let before = common::wal_len(&path);
+    assert!(store.end_session(session(1), || true).unwrap());
+    let (mut signed_in, mut ended) = (0, 0);
+    common::each_crash(&path, before, |copy| {
+        let copy = Store::open(copy, &KEY).unwrap();
+        let found = copy.draft(chat(1), session(1)).unwrap();
+        // A save shows whether the mark is there.
+        match copy.save_draft(&draft(2, "late")).unwrap() {
+            DraftSaved::Stored => {
+                assert_eq!(found, Some(long.clone()));
+                signed_in += 1;
+            }
+            other => {
+                assert_eq!((other, found), (ENDED_SAVE, None));
+                ended += 1;
+            }
+        }
+    });
+    assert!(signed_in > 0 && ended > 0, "{signed_in}, {ended}");
+}
+
+#[test]
+fn beginning_the_ended_session_again_starts_without_a_draft() {
+    let (_dir, path, mut store) = new_store();
+    assert!(store.end_session(session(1), || true).unwrap());
+    // As left behind when the clean-up fails: never readable, whatever the reason.
+    raw(&path)
+        .execute(
+            "INSERT INTO drafts (conversation_id, session_id, body, send_id) VALUES (?1, ?2, X'6869', ?3)",
+            rusqlite::params![
+                chat(1).to_string(),
+                session(1).to_string(),
+                send_id(1).to_string()
+            ],
+        )
+        .unwrap();
+    assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
+    store.begin_session(session(1)).unwrap();
+    assert_eq!(store.draft(chat(1), session(1)).unwrap(), None);
+    save(&store, &draft(1, "new text"));
+    store.begin_session(session(1)).unwrap();
+    assert_eq!(
+        store.draft(chat(1), session(1)).unwrap(),
+        Some(draft(1, "new text"))
+    );
+}
+
+#[test]
+fn a_mark_does_not_matter_to_another_session() {
+    let (_dir, _path, mut store) = new_store();
+    assert!(store.end_session(session(1), || true).unwrap());
+    store.begin_session(session(2)).unwrap();
+    let second = of_session(2, 1, "second session");
+    save(&store, &second);
+    assert_eq!(store.draft(chat(1), session(2)).unwrap(), Some(second));
+    // The first session stays ended, so its late save can't replace the new text.
+    assert_eq!(store.save_draft(&draft(1, "late")).unwrap(), ENDED_SAVE);
+    let sent = message(1, "second session");
+    assert_eq!(
+        store
+            .queue_draft(session(2), &sent, Some(&sent.body), own())
+            .unwrap(),
+        QUEUED
+    );
+}
+
+/// The step of a sign-out has a time limit and can finish after the next sign-in.
+#[test]
+fn a_late_end_leaves_the_drafts_of_the_next_session_alone() {
+    let (_dir, _path, mut store) = new_store();
+    save(&store, &draft(2, "first session"));
+    let second = of_session(2, 1, "second session");
+    save(&store, &second);
+    assert!(store.end_session(session(1), || true).unwrap());
+    assert_eq!(store.draft(chat(2), session(1)).unwrap(), None);
+    assert_eq!(store.draft(chat(1), session(2)).unwrap(), Some(second));
+}
+
+/// Credentials can disappear without a sign-out, so the drafts carry no mark.
+#[test]
+fn beginning_a_session_deletes_the_drafts_of_every_other_one() {
+    let (_dir, path, mut store) = new_store();
+    store.enqueue(&message(3, "waiting")).unwrap();
+    save(&store, &draft(1, "first session"));
+    save(&store, &of_session(2, 2, "second session"));
+    store.begin_session(session(2)).unwrap();
+    assert_eq!(rows(&path), 1);
+    assert!(store.draft(chat(2), session(2)).unwrap().is_some());
+    assert_eq!(store.list_in_creation_order().unwrap().len(), 1);
+}
+
+#[test]
+fn ending_that_fails_halfway_changes_nothing() {
+    let (_dir, path, mut store) = new_store();
+    save(&store, &draft(1, "hello"));
+    raw(&path)
+        .execute_batch(
+            "CREATE TRIGGER stop BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'full'); END",
+        )
+        .unwrap();
+    assert!(store.end_session(session(1), || true).is_err());
+    assert_eq!(
+        store.draft(chat(1), session(1)).unwrap(),
+        Some(draft(1, "hello"))
+    );
+}
+
+/// After its time limit the step may meet a session that was restored (ADR-061).
+#[test]
+fn ending_that_is_not_wanted_any_more_changes_nothing() {
+    let (_dir, path, mut store) = new_store();
+    save(&store, &draft(1, "hello"));
+    let other = raw(&path);
+    other.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let mut locked = false;
+    let ended = store
+        .end_session(session(1), || {
+            // Asked under the write lock: nobody can save between the answer and the commit.
+            locked = other.execute_batch("BEGIN IMMEDIATE").is_err();
+            false
+        })
+        .unwrap();
+    assert!(locked && !ended);
+    assert_eq!(
+        store.draft(chat(1), session(1)).unwrap(),
+        Some(draft(1, "hello"))
+    );
+    save(&store, &draft(1, "more"));
+}
+
+#[test]
+fn a_server_reset_keeps_the_mark() {
+    let (_dir, _path, mut store) = new_store();
+    assert!(store.end_session(session(1), || true).unwrap());
+    store
+        .reset_snapshot(
+            &Snapshot {
+                conversations: vec![],
+                messages: vec![],
+            },
+            EventSeq(4),
+        )
+        .unwrap();
+    assert_eq!(store.save_draft(&draft(1, "late")).unwrap(), ENDED_SAVE);
+}

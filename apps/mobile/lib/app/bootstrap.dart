@@ -31,8 +31,11 @@ class AppServices {
     overrides: [
       sessionStoreProvider.overrideWithValue(sessionStore),
       engineServiceProvider.overrideWithValue(engineService),
-      authRepositoryProvider.overrideWithValue(
-        BridgeAuthRepository(engineService: engineService),
+      authRepositoryProvider.overrideWith(
+        (ref) => BridgeAuthRepository(
+          engineService: engineService,
+          keyStore: ref.watch(databaseKeyStoreProvider),
+        ),
       ),
       devicesRepositoryProvider.overrideWithValue(
         const BridgeDevicesRepository(),

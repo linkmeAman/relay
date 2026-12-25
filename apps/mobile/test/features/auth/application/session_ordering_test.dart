@@ -47,13 +47,18 @@ class _NativeSessionAuth extends FakeAuthRepository {
   Future<StoredSession> restore({
     required String serverUrl,
     required StoredSession session,
+    required bool Function() isCurrent,
   }) async {
     if (validRefreshToken != null &&
         session.refreshToken != validRefreshToken) {
       throw const RelayFailure(RelayErrorCode.unauthorized);
     }
     engineIdentity = session.identity;
-    final rotated = await super.restore(serverUrl: serverUrl, session: session);
+    final rotated = await super.restore(
+      serverUrl: serverUrl,
+      session: session,
+      isCurrent: isCurrent,
+    );
     if (emitRestoreRotation) bridge.emit(EngineSessionEvent.rotated(rotated));
     await beforeRestoreReturns?.call();
     return rotated;

@@ -41,9 +41,12 @@ abstract class AuthRepository {
   });
 
   /// Refreshes an existing session on app start and returns the rotated one.
+  /// [isCurrent] is asked right before the engine gets the session: the caller
+  /// may have given up meanwhile, and the engine may hold another account.
   Future<StoredSession> restore({
     required String serverUrl,
     required StoredSession session,
+    required bool Function() isCurrent,
   });
 
   Future<void> forgotPassword({
@@ -65,6 +68,11 @@ abstract class AuthRepository {
   /// Revokes this device's session on the server. The engine holds the
   /// credentials, so none pass through here (UID-044).
   Future<void> logout({required String serverUrl});
+
+  /// Signs out the session the running engine holds, without starting the
+  /// engine. For a sign-out that can't use [logout], because the server address
+  /// is unreadable: only the engine's own sign-out removes the drafts (ADR-061).
+  Future<void> signOutRunningEngine();
 }
 
 final authRepositoryProvider = Provider<AuthRepository>(

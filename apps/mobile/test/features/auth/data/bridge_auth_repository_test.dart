@@ -1,18 +1,45 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/bridge/generated/api.dart' as bridge;
 import 'package:relay/bridge/generated/api/account.dart' as bridge_account;
 import 'package:relay/bridge/generated/frb_generated.dart';
 import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/features/auth/application/session_controller.dart';
+import 'package:relay/features/auth/application/session_state.dart';
+import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/auth/data/bridge_auth_repository.dart';
 import 'package:relay/services/engine/engine_service.dart';
+import 'package:relay/services/secure_storage/database_key_store.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../services/engine/engine_service_test.dart';
 import '../../../support/fake_rust_lib_api.dart';
 import '../../../support/fakes.dart';
 
+class _KeyStore implements DatabaseKeyStore {
+  Object? readError;
+  Completer<void>? gate;
+  final Completer<void> asked = Completer<void>();
+
+  @override
+  Future<Uint8List> readOrCreate() async {
+    if (!asked.isCompleted) asked.complete();
+    await gate?.future;
+    final error = readError;
+    if (error != null) throw error;
+    return Uint8List.fromList(List.filled(32, 7));
+  }
+
+  @override
+  Future<void> delete() async {}
+}
+
 void main() {
   late FakeRustLibApi api;
+  late _KeyStore keyStore;
   late FakeEngineBridge engineBridge;
   late EngineService engineService;
   late BridgeAuthRepository repository;
@@ -27,7 +54,12 @@ void main() {
       platform: 'android',
       deviceName: 'Relay Android',
     );
-    repository = BridgeAuthRepository(engineService: engineService);
+    keyStore = _KeyStore();
+    repository = BridgeAuthRepository(
+      engineService: engineService,
+      keyStore: keyStore,
+      dataDirectory: () async => '/private/data',
+    );
   });
 
   tearDown(() async {
@@ -111,11 +143,190 @@ void main() {
       final rotated = await repository.restore(
         serverUrl: 'http://127.0.0.1:8080',
         session: sampleSession(refreshToken: 'old-refresh'),
+        isCurrent: () => true,
       );
 
       expect(rotated.refreshToken, 'new-refresh');
     },
   );
+
+  group('a refused restore can remove the drafts (ADR-061)', () {
+    late List<String> calls;
+
+    setUp(() {
+      calls = [];
+      api
+        ..onChatConfigure = ({required dataDir, required dbKey}) async {
+          expect(engineService.currentServerUrl, 'http://127.0.0.1:8080');
+          expect(dataDir, '/private/data');
+          expect(dbKey, List.filled(32, 7));
+          calls.add('configure');
+        }
+        ..onRestore = ({required stored}) async {
+          calls.add('restore');
+          return stored;
+        };
+    });
+
+    Future<void> restore({bool Function()? isCurrent}) => repository.restore(
+      serverUrl: 'http://127.0.0.1:8080',
+      session: sampleSession(),
+      isCurrent: isCurrent ?? () => true,
+    );
+
+    test('the engine knows the database before it restores', () async {
+      await restore();
+      expect(calls, ['configure', 'restore']);
+    });
+
+    test('an unreadable key or a refused configuration does not stop the '
+        'restore', () async {
+      keyStore.readError = const DatabaseKeyCorrupted();
+      await restore();
+      expect(calls, ['restore']);
+
+      keyStore.readError = null;
+      api.onChatConfigure = ({required dataDir, required dbKey}) async =>
+          throw const bridge.BridgeError(code: 'internal', message: '');
+      await restore();
+      expect(calls, ['restore', 'restore']);
+    });
+  });
+
+  group('a restore that is overtaken while it waits for the key', () {
+    const server = 'http://127.0.0.1:8080';
+    late List<String> calls;
+
+    setUp(() {
+      calls = [];
+      keyStore.gate = Completer<void>();
+      api
+        ..onChatConfigure = ({required dataDir, required dbKey}) async {
+          calls.add('configure');
+        }
+        ..onRestore = ({required stored}) async {
+          calls.add('restore ${stored.userId}');
+          return stored;
+        }
+        ..onLogin = ({required handle, required password}) async {
+          calls.add('login');
+          return const bridge_account.StoredSession(
+            userId: 'user-2',
+            deviceId: 'device-2',
+            sessionId: 'session-2',
+            refreshToken: 'second',
+          );
+        };
+    });
+
+    testWidgets('timed out, then another account signed in: the engine never '
+        'gets the old session', (tester) async {
+      final store = FakeSessionStore()
+        ..serverUrl = server
+        ..session = sampleSession(serverUrl: server);
+      // Made here, so that all of it runs on the clock of this test.
+      keyStore = _KeyStore()..gate = Completer<void>();
+      final engineService = EngineService(
+        bridge: FakeEngineBridge(),
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(() => tester.runAsync(engineService.dispose));
+      final repository = BridgeAuthRepository(
+        engineService: engineService,
+        keyStore: keyStore,
+        dataDirectory: () async => '/private/data',
+      );
+      final container = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(repository),
+          sessionStoreProvider.overrideWithValue(store),
+          engineServiceProvider.overrideWithValue(engineService),
+        ],
+      );
+      addTearDown(container.dispose);
+      final controller = container.read(sessionControllerProvider.notifier);
+      unawaited(controller.restore());
+      await tester.pump();
+      await tester.pump(SessionController.restoreTimeout);
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.restoreFailed,
+      );
+      final login = controller.login(
+        serverUrl: server,
+        handle: 'bob',
+        password: 'password123',
+      );
+      await tester.pump();
+      expect(await login, isTrue);
+
+      keyStore.gate!.complete();
+      await tester.pump();
+
+      expect(calls, ['login']);
+      expect(
+        container.read(sessionControllerProvider).identity?.userId,
+        'user-2',
+      );
+    });
+
+    test('the engine moved to another server: it never gets the old '
+        'session', () async {
+      final restore = repository.restore(
+        serverUrl: server,
+        session: sampleSession(),
+        isCurrent: () => true,
+      );
+      final refused = expectLater(restore, throwsA(isA<RelayFailure>()));
+      await keyStore.asked.future;
+      await engineService.ensureStarted('http://10.0.2.2:8080');
+      keyStore.gate!.complete();
+      await refused;
+      expect(calls, isEmpty);
+    });
+
+    test('given up while the engine takes the key: the session stays '
+        'here', () async {
+      var current = true;
+      keyStore.gate = null;
+      api.onChatConfigure = ({required dataDir, required dbKey}) async {
+        calls.add('configure');
+        current = false;
+      };
+      await expectLater(
+        repository.restore(
+          serverUrl: server,
+          session: sampleSession(),
+          isCurrent: () => current,
+        ),
+        throwsA(isA<RelayFailure>()),
+      );
+      expect(calls, ['configure']);
+    });
+  });
+
+  // The engine's task starts with this call, so a stop of the engine ends it. A
+  // wait before the call could let it reach the next account instead.
+  test('signOutRunningEngine is with the engine when it returns', () async {
+    var logouts = 0;
+    api.onLogout = () async => logouts += 1;
+
+    final done = repository.signOutRunningEngine();
+
+    expect(logouts, 1);
+    await done;
+  });
+
+  test('signOutRunningEngine signs out without starting an engine', () async {
+    var logouts = 0;
+    api.onLogout = () async => logouts += 1;
+
+    await repository.signOutRunningEngine();
+
+    expect(logouts, 1);
+    expect(engineBridge.startedUrls, isEmpty);
+  });
 
   // ADR-051: the password and the handle travel in the same request as the
   // code; without a handle the server claims the one it stored.

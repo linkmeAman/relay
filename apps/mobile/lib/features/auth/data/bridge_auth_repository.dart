@@ -1,8 +1,11 @@
 import '../../../bridge/generated/api.dart' as bridge;
 import '../../../bridge/generated/api/account.dart' as bridge_account;
+import '../../../bridge/generated/api/chat.dart' as bridge_chat;
 import '../../../core/errors/bridge_error_mapper.dart';
 import '../../../core/errors/relay_failure.dart';
 import '../../../services/engine/engine_service.dart';
+import '../../../services/local_storage/data_directory.dart';
+import '../../../services/secure_storage/database_key_store.dart';
 import '../../../services/secure_storage/session_store.dart';
 import 'auth_repository.dart';
 
@@ -25,12 +28,21 @@ StoredSession _mapStoredSession(bridge_account.StoredSession dto) {
 /// Bridge-backed [AuthRepository] delegating all account/auth calls to the
 /// Rust engine via `flutter_rust_bridge` (UIA-015, UID-044).
 class BridgeAuthRepository implements AuthRepository {
-  const BridgeAuthRepository({required EngineService engineService})
-    : this._(engineService);
+  const BridgeAuthRepository({
+    required EngineService engineService,
+    required DatabaseKeyStore keyStore,
+    DataDirectory dataDirectory = applicationSupportDirectory,
+  }) : this._(engineService, keyStore, dataDirectory);
 
-  const BridgeAuthRepository._(this._engineService);
+  const BridgeAuthRepository._(
+    this._engineService,
+    this._keyStore,
+    this._dataDirectory,
+  );
 
   final EngineService _engineService;
+  final DatabaseKeyStore _keyStore;
+  final DataDirectory _dataDirectory;
 
   @override
   Future<void> register({
@@ -102,8 +114,17 @@ class BridgeAuthRepository implements AuthRepository {
   Future<StoredSession> restore({
     required String serverUrl,
     required StoredSession session,
+    required bool Function() isCurrent,
   }) async {
     await _engineService.ensureStarted(serverUrl);
+    // Each wait above and below can outlive the caller's time limit. Without
+    // this, the old account could then replace the next one in the engine, or
+    // its token could reach another server.
+    bool wanted() =>
+        isCurrent() && _engineService.currentServerUrl == serverUrl;
+    await _configureStorage(wanted);
+    if (!wanted()) throw const RelayFailure(RelayErrorCode.network);
+    // No wait between the check and this call.
     final dto = await guardBridgeCall(
       () => bridge_account.accountRestore(
         stored: bridge_account.StoredSession(
@@ -116,6 +137,20 @@ class BridgeAuthRepository implements AuthRepository {
       unwrapBridgeError: _unwrapBridgeError,
     );
     return _mapStoredSession(dto);
+  }
+
+  /// Tells the engine where the local database is before it restores a session:
+  /// a refused restore is a sign-out, which removes the drafts first (ADR-061).
+  /// A failure does not stop the restore; the chats report it when they open.
+  Future<void> _configureStorage(bool Function() wanted) async {
+    try {
+      final dbKey = await _keyStore.readOrCreate();
+      final dataDir = await _dataDirectory();
+      if (!wanted()) return;
+      await bridge_chat.chatConfigure(dataDir: dataDir, dbKey: dbKey);
+    } on Object {
+      // See above.
+    }
   }
 
   @override
@@ -169,9 +204,14 @@ class BridgeAuthRepository implements AuthRepository {
   @override
   Future<void> logout({required String serverUrl}) async {
     await _engineService.ensureStarted(serverUrl);
-    await guardBridgeCall(
-      () => bridge_account.accountLogout(),
-      unwrapBridgeError: _unwrapBridgeError,
-    );
+    await _logout();
   }
+
+  @override
+  Future<void> signOutRunningEngine() => _logout();
+
+  Future<void> _logout() => guardBridgeCall(
+    bridge_account.accountLogout,
+    unwrapBridgeError: _unwrapBridgeError,
+  );
 }

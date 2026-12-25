@@ -255,8 +255,13 @@ class _EngineAuthRepository extends FakeAuthRepository {
   Future<StoredSession> restore({
     required String serverUrl,
     required StoredSession session,
+    required bool Function() isCurrent,
   }) async {
-    await super.restore(serverUrl: serverUrl, session: session);
+    await super.restore(
+      serverUrl: serverUrl,
+      session: session,
+      isCurrent: isCurrent,
+    );
     return _engine.restore(session);
   }
 
