@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../../app/router/page_stack_observer.dart';
 import '../../../../app/router/routes.dart';
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/errors/relay_failure.dart';
@@ -53,10 +54,15 @@ class ConversationScreen extends ConsumerStatefulWidget {
     super.key,
     required this.conversationId,
     this.credentialsUnsaved,
+    this.pages,
   });
 
   final String conversationId;
   final ValueListenable<bool>? credentialsUnsaved;
+
+  /// Tells whether another page lies over this chat, which then reads nothing
+  /// (`design/14` §3.2). Without it the chat counts as never covered.
+  final PageStackObserver? pages;
 
   @override
   ConsumerState<ConversationScreen> createState() => _ConversationScreenState();
@@ -73,6 +79,19 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   bool _showJump = false;
   bool _measureScheduled = false;
 
+  /// The page of this chat in the navigator.
+  Route<dynamic>? _route;
+
+  /// The controller whose gate this screen opened, while its reports count;
+  /// null while it is covered, in the background or waiting for a check. It is
+  /// kept because the gate closes while Flutter builds, when no provider may be
+  /// read, and in [dispose].
+  ConversationController? _reportsTo;
+
+  /// The newest check. A cover, the background and an account change count it
+  /// up too, which drops a check that still waits.
+  int _check = 0;
+
   ConversationController get _controller =>
       ref.read(conversationControllerProvider(widget.conversationId).notifier);
 
@@ -86,22 +105,60 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     }
   }
 
+  bool get _isCovered => widget.pages?.isOnTop(_route) == false;
+
+  void _onPagesChanged() {
+    if (_isCovered) {
+      _stopReporting();
+    } else if (_reportsTo == null) {
+      _checkAfterFrame();
+    }
+  }
+
+  /// Closes the gate at once. It runs while Flutter builds, so it changes no
+  /// provider state.
+  void _stopReporting() {
+    _check += 1;
+    _reportsTo?.closeGate(this);
+    _reportsTo = null;
+  }
+
+  /// Opens the gate after a frame, when the list shows what the user sees.
+  void _checkAfterFrame() {
+    final check = _check += 1;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (!mounted || check != _check || _isCovered) return;
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        final resumed =
+            lifecycle == null || lifecycle == AppLifecycleState.resumed;
+        final controller = _controller..setResumed(resumed);
+        if (!resumed) return;
+        final measured = _scroll.hasClients && _scroll.position.hasPixels;
+        controller.openGate(
+          this,
+          atBottom: !measured || _scroll.position.pixels < _bottomSlop,
+          visibleConfirmed: _highestVisible(),
+        );
+        _reportsTo = controller;
+      })
+      ..ensureVisualUpdate();
+  }
+
   void _scheduleMeasure() {
-    if (_measureScheduled) return;
+    if (_measureScheduled || _reportsTo == null) return;
     _measureScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _measureScheduled = false;
       if (!mounted) return;
-      _measureVisibility();
+      _reportsTo?.setVisibleConfirmed(_highestVisible());
     });
   }
 
-  void _measureVisibility() {
+  /// The highest confirmed sequence inside the list's viewport, or 0.
+  int _highestVisible() {
     final listBox = _listKey.currentContext?.findRenderObject() as RenderBox?;
-    if (listBox == null || !listBox.hasSize || !listBox.attached) {
-      _controller.setVisibleConfirmed(0);
-      return;
-    }
+    if (listBox == null || !listBox.hasSize || !listBox.attached) return 0;
     final height = listBox.size.height;
     var maxVisible = 0;
     for (final entry in _confirmedBubbles.entries) {
@@ -115,7 +172,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
         maxVisible = entry.key;
       }
     }
-    _controller.setVisibleConfirmed(maxVisible);
+    return maxVisible;
   }
 
   @override
@@ -123,21 +180,37 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     super.initState();
     _scroll.addListener(_onScroll);
     _lifecycle = AppLifecycleListener(
-      onStateChange: (state) =>
-          _controller.setResumed(state == AppLifecycleState.resumed),
+      onStateChange: (state) {
+        if (state == AppLifecycleState.resumed) {
+          _checkAfterFrame();
+        } else {
+          _stopReporting();
+          _controller.setResumed(false);
+        }
+      },
     );
+    widget.pages?.addListener(_onPagesChanged);
     // After the first frame, when build keeps the controller alive.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final lifecycle = WidgetsBinding.instance.lifecycleState;
-      if (mounted && lifecycle != null) {
-        _controller.setResumed(lifecycle == AppLifecycleState.resumed);
-      }
-      if (mounted) _measureVisibility();
-    });
+    _checkAfterFrame();
+  }
+
+  @override
+  void didUpdateWidget(ConversationScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pages != widget.pages) {
+      oldWidget.pages?.removeListener(_onPagesChanged);
+      widget.pages?.addListener(_onPagesChanged);
+    } else if (oldWidget.conversationId == widget.conversationId) {
+      return;
+    }
+    _stopReporting();
+    _checkAfterFrame();
   }
 
   @override
   void dispose() {
+    widget.pages?.removeListener(_onPagesChanged);
+    _stopReporting();
     _lifecycle.dispose();
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
@@ -147,7 +220,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   void _onScrollMetrics() {
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
-    _controller.setAtBottom(position.pixels < _bottomSlop);
+    _reportsTo?.setAtBottom(position.pixels < _bottomSlop);
     _scheduleMeasure();
     final showJump = position.pixels > position.viewportDimension;
     if (showJump != _showJump) setState(() => _showJump = showJump);
@@ -188,10 +261,15 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // The controller owns markRead for as long as the chat is open.
+    // The controller owns markRead for as long as the chat is open. After an
+    // account change it starts again, with its gate closed.
     ref.listen(
-      conversationControllerProvider(widget.conversationId),
-      (_, _) {},
+      conversationControllerProvider(widget.conversationId)
+          .select((state) => state.generation),
+      (_, _) {
+        _stopReporting();
+        _checkAfterFrame();
+      },
     );
     ref.listen(
       timelineProvider(widget.conversationId),
@@ -260,15 +338,19 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
         ],
       ),
     );
-    if (router == null) return scaffold;
-    // Opened cold (a push deep link) there is nothing below this chat, so
-    // back goes to Chats instead of leaving the app (`design/12` §4).
-    return PopScope(
-      canPop: router.canPop(),
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) router.goNamed(AppRoutes.chatsName);
-      },
-      child: scaffold,
+    return _RouteReader(
+      onRoute: (route) => _route = route,
+      // Opened cold (a push deep link) there is nothing below this chat, so
+      // back goes to Chats instead of leaving the app (`design/12` §4).
+      child: router == null
+          ? scaffold
+          : PopScope(
+              canPop: router.canPop(),
+              onPopInvokedWithResult: (didPop, result) {
+                if (!didPop) router.goNamed(AppRoutes.chatsName);
+              },
+              child: scaffold,
+            ),
     );
   }
 
@@ -278,6 +360,22 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     } else {
       router.goNamed(AppRoutes.chatsName);
     }
+  }
+}
+
+/// Hands over the route it is in. It is a widget of its own because that lookup
+/// builds the caller again whenever a page or a sheet opens or closes above,
+/// and the chat has no need for that.
+class _RouteReader extends StatelessWidget {
+  const _RouteReader({required this.onRoute, required this.child});
+
+  final ValueChanged<Route<dynamic>?> onRoute;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    onRoute(ModalRoute.of(context));
+    return child;
   }
 }
 

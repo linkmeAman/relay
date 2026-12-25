@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/features/chat/application/conversation_controller.dart';
@@ -23,7 +24,7 @@ ChatMessage peer(int sequence) => message(
 );
 
 /// A container whose conversation controller and timeline stay alive.
-Future<ProviderContainer> open(FakeChatRepository repository) async {
+ProviderContainer _listen(FakeChatRepository repository) {
   final providers = ProviderContainer(
     overrides: [chatRepositoryProvider.overrideWithValue(repository)],
   );
@@ -35,11 +36,33 @@ Future<ProviderContainer> open(FakeChatRepository repository) async {
   final timeline = providers.listen(timelineProvider('c-1'), (_, _) {});
   addTearDown(controller.close);
   addTearDown(timeline.close);
-  await pumpEventQueue();
-  providers
-      .read(conversationControllerProvider('c-1').notifier)
-      .setVisibleConfirmed(100000);
   return providers;
+}
+
+ConversationController controllerOf(ProviderContainer providers) =>
+    providers.read(conversationControllerProvider('c-1').notifier);
+
+Future<ProviderContainer> open(FakeChatRepository repository) async {
+  final providers = _listen(repository);
+  await pumpEventQueue();
+  controllerOf(providers).setVisibleConfirmed(100000);
+  return providers;
+}
+
+/// [open] on the clock of a test, which only moves when the test says so.
+ProviderContainer openIn(FakeAsync async, FakeChatRepository repository) {
+  final providers = _listen(repository);
+  async.settle();
+  controllerOf(providers).setVisibleConfirmed(100000);
+  return providers;
+}
+
+extension on FakeAsync {
+  /// Runs what is due now and moves no time.
+  void settle() => elapse(Duration.zero);
+
+  /// Past the markRead debounce.
+  void debounce() => elapse(ConversationController.markReadDebounce * 1.2);
 }
 
 void main() {
@@ -230,14 +253,16 @@ void main() {
     expect(repository.markedRead.single.upTo, 4);
   });
 
-  test('new peer messages at the bottom are marked again', () async {
-    await open(repository);
-    await afterDebounce();
+  test('new peer messages at the bottom are marked again', () {
+    fakeAsync((async) {
+      openIn(async, repository);
+      async.debounce();
 
-    repository.setMessages('c-1', [peer(5), ...repository.messages['c-1']!]);
-    await afterDebounce();
+      repository.setMessages('c-1', [peer(5), ...repository.messages['c-1']!]);
+      async.debounce();
 
-    expect(repository.markedRead.map((call) => call.upTo), [4, 5]);
+      expect(repository.markedRead.map((call) => call.upTo), [4, 5]);
+    });
   });
 
   test(
@@ -311,5 +336,256 @@ void main() {
     controller.setVisibleConfirmed(4);
     await afterDebounce();
     expect(repository.markedRead.map((call) => call.upTo), [3, 4]);
+  });
+
+  group('the gate', () {
+    List<int> marks() => [for (final call in repository.markedRead) call.upTo];
+
+    /// What [openIn] does, with [viewer] in front and [visible] in view.
+    ConversationController openWith(
+      FakeAsync async,
+      Object viewer,
+      int visible,
+    ) {
+      return controllerOf(openIn(async, repository))
+        ..setVisibleConfirmed(0)
+        ..openGate(viewer, atBottom: true, visibleConfirmed: visible);
+    }
+
+    /// A read mark that fails every time it is asked for.
+    void failMarksOf(int sequence) =>
+        repository.markReadGates[sequence] = Completer<void>()
+          ..future.ignore()
+          ..completeError(StateError('write failed'));
+
+    test('closed, it starts nothing and trusts no report', () {
+      fakeAsync((async) {
+        final screen = Object();
+        final controller = openWith(async, screen, 4)..closeGate(screen);
+        async.debounce();
+        expect(marks(), isEmpty);
+
+        repository.setMessages('c-1', [
+          peer(5),
+          ...repository.messages['c-1']!,
+        ]);
+        async.debounce();
+        controller
+          ..setVisibleConfirmed(4)
+          ..setVisibleConfirmed(5);
+        async.debounce();
+        controller
+          ..setResumed(false)
+          ..setResumed(true)
+          ..setAtBottom(false)
+          ..setAtBottom(true);
+        async.debounce();
+        expect(marks(), isEmpty);
+
+        // Neither the numbers from before nor the ones reported meanwhile are
+        // trusted: only what is measured now counts.
+        controller.openGate(screen, atBottom: true, visibleConfirmed: 0);
+        async.debounce();
+        expect(marks(), isEmpty);
+        controller.setVisibleConfirmed(5);
+        async.debounce();
+        expect(marks(), [5]);
+      });
+    });
+
+    test('a mark the engine already has may finish', () {
+      fakeAsync((async) {
+        final gate = repository.markReadGates[4] = Completer<void>();
+        final screen = Object();
+        final controller = openWith(async, screen, 4);
+        async.debounce();
+        expect(marks(), [4]);
+        controller.closeGate(screen);
+        gate.complete();
+        async.settle();
+        controller.openGate(screen, atBottom: true, visibleConfirmed: 4);
+        async.debounce();
+        expect(marks(), [4]);
+      });
+    });
+
+    test('a mark that failed meanwhile is tried again once', () {
+      fakeAsync((async) {
+        final gate = repository.markReadGates[4] = Completer<void>();
+        final screen = Object();
+        final controller = openWith(async, screen, 4);
+        async.debounce();
+        controller.closeGate(screen);
+        gate.completeError(StateError('write failed'));
+        async.settle();
+        repository.markReadGates.clear();
+        async.elapse(const Duration(minutes: 1));
+        expect(marks(), [4]);
+
+        controller.openGate(screen, atBottom: true, visibleConfirmed: 4);
+        async.elapse(const Duration(minutes: 1));
+        expect(marks(), [4, 4]);
+      });
+    });
+
+    test('a mark that fails after uncovering is sent again', () {
+      fakeAsync((async) {
+        final gate = repository.markReadGates[4] = Completer<void>();
+        final screen = Object();
+        final controller = openWith(async, screen, 4);
+        async.debounce();
+        controller
+          ..closeGate(screen)
+          ..openGate(screen, atBottom: true, visibleConfirmed: 4);
+        async.debounce();
+        // The first one still runs, so there is nothing to add yet.
+        expect(marks(), [4]);
+
+        repository.markReadGates.clear();
+        gate.completeError(StateError('write failed'));
+        async.settle();
+        expect(marks(), [4], reason: 'it waits for the debounce');
+        async.elapse(const Duration(minutes: 1));
+        expect(marks(), [4, 4]);
+      });
+    });
+
+    test('a lasting failure ends, and the next event starts afresh', () {
+      fakeAsync((async) {
+        failMarksOf(4);
+        final controller = openWith(async, Object(), 4);
+        async.elapse(const Duration(hours: 1));
+        const attempts = 1 + ConversationController.markReadRetries;
+        expect(marks(), List.filled(attempts, 4));
+        expect(async.pendingTimers, isEmpty);
+
+        repository.markedRead.clear();
+        controller
+          ..setResumed(false)
+          ..setResumed(true);
+        async.elapse(const Duration(hours: 1));
+        expect(marks(), List.filled(attempts, 4));
+
+        repository.markedRead.clear();
+        repository.markReadGates.clear();
+        repository.setMessages('c-1', [
+          peer(5),
+          ...repository.messages['c-1']!,
+        ]);
+        async.elapse(const Duration(hours: 1));
+        expect(marks(), [4]);
+      });
+    });
+
+    test('a failure is not tried again while nothing may be marked', () {
+      for (final stop in <void Function(ConversationController, Object)>[
+        (controller, screen) => controller.closeGate(screen),
+        (controller, _) => controller.setResumed(false),
+        (controller, _) => controller.setAtBottom(false),
+      ]) {
+        fakeAsync((async) {
+          repository.markedRead.clear();
+          final gate = repository.markReadGates[4] = Completer<void>();
+          final screen = Object();
+          final controller = openWith(async, screen, 4);
+          async.debounce();
+          stop(controller, screen);
+          gate.completeError(StateError('write failed'));
+          async.settle();
+          expect(async.pendingTimers, isEmpty);
+          async.elapse(const Duration(minutes: 1));
+          expect(marks(), [4]);
+        });
+      }
+    });
+
+    test('only the screen that has it can close it', () {
+      fakeAsync((async) {
+        final lower = Object();
+        final upper = Object();
+        openWith(async, lower, 0)
+          ..closeGate(lower)
+          ..openGate(upper, atBottom: true, visibleConfirmed: 4)
+          ..closeGate(lower);
+        async.debounce();
+        expect(marks(), [4]);
+      });
+    });
+
+    test('a restart for another account closes it and forgets all', () {
+      fakeAsync((async) {
+        final late = repository.markReadGates[4] = Completer<void>();
+        final screen = Object();
+        final providers = openIn(async, repository);
+        final provider = conversationControllerProvider('c-1');
+        final controller = controllerOf(providers)
+          ..openGate(screen, atBottom: true, visibleConfirmed: 4);
+        async.debounce();
+        expect(marks(), [4]);
+        repository.setMessages('c-1', [
+          peer(5),
+          ...repository.messages['c-1']!,
+        ]);
+        async.settle();
+        controller.setVisibleConfirmed(5);
+        final generation = providers.read(provider).generation;
+
+        providers.invalidate(provider);
+        controller.setVisibleConfirmed(5);
+        async.debounce();
+        late.complete();
+        async.debounce();
+        expect(marks(), [4]);
+        expect(providers.read(provider).generation, generation + 1);
+
+        // The old account had read 4; the new one starts from nothing.
+        controller.openGate(screen, atBottom: true, visibleConfirmed: 3);
+        async.debounce();
+        expect(marks(), [4, 3]);
+      });
+    });
+
+    test('an account change ends the attempts of the old account', () {
+      fakeAsync((async) {
+        failMarksOf(4);
+        final screen = Object();
+        final providers = openIn(async, repository);
+        final provider = conversationControllerProvider('c-1');
+        controllerOf(providers)
+            .openGate(screen, atBottom: true, visibleConfirmed: 4);
+        async.debounce();
+        expect(marks(), [4]);
+        providers.invalidate(provider);
+        async.elapse(const Duration(minutes: 1));
+        expect(marks(), [4]);
+        expect(providers.read(provider).generation, 1);
+        async.elapse(const Duration(minutes: 1));
+        expect(marks(), [4]);
+      });
+    });
+
+    test('a late failure of the old account leaves the new one alone', () {
+      fakeAsync((async) {
+        final late = repository.markReadGates[4] = Completer<void>();
+        failMarksOf(3);
+        final screen = Object();
+        final providers = openIn(async, repository);
+        final provider = conversationControllerProvider('c-1');
+        final controller = controllerOf(providers)
+          ..openGate(screen, atBottom: true, visibleConfirmed: 4);
+        async.debounce();
+        providers.invalidate(provider);
+        expect(providers.read(provider).generation, 1);
+        async.settle();
+        controller.openGate(screen, atBottom: true, visibleConfirmed: 3);
+        async.debounce();
+        expect(marks(), [4, 3]);
+
+        late.completeError(StateError('write failed'));
+        async.elapse(const Duration(hours: 1));
+        const attempts = 1 + ConversationController.markReadRetries;
+        expect(marks(), [4, ...List.filled(attempts, 3)]);
+      });
+    });
   });
 }

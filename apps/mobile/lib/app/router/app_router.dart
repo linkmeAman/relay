@@ -24,6 +24,7 @@ import '../../features/settings/presentation/screens/licenses_screen.dart';
 import '../../features/settings/presentation/screens/settings_screen.dart';
 import '../screens/boot_screen.dart';
 import '../update_required_provider.dart';
+import 'page_stack_observer.dart';
 import 'routes.dart';
 
 /// Screens only a signed-out user may see (`design/12` §2).
@@ -135,9 +136,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   });
   ref.onDispose(refresh.dispose);
   ref.onDispose(credentialsUnsaved.dispose);
+  final pages = PageStackObserver();
 
   final router = GoRouter(
     initialLocation: AppRoutes.boot,
+    observers: [pages],
     refreshListenable: refresh,
     redirect: (context, state) => appRedirect(
       status: ref.read(sessionControllerProvider).status,
@@ -233,14 +236,20 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: AppRoutes.conversation,
         name: AppRoutes.conversationName,
-        pageBuilder: (context, state) => _drillDown(
-          state,
-          ConversationScreen(
-            conversationId:
-                state.pathParameters[AppRoutes.conversationIdParam] ?? '',
-            credentialsUnsaved: credentialsUnsaved,
-          ),
-        ),
+        pageBuilder: (context, state) {
+          final id = state.pathParameters[AppRoutes.conversationIdParam] ?? '';
+          return _drillDown(
+            state,
+            ConversationScreen(
+              // Going from one chat to another keeps the page; the key keeps
+              // the state of the two apart.
+              key: ValueKey(id),
+              conversationId: id,
+              credentialsUnsaved: credentialsUnsaved,
+              pages: pages,
+            ),
+          );
+        },
       ),
       GoRoute(
         path: AppRoutes.you,
