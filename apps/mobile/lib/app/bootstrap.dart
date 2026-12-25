@@ -37,9 +37,17 @@ class AppServices {
       devicesRepositoryProvider.overrideWithValue(
         const BridgeDevicesRepository(),
       ),
-      profileRepositoryProvider.overrideWithValue(
-        const BridgeProfileRepository(),
-      ),
+      // Rebuilt per account, like the chat repository below, so You drops the
+      // previous account's details and its late answers.
+      profileRepositoryProvider.overrideWith((ref) {
+        final account = ref.watch(
+          sessionControllerProvider.select(
+            (session) =>
+                (session.identity?.serverUrl, session.identity?.userId),
+          ),
+        );
+        return BridgeProfileRepository(userId: account.$2);
+      }),
       settingsRepositoryProvider.overrideWithValue(
         const BridgeSettingsRepository(),
       ),

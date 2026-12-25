@@ -13,6 +13,7 @@ import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/core/ui/tokens/relay_size.dart';
+import 'package:relay/features/profile/data/profile_models.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/features/profile/presentation/screens/you_screen.dart';
 
@@ -22,6 +23,20 @@ import '../../../support/pump.dart';
 List<Override> _overrides(FakeProfileRepository profile) => [
   profileRepositoryProvider.overrideWithValue(profile),
 ];
+
+const _offlineNote = 'Offline · showing saved details';
+const _updateFailedNote = "Couldn't update · showing saved details";
+
+/// An account whose details are saved on this device under an older handle
+/// than the server's, so a test can tell the two apart.
+FakeProfileRepository _savedProfile({RelayErrorCode? failing}) =>
+    FakeProfileRepository()
+      ..saved = const Me(
+        userId: 'user-1',
+        handle: 'alice_saved',
+        email: 'saved@example.com',
+      )
+      ..failure = failing == null ? null : failure(failing);
 
 /// Pumps You inside a router with stand-ins for its two drill-downs.
 Future<GoRouter> _pumpRouted(
@@ -221,6 +236,174 @@ void main() {
 
     expect(find.byType(RelayBanner), findsOneWidget);
     expect(find.text('Retry'), findsNothing);
+  });
+
+  group('with saved details (UX-06)', () {
+    testWidgets('offline shows them with a calm note and a retry', (
+      tester,
+    ) async {
+      final profile = _savedProfile(failing: RelayErrorCode.network);
+      await tester.pumpWidget(
+        relayTestApp(const YouScreen(), overrides: _overrides(profile)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('@alice_saved'), findsOneWidget);
+      expect(find.text('saved@example.com'), findsOneWidget);
+      expect(find.text(_offlineNote), findsOneWidget);
+      final note = tester.widget<RelayBanner>(find.byType(RelayBanner));
+      expect(note.kind, RelayBannerKind.info);
+      expect(
+        tester.getTopLeft(find.byType(RelayBanner)).dy,
+        greaterThan(tester.getBottomLeft(find.text('saved@example.com')).dy),
+      );
+      expect(
+        tester.getBottomLeft(find.byType(RelayBanner)).dy,
+        lessThan(tester.getTopLeft(find.text('Devices')).dy),
+      );
+      final retry = tester.getSize(find.widgetWithText(TextButton, 'Retry'));
+      expect(retry.height, greaterThanOrEqualTo(RelaySize.touch));
+      expect(retry.width, greaterThanOrEqualTo(RelaySize.touch));
+    });
+
+    for (final code in [
+      RelayErrorCode.rateLimited,
+      RelayErrorCode.internal,
+      RelayErrorCode.storage,
+      RelayErrorCode.unknown,
+    ]) {
+      testWidgets('${code.wire} says the update failed, not offline', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          relayTestApp(
+            const YouScreen(),
+            overrides: _overrides(_savedProfile(failing: code)),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('@alice_saved'), findsOneWidget);
+        expect(find.text(_updateFailedNote), findsOneWidget);
+        expect(find.text(_offlineNote), findsNothing);
+        expect(find.text('Retry'), findsOneWidget);
+      });
+    }
+
+    testWidgets('an error that cannot be retried offers no retry', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        relayTestApp(
+          const YouScreen(),
+          overrides: _overrides(
+            _savedProfile(failing: RelayErrorCode.invalidRequest),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('@alice_saved'), findsOneWidget);
+      expect(find.text(_updateFailedNote), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+    });
+
+    for (final code in [
+      RelayErrorCode.unauthorized,
+      RelayErrorCode.notSignedIn,
+    ]) {
+      testWidgets('${code.wire} never shows them', (tester) async {
+        await tester.pumpWidget(
+          relayTestApp(
+            const YouScreen(),
+            overrides: _overrides(_savedProfile(failing: code)),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('@alice_saved'), findsNothing);
+        expect(find.text('saved@example.com'), findsNothing);
+        final banner = tester.widget<RelayBanner>(find.byType(RelayBanner));
+        expect(banner.kind, RelayBannerKind.error);
+        expect(find.text('Retry'), findsNothing);
+      });
+    }
+
+    testWidgets('they show without a note while the update runs', (
+      tester,
+    ) async {
+      final profile = _savedProfile()..gate = Completer<void>();
+      await tester.pumpWidget(
+        relayTestApp(const YouScreen(), overrides: _overrides(profile)),
+      );
+      await tester.pump();
+
+      expect(find.text('@alice_saved'), findsOneWidget);
+      expect(find.text('Loading your account'), findsNothing);
+      expect(find.byType(RelayBanner), findsNothing);
+
+      profile.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('@alice'), findsOneWidget);
+      expect(find.text('@alice_saved'), findsNothing);
+      expect(find.byType(RelayBanner), findsNothing);
+    });
+
+    testWidgets('retry keeps them on screen until the answer', (tester) async {
+      final profile = _savedProfile(failing: RelayErrorCode.network);
+      await tester.pumpWidget(
+        relayTestApp(const YouScreen(), overrides: _overrides(profile)),
+      );
+      await tester.pumpAndSettle();
+
+      profile
+        ..failure = null
+        ..gate = Completer<void>();
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      expect(profile.meCalls, 2);
+      expect(find.text('@alice_saved'), findsOneWidget);
+      expect(find.text(_offlineNote), findsNothing);
+
+      profile.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('@alice'), findsOneWidget);
+      expect(find.byType(RelayBanner), findsNothing);
+    });
+
+    testWidgets('they fit at 200% text on a small phone', (tester) async {
+      tester.view.physicalSize = const Size(1080, 1920);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        relayTestApp(
+          YouScreen(onSignOut: () {}),
+          overrides: _overrides(_savedProfile(failing: RelayErrorCode.unknown)),
+          textScaler: doubleTextScaler,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text(_updateFailedNote), findsOneWidget);
+      await tester.ensureVisible(find.text('Retry'));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  testWidgets('a failed read of the saved details still asks the server', (
+    tester,
+  ) async {
+    final profile = FakeProfileRepository()
+      ..savedFailure = failure(RelayErrorCode.chatNotConfigured);
+    await tester.pumpWidget(
+      relayTestApp(const YouScreen(), overrides: _overrides(profile)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(profile.meCalls, 1);
+    expect(find.text('@alice'), findsOneWidget);
+    expect(find.byType(RelayBanner), findsNothing);
   });
 
   testWidgets('the rows still navigate after the header failed', (

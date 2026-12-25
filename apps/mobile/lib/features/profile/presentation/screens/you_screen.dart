@@ -16,9 +16,11 @@ import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/profile_controller.dart';
+import '../../application/profile_state.dart';
 
 /// The "me" hub: the account header, Devices, Settings and sign out
-/// (`design/15` §1). The rows stay usable while the header loads or fails.
+/// (`design/15` §1). The rows stay usable while the header loads or fails, and
+/// the header keeps the saved details when the server can't be asked.
 /// [onSignOut] is injected by the router because sign-out belongs to the auth
 /// feature (UIA-010); the guard then moves to Welcome.
 class YouScreen extends ConsumerWidget {
@@ -38,23 +40,30 @@ class YouScreen extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          profile.when(
-            loading: () => _HeaderLoading(label: l10n.homeLoading),
-            error: (error, stackTrace) => RelayBanner(
-              message: relayFailureText(
-                l10n,
-                error is RelayFailure
-                    ? error
-                    : const RelayFailure(RelayErrorCode.internal),
+          ...switch (profile) {
+            ProfileLoading() => [_HeaderLoading(label: l10n.homeLoading)],
+            ProfileRefreshing(:final me) || ProfileFresh(:final me) => [
+              _Header(handle: me.handle, email: me.email),
+            ],
+            ProfileRefreshFailed(:final me, :final failure) => [
+              _Header(handle: me.handle, email: me.email),
+              const SizedBox(height: RelaySpacing.lg),
+              _FailureBanner(
+                message: failure.code == RelayErrorCode.network
+                    ? l10n.youOfflineSaved
+                    : l10n.youUpdateFailedSaved,
+                kind: RelayBannerKind.info,
+                failure: failure,
               ),
-              kind: RelayBannerKind.error,
-              actionLabel: relayFailureRetryable(error)
-                  ? l10n.actionRetry
-                  : null,
-              onAction: () => ref.invalidate(profileControllerProvider),
-            ),
-            data: (me) => _Header(handle: me.handle, email: me.email),
-          ),
+            ],
+            ProfileUnavailable(:final failure) => [
+              _FailureBanner(
+                message: relayFailureText(l10n, failure),
+                kind: RelayBannerKind.error,
+                failure: failure,
+              ),
+            ],
+          },
           const SizedBox(height: RelaySpacing.xl),
           RelaySection(
             children: [
@@ -134,6 +143,32 @@ class _HeaderLoading extends StatelessWidget {
         const SizedBox(height: RelaySpacing.md),
         RelayLoadingView(label: label, compact: true),
       ],
+    );
+  }
+}
+
+/// Why the details could not be updated, with Retry when asking again could
+/// help (UID-017).
+class _FailureBanner extends ConsumerWidget {
+  const _FailureBanner({
+    required this.message,
+    required this.kind,
+    required this.failure,
+  });
+
+  final String message;
+  final RelayBannerKind kind;
+  final RelayFailure failure;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return RelayBanner(
+      message: message,
+      kind: kind,
+      actionLabel: relayFailureRetryable(failure)
+          ? AppLocalizations.of(context).actionRetry
+          : null,
+      onAction: () => ref.read(profileControllerProvider.notifier).retry(),
     );
   }
 }

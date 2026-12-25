@@ -258,6 +258,17 @@ class FakeProfileRepository implements ProfileRepository {
   Completer<void>? gate;
   int meCalls = 0;
 
+  /// The details saved on this device; null when nothing is saved.
+  Me? saved;
+  RelayFailure? savedFailure;
+
+  @override
+  Future<Me?> cachedMe() async {
+    final failure = savedFailure;
+    if (failure != null) throw failure;
+    return saved;
+  }
+
   @override
   Future<Me> me() async {
     meCalls += 1;
