@@ -10,6 +10,7 @@ ConversationSummary conversation({
   String? preview = 'See you at 12',
   int unread = 0,
   DateTime? at,
+  DateTime? startedAt,
   PreviewKind kind = PreviewKind.peer,
   PreviewState state = PreviewState.sent,
   int lastSequence = 0,
@@ -20,6 +21,7 @@ ConversationSummary conversation({
     peerHandle: peerHandle,
     lastMessagePreview: preview,
     lastActivityAt: at ?? DateTime(2026, 12, 9, 9, 41),
+    startedAt: startedAt,
     previewKind: kind,
     previewState: state,
     unreadCount: unread,
@@ -192,6 +194,18 @@ class FakeChatRepository implements ChatRepository {
       if (summary.id == conversationId) return summary;
     }
     return null;
+  }
+
+  @override
+  Stream<ConversationSummary?> watchConversation(String conversationId) async* {
+    yield await conversation(conversationId);
+    yield* _conversations.stream.asyncMap((_) => conversation(conversationId));
+  }
+
+  /// Replaces the stored conversations, as an engine change would.
+  void setConversations(List<ConversationSummary> value) {
+    conversations = value;
+    _conversations.add(null);
   }
 
   @override

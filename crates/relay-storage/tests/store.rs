@@ -56,6 +56,7 @@ fn conversation() -> relay_storage::ConversationRow {
         peer_handle: "peer".into(),
         last_sequence: SequenceNumber(2),
         last_activity: "2026-01-01".into(),
+        created_at: None,
         reported: relay_storage::ReportedCursors::default(),
     }
 }
@@ -525,5 +526,91 @@ fn conversation_batch_rolls_back_with_cursor_and_messages() {
             .unwrap();
         assert_eq!(store.conversations().unwrap(), vec![conversation()]);
         assert_eq!(store.cursor().unwrap(), EventSeq(1));
+    }
+}
+
+/// [`conversation`] as a summary that says when the chat was created.
+fn started(at: Option<&str>) -> relay_storage::ConversationRow {
+    relay_storage::ConversationRow {
+        created_at: at.map(Into::into),
+        ..conversation()
+    }
+}
+
+fn start(store: &Store) -> Option<String> {
+    let [row] = store.conversations().unwrap().try_into().unwrap();
+    row.created_at
+}
+
+const START: &str = "2026-05-03T08:00:00Z";
+
+#[test]
+fn a_summary_without_a_start_keeps_the_stored_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("store.db"), &[3; 32]).unwrap();
+    store.upsert_conversation(&started(None)).unwrap();
+    assert_eq!(start(&store), None);
+    store.upsert_conversation(&started(Some(START))).unwrap();
+    assert_eq!(start(&store).as_deref(), Some(START));
+    store.upsert_conversation(&started(None)).unwrap();
+    assert_eq!(start(&store).as_deref(), Some(START));
+    // The server is the authority: what it says now counts.
+    let corrected = "2026-05-02T08:00:00Z";
+    store
+        .upsert_conversation(&started(Some(corrected)))
+        .unwrap();
+    assert_eq!(start(&store).as_deref(), Some(corrected));
+}
+
+#[test]
+fn messages_move_the_activity_and_never_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[3; 32]).unwrap();
+    for at in [None, Some(START)] {
+        store.upsert_conversation(&started(at)).unwrap();
+        for (id, sequence) in [("one", 1), ("two", 2)] {
+            let mut message = message(id, sequence);
+            message.created_at = format!("2026-06-0{sequence}T00:00:00Z");
+            store
+                .apply_batch(&[message], EventSeq(sequence as u64), self_id())
+                .unwrap();
+        }
+        assert_eq!(start(&store).as_deref(), at);
+        assert_eq!(
+            store.conversations().unwrap()[0].last_activity,
+            "2026-06-02T00:00:00Z"
+        );
+    }
+}
+
+#[test]
+fn a_reset_keeps_a_known_start_unless_the_snapshot_has_one() {
+    let corrected = "2026-05-02T08:00:00Z";
+    for (stored, snapshot, expected) in [
+        (Some(START), vec![None], Some(START)),
+        (Some(START), vec![Some(corrected)], Some(corrected)),
+        (None, vec![Some(START)], Some(START)),
+        (None, vec![None], None),
+        // The same chat twice in one paged list.
+        (None, vec![Some(START), None], Some(START)),
+        (Some(START), vec![Some(corrected), None], Some(corrected)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("store.db"), &[3; 32]).unwrap();
+        store.upsert_conversation(&started(stored)).unwrap();
+        store
+            .reset_snapshot(
+                &Snapshot {
+                    conversations: snapshot.iter().map(|at| started(*at)).collect(),
+                    messages: vec![message("one", 1)],
+                },
+                EventSeq(4),
+            )
+            .unwrap();
+        assert_eq!(
+            start(&store).as_deref(),
+            expected,
+            "{stored:?} then {snapshot:?}"
+        );
     }
 }

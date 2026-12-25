@@ -6,32 +6,48 @@ import '../data/chat_repository.dart';
 import 'chat_providers.dart';
 import 'timeline_builder.dart';
 
-/// The stored summary of one conversation: its peer for the header, and the
-/// read cursor the screen captures on open (`design/14` §3.1). Null when this
-/// device doesn't hold it. A storage failure shows at once, as in
-/// [conversationsProvider].
-final conversationSummaryProvider = FutureProvider.autoDispose
-    .family<ConversationItem?, String>((ref, conversationId) async {
+/// The stored summary of one conversation, followed while it is open: its peer
+/// for the header, its start for the info page, and the read cursor the screen
+/// captures on open (`design/14` §3.1). Null when this device doesn't hold it.
+/// A storage failure shows at once, as in [conversationsProvider].
+final conversationSummaryProvider = StreamProvider.autoDispose
+    .family<ConversationItem?, String>((ref, conversationId) {
       final repository = ref.watch(chatRepositoryProvider);
-      final summary = await repository.conversation(conversationId);
-      return summary == null ? null : ConversationItem.fromData(summary);
+      return repository
+          .watchConversation(conversationId)
+          .map((chat) => chat == null ? null : ConversationItem.fromData(chat));
     }, retry: retryUnlessStorage);
 
+/// [summary] without what an earlier read left: after an account change that
+/// would be a chat of the old account.
+AsyncValue<ConversationItem?> _current(AsyncValue<ConversationItem?> summary) {
+  if (summary.isLoading || summary.retrying) return const AsyncLoading();
+  return switch (summary) {
+    AsyncError(:final error, :final stackTrace) => AsyncError(
+      error,
+      stackTrace,
+    ),
+    _ => AsyncData(summary.value),
+  };
+}
+
 /// The username of the person in one chat, null when this device doesn't hold
-/// the chat. Unlike the summary it never carries what an earlier read left:
-/// after an account change that would be a name of the old account.
+/// the chat. Unlike the summary it never carries a name of an old account.
 final chatPeerProvider = Provider.autoDispose
     .family<AsyncValue<String?>, String>((ref, conversationId) {
       final summary = ref.watch(conversationSummaryProvider(conversationId));
-      if (summary.isLoading || summary.retrying) return const AsyncLoading();
-      return switch (summary) {
-        AsyncError(:final error, :final stackTrace) => AsyncError(
-          error,
-          stackTrace,
-        ),
-        _ => AsyncData(summary.value?.peerHandle),
-      };
+      return _current(summary).whenData((chat) => chat?.peerHandle);
     });
+
+/// When the chat was created, null while this device doesn't know. Like the
+/// name it never comes from an old account.
+final chatStartProvider = Provider.autoDispose.family<DateTime?, String>((
+  ref,
+  conversationId,
+) {
+  final summary = ref.watch(conversationSummaryProvider(conversationId));
+  return _current(summary).value?.startedAt;
+});
 
 /// What one open conversation tracks beyond its messages (`design/14` §3.2).
 class ConversationViewState {

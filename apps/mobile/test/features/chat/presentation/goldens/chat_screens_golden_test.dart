@@ -34,6 +34,10 @@ void main() {
       chat: _chats,
       views: criticalViews,
     ),
+    'chat_info_no_date': const ScreenScene(
+      location: '/conversations/c-1/info',
+      chat: _noDate,
+    ),
     'chat_info_long_name': const ScreenScene(
       location: '/conversations/c-1/info',
       chat: _longName,
@@ -61,8 +65,15 @@ FakeChatRepository _noChats() => FakeChatRepository()
 /// The longest username, which the info page shows whole.
 FakeChatRepository _longName() => FakeChatRepository()
   ..conversations = [
-    conversation(peerHandle: 'wilhelmina_montgomery_waterhouse'),
+    conversation(
+      peerHandle: 'wilhelmina_montgomery_waterhouse',
+      startedAt: sampleTime(18, 20, month: 9, day: 27),
+    ),
   ];
+
+/// A chat whose start this phone has not learned yet.
+FakeChatRepository _noDate() =>
+    FakeChatRepository()..conversations = [conversation(peerHandle: 'asha')];
 
 FakeChatRepository _chats() => FakeChatRepository()
   ..myHandle = 'meera'
@@ -75,6 +86,7 @@ FakeChatRepository _chats() => FakeChatRepository()
       lastSequence: 6,
       lastRead: 3,
       at: sampleTime(11, 2),
+      startedAt: sampleTime(18, 20, month: 9, day: 27),
     ),
     conversation(
       id: 'c-2',

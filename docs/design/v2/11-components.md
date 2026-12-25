@@ -264,6 +264,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
   - same year: `MMMd`
   - otherwise: `yMMMd`
 - `relayDayLabel` (date chip): "Today" / "Yesterday" (ARB), within 6 days `EEEE`, same year `MMMMd`, otherwise `yMMMMd`.
+- `relayFullDateLabel` (start of a chat): always `yMMMMd`.
 - `relayClockLabel`: the clock time on the phone's 12- or 24-hour setting, whatever the language:
   - 24 hours: `Hm`
   - 12 hours: `jm`, or `h:mm a` when the language's own `jm` is a 24-hour one

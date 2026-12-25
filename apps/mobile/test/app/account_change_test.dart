@@ -77,6 +77,7 @@ class _Engine extends FakeRustLibApi {
     };
     onLogout = () async {
       _ask('logout');
+      await _late(logoutGate);
       user = null;
     };
     onMe = () async => _me;
@@ -134,6 +135,8 @@ class _Engine extends FakeRustLibApi {
   _Gate? configureGate;
   _Gate? outcomeGate;
   _Gate? revokeGate;
+  _Gate? logoutGate;
+  _Gate? chatGate;
 
   Future<void> _late(_Gate? gate) async {
     if (user == 'user-1') await gate?.pass();
@@ -149,6 +152,17 @@ class _Engine extends FakeRustLibApi {
   }
 
   String? user = 'user-1';
+
+  /// What the chat partner of user-1 is called.
+  String alice = 'alice';
+
+  /// Who had the chat read, one entry for each read.
+  final chatReads = <String?>[];
+
+  final _changes = StreamController<bridge_chat.ChatChangeEvent>.broadcast();
+
+  void changeConversations() =>
+      _changes.add(const bridge_chat.ChatChangeEvent(kind: 'conversations'));
 
   /// What the app asked for, and as which account. As in the engine, nothing
   /// happens without a session.
@@ -185,7 +199,7 @@ class _Engine extends FakeRustLibApi {
   bridge_chat.ChatSummary get _chat => bridge_chat.ChatSummary(
     id: 'c-1',
     peerUserId: 'user-9',
-    peerHandle: user == 'user-1' ? 'alice' : 'carol',
+    peerHandle: user == 'user-1' ? alice : 'carol',
     lastSequence: BigInt.zero,
     lastActivity: '2026-12-08T10:05:00Z',
     lastMessageKind: 'none',
@@ -212,7 +226,15 @@ class _Engine extends FakeRustLibApi {
   @override
   Future<bridge_chat.ChatSummary?> crateApiChatChatConversation({
     required String conversationId,
-  }) async => _chat;
+  }) async {
+    chatReads.add(user);
+    if (user == null) {
+      throw const bridge.BridgeError(code: 'not_signed_in', message: '');
+    }
+    final chat = _chat;
+    await _late(chatGate);
+    return chat;
+  }
 
   @override
   Future<List<bridge_chat.ChatMessage>> crateApiChatChatMessages({
@@ -253,7 +275,7 @@ class _Engine extends FakeRustLibApi {
 
   @override
   Stream<bridge_chat.ChatChangeEvent> crateApiChatChatChangesStream() =>
-      StreamController<bridge_chat.ChatChangeEvent>.broadcast().stream;
+      _changes.stream;
 
   @override
   Stream<bridge_chat.ChatSyncState> crateApiChatChatStateStream() =>
@@ -654,5 +676,55 @@ void main() {
     await world.openNext();
     await world.expectNextUntouched();
     expect(world.engine.asked, [('user-1', 'logout')]);
+  });
+
+  // The engine deletes the drafts before it ends the session, so a sign-out can
+  // take a moment. Chat info follows the stored chat, and only that long.
+  testWidgets('chat info follows the chat while a sign-out waits for the '
+      'engine, and nothing of it reaches the next user', (tester) async {
+    final world = _World(tester);
+    final engine = world.engine;
+    await world.start();
+    await _tap(tester, find.text('@alice'));
+    await _tap(tester, find.text('@alice'));
+    expect(find.text('Copy username'), findsOneWidget);
+
+    final logout = engine.logoutGate = _Gate();
+    final signedOut = world.container
+        .read(sessionControllerProvider.notifier)
+        .logout();
+    await tester.pumpAndSettle();
+    expect(logout.entered, isTrue);
+    engine
+      ..alice = 'alice_new'
+      ..changeConversations();
+    await tester.pumpAndSettle();
+    expect(find.text('@alice_new'), findsOneWidget);
+
+    // One read is under way and one waits when the session ends.
+    final late = engine.chatGate = _Gate();
+    engine.changeConversations();
+    await tester.pumpAndSettle();
+    expect(late.entered, isTrue);
+    engine.changeConversations();
+    await tester.pumpAndSettle();
+    final reads = [...engine.chatReads];
+    expect(reads.toSet(), {'user-1'});
+    logout.open();
+    await signedOut;
+    await world.expectNothingLeft();
+    // The page asks once more before it goes, with nobody signed in.
+    expect(engine.chatReads, [...reads, null]);
+    engine.changeConversations();
+    await tester.pumpAndSettle();
+    expect(engine.chatReads, [...reads, null]);
+
+    await world.submitNext();
+    await world.openNext();
+    // The late answer starts the read that waited behind it no more.
+    final before = [...engine.chatReads];
+    late.open();
+    await world.expectNextUntouched();
+    expect(engine.chatReads, before);
   });
 }

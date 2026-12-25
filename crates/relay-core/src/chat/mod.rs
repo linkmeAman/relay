@@ -92,7 +92,8 @@ fn conversation_row(summary: ConversationSummary) -> ConversationRow {
         peer_user_id: summary.peer.user_id,
         peer_handle: summary.peer.handle,
         last_sequence: summary.last_sequence,
-        last_activity: summary.created_at,
+        last_activity: summary.created_at.clone(),
+        created_at: timestamp::known_utc(summary.created_at),
         reported: ReportedCursors {
             last_read_sequence: summary.last_read_sequence,
             peer_delivered_sequence: summary.peer_delivered_sequence,
@@ -436,5 +437,51 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
     /// Queued and failed sends, in creation order, as the outbox drawer lists them.
     pub async fn pending(&self) -> Result<Vec<PendingSend>, CoreError> {
         self.store.run(|s| s.list_in_creation_order()).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use relay_protocol::http::{ConversationListResponse, DirectConversationResponse};
+
+    const OPENED: &str =
+        include_str!("../../../../docs/protocol/fixtures/http/direct_conversation_response.json");
+    const LISTED: &str =
+        include_str!("../../../../docs/protocol/fixtures/http/conversation_list_response.json");
+
+    /// ADR-027: both answers that carry a summary say when the chat was created.
+    #[test]
+    fn the_creation_time_of_the_wire_fixtures_reaches_the_row() {
+        let opened: DirectConversationResponse = serde_json::from_str(OPENED).unwrap();
+        let listed: ConversationListResponse = serde_json::from_str(LISTED).unwrap();
+        assert!(!listed.conversations.is_empty());
+        for summary in listed
+            .conversations
+            .into_iter()
+            .chain([opened.conversation])
+        {
+            let sent = summary.created_at.clone();
+            assert!(sent.starts_with("2026-"));
+            assert_eq!(conversation_row(summary).created_at, Some(sent));
+        }
+        for fixture in [OPENED, LISTED] {
+            let without = fixture.replace("\"created_at\"", "\"other\"");
+            assert_ne!(without, fixture);
+            assert!(serde_json::from_str::<DirectConversationResponse>(&without).is_err());
+            assert!(serde_json::from_str::<ConversationListResponse>(&without).is_err());
+        }
+    }
+
+    #[test]
+    fn an_unusable_creation_time_is_unknown() {
+        let opened: DirectConversationResponse = serde_json::from_str(OPENED).unwrap();
+        for bad in ["", "garbage", "2026-02-31T00:00:00Z"] {
+            let mut summary = opened.conversation.clone();
+            summary.created_at = bad.into();
+            assert_eq!(conversation_row(summary).created_at, None, "{bad:?}");
+        }
     }
 }

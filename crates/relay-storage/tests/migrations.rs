@@ -4,7 +4,9 @@
 mod common;
 
 use relay_domain::SequenceNumber;
-use relay_storage::{PendingSend, PendingStatus, SCHEMA_VERSION, StorageError, Store};
+use relay_storage::{
+    Draft, DraftSaved, PendingSend, PendingStatus, SCHEMA_VERSION, StorageError, Store,
+};
 
 const KEY: [u8; 32] = [21; 32];
 const BOB: &str = "00000000-0000-0000-0000-00000000000c";
@@ -238,6 +240,17 @@ fn core_rows(path: &std::path::Path) -> Vec<String> {
     rows
 }
 
+/// [`core_rows`] of a schema before version 5 as they read after the upgrade: every chat
+/// has the new column, with no value.
+fn with_unknown_start(rows: &[String]) -> Vec<String> {
+    rows.iter()
+        .map(|row| match row.strip_prefix("conversations ") {
+            Some(_) => format!("{}, Null]", row.strip_suffix(']').unwrap()),
+            None => row.clone(),
+        })
+        .collect()
+}
+
 fn version(path: &std::path::Path) -> i64 {
     raw(path)
         .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -278,7 +291,7 @@ fn v3_upgrade_keeps_every_value() {
     assert_eq!(before.len(), 11);
     drop(Store::open(&path, &KEY).unwrap());
     assert_eq!(version(&path), SCHEMA_VERSION);
-    assert_eq!(core_rows(&path), before);
+    assert_eq!(core_rows(&path), with_unknown_start(&before));
 }
 
 #[test]
@@ -309,6 +322,7 @@ fn v3_upgrade_killed_at_any_moment_is_whole_or_absent() {
         .pragma_update(None, "journal_mode", "WAL")
         .unwrap();
     let rows = core_rows(&path);
+    let upgraded = with_unknown_start(&rows);
     let before = common::wal_len(&path);
     let store = Store::open(&path, &KEY).unwrap();
     let (mut old, mut new) = (0, 0);
@@ -321,16 +335,219 @@ fn v3_upgrade_killed_at_any_moment_is_whole_or_absent() {
             )
             .unwrap();
         match version(copy) {
-            3 => old += 1,
-            4 => new += 1,
+            3 => {
+                old += 1;
+                assert_eq!(tables, 0);
+                assert_eq!(core_rows(copy), rows);
+            }
+            SCHEMA_VERSION => {
+                new += 1;
+                assert_eq!(tables, 1);
+                assert_eq!(core_rows(copy), upgraded);
+            }
             other => panic!("version {other}"),
         }
-        assert_eq!(tables, version(copy) - 3);
-        assert_eq!(core_rows(copy), rows);
         drop(Store::open(copy, &KEY).unwrap());
         assert_eq!(version(copy), SCHEMA_VERSION);
-        assert_eq!(core_rows(copy), rows);
+        assert_eq!(core_rows(copy), upgraded);
     });
     assert!(old > 0 && new > 0, "{old} old, {new} new");
     drop(store);
+}
+
+/// Every historical schema, with version 4 made from version 3: it was never released, so
+/// it has no fixture of its own (CE-026).
+fn historical() -> [(String, i64); 4] {
+    let v3 = include_str!("fixtures/v3.sql");
+    let draft = format!(
+        "INSERT INTO drafts VALUES ('{BOB}', '{DAN}', X'6869', '00000000-0000-0000-0000-000000000401');"
+    );
+    [
+        (include_str!("fixtures/v1.sql").into(), 1),
+        (include_str!("fixtures/v2.sql").into(), 2),
+        (v3.into(), 3),
+        (
+            [v3, include_str!("../migrations/0004_drafts.sql"), &draft].concat(),
+            4,
+        ),
+    ]
+}
+
+/// The stored start of each chat, by id.
+fn starts(path: &std::path::Path) -> Vec<Option<String>> {
+    raw(path)
+        .prepare("SELECT created_at FROM conversations ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// The activity of a chat is known and is not its start: an upgrade must not guess.
+#[test]
+fn an_upgrade_leaves_the_start_of_every_chat_unknown_and_keeps_the_rest() {
+    for (sql, from) in historical() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        fixture(&path, &sql, from);
+        let store = Store::open(&path, &KEY).unwrap();
+        let chats: Vec<_> = store
+            .conversations()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.id.to_string(), c.last_activity, c.created_at))
+            .collect();
+        assert_eq!(
+            chats,
+            [
+                (BOB.to_owned(), "2026-12-01T10:00:03Z".to_owned(), None),
+                (DAN.to_owned(), "2026-11-01T00:00:00Z".to_owned(), None),
+            ],
+            "v{from}"
+        );
+        assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
+        assert_eq!(store.page(BOB.parse().unwrap(), None, 10).unwrap().len(), 3);
+        assert_eq!(store.cursor().unwrap().0, 9);
+        drop(store);
+        assert_eq!(starts(&path), [None, None], "v{from}");
+        let drafts: i64 = raw(&path)
+            .query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(drafts, i64::from(from == 4), "v{from}");
+    }
+}
+
+/// ADR-061: an upgrade changes nothing about a sign-out that broke off before it, and a
+/// sign-out can be the first to open an old database.
+#[test]
+fn a_sign_out_before_or_right_after_an_upgrade_still_counts() {
+    let chat = BOB.parse().unwrap();
+    // The session that wrote the draft of version 4.
+    let session = DAN.parse().unwrap();
+    let draft = Draft {
+        conversation_id: chat,
+        session_id: session,
+        body: b"late".to_vec(),
+        send_id: "00000000-0000-0000-0000-000000000402".parse().unwrap(),
+    };
+    for (sql, from) in historical() {
+        for marked_before in [true, false] {
+            let case = format!("v{from}, marked before: {marked_before}");
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.db");
+            fixture(&path, &sql, from);
+            if marked_before {
+                raw(&path)
+                    .execute(
+                        "INSERT INTO settings (key, value) VALUES ('signed_out_session', ?1)",
+                        [DAN],
+                    )
+                    .unwrap();
+            }
+            let mut store = Store::open(&path, &KEY).unwrap();
+            if !marked_before {
+                assert!(store.end_session(session, || true).unwrap(), "{case}");
+            }
+            assert_eq!(store.draft(chat, session).unwrap(), None, "{case}");
+            assert_eq!(
+                store.save_draft(&draft).unwrap(),
+                DraftSaved::SessionEnded,
+                "{case}"
+            );
+            drop(store);
+            assert_eq!(version(&path), SCHEMA_VERSION, "{case}");
+
+            // The same session is restored: it starts without the old draft.
+            let mut store = Store::open(&path, &KEY).unwrap();
+            store.begin_session(session).unwrap();
+            assert_eq!(store.draft(chat, session).unwrap(), None, "{case}");
+            assert_eq!(
+                store.save_draft(&draft).unwrap(),
+                DraftSaved::Stored,
+                "{case}"
+            );
+            assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
+            drop(store);
+            assert_eq!(starts(&path), [None, None], "{case}");
+        }
+    }
+}
+
+/// An upgraded phone learns the start with the next summary, although the stored activity
+/// is newer than that.
+#[test]
+fn the_first_summary_after_an_upgrade_brings_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v3.sql"), 3);
+    let store = Store::open(&path, &KEY).unwrap();
+    let mut bob = store.conversations().unwrap().remove(0);
+    assert_eq!(bob.created_at, None);
+    bob.created_at = Some("2026-05-03T08:00:00Z".into());
+    bob.last_activity = "2026-05-03T08:00:00Z".into();
+    store.upsert_conversation(&bob).unwrap();
+    drop(store);
+    assert_eq!(starts(&path), [Some("2026-05-03T08:00:00Z".into()), None]);
+    let store = Store::open(&path, &KEY).unwrap();
+    let stored = store.conversations().unwrap().remove(0);
+    assert_eq!(stored.last_activity, "2026-12-01T10:00:03Z");
+    assert_eq!(stored.created_at.as_deref(), Some("2026-05-03T08:00:00Z"));
+}
+
+#[test]
+fn a_new_store_has_the_same_schema_as_an_upgraded_one() {
+    let schema = |path: &std::path::Path| -> Vec<(String, String)> {
+        raw(path)
+            .prepare("SELECT name, coalesce(sql, '') FROM sqlite_master ORDER BY name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = dir.path().join("fresh.db");
+    drop(Store::open(&fresh, &KEY).unwrap());
+    for (sql, from) in historical() {
+        let path = dir.path().join(format!("v{from}.db"));
+        fixture(&path, &sql, from);
+        drop(Store::open(&path, &KEY).unwrap());
+        assert_eq!(schema(&path), schema(&fresh), "v{from}");
+    }
+    let columns: i64 = raw(&fresh)
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('conversations') WHERE name = 'created_at' AND \"notnull\" = 0 AND dflt_value IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 1);
+}
+
+/// The step before it has already run when the last one fails: neither may stay.
+#[test]
+fn a_failed_last_step_undoes_the_steps_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v3.sql"), 3);
+    // A column in the way makes the step to version 5 fail.
+    raw(&path)
+        .execute_batch("ALTER TABLE conversations ADD COLUMN created_at TEXT")
+        .unwrap();
+    let before = core_rows(&path);
+    assert!(matches!(
+        Store::open(&path, &KEY),
+        Err(StorageError::Migration)
+    ));
+    assert_eq!(version(&path), 3);
+    assert_eq!(core_rows(&path), before);
+    let drafts: i64 = raw(&path)
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'drafts'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(drafts, 0);
 }

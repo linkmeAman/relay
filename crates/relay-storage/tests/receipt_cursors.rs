@@ -50,6 +50,7 @@ fn row(last_sequence: u64, (read, delivered, peer_read): Report) -> Conversation
         peer_handle: "bob".into(),
         last_sequence: SequenceNumber(last_sequence),
         last_activity: "2026-12-01T00:00:00Z".into(),
+        created_at: None,
         reported: ReportedCursors {
             last_read_sequence: read.map(SequenceNumber),
             peer_delivered_sequence: delivered.map(SequenceNumber),

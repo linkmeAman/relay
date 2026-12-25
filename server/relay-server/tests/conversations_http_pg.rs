@@ -232,6 +232,16 @@ async fn create_reverse_open_history_and_activity_cursor_pages() {
         .execute(&pool)
         .await
         .unwrap();
+    // Opening an existing chat reports when it was created, not when it was opened again.
+    for (user, peer) in [(alice, "bob"), (bob, "alice")] {
+        let (opened, created) = svc
+            .open_direct_by_handle(user, Handle::parse(peer).unwrap())
+            .await
+            .unwrap();
+        assert!(!created);
+        assert_eq!(opened.id, first.id);
+        assert_eq!(opened.created_at.unix_timestamp(), 1_796_083_200);
+    }
     let first_page = svc.page(alice, 100, None).await.unwrap();
     assert_eq!(first_page.conversations.len(), 100);
     assert_eq!(first_page.conversations[0].id, first.id);

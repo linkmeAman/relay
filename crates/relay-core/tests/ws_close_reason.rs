@@ -347,6 +347,7 @@ async fn setup_env_with(initial_refresh: RefreshResponse, epoch_clock: bool) -> 
             peer_handle: "peer".into(),
             last_sequence: SequenceNumber(0),
             last_activity: "2026-12-09T00:00:00Z".into(),
+            created_at: None,
             reported: relay_storage::ReportedCursors::default(),
         })
         .unwrap();

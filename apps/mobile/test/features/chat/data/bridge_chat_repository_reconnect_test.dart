@@ -318,6 +318,28 @@ void main() {
     await subscription.cancel();
   });
 
+  test('watchConversation reads again after a restart, and loses nothing '
+      'meanwhile', () async {
+    api.summaries = [summary()];
+    final events = <Object?>[];
+    final subscription = repository
+        .watchConversation('c-1')
+        .listen((chat) => events.add(chat?.peerHandle), onError: events.add);
+    addTearDown(subscription.cancel);
+    await pumpEventQueue();
+    expect(events, ['alice']);
+
+    api.summaries = [summary(peerHandle: 'bob')];
+    api.restart();
+    await pumpEventQueue();
+    expect(events, ['alice', 'bob']);
+
+    api.summaries = [summary(peerHandle: 'carol')];
+    api.emitChange('conversations');
+    await pumpEventQueue();
+    expect(events, ['alice', 'bob', 'carol']);
+  });
+
   test('watchMessages reloads its window after a restart', () async {
     final messages = <List<ChatMessage>>[];
     final subscription = repository

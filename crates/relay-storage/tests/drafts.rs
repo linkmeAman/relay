@@ -71,6 +71,7 @@ fn conversation(n: u64) -> ConversationRow {
         peer_handle: "bob".into(),
         last_sequence: SequenceNumber(0),
         last_activity: "2026-12-25T00:00:00Z".into(),
+        created_at: None,
         reported: ReportedCursors::default(),
     }
 }

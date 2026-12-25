@@ -309,6 +309,7 @@ async fn harness() -> Harness {
             peer_handle: "peer".into(),
             last_sequence: SequenceNumber(0),
             last_activity: "2026-12-22T00:00:00Z".into(),
+            created_at: None,
             reported: relay_storage::ReportedCursors::default(),
         })
         .unwrap();

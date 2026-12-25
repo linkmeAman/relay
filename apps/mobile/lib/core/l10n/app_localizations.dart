@@ -768,6 +768,12 @@ abstract class AppLocalizations {
   /// **'Couldn\'t load chat info.'**
   String get chatInfoLoadFailed;
 
+  /// Info page of a chat, below the name; missing when the date is unknown (design/14 §3.6).
+  ///
+  /// In en, this message translates to:
+  /// **'Chat started on {date}'**
+  String chatStartedOn(String date);
+
   /// Info page of a chat this phone does not hold (design/14 §3.6).
   ///
   /// In en, this message translates to:

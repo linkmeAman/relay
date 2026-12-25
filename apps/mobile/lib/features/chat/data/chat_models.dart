@@ -25,6 +25,7 @@ class ConversationSummary {
     required this.id,
     required this.peerHandle,
     required this.lastActivityAt,
+    this.startedAt,
     this.lastMessagePreview,
     this.previewKind = PreviewKind.none,
     this.previewState = PreviewState.none,
@@ -36,6 +37,10 @@ class ConversationSummary {
   final String id;
   final String peerHandle;
   final DateTime lastActivityAt;
+
+  /// When the server created the chat, in UTC; null while this device has not
+  /// learned it. No other time stands in for it.
+  final DateTime? startedAt;
 
   /// Whitespace-collapsed body of the newest item, at most 80 characters plus
   /// an ellipsis; null when the conversation is empty or the newest is parked.

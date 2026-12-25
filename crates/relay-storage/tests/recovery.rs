@@ -510,3 +510,33 @@ fn drafts(path: &Path) -> i64 {
         .query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))
         .unwrap()
 }
+
+/// A rebuilt store knows no chat, so no start either, until the server lists it again.
+#[test]
+fn recovery_makes_up_no_start_and_the_next_summary_brings_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let chat = relay_storage::ConversationRow {
+        id: "00000000-0000-0000-0000-000000000099".parse().unwrap(),
+        peer_user_id: "00000000-0000-0000-0000-000000000098".parse().unwrap(),
+        peer_handle: "bob".into(),
+        last_sequence: relay_domain::SequenceNumber(0),
+        last_activity: "2026-12-09T00:00:00Z".into(),
+        created_at: Some("2026-05-03T08:00:00Z".into()),
+        reported: relay_storage::ReportedCursors::default(),
+    };
+    let store = Store::open(&path, &KEY).unwrap();
+    store.upsert_conversation(&chat).unwrap();
+    drop(store);
+    broken_migration(&path);
+    let (store, _) = open_or_recover(&path, &KEY).unwrap();
+    assert!(store.conversations().unwrap().is_empty());
+    let undated = relay_storage::ConversationRow {
+        created_at: None,
+        ..chat.clone()
+    };
+    store.upsert_conversation(&undated).unwrap();
+    assert_eq!(store.conversations().unwrap(), [undated]);
+    store.upsert_conversation(&chat).unwrap();
+    assert_eq!(store.conversations().unwrap(), [chat]);
+}

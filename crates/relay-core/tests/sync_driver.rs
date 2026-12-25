@@ -97,6 +97,7 @@ async fn reset_required_preserves_pending_and_stops() {
         peer_handle: "peer".into(),
         last_sequence: relay_domain::SequenceNumber(0),
         last_activity: "2026-12-09T00:00:00Z".into(),
+        created_at: None,
         reported: relay_storage::ReportedCursors::default(),
     };
     relay_storage::Store::open(&path, &[3; 32])
@@ -212,6 +213,7 @@ async fn catch_up_live_peer_and_cancel() {
             peer_handle: "peer".into(),
             last_sequence: SequenceNumber(0),
             last_activity: "2026-12-09T00:00:00Z".into(),
+            created_at: None,
             reported: relay_storage::ReportedCursors::default(),
         })
         .unwrap();
@@ -381,6 +383,7 @@ async fn outbound_waits_for_catchup_and_confirms() {
             peer_handle: "peer".into(),
             last_sequence: SequenceNumber(0),
             last_activity: "2026-12-09T00:00:00Z".into(),
+            created_at: None,
             reported: relay_storage::ReportedCursors::default(),
         })
         .unwrap();
@@ -2748,6 +2751,7 @@ async fn offline_restore_never_connects_empty_and_recovers_to_flush_pending() {
                     peer_handle: "peer".into(),
                     last_sequence: SequenceNumber(0),
                     last_activity: "2026-12-09T00:00:00Z".into(),
+                    created_at: None,
                     reported: relay_storage::ReportedCursors::default(),
                 })
                 .unwrap();
@@ -2913,6 +2917,7 @@ async fn offline_restore_recovery_rejection_signs_out_and_keeps_pending() {
                 peer_handle: "peer".into(),
                 last_sequence: relay_domain::SequenceNumber(0),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
             })
             .unwrap();
@@ -3375,6 +3380,7 @@ async fn receipt_batch_commits_atomically_survives_crash_before_ack_and_gap_resy
                 peer_handle: "peer".into(),
                 last_sequence: SequenceNumber(0),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
             })
             .unwrap();
@@ -3685,6 +3691,7 @@ async fn failed_receipt_batch_stores_nothing_acks_nothing_and_announces_no_chang
                 peer_handle: "peer".into(),
                 last_sequence: SequenceNumber(0),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
             })
             .unwrap();
@@ -3940,6 +3947,7 @@ async fn unknown_actor_refreshes_at_most_once_per_connection() {
                 peer_handle: "peer".into(),
                 last_sequence: SequenceNumber(8),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
             })
             .unwrap();
@@ -4040,6 +4048,7 @@ async fn best_effort_refresh_does_not_hide_ended_session() {
                 peer_handle: "peer".into(),
                 last_sequence: SequenceNumber(8),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
             })
             .unwrap();
@@ -4489,6 +4498,7 @@ async fn transient_list_error_skips_receipt_only_chat_and_commits_later_events_t
                 peer_handle: "peer10".into(),
                 last_sequence: SequenceNumber(0),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
             })
             .unwrap();
@@ -4822,6 +4832,7 @@ async fn unattributable_receipts_above_i64_max_advance_cursor_in_driver() {
                 peer_handle: "peer".into(),
                 last_sequence: SequenceNumber(4),
                 last_activity: "2026-12-09T00:00:00Z".into(),
+                created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
             })
             .unwrap();

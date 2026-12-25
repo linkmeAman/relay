@@ -4,6 +4,7 @@
 
 - **`ChatRepository` additions** (data layer, behind the `ChatBridgeApi` seam):
   - `Future<ConversationSummary?> conversation(String id)`, from bridge `chat_conversation`
+  - `Stream<ConversationSummary?> watchConversation(String id)`: the same stored row now, and again after a `conversations` change or a resync. Changes that arrive during a read lead to one more read, so the last state always comes. It reads this phone only and never asks the server. It does not follow `messages` and `pending` changes, so its preview can be behind. A first read that fails is an error. It ends the stream, unless a change arrived meanwhile: then one more read follows, and a chat replaces the error. A later read that fails changes nothing, and the next change reads again.
   - `Future<void> markRead(String conversationId, int upToSequence)`, from bridge `chat_mark_read`
   - `Stream<String?> watchMyHandle()`. It emits `account_me_cached()` first, then calls `account_me()` to refresh, and re-reads the cache on each `me` change event (ADR-031 engine persistence). There's no Dart-side cache (UIA-028). Exposed through `myHandleProvider` (a `StreamProvider.autoDispose`).
   - `Future<void> discard(String conversationId, String clientMessageId)`, from bridge `chat_discard` (failed sends only)
@@ -16,6 +17,7 @@
   - `previewKind` (`none | self | peer | parked`)
   - `previewState` (`none | pending | failed | sent`)
   - `unreadCount` (now real)
+  - `startedAt` (UTC, or null while this phone has not learned it): when the server created the chat, from `ChatSummary.created_at`. Missing text, text that is no time and a time without a zone all count as unknown. It is never filled with another time, such as now or the last activity.
   - `lastReadSequence` (int, from the ADR-032 summary). Map it in `bridge_chat_repository.dart` and add it to the test fakes and builders.
 - **`MessageItem` gains `sequence`** (nullable for pending messages). Pending timestamps parse correctly once P0 is in.
 - **Pending events (ADR-032):** a `pending` change for conversation X refreshes the chat list **and** X's message stream. A `pending` change with no id refreshes all of them. Today's code ignores pending events for the list and requires an id for messages; fix both, with stream tests.
@@ -140,10 +142,10 @@
 ```
 
 ### 3.1 Header
-- `ChatRepository.conversation(id)` provides `peerHandle`. This fixes the "@Chats" bug, and the router no longer needs to pass the handle.
+- `ChatRepository.watchConversation(id)` provides `peerHandle` and follows the stored summary while the chat is open. So the header, the options and Chat info (§3.6) change together. This fixes the "@Chats" bug, and the router no longer needs to pass the handle.
 - **Header button** (`ChatHeader`): avatar, name and a 20 dp chevron are one button, at least 48 dp high, that opens Chat info (§3.6). A long name is shortened. Screen readers hear one node, `chatInfoFor` "Chat info for @{username}". The empty bar next to it does nothing.
 - **Options** (`ChatOptionsButton`): `more_vert_rounded`, tooltip `moreChatOptions` "More chat options". It opens a `RelaySheet` titled `chatOptionsTitle` "Chat options" with "Chat info" (`chatInfoTitle`) and "Copy username" (`actionCopyUsername`), in this order. Only options that work are listed; none is greyed out.
-- While the name loads, the title is empty. If the chat is not found or can't be read, the title is "Chat" (`conversationFallbackTitle`); a storage failure shows at once. In all three cases there is neither a header button nor an options button: they would lead to an empty page.
+- While the name loads, the title is empty. If the chat is not found or can't be read, the title is "Chat" (`conversationFallbackTitle`); a storage failure shows at once. In all three cases there is neither a header button nor an options button: they would lead to an empty page. Both appear as soon as the phone stores the chat.
 - After an account change the old name is never shown, also when the new one can't be read.
 - Back uses `canPop ? pop : goNamed(chats)` (`design/12` §4).
 
@@ -230,18 +232,20 @@
 ├──────────────────────────────┤
 │            ( AS )            │  RelayAvatar hero 96, not spoken
 │            @asha             │  titleLarge, a heading, wraps and is never shortened
+│  Chat started on May 3, 2026 │  bodyMedium, onSurfaceVariant; missing when unknown
 │ ┌──────────────────────────┐ │
 │ │ ⧉ Copy username          │ │  RelaySection with one RelaySettingsRow
 │ └──────────────────────────┘ │
 └──────────────────────────────┘
 ```
 
-- `RelayScaffold(width: list)`; `xl` above the avatar, `lg` to the name, `xl` to the row.
-- It shows only what this phone holds and sends no request. It has no connection strip; the "credentials not saved" banner does appear. It reads the stored summary once, when the chat opens, and again after Retry or an account change. So a chat that is unavailable then stays so until the conversation is left and opened again; reopening only this page is not enough, because the open conversation keeps the summary. Following the stored summary live comes in the next step.
+- `RelayScaffold(width: list)`; `xl` above the avatar, `lg` to the name, `xs` to the date, `xl` to the row. Order on the screen and for screen readers: name, date, copy.
+- It shows only what this phone holds and sends no request. It has no connection strip; the "credentials not saved" banner does appear. It follows the stored summary while it is open: the date appears, a name changes and an unavailable chat becomes available without leaving the page. After an account change it starts again from loading. The "New messages" divider does not follow; it keeps the read position from opening (§3.2).
+- **Chat started on** (`chatStartedOn` "Chat started on {date}"): the day the server created the chat, with `relayFullDateLabel`: day, month and year in the language and time zone of the phone, also for a chat opened today. It is worked out again when the app comes to the front, because the time zone can have changed. Unknown means that the row is missing, without a gap and without a word about it. After an update from a version that did not keep the date, it comes with the next refresh of the chat list.
 - **Copy username** copies the name without the `@`, as New chat accepts it. The name is the one the signed-in account holds when the row is tapped, here and in the chat options (§3.1); if there is none then, the copy counts as failed. The snackbar comes after the phone has answered: `usernameCopied` "Username copied." or `usernameCopyFailed` "Couldn't copy username." The row menu on Chats (§1) uses the same function.
 - **States (UID-017):**
   - **loading:** `RelayLoadingView(chatInfoLoading "Loading chat info…")`.
   - **error:** `RelayErrorView(chatInfoLoadFailed "Couldn't load chat info.")`, with Retry only when retryable.
   - **unknown chat:** `RelayEmptyView(noResult, chatInfoUnknownTitle "Chat unavailable.", chatInfoUnknownBody "This chat isn't available on this device.")`.
   - **data.**
-- **Tests:** every state, the exact texts, copy and refused copy, 360×640 at 200% text with a 32-letter name, reading order, right-to-left, sign-out, account change and update required on the page.
+- **Tests:** every state, the exact texts, the date (known, unknown, today, arriving while the page is open, another time zone), following the stored chat, copy and refused copy, 360×640 at 200% text with a 32-letter name, reading order, right-to-left, sign-out, account change and update required on the page.

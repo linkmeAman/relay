@@ -105,3 +105,9 @@ String relayClockLabel(
     use24HourFormat: use24HourFormat,
   );
 }
+
+/// The full date of [when] in words, for a day that matters by itself, such as
+/// the start of a chat: always day, month and year, never "Today", a weekday or
+/// a time (UID-015).
+String relayFullDateLabel(DateTime when, {required Locale locale}) =>
+    DateFormat.yMMMMd(locale.toLanguageTag()).format(when.toLocal());

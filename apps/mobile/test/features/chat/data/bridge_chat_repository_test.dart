@@ -21,6 +21,7 @@ bridge_chat.ChatSummary summary({
   String peerHandle = 'alice',
   int lastSequence = 5,
   String lastActivity = '2026-12-08T10:05:00Z',
+  String? createdAt,
   String? preview,
   String kind = 'none',
   String state = 'none',
@@ -33,6 +34,7 @@ bridge_chat.ChatSummary summary({
     peerHandle: peerHandle,
     lastSequence: BigInt.from(lastSequence),
     lastActivity: lastActivity,
+    createdAt: createdAt,
     lastMessagePreview: preview,
     lastMessageKind: kind,
     lastMessageState: state,
@@ -209,13 +211,25 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
     return current;
   }
 
+  /// Thrown by every `conversation` call while set.
+  Object? conversationError;
+
+  /// When set, the next `conversation` call waits on it after its read.
+  Completer<void>? conversationGate;
+
   @override
   Future<bridge_chat.ChatSummary?> conversation(String conversationId) async {
     conversationCalls += 1;
-    for (final row in summaries) {
-      if (row.id == conversationId) return row;
-    }
-    return null;
+    final error = conversationError;
+    if (error != null) throw error;
+    final found = [
+      for (final row in summaries)
+        if (row.id == conversationId) row,
+    ];
+    final gate = conversationGate;
+    conversationGate = null;
+    await gate?.future;
+    return found.firstOrNull;
   }
 
   @override
@@ -1153,6 +1167,328 @@ void main() {
     expect(await repository.conversation('c-404'), isNull);
   });
 
+  test('CI-82 only a real UTC time is the start of a chat', () async {
+    for (final (sent, expected) in [
+      (null, null),
+      ('', null),
+      ('garbage', null),
+      ('2026-05-03', null),
+      ('2026-05-03T08:00:00', null),
+      (
+        '2026-05-03T23:30:00.123456789Z',
+        DateTime.utc(2026, 5, 3, 23, 30, 0, 123, 456),
+      ),
+      ('2026-05-03T23:30:00Z', DateTime.utc(2026, 5, 3, 23, 30)),
+    ]) {
+      api.summaries = [summary(createdAt: sent)];
+      final listed = await repository.watchConversations().first;
+      expect(listed.single.startedAt, expected, reason: '$sent');
+      final single = await repository.conversation('c-1');
+      expect(single!.startedAt, expected, reason: '$sent');
+      expect(single.lastActivityAt, DateTime.utc(2026, 12, 8, 10, 5).toLocal());
+    }
+  });
+
+  test('CI-86 a chat just opened has its stored start or none', () async {
+    api.summaries = [summary(createdAt: '2026-05-03T08:00:00Z')];
+    final stored = await repository.openDirect('alice');
+    expect(stored.startedAt, DateTime.utc(2026, 5, 3, 8));
+
+    api.openDirectResult = 'c-9';
+    final unknown = await repository.openDirect('bob');
+    expect(unknown.id, 'c-9');
+    expect(unknown.startedAt, isNull);
+  });
+
+  group('watchConversation', () {
+    late List<Object?> events;
+    late StreamSubscription<ConversationSummary?> subscription;
+
+    /// The start of the chat in each answer, or what was sent instead.
+    void watch() {
+      events = [];
+      subscription = repository
+          .watchConversation('c-1')
+          .listen(
+            (chat) => events.add(chat == null ? 'no chat' : chat.startedAt),
+            onError: events.add,
+          );
+      addTearDown(subscription.cancel);
+    }
+
+    void store(String? createdAt) {
+      api.summaries = [summary(createdAt: createdAt)];
+      api.emitChange('conversations');
+    }
+
+    final start = DateTime.utc(2026, 5, 3, 8);
+    const sent = '2026-05-03T08:00:00Z';
+
+    test('CI-85 follows the stored chat and asks the server nothing', () async {
+      api.serverSummaries = [summary(peerHandle: 'from the server')];
+      watch();
+      await pumpEventQueue();
+      expect(events, ['no chat']);
+      store(null);
+      await pumpEventQueue();
+      store(sent);
+      await pumpEventQueue();
+      api.summaries = [];
+      api.emitChange('resync_all');
+      await pumpEventQueue();
+
+      expect(events, ['no chat', null, start, 'no chat']);
+      expect(api.conversationCalls, 4);
+      expect((api.refreshCalls, api.lookupCalls), (0, 0));
+      expect(api.pages, isEmpty);
+      expect(api.markedRead, isEmpty);
+    });
+
+    test('messages and pending sends alone cause no read', () async {
+      store(sent);
+      watch();
+      await pumpEventQueue();
+      api
+        ..emitChange('messages', conversationId: 'c-1')
+        ..emitChange('pending', conversationId: 'c-1')
+        ..emitChange('pending')
+        ..emitChange('me');
+      await pumpEventQueue();
+      expect(events, [start]);
+      expect(api.conversationCalls, 1);
+    });
+
+    test('a change during the first read is not missed', () async {
+      api.summaries = [summary()];
+      final gate = api.conversationGate = Completer<void>();
+      watch();
+      await pumpEventQueue();
+      expect(api.conversationCalls, 1);
+      store(sent);
+      await pumpEventQueue();
+      gate.complete();
+      await pumpEventQueue();
+      expect(events, [null, start]);
+    });
+
+    const failed = bridge.BridgeError(code: 'storage', message: '');
+
+    test('a first read that fails is an error', () async {
+      api.conversationError = failed;
+      watch();
+      await pumpEventQueue();
+      expect(events, [
+        isA<RelayFailure>().having(
+          (failure) => failure.code,
+          'code',
+          RelayErrorCode.storage,
+        ),
+      ]);
+    });
+
+    test(
+      'a later read that fails changes nothing, the next one does',
+      () async {
+        store(null);
+        watch();
+        await pumpEventQueue();
+        api.conversationError = failed;
+        store(sent);
+        await pumpEventQueue();
+        expect(events, [null]);
+        expect(api.conversationCalls, 2);
+
+        api.conversationError = null;
+        api.emitChange('conversations');
+        await pumpEventQueue();
+        expect(events, [null, start]);
+      },
+    );
+
+    /// Five changes in a row; the last one leaves [start] in the store.
+    Future<void> burst() async {
+      for (var day = 7; day >= 3; day -= 1) {
+        store('2026-05-0${day}T08:00:00Z');
+        await pumpEventQueue();
+      }
+    }
+
+    /// A watcher whose read is under way, the first one or one after a change.
+    Future<Completer<void>> blockedRead({required bool first}) async {
+      api.summaries = [summary()];
+      if (!first) {
+        watch();
+        await pumpEventQueue();
+        expect(events, [null]);
+        api.conversationCalls = 0;
+      }
+      final gate = api.conversationGate = Completer<void>();
+      first ? watch() : api.emitChange('conversations');
+      await pumpEventQueue();
+      expect(api.conversationCalls, 1);
+      events.clear();
+      return gate;
+    }
+
+    for (final first in [true, false]) {
+      final read = first ? 'the first read' : 'a later read';
+
+      test(
+        'a burst during $read is one more read, of the last state',
+        () async {
+          final gate = await blockedRead(first: first);
+          await burst();
+          expect(api.conversationCalls, 1);
+          gate.complete();
+          await pumpEventQueue();
+          expect(events, [null, start]);
+          expect(api.conversationCalls, 2);
+
+          // The next burst starts over.
+          final next = api.conversationGate = Completer<void>();
+          await burst();
+          expect(api.conversationCalls, 3);
+          next.complete();
+          await pumpEventQueue();
+          expect(events.last, start);
+          expect(api.conversationCalls, 4);
+        },
+      );
+
+      test('nothing follows when $read outlives its listener', () async {
+        final gate = await blockedRead(first: first);
+        await burst();
+        unawaited(subscription.cancel());
+        await burst();
+        gate.complete();
+        await pumpEventQueue();
+        expect(events, isEmpty);
+        expect(api.conversationCalls, 1);
+        expect(api.isFollowed, isFalse);
+      });
+
+      test('nothing follows when $read outlives its account', () async {
+        final gate = await blockedRead(first: first);
+        await burst();
+        repository.endAccount();
+        await burst();
+        gate.complete();
+        await pumpEventQueue();
+        expect(events, isEmpty);
+        expect(api.conversationCalls, 1);
+        expect(api.isFollowed, isFalse);
+      });
+    }
+
+    final isStorageFailure = isA<RelayFailure>().having(
+      (failure) => failure.code,
+      'code',
+      RelayErrorCode.storage,
+    );
+
+    test('a first read that fails behind a burst is an error, then the last '
+        'state', () async {
+      final gate = await blockedRead(first: true);
+      await burst();
+      gate.completeError(failed);
+      await pumpEventQueue();
+      expect(events, [isStorageFailure, start]);
+      expect(api.conversationCalls, 2);
+
+      // From here on it follows like any other.
+      store(null);
+      await pumpEventQueue();
+      expect(events, [isStorageFailure, start, null]);
+    });
+
+    test('a first read that fails with nothing waiting is the end', () async {
+      final gate = await blockedRead(first: true);
+      var done = false;
+      subscription.onDone(() => done = true);
+      gate.completeError(failed);
+      await pumpEventQueue();
+      expect(events, [isStorageFailure]);
+      expect(done, isTrue);
+      expect(api.isFollowed, isFalse);
+      store(sent);
+      await pumpEventQueue();
+      expect(events, hasLength(1));
+      expect(api.conversationCalls, 1);
+    });
+
+    for (final accountEnds in [false, true]) {
+      final end = accountEnds ? 'account' : 'listener';
+      test(
+        'nothing follows a failed first read once its $end is gone',
+        () async {
+          final gate = await blockedRead(first: true);
+          await burst();
+          final next = api.conversationGate = Completer<void>();
+          gate.completeError(failed);
+          await pumpEventQueue();
+          expect(events, [isStorageFailure]);
+          expect(api.conversationCalls, 2);
+
+          accountEnds
+              ? repository.endAccount()
+              : unawaited(subscription.cancel());
+          await burst();
+          next.complete();
+          await pumpEventQueue();
+          expect(events, hasLength(1));
+          expect(api.conversationCalls, 2);
+          expect(api.isFollowed, isFalse);
+        },
+      );
+    }
+
+    // A cancelled stream hands its last error to whoever cancelled it. Nobody
+    // looks there, so it would end up as an unhandled error.
+    for (final changes in [false, true]) {
+      final behind = changes ? ' behind a burst' : '';
+      test(
+        'a first read that fails$behind after its listener left is nobody\'s '
+        'error',
+        () async {
+          final gate = await blockedRead(first: true);
+          if (changes) await burst();
+          final left = subscription.cancel();
+          gate.completeError(failed);
+          await expectLater(left, completes);
+          expect(events, isEmpty);
+          expect(api.conversationCalls, 1);
+          expect(api.isFollowed, isFalse);
+        },
+      );
+    }
+
+    test('no other watcher fails once its listener left', () async {
+      final events = <Object?>[];
+      for (final open in <Stream<Object?> Function()>[
+        repository.watchConversations,
+        () => repository.watchMessages('c-1'),
+        repository.watchMyHandle,
+      ]) {
+        final gate = api.configureGate = Completer<void>();
+        final left = open().listen(events.add, onError: events.add);
+        await pumpEventQueue();
+        final cancelled = left.cancel();
+        gate.completeError(failed);
+        await expectLater(cancelled, completes);
+        expect(events, isEmpty);
+      }
+    });
+
+    test('a later read that fails behind a burst leaves one more', () async {
+      final gate = await blockedRead(first: false);
+      await burst();
+      gate.completeError(failed);
+      await pumpEventQueue();
+      expect(events, [start]);
+      expect(api.conversationCalls, 2);
+    });
+  });
+
   test('markRead passes the sequence to the bridge as is', () async {
     await repository.markRead('c-1', 7);
 
@@ -1679,6 +2015,7 @@ void main() {
     };
     final watchers = <String, Stream<Object?> Function()>{
       'watchConversations': () => repository.watchConversations(),
+      'watchConversation': () => repository.watchConversation('c-1'),
       'watchMessages': () => repository.watchMessages('c-1'),
       'watchMyHandle': () => repository.watchMyHandle(),
       'watchConnection': () => repository.watchConnection(),

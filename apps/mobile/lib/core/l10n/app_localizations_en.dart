@@ -411,6 +411,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatInfoLoadFailed => 'Couldn\'t load chat info.';
 
   @override
+  String chatStartedOn(String date) {
+    return 'Chat started on $date';
+  }
+
+  @override
   String get chatInfoUnknownTitle => 'Chat unavailable.';
 
   @override
