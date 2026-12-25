@@ -1,6 +1,6 @@
 # ADR-061: Keep Unsent Text (Drafts) in the Encrypted Local Database
 
-- **Status:** Proposed
+- **Status:** Accepted (by the project owner, 2026-12-25)
 - **Date:** 2026-12-25
 - **Deciders:** project owner
 - **Supersedes:** ADR-032, only the clause of Decision 2 named under "Chat list" below
