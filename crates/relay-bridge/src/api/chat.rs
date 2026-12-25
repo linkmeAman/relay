@@ -634,7 +634,7 @@ mod tests {
     #[tokio::test]
     async fn account_switch_waits_for_active_chat_scope() {
         let session = super::super::ACCOUNT_SWITCH.read().await;
-        let logout = super::super::account::account_logout();
+        let logout = super::super::account::account_logout(ID.into());
         tokio::pin!(logout);
         tokio::select! {
             biased;

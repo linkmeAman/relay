@@ -179,11 +179,12 @@ fn wire__crate__api__account__account_logout_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_session_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::BridgeError>(
                     (move || async move {
-                        let output_ok = crate::api::account::account_logout().await?;
+                        let output_ok = crate::api::account::account_logout(api_session_id).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,

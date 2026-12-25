@@ -309,23 +309,40 @@ void main() {
   // The engine's task starts with this call, so a stop of the engine ends it. A
   // wait before the call could let it reach the next account instead.
   test('signOutRunningEngine is with the engine when it returns', () async {
-    var logouts = 0;
-    api.onLogout = () async => logouts += 1;
+    final logouts = <String>[];
+    api.onLogout = ({required sessionId}) async => logouts.add(sessionId);
 
-    final done = repository.signOutRunningEngine();
+    final done = repository.signOutRunningEngine(sessionId: 's-1');
 
-    expect(logouts, 1);
+    expect(logouts, ['s-1']);
     await done;
   });
 
   test('signOutRunningEngine signs out without starting an engine', () async {
-    var logouts = 0;
-    api.onLogout = () async => logouts += 1;
+    final logouts = <String>[];
+    api.onLogout = ({required sessionId}) async => logouts.add(sessionId);
 
-    await repository.signOutRunningEngine();
+    await repository.signOutRunningEngine(sessionId: 's-1');
 
-    expect(logouts, 1);
+    expect(logouts, ['s-1']);
     expect(engineBridge.startedUrls, isEmpty);
+  });
+
+  // The engine can have started for the next session while this call waited, so
+  // it has to say which one it means.
+  test('logout names its session to the engine', () async {
+    final logouts = <String>[];
+    api.onLogout = ({required sessionId}) async {
+      logouts.add(sessionId);
+      throw const bridge.BridgeError(code: 'not_signed_in', message: '');
+    };
+
+    await expectLater(
+      repository.logout(serverUrl: 'http://127.0.0.1:8080', sessionId: 's-1'),
+      throwsA(isA<RelayFailure>()),
+    );
+
+    expect(logouts, ['s-1']);
   });
 
   // ADR-051: the password and the handle travel in the same request as the

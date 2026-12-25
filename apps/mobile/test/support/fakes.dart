@@ -211,8 +211,12 @@ class FakeAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<void> logout({required String serverUrl}) async {
+  Future<void> logout({
+    required String serverUrl,
+    required String sessionId,
+  }) async {
     logoutCalls += 1;
+    signedOutSessions.add(sessionId);
     onLogout?.call();
     await logoutGate?.future;
     final failure = _failure('logout');
@@ -220,6 +224,9 @@ class FakeAuthRepository implements AuthRepository {
   }
 
   int engineSignOutCalls = 0;
+
+  /// The session each `logout` and `signOutRunningEngine` was meant for.
+  final List<String> signedOutSessions = [];
 
   /// Runs as `signOutRunningEngine` starts; by default the engine keeps its
   /// session, as when it can't be reached.
@@ -229,8 +236,9 @@ class FakeAuthRepository implements AuthRepository {
   Completer<void>? engineSignOutGate;
 
   @override
-  Future<void> signOutRunningEngine() async {
+  Future<void> signOutRunningEngine({required String sessionId}) async {
     engineSignOutCalls += 1;
+    signedOutSessions.add(sessionId);
     onEngineSignOut?.call();
     await engineSignOutGate?.future;
     final failure = _failure('engineSignOut');

@@ -90,7 +90,7 @@ Future<List<Device>> crateApiAccountAccountListDevices();
 
 Future<StoredSession> crateApiAccountAccountLogin({required String handle , required String password });
 
-Future<void> crateApiAccountAccountLogout();
+Future<void> crateApiAccountAccountLogout({required String sessionId });
 
 Future<User> crateApiAccountAccountLookup({required String handle });
 
@@ -246,10 +246,10 @@ sse_encode_String(password, serializer);
         );
         
 
-@override Future<void> crateApiAccountAccountLogout()  { return handler.executeNormal(NormalTask(
+@override Future<void> crateApiAccountAccountLogout({required String sessionId })  { return handler.executeNormal(NormalTask(
             callFfi: (port_) {
               
-            final serializer = SseSerializer(generalizedFrbRustBinding);
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(sessionId, serializer);
             pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4, port: port_);
             
             },
@@ -260,14 +260,14 @@ sse_encode_String(password, serializer);
         )
         ,
             constMeta: kCrateApiAccountAccountLogoutConstMeta,
-            argValues: [],
+            argValues: [sessionId],
             apiImpl: this,
         )); }
 
 
         TaskConstMeta get kCrateApiAccountAccountLogoutConstMeta => const TaskConstMeta(
             debugName: "account_logout",
-            argNames: [],
+            argNames: ["sessionId"],
         );
         
 
