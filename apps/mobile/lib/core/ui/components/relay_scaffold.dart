@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../tokens/relay_layout.dart';
+import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
 import 'relay_app_bar.dart';
 
@@ -16,7 +19,9 @@ enum RelayContentWidth {
 /// Shared page shell (`design/11` §4): a [RelayAppBar], an optional banner
 /// under it, safe areas, keyboard-aware scrolling, the content centred at its
 /// [width] with its gutter, and an optional pinned [bottomBar] for the screen's
-/// hero action, lifted above the keyboard with `lg` padding. With [scroll]
+/// hero action, lifted above the keyboard with `lg` padding. The bar takes at
+/// most half the page and scrolls inside itself; over the keyboard on a very
+/// low page it takes less, so the focused field still fits. With [scroll]
 /// false the child owns the layout (for lists that scroll themselves).
 class RelayScaffold extends StatelessWidget {
   const RelayScaffold({
@@ -63,6 +68,16 @@ class RelayScaffold extends StatelessWidget {
     RelayContentWidth.list => RelaySpacing.lg,
   };
 
+  /// The tallest [bottomBar] on a page of [height]: half of it, and with the
+  /// keyboard open no more than one field leaves over. A field needs its own
+  /// height and one line of text, which Flutter keeps free around the caret.
+  double _maxBarHeight(BuildContext context, double height) {
+    final half = height / 2;
+    if (MediaQuery.viewInsetsOf(context).bottom == 0) return half;
+    final line = MediaQuery.textScalerOf(context).scale(RelaySpacing.xl);
+    return math.max(0, math.min(half, height - RelaySize.field - line));
+  }
+
   Widget _column(Widget content) {
     return Center(
       child: ConstrainedBox(
@@ -104,7 +119,7 @@ class RelayScaffold extends StatelessWidget {
             ?topBanner,
             Expanded(
               child: LayoutBuilder(
-                builder: (context, constraints) => Column(
+                builder: (_, constraints) => Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Expanded(child: content),
@@ -112,7 +127,12 @@ class RelayScaffold extends StatelessWidget {
                       ConstrainedBox(
                         constraints: BoxConstraints(
                           // Keep the form reachable while a tall footer scrolls.
-                          maxHeight: constraints.maxHeight / 2,
+                          // The outer context: Scaffold hides the keyboard
+                          // inset from its body.
+                          maxHeight: _maxBarHeight(
+                            context,
+                            constraints.maxHeight,
+                          ),
                         ),
                         child: SingleChildScrollView(
                           padding: EdgeInsets.fromLTRB(

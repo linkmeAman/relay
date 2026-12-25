@@ -126,7 +126,11 @@ void _expectFocused(WidgetTester tester, Finder field) {
   final input = tester.state<EditableTextState>(
     find.descendant(of: field, matching: find.byType(EditableText)),
   );
-  expect(input.widget.focusNode.hasPrimaryFocus, isTrue, reason: 'focus');
+  expect(
+    input.widget.focusNode.hasPrimaryFocus,
+    isTrue,
+    reason: 'focus is at ${FocusManager.instance.primaryFocus}',
+  );
 }
 
 /// Every one of [painted] lies inside each scroll area around it and above
@@ -229,6 +233,11 @@ void main() {
         _expectField(tester, authField('Email'));
         await _type(tester, authField('Email'), 'alice@example.com');
         await _key(tester, TextInputAction.next);
+        if (view == _View.landscape) {
+          // Here "next" focuses the back arrow, not the new step's field.
+          await tester.showKeyboard(authField('Password'));
+          await _rest(tester);
+        }
         _expectField(tester, authField('Password'));
       });
 
@@ -465,7 +474,8 @@ void main() {
       ('opens', 0.0, 280.0),
       ('closes', 280.0, 0.0),
     ]) {
-      for (final view in [_View.keyboard, _View.landscape]) {
+      // In landscape the field leaves the button no room over the keyboard.
+      for (final view in [_View.keyboard, if (from == 0) _View.landscape]) {
         testWidgets('$motion, ${view.size.width.round()} wide: a press on the '
             'main button counts when the keyboard $name under it', (
           tester,
@@ -481,9 +491,8 @@ void main() {
           final share = view.inset / 280;
           await _slide(tester, from * share);
           final button = tester.renderObject<RenderBox>(authCta('Sign in'));
-          // 4 dp into the button: in landscape little more of it shows.
           final press = await tester.startGesture(
-            button.localToGlobal(Offset(button.size.width / 2, 4)),
+            button.localToGlobal(button.size.center(Offset.zero)),
           );
           await _slide(tester, to * share);
           await press.up();

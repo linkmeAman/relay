@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
+import 'relay_code_field.dart';
 
 /// Labelled text input used by every form (`design/11` §2, UID-005).
 ///
@@ -83,7 +84,34 @@ class RelayTextField extends StatefulWidget {
 }
 
 class _RelayTextFieldState extends State<RelayTextField> {
+  /// What Flutter keeps visible around the caret by default.
+  static const EdgeInsets _caretRoom = EdgeInsets.all(20);
+
   late bool _hidden = widget.obscureText;
+
+  @override
+  void didUpdateWidget(RelayTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.error != null && oldWidget.error == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _showFocusedField());
+    }
+  }
+
+  /// A new error row pushes everything under it down, but Flutter scrolls only
+  /// when the focus or the text changes. So the field being typed in, this one
+  /// or one below, is shown again, once.
+  static void _showFocusedField() {
+    FocusManager.instance.primaryFocus?.context?.visitAncestorElements((
+      element,
+    ) {
+      if (element.widget is! RelayTextField &&
+          element.widget is! RelayCodeField) {
+        return true;
+      }
+      element.renderObject?.showOnScreen();
+      return false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -128,6 +156,16 @@ class _RelayTextFieldState extends State<RelayTextField> {
       minLines: widget.obscureText ? 1 : widget.minLines,
       maxLines: widget.obscureText ? 1 : widget.maxLines,
       maxLength: widget.maxLength,
+      // The error row is under the field, where Flutter does not look.
+      scrollPadding: error == null
+          ? _caretRoom
+          : _caretRoom +
+                EdgeInsets.only(
+                  bottom:
+                      RelaySpacing.xs +
+                      MediaQuery.textScalerOf(context)
+                          .scale(RelaySize.fieldErrorText),
+                ),
       style: theme.textTheme.bodyLarge,
       decoration: InputDecoration(
         labelText: widget.label,

@@ -14,6 +14,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 - Signing out from the page that says your local data couldn't be opened now asks first. Every sign-out question, and the one for resetting local data, says that unsent text on this phone is removed.
 
 ### Fixed
+- On small phones, with large text and in landscape, the field you type in and its error text no longer hide behind the button at the bottom or the keyboard on the sign-in, sign-up, code and password screens.
 - The app asks the keyboard not to correct passwords, usernames, email addresses and server addresses, and on Android 8 or newer asks it not to learn passwords. Before, the keyboard could change a password while it was shown with the eye button.
 - If you sign out or change the account while the app is still preparing to send a message, the app no longer tries to send it afterwards.
 
