@@ -1772,10 +1772,11 @@ void main() {
     });
 
     // So many messages that finding the place takes several frames.
-    for (final (user, name) in [
-      (null, 'it is found'),
-      (PointerDeviceKind.touch, 'a finger on the list ends it'),
-      (PointerDeviceKind.mouse, 'a mouse wheel ends it'),
+    for (final (user, onMessage, name) in [
+      (null, false, 'it is found'),
+      (PointerDeviceKind.touch, false, 'a finger on the list ends it'),
+      (PointerDeviceKind.touch, true, 'a finger on a message ends it'),
+      (PointerDeviceKind.mouse, false, 'a mouse wheel ends it'),
     ]) {
       testWidgets('CI-93 the place is looked for over several frames: $name', (
         tester,
@@ -1793,6 +1794,10 @@ void main() {
           if (rig.position.pixels != before) break;
         }
         expect(rig.position.pixels, greaterThan(before), reason: rig.trace);
+        // The chat slides in from the side: now its messages can be touched.
+        for (var frame = 0; frame < 6; frame += 1) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
         expect(find.text(reading.$1), findsNothing, reason: 'still looking');
 
         Future<void> expectStill() async {
@@ -1805,11 +1810,15 @@ void main() {
 
         final center = tester.getCenter(rig._list);
         if (user == PointerDeviceKind.touch) {
-          // Beside the bubbles a finger that still rests holds the list too.
+          // The finger rests first. On a message it could still become a long
+          // press, so no scroll starts yet.
           final finger = await tester.startGesture(
-            tester.getRect(rig._list).centerRight - const Offset(8, 0),
+            onMessage
+                ? tester.getCenter(find.text(rig.readingPlace().$1))
+                : tester.getRect(rig._list).centerRight - const Offset(8, 0),
           );
           await expectStill();
+          await finger.moveBy(const Offset(0, 30));
           final dragged = rig.position.pixels;
           await finger.moveBy(const Offset(0, 40));
           expect(rig.position.pixels, closeTo(dragged + 40, 1));
@@ -1828,6 +1837,14 @@ void main() {
           rig.expectReadingPlace(reading);
         }
         await rig.quiet();
+
+        // Away from the bottom nothing is read; at the bottom all of it is.
+        expect(rig.marks, [_long], reason: rig.trace);
+        rig.position.jumpTo(0);
+        await tester.pumpAndSettle();
+        await rig.quiet();
+        rig.expectSeen('Message ${_long + 160}');
+        expect(rig.marks, [_long, _long + 160], reason: rig.trace);
       });
     }
 

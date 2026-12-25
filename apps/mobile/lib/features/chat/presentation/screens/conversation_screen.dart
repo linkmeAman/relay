@@ -248,17 +248,17 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     _scheduleRestore();
   }
 
-  /// A finger or a mouse wheel on the list ends the search for the reading
-  /// place, which would pull the list away. The jumps of the search itself
-  /// have neither drag details nor a direction.
-  bool _onScrollNotification(ScrollNotification notification) {
-    final byUser = switch (notification) {
-      ScrollStartNotification(:final dragDetails) => dragDetails != null,
-      UserScrollNotification(:final direction) =>
-        direction != ScrollDirection.idle,
-      _ => false,
-    };
-    if (byUser && notification.depth == 0) _readingPlace = null;
+  /// The user takes the list: the search for the reading place ends, which
+  /// would pull it away. A finger that only rests starts no scroll yet, and a
+  /// mouse wheel puts no finger down, so the list reports both. The jumps of
+  /// the search itself have no direction.
+  void _onUserTakesList() => _readingPlace = null;
+
+  bool _onUserScroll(UserScrollNotification notification) {
+    if (notification.depth == 0 &&
+        notification.direction != ScrollDirection.idle) {
+      _onUserTakesList();
+    }
     return false;
   }
 
@@ -417,15 +417,18 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
                       if (notification.depth == 0) _onScrollMetrics();
                       return false;
                     },
-                    child: NotificationListener<ScrollNotification>(
-                      onNotification: _onScrollNotification,
-                      child: _Body(
-                        conversationId: widget.conversationId,
-                        scroll: _scroll,
-                        listKey: _listKey,
-                        openedAt: _openedAt,
-                        onRegisterConfirmed: _registerConfirmed,
-                        onUnregisterConfirmed: _unregisterConfirmed,
+                    child: NotificationListener<UserScrollNotification>(
+                      onNotification: _onUserScroll,
+                      child: Listener(
+                        onPointerDown: (_) => _onUserTakesList(),
+                        child: _Body(
+                          conversationId: widget.conversationId,
+                          scroll: _scroll,
+                          listKey: _listKey,
+                          openedAt: _openedAt,
+                          onRegisterConfirmed: _registerConfirmed,
+                          onUnregisterConfirmed: _unregisterConfirmed,
+                        ),
                       ),
                     ),
                   ),
