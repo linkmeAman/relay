@@ -564,7 +564,8 @@ void main() {
     expect(
       find.text(
         "You'll need your username and password to sign back in. "
-        'Your chats stay on the server.',
+        'Your chats stay on the server. '
+        'Unsent text on this phone is removed.',
       ),
       findsOneWidget,
     );

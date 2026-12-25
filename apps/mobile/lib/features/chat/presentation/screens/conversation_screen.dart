@@ -250,7 +250,13 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
               ],
             ),
           ),
-          Composer(conversationId: widget.conversationId, onSent: _onSent),
+          // A link can put another chat into this screen; the key gives each
+          // chat its own field.
+          Composer(
+            key: ValueKey(widget.conversationId),
+            conversationId: widget.conversationId,
+            onSent: _onSent,
+          ),
         ],
       ),
     );

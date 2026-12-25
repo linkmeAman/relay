@@ -67,7 +67,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get resetLocalDataBody =>
-      'Messages that were not sent yet will be lost. Your other messages are downloaded again from the server. If the storage of this device is full, free some space and try again first.';
+      'Messages that were not sent yet will be lost. Your other messages are downloaded again from the server. If the storage of this device is full, free some space and try again first. Unsent text on this phone is removed.';
 
   @override
   String get actionReset => 'Reset';
@@ -115,7 +115,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get signOutBody =>
-      'You\'ll need your username and password to sign back in. Your chats stay on the server.';
+      'You\'ll need your username and password to sign back in. Your chats stay on the server. Unsent text on this phone is removed.';
 
   @override
   String get connectionBanner => 'Connecting…';
@@ -682,7 +682,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get restoreSignOutBody =>
-      'You\'ll need your username and password to sign back in.';
+      'You\'ll need your username and password to sign back in. Unsent text on this phone is removed.';
 
   @override
   String get settingsServerLocked => 'Sign out to change the server.';

@@ -263,7 +263,7 @@ Registration keeps `{handle,email,password}`; its password is provisional. On `2
 - **Body:** the mapped failure text (network → `errorServerUnreachable(address)`).
 - **Buttons:**
   - Primary `actionRetry` "Try again" → `restore()`.
-  - `RelayButton.text` `actionSignOut` "Sign out". It first asks `RelayDialog.confirm("Sign out of this device?", "You'll need your username and password to sign back in.")`, then `logout()`, which clears the local session even if the server is unreachable (existing behaviour).
+  - `RelayButton.text` `actionSignOut` "Sign out". It first asks `RelayDialog.confirm("Sign out of this device?", "You'll need your username and password to sign back in. Unsent text on this phone is removed.")`, then `logout()`, which clears the local session even if the server is unreachable (existing behaviour).
 - **No server chip here.** A stored session belongs to its server, so the server can't change until the user signs out (P0 §B). If the server moved, the user taps "Sign out" and then sets the new server on Welcome.
 
 ## 10. UpdateRequiredScreen (`/update-required`)

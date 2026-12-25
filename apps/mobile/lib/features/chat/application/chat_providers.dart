@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show KeepAliveLink;
 
 import '../../../core/errors/relay_failure.dart';
 import '../data/chat_models.dart';
@@ -273,21 +274,38 @@ final class SendSkipped extends SendResult {
   const SendSkipped();
 }
 
-/// Composer state for one conversation (UID-035: screen-scoped,
-/// autoDispose). The draft itself lives in the screen's text controller.
+/// What one conversation's composer holds (UID-035): the unsent text, while a
+/// send runs the text that was submitted, and a failure not shown yet. It holds
+/// message text, so it stays in memory only and has no `toString` that would
+/// show it (SEC-001).
 class ComposerState {
-  const ComposerState({this.sending = false});
+  const ComposerState({this.text = '', this.submitted, this.failure});
 
-  final bool sending;
+  /// The text in the field.
+  final String text;
+
+  /// The text being sent, or null when no send runs.
+  final String? submitted;
+
+  /// Why the last send failed, until a screen has shown it or the user went on.
+  final RelayFailure? failure;
+
+  bool get sending => submitted != null;
 
   @override
   bool operator ==(Object other) =>
-      other is ComposerState && other.sending == sending;
+      other is ComposerState &&
+      other.text == text &&
+      other.submitted == submitted &&
+      other.failure == failure;
 
   @override
-  int get hashCode => sending.hashCode;
+  int get hashCode => Object.hash(text, submitted, failure);
 }
 
+/// Unsent text outlives its screen but not its account: the app invalidates
+/// this family when the account changes or ends, and a reset of the local data
+/// does the same (`design/14` §3.3).
 final composerProvider = NotifierProvider.autoDispose
     .family<ComposerController, ComposerState, String>(ComposerController.new);
 
@@ -305,23 +323,79 @@ class ComposerController extends Notifier<ComposerState> {
 
   final String _conversationId;
 
+  KeepAliveLink? _kept;
+
+  /// Whether the text still starts with the submitted text itself. Once the
+  /// user has changed that part, nothing is removed after the send: the same
+  /// words typed again are new text.
+  bool _submittedIntact = false;
+
   @override
-  ComposerState build() => const ComposerState();
+  ComposerState build() {
+    // A rebuild has already released the old link.
+    _kept = null;
+    return const ComposerState();
+  }
+
+  /// Takes over what the field now holds.
+  void edit(String text) {
+    if (text == state.text) return;
+    final submitted = state.submitted;
+    if (submitted != null && !text.startsWith(submitted)) {
+      _submittedIntact = false;
+    }
+    _update(ComposerState(text: text, submitted: state.submitted));
+  }
 
   /// Sends [text] trimmed, resolving only once the engine has stored it or
-  /// refused it.
+  /// refused it. Success removes the submitted text here, so it is gone even
+  /// when the screen was closed meanwhile. A failure keeps the text and waits
+  /// in [ComposerState.failure] for the chat's screen, which may be another one
+  /// than the one that sent.
   Future<SendResult> send(String text) async {
     final body = text.trim();
     if (body.isEmpty || state.sending || byteLength(body) > maxBytes) {
       return const SendSkipped();
     }
-    state = const ComposerState(sending: true);
-    try {
-      return await _run(
-        () => ref.read(chatRepositoryProvider).send(_conversationId, body),
-      );
-    } finally {
-      if (ref.mounted) state = const ComposerState();
+    // The ref of this account's build: invalidating the provider unmounts it,
+    // unlike [ref], which then already belongs to the next account.
+    final asked = ref;
+    _submittedIntact = true;
+    _update(ComposerState(text: text, submitted: text));
+    final result = await _run(
+      () => asked.read(chatRepositoryProvider).send(_conversationId, body),
+    );
+    if (!asked.mounted) return const SendSkipped();
+    final current = state.text;
+    _update(
+      ComposerState(
+        text: result is SendSucceeded && _submittedIntact
+            ? current.substring(text.length)
+            : current,
+        failure: result is SendFailed ? result.failure : null,
+      ),
+    );
+    return result;
+  }
+
+  /// Hands out the failure of the last send once, so it is never shown twice.
+  RelayFailure? takeFailure() {
+    final failure = state.failure;
+    if (failure != null) {
+      _update(ComposerState(text: state.text, submitted: state.submitted));
+    }
+    return failure;
+  }
+
+  /// Keeps this provider alive only while there is unsent text or a running
+  /// send (UIA-024). Blank text is not worth keeping.
+  void _update(ComposerState next) {
+    state = next;
+    if (next.sending || next.text.trim().isNotEmpty) {
+      _kept ??= ref.keepAlive();
+    } else {
+      _kept?.close();
+      _kept = null;
     }
   }
 

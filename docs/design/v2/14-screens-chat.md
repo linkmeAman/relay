@@ -67,7 +67,7 @@
     - Title: `chatsEmptyTitleNamed` "Welcome, @{handle}!" when `myHandle` is known, otherwise `chatsEmptyTitle` "No chats yet".
     - Body: `chatsEmptyBody` "Start a chat with a friend's username. Your messages reach them even when they're offline."
     - Action: `RelayButton(primary, large, icon: add_comment_rounded, label: actionStartChat "Start a chat")`.
-  - **error:** `RelayErrorView(message: mapped)`, with retry only when retryable. A `storage` error adds `RelayButton.text` "Sign out" (via the injected `onSignOut`).
+  - **error:** `RelayErrorView(message: mapped)`, with retry only when retryable. A `storage` error adds `RelayButton.text` "Sign out". It first asks with the same dialog as You (`design/15` §1), then calls the injected `onSignOut`. The dialogs for signing out and for resetting the local data always end with "Unsent text on this phone is removed."
   - **data:** the list.
 - **FAB:** `RelayFab(label: actionNewChat "New chat", icon: add_comment_rounded)`. Listen to the scroll direction: down collapses it, up extends it.
 - **Back:** Android back exits the app; this is the root.
@@ -177,10 +177,15 @@
 - **On send:**
   1. Light haptic.
   2. Take `submitted = controller.text`, then call `composer.send(submitted)`. Change `ComposerController.send` to **return a result** (`Future<bool>`, or a sealed `SendResult`). Today it catches errors and resolves normally, so awaiting it proves nothing.
-  3. On success, clear the field **only if `controller.text == submitted`** (the user may have kept typing). If they did keep typing, remove only the submitted prefix when the text still starts with it; otherwise leave it.
+  3. On success, remove the submitted text only while it is still untouched at the start of the field; text typed after it stays. Once the user has changed or deleted that part during the send, leave the field alone, even if they typed the same words again.
   4. On failure, keep the text and show a snackbar with the mapped error.
   5. Tests: a repository failure keeps the text; an edit while sending survives; success clears it.
-- The draft lives in the screen `State` controller and survives rebuilds, but not leaving the screen. Persistent drafts are out of scope.
+- **Unsent text:**
+  - `ComposerState` holds the text and the text being sent, outside the screen, one per conversation. The field's controller stays in the widget (UID-034).
+  - Text survives leaving the chat. Text with only whitespace is not kept.
+  - A send goes on when the chat is closed. Success removes the submitted text there; a failure keeps it. If the chat is open again when the send fails, its screen shows the usual snackbar, once. The snackbar shows only while this chat is in front. If something lies over the open chat, the snackbar waits until that has closed. If the chat is closing or closed, there is no message, then or later; the text is simply still there on return. Until the send has ended, Send stays off for this chat, also after coming back.
+  - It is kept in memory only: never written to storage, never logged (SEC-001). It is gone when the app is closed, and nothing in the app promises otherwise. Persistent drafts are out of scope.
+  - It ends with its account: any sign-out, a forced one too, a change of account and a confirmed reset of the local data remove it, even if the same user signs in again.
 
 ### 3.4 Status display (UID-019/020)
 - Own confirmed messages show `sent` (one check). `pending` shows a clock. Non-retryable failures show `failed`, with the failed bubble style and the "Not sent · Tap for options" line.
@@ -196,6 +201,7 @@
 - Jump-to-latest visibility and badge.
 - Send clears the field only after a successful result, and only the submitted text. Failure keeps the text; an edit during a send survives.
 - Failed-message Delete shows a confirmation and calls `discard`.
+- Unsent text: leave and return, a send that ends after leaving, a failure with the chat open again, while it is closing and while it is covered, deleting and typing again during a send, two chats, text with only whitespace, and every way the account can end.
 - The byte limit.
 - Long-press: copy, and retry on failed.
 - The connection banner, including the `connectionFailed` threshold, retry button semantics/action and retained session.

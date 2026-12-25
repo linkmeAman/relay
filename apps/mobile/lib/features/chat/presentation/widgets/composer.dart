@@ -12,10 +12,11 @@ import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 
 /// The message composer of a chat (`design/14` §3.3): a 1–6 line field and
-/// Send, enabled for non-blank text up to 8,192 UTF-8 bytes. The draft lives
-/// in this widget's state, so it survives rebuilds but not leaving the chat.
-/// Only the text that was sent is cleared, and only once the engine stored
-/// it; a failure keeps the text and says why.
+/// Send, enabled for non-blank text up to 8,192 UTF-8 bytes. The unsent text
+/// lives in [composerProvider], so it survives leaving the chat; this widget
+/// only holds the field's controller (UID-034). Only the text that was sent is
+/// cleared, and only once the engine stored it; a failure keeps the text and
+/// says why.
 class Composer extends ConsumerStatefulWidget {
   const Composer({super.key, required this.conversationId, this.onSent});
 
@@ -29,12 +30,44 @@ class Composer extends ConsumerStatefulWidget {
 }
 
 class _ComposerState extends ConsumerState<Composer> {
-  final _text = TextEditingController();
+  late final TextEditingController _text;
+
+  /// The route this chat is in, and whether it was in front at the last look.
+  ModalRoute<Object?>? _route;
+  bool _wasInFront = true;
+
+  /// Whether nothing lies over this chat and it isn't closing.
+  bool get _inFront => _route?.isCurrent ?? true;
+
+  ComposerController get _composer =>
+      ref.read(composerProvider(widget.conversationId).notifier);
 
   @override
   void initState() {
     super.initState();
-    _text.addListener(_onChanged);
+    final ComposerState(:text, :failure) = ref.read(
+      composerProvider(widget.conversationId),
+    );
+    _text = TextEditingController(text: text)..addListener(_onChanged);
+    if (failure != null) {
+      // From before this screen opened: it is not shown any more.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _composer.takeFailure();
+      });
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    final cameBack = _inFront && !_wasInFront;
+    _wasInFront = _inFront;
+    if (cameBack) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showFailure();
+      });
+    }
   }
 
   @override
@@ -44,44 +77,37 @@ class _ComposerState extends ConsumerState<Composer> {
     super.dispose();
   }
 
-  void _onChanged() => setState(() {});
+  void _onChanged() => _composer.edit(_text.text);
 
   Future<void> _send() async {
-    final l10n = AppLocalizations.of(context);
     RelayHaptics.sent();
-    final submitted = _text.text;
-    final result = await ref
-        .read(composerProvider(widget.conversationId).notifier)
-        .send(submitted);
-    if (!mounted) return;
-    switch (result) {
-      case SendSucceeded():
-        _removeSubmitted(submitted);
-        widget.onSent?.call();
-      case SendFailed(:final failure):
-        RelaySnackbar.show(context, message: relayFailureText(l10n, failure));
-      case SendSkipped():
-        break;
-    }
+    final result = await _composer.send(_text.text);
+    if (mounted && result is SendSucceeded) widget.onSent?.call();
   }
 
-  /// Clears the field only if it still holds [submitted]; text typed during
-  /// the send stays, minus the submitted prefix when it starts with it.
-  void _removeSubmitted(String submitted) {
-    final current = _text.value;
-    if (current.text == submitted) {
-      _text.clear();
-      return;
-    }
-    if (!current.text.startsWith(submitted)) return;
-    final rest = current.text.substring(submitted.length);
-    final offset = (current.selection.baseOffset - submitted.length).clamp(
-      0,
-      rest.length,
+  /// Says why a send failed, also when an earlier screen of this chat sent it.
+  /// The message would show on whatever is in front, so while something lies
+  /// over this chat the failure waits, and a closing chat leaves it alone.
+  void _showFailure() {
+    if (!_inFront) return;
+    final failure = _composer.takeFailure();
+    if (failure == null) return;
+    RelaySnackbar.show(
+      context,
+      message: relayFailureText(AppLocalizations.of(context), failure),
     );
+  }
+
+  /// Follows a change that didn't come from the field: sent text was removed,
+  /// or the account ended. The cursor keeps its distance to the end.
+  void _show(String text) {
+    final current = _text.value;
+    if (current.text == text) return;
+    final offset =
+        current.selection.baseOffset - (current.text.length - text.length);
     _text.value = TextEditingValue(
-      text: rest,
-      selection: TextSelection.collapsed(offset: offset),
+      text: text,
+      selection: TextSelection.collapsed(offset: offset.clamp(0, text.length)),
     );
   }
 
@@ -89,10 +115,15 @@ class _ComposerState extends ConsumerState<Composer> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final sending = ref.watch(
-      composerProvider(widget.conversationId).select((state) => state.sending),
+    final composer = composerProvider(widget.conversationId);
+    ref.listen(
+      composer.select((state) => state.text),
+      (_, text) => _show(text),
     );
-    final text = _text.text;
+    ref.listen(composer.select((state) => state.failure), (_, failure) {
+      if (failure != null) _showFailure();
+    });
+    final ComposerState(:text, :sending) = ref.watch(composer);
     final bytes = ComposerController.byteLength(text);
     final tooLong = bytes > ComposerController.maxBytes;
     final canSend = text.trim().isNotEmpty && !tooLong && !sending;
