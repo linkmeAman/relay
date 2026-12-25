@@ -17,6 +17,41 @@ impl From<StorageError> for CoreError {
     }
 }
 
+/// Where a test can hold, watch or break a command that queues or keeps text.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StorePoint {
+    BeforeWrite,
+    /// The write is committed; an error here is one that comes too late.
+    AfterWrite,
+    Lookup,
+}
+
+#[cfg(test)]
+pub(crate) type StoreHook =
+    Arc<dyn Fn(StorePoint, &mut Store) -> Result<(), StorageError> + Send + Sync>;
+
+/// Can be set on a service that is already shared.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct StoreHooks(Arc<Mutex<Option<StoreHook>>>);
+
+#[cfg(test)]
+impl StoreHooks {
+    pub(crate) fn set(
+        &self,
+        hook: impl Fn(StorePoint, &mut Store) -> Result<(), StorageError> + Send + Sync + 'static,
+    ) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
+    }
+
+    pub(crate) fn at(&self, point: StorePoint, store: &mut Store) -> Result<(), StorageError> {
+        // Not held during the call: a hook may wait while the test sets the next one.
+        let hook = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        hook.map_or(Ok(()), |hook| hook(point, store))
+    }
+}
+
 /// Encrypted SQLite store, with every operation off the async worker threads.
 #[derive(Clone)]
 pub struct StoreHandle {

@@ -84,6 +84,28 @@ impl Me {
     }
 }
 
+/// A new row of the outbox, created now.
+fn pending_send(
+    id: ClientMessageId,
+    conversation_id: ConversationId,
+    body: String,
+) -> Result<PendingSend, CoreError> {
+    let created_at = timestamp::rfc3339_millis(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| CoreError::Internal)?,
+    );
+    Ok(PendingSend {
+        client_message_id: id,
+        conversation_id,
+        body: body.into_bytes(),
+        created_at,
+        attempts: 0,
+        last_error: None,
+        status: PendingStatus::Pending,
+    })
+}
+
 /// The one mapping of a server summary to a local row, so that every path stores the
 /// same fields (ADR-053 §2).
 fn conversation_row(summary: ConversationSummary) -> ConversationRow {
@@ -113,6 +135,8 @@ pub struct ChatService<A: ChatApi, B: AccountApi> {
     /// Told when a conversation write has been queued and has to wait for the store.
     #[cfg(test)]
     pub(crate) write_waiting: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    #[cfg(test)]
+    pub(crate) hooks: store::StoreHooks,
 }
 
 impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
@@ -133,6 +157,8 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             changes: broadcast::channel(sync_driver::CHAT_CHANGE_CAPACITY).0,
             #[cfg(test)]
             write_waiting: None,
+            #[cfg(test)]
+            hooks: store::StoreHooks::default(),
         }
     }
     /// Opening/recovery result, including pending rows requiring salvage from `.corrupt`.
@@ -382,28 +408,43 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             return Err(CoreError::InvalidInput);
         }
         let id = ClientMessageId(UuidV7Generator.new_id());
-        let created_at = timestamp::rfc3339_millis(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| CoreError::Internal)?,
-        );
-        let pending = PendingSend {
-            client_message_id: id,
-            conversation_id,
-            body: body.into_bytes(),
-            created_at,
-            attempts: 0,
-            last_error: None,
-            status: PendingStatus::Pending,
-        };
-        self.store.run(move |s| s.enqueue(&pending)).await?;
-        // The open timeline and the chat-list preview show it at once, even
-        // offline (ADR-032 §3).
+        let pending = pending_send(id, conversation_id, body)?;
+        let own = self.self_user_id;
+        #[cfg(test)]
+        let hooks = self.hooks.clone();
+        self.store
+            .run(move |s| {
+                let queue = |s: &mut relay_storage::Store| {
+                    #[cfg(test)]
+                    hooks.at(store::StorePoint::BeforeWrite, s)?;
+                    s.enqueue(&pending)?;
+                    #[cfg(test)]
+                    hooks.at(store::StorePoint::AfterWrite, s)?;
+                    Ok(())
+                };
+                let Err(error) = queue(s) else {
+                    return Ok(());
+                };
+                // The error can come after the commit. The id is new, so a message that has
+                // it is this one, even if its text is withheld by now (ADR-006, ADR-022).
+                #[cfg(test)]
+                hooks.at(store::StorePoint::Lookup, s)?;
+                match s.own_send(id, conversation_id, &pending.body, own) {
+                    Ok(Some(_)) => Ok(()),
+                    _ => Err(error),
+                }
+            })
+            .await?;
+        self.announce_queued(conversation_id);
+        Ok(id)
+    }
+    /// The open timeline and the chat-list preview show a queued message at once, even
+    /// offline (ADR-032 §3), and the sender looks for it.
+    fn announce_queued(&self, conversation_id: ConversationId) {
         let _ = self
             .changes
             .send(ChatChange::PendingChanged(Some(conversation_id)));
         self.outbound.notify_one();
-        Ok(id)
     }
     /// Requeues a failed send and signals the sender; a confirmed send is unchanged.
     pub async fn retry(&self, id: ClientMessageId) -> Result<(), CoreError> {
@@ -441,11 +482,121 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use super::*;
+    use super::{store::StorePoint, *};
+    use crate::{
+        NetworkChatApi,
+        chat_runtime::support::{Fake, stored},
+    };
+    use relay_domain::EventSeq;
     use relay_protocol::http::{ConversationListResponse, DirectConversationResponse};
+    use relay_storage::{StorageError, Store};
+
+    fn conversation() -> ConversationId {
+        "00000000-0000-0000-0000-000000000010".parse().unwrap()
+    }
+
+    async fn service(dir: &tempfile::TempDir) -> ChatService<NetworkChatApi, Fake> {
+        let store = StoreHandle::open(dir.path().join("store.db"), [3; 32])
+            .await
+            .unwrap();
+        let known = ConversationRow {
+            id: conversation(),
+            peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+            peer_handle: "bob".into(),
+            last_sequence: SequenceNumber(0),
+            last_activity: "2026-12-26T00:00:00Z".into(),
+            reported: ReportedCursors::default(),
+            created_at: None,
+        };
+        store
+            .run(move |s| s.upsert_conversation(&known))
+            .await
+            .unwrap();
+        let api =
+            NetworkChatApi(relay_network::ApiClient::new("http://127.0.0.1:9".into()).unwrap());
+        let account = Arc::new(AccountService::new(Fake::default()));
+        ChatService::new(api, account, stored("").user_id, store)
+    }
+
+    /// The server's answer to the first queued send.
+    fn confirm(store: &mut Store, parked: bool) -> Result<(), StorageError> {
+        let sent = store.list_in_creation_order()?.remove(0);
+        let message = ConfirmedMessage {
+            id: "00000000-0000-0000-0000-000000000031".parse().unwrap(),
+            conversation_id: sent.conversation_id,
+            sender_id: stored("").user_id,
+            client_message_id: sent.client_message_id,
+            sequence_number: SequenceNumber(1),
+            body: if parked { Vec::new() } else { sent.body },
+            created_at: "2026-12-26T00:00:01Z".into(),
+            parked,
+        };
+        store.apply_batch(&[message], EventSeq(1), stored("").user_id)
+    }
+
+    #[tokio::test]
+    async fn a_send_that_fails_after_its_write_is_a_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service(&dir).await;
+        let mut changes = service.subscribe_changes();
+        service.hooks.set(|point, _| match point {
+            StorePoint::AfterWrite => Err(StorageError::Database),
+            _ => Ok(()),
+        });
+        let id = service.send(conversation(), "hello".into()).await.unwrap();
+        let rows = service.pending().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].client_message_id, id);
+        let changed = ChatChange::PendingChanged(Some(conversation()));
+        assert_eq!(changes.try_recv().unwrap(), changed);
+    }
+
+    #[tokio::test]
+    async fn a_send_confirmed_before_the_lookup_is_a_success() {
+        for parked in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let service = service(&dir).await;
+            service.hooks.set(move |point, store| match point {
+                StorePoint::AfterWrite => {
+                    confirm(store, parked)?;
+                    Err(StorageError::Database)
+                }
+                _ => Ok(()),
+            });
+            let id = service.send(conversation(), "hello".into()).await.unwrap();
+            assert!(service.pending().await.unwrap().is_empty());
+            let page = service
+                .store
+                .run(|s| s.page(conversation(), None, 10))
+                .await
+                .unwrap();
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].client_message_id, id);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_send_that_stored_nothing_or_can_not_tell_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service(&dir).await;
+        let mut changes = service.subscribe_changes();
+        service.hooks.set(|point, _| match point {
+            StorePoint::BeforeWrite => Err(StorageError::Database),
+            _ => Ok(()),
+        });
+        let sent = service.send(conversation(), "hello".into()).await;
+        assert_eq!(sent, Err(CoreError::Storage));
+        assert!(service.pending().await.unwrap().is_empty());
+        service.hooks.set(|point, _| match point {
+            StorePoint::BeforeWrite => Ok(()),
+            _ => Err(StorageError::Database),
+        });
+        let sent = service.send(conversation(), "hello".into()).await;
+        assert_eq!(sent, Err(CoreError::Storage));
+        assert!(changes.try_recv().is_err());
+    }
 
     const OPENED: &str =
         include_str!("../../../../docs/protocol/fixtures/http/direct_conversation_response.json");
