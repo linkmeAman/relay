@@ -1380,6 +1380,68 @@ void main() {
       });
     }
 
+    final isStorageFailure = isA<RelayFailure>().having(
+      (failure) => failure.code,
+      'code',
+      RelayErrorCode.storage,
+    );
+
+    test('a first read that fails behind a burst is an error, then the last '
+        'state', () async {
+      final gate = await blockedRead(first: true);
+      await burst();
+      gate.completeError(failed);
+      await pumpEventQueue();
+      expect(events, [isStorageFailure, start]);
+      expect(api.conversationCalls, 2);
+
+      // From here on it follows like any other.
+      store(null);
+      await pumpEventQueue();
+      expect(events, [isStorageFailure, start, null]);
+    });
+
+    test('a first read that fails with nothing waiting is the end', () async {
+      final gate = await blockedRead(first: true);
+      var done = false;
+      subscription.onDone(() => done = true);
+      gate.completeError(failed);
+      await pumpEventQueue();
+      expect(events, [isStorageFailure]);
+      expect(done, isTrue);
+      expect(api.isFollowed, isFalse);
+      store(sent);
+      await pumpEventQueue();
+      expect(events, hasLength(1));
+      expect(api.conversationCalls, 1);
+    });
+
+    for (final accountEnds in [false, true]) {
+      final end = accountEnds ? 'account' : 'listener';
+      test(
+        'nothing follows a failed first read once its $end is gone',
+        () async {
+          final gate = await blockedRead(first: true);
+          await burst();
+          final next = api.conversationGate = Completer<void>();
+          gate.completeError(failed);
+          await pumpEventQueue();
+          expect(events, [isStorageFailure]);
+          expect(api.conversationCalls, 2);
+
+          accountEnds
+              ? repository.endAccount()
+              : unawaited(subscription.cancel());
+          await burst();
+          next.complete();
+          await pumpEventQueue();
+          expect(events, hasLength(1));
+          expect(api.conversationCalls, 2);
+          expect(api.isFollowed, isFalse);
+        },
+      );
+    }
+
     test('a later read that fails behind a burst leaves one more', () async {
       final gate = await blockedRead(first: false);
       await burst();

@@ -321,7 +321,14 @@ class BridgeChatRepository implements ChatRepository {
           reads.add(null);
         });
     try {
-      yield await conversation(conversationId);
+      try {
+        yield await conversation(conversationId);
+      } on Object catch (error, stackTrace) {
+        if (!waiting) rethrow;
+        // Unlike a throw this does not end the stream, so the read that waits
+        // still brings the last state.
+        yield* Stream.error(error, stackTrace);
+      }
       // A short restart of the engine must not take away what is on screen.
       yield* reads.stream
           .asyncMap((_) {

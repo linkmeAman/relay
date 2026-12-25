@@ -22,6 +22,18 @@ class SummaryChatRepository extends FakeChatRepository {
   }
 }
 
+/// Every watch of a summary is a stream that the test feeds.
+class ScriptedSummaryRepository extends FakeChatRepository {
+  final List<StreamController<ConversationSummary?>> watches = [];
+
+  @override
+  Stream<ConversationSummary?> watchConversation(String conversationId) {
+    final watch = StreamController<ConversationSummary?>();
+    watches.add(watch);
+    return watch.stream;
+  }
+}
+
 /// Collects what the test copies. With [refuse] the platform answers with an
 /// error, and with [gate] it answers only when that completes.
 List<String> captureClipboard(

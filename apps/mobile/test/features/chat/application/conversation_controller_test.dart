@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/chat/application/chat_items.dart';
 import 'package:relay/features/chat/application/conversation_controller.dart';
 import 'package:relay/features/chat/application/timeline_builder.dart';
@@ -286,6 +287,47 @@ void main() {
     await pumpEventQueue();
     expect(starts, [start, corrected]);
     expect(summaries, hasLength(2));
+  });
+
+  test('a chat that follows a failed first read replaces the error', () {
+    // Riverpod itself tries again after any failure but a storage failure.
+    for (final (code, tries) in [
+      (RelayErrorCode.storage, 1),
+      (RelayErrorCode.unknown, 2),
+    ]) {
+      fakeAsync((async) {
+        final repository = ScriptedSummaryRepository();
+        final providers = ProviderContainer(
+          overrides: [chatRepositoryProvider.overrideWithValue(repository)],
+        );
+        addTearDown(providers.dispose);
+        providers
+          ..listen(chatPeerProvider('c-1'), (_, _) {})
+          ..listen(conversationControllerProvider('c-1'), (_, _) {});
+        AsyncValue<String?> peer() => providers.read(chatPeerProvider('c-1'));
+
+        repository.watches.single.addError(RelayFailure(code));
+        async.flushMicrotasks();
+        expect(peer().hasError, code == RelayErrorCode.storage);
+
+        final chat = conversation(lastRead: 4);
+        repository.watches.single.add(chat);
+        async.flushMicrotasks();
+        expect(peer(), const AsyncData<String?>('alice'));
+
+        async.elapse(const Duration(seconds: 1));
+        expect(repository.watches, hasLength(tries));
+        repository.watches.last.add(chat);
+        async.elapse(const Duration(minutes: 1));
+        expect(peer(), const AsyncData<String?>('alice'));
+        expect(repository.watches, hasLength(tries));
+        // Decided by the failed read: no divider appears later.
+        expect(
+          providers.read(conversationControllerProvider('c-1')).lastReadAtOpen,
+          0,
+        );
+      });
+    }
   });
 
   test(

@@ -145,6 +145,31 @@ void main() {
       expect(find.text('@alice'), findsOneWidget);
     });
 
+    testWidgets('CI-62 a chat that follows a failed read replaces the error', (
+      tester,
+    ) async {
+      final repository = ScriptedSummaryRepository();
+      await _pump(tester, repository, settle: false);
+      repository.watches.single.addError(
+        const RelayFailure(RelayErrorCode.storage),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("Couldn't load chat info."), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+      expect(_copy, findsNothing);
+
+      repository.watches.single.add(conversation(startedAt: _start));
+      await tester.pumpAndSettle();
+      expect(_texts(tester), [
+        'Chat info',
+        'AL',
+        '@alice',
+        'Chat started on May 3, 2026',
+        'Copy username',
+      ]);
+      expect(repository.watches, hasLength(1));
+    });
+
     testWidgets('CI-62 no Retry where it can not help', (tester) async {
       final repository = SummaryChatRepository()
         ..summaryFailure = const RelayFailure(RelayErrorCode.invalidInput);
