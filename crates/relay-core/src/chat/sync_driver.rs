@@ -1606,16 +1606,27 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
     async fn store_list(&self, load: ListLoad) -> Result<Option<()>, CoreError> {
         let ListLoad { purpose, rows, .. } = load;
         let own = self.session.identity.user_id;
-        let changed = self
-            .write(move |s| match purpose {
-                ListPurpose::Repair => s.repair_receipts(&rows),
-                // No events: the stored event cursor stays, because it never moves back.
-                ListPurpose::ConfirmReads(_) => Ok(s
-                    .apply_batch_with_effects(&rows, &[], &[], EventSeq(0), own)?
-                    .affected_conversations),
+        let stored = self
+            .write(move |s| {
+                let before = stored_starts(s)?;
+                let changed = match purpose {
+                    ListPurpose::Repair => s.repair_receipts(&rows)?,
+                    // No events: the stored event cursor stays, because it never moves back.
+                    ListPurpose::ConfirmReads(_) => {
+                        s.apply_batch_with_effects(&rows, &[], &[], EventSeq(0), own)?
+                            .affected_conversations
+                    }
+                };
+                Ok((changed, stored_starts(s)? != before))
             })
             .await?;
-        Ok(changed.map(|changed| self.announce(changed)))
+        Ok(stored.map(|(changed, starts_changed)| {
+            // Only the summary shows when a chat started, so no message is announced for it.
+            if changed.is_empty() && starts_changed {
+                let _ = self.changes.send(ChatChange::ConversationsChanged);
+            }
+            self.announce(changed);
+        }))
     }
 
     async fn fetch_message(
@@ -1749,6 +1760,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     match rows.iter_mut().find(|r| r.id == row.id) {
                         Some(earlier) => {
                             row.reported = row.reported.or(earlier.reported);
+                            row.created_at = row.created_at.or(earlier.created_at.take());
                             *earlier = row;
                         }
                         None => rows.push(row),
@@ -1781,6 +1793,14 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
             }
         }
     }
+}
+
+/// When each stored chat started, to notice that a chat list brought a missing one.
+fn stored_starts(
+    store: &relay_storage::Store,
+) -> Result<HashMap<ConversationId, Option<String>>, relay_storage::StorageError> {
+    let rows = store.conversations()?;
+    Ok(rows.into_iter().map(|c| (c.id, c.created_at)).collect())
 }
 
 /// Why the connected loop loads the chat list.

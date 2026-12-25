@@ -340,6 +340,12 @@ impl App {
             c.cursors.peer_read_sequence.0,
         )
     }
+    /// When the chat was created, as far as this device knows.
+    fn started(&self, n: u8) -> Option<String> {
+        let chats = self.store().conversations().unwrap();
+        let row = chats.into_iter().find(|c| c.id == chat(n)).unwrap();
+        row.created_at
+    }
     fn needs_repair(&self) -> bool {
         self.store().receipts_need_repair().unwrap()
     }
@@ -1450,4 +1456,115 @@ async fn opening_a_chat_from_a_reset_sends_its_first_read() {
         }
     }
     app.stop().await;
+}
+
+/// The creation time that [`summary`] reports.
+const START: &str = "2026-12-09T00:00:00Z";
+
+/// A list load of the sync driver that brings nothing but creation times tells the chat
+/// list once, and no chat that its messages changed.
+#[tokio::test(start_paused = true)]
+async fn a_list_load_that_only_brings_a_start_is_announced_once() {
+    // The repair loads every chat, the question about a read only that one.
+    for repaired in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        seed(&path, &[1, 2], repaired);
+        let api = Api::default();
+        let list = || page(vec![summary(1, 12, all(0)), summary(2, 12, all(0))], None);
+        api.answer([list(), list()]);
+        let mut app = App::start(&path, &api).await;
+        assert_eq!(app.started(1), None);
+        app.expect_sent([Sent::Hello(5)]).await;
+        app.caught_up(5).await;
+        app.expect_sent([Sent::Ack(5)]).await;
+        if repaired {
+            app.read(1, 9).await;
+            app.expect_sent([Sent::Read(chat(1), 9)]).await;
+        }
+        let change = support::within("a change", app.handle.changes.recv()).await;
+        assert_eq!(change.unwrap(), ChatChange::ConversationsChanged);
+        assert_eq!(app.started(1).as_deref(), Some(START));
+        assert_eq!(app.started(2).as_deref(), (!repaired).then_some(START));
+        assert!(app.handle.changes.try_recv().is_err());
+        assert_eq!(api.requests(), cursors(&[None]));
+        if repaired {
+            // The same list again has nothing to tell: only the two events are announced.
+            app.reconnect().await;
+            app.expect_sent([Sent::Hello(5)]).await;
+            app.caught_up(5).await;
+            app.expect_sent([Sent::Ack(5), Sent::Read(chat(1), 9)])
+                .await;
+            app.settle(6).await;
+            app.settle(7).await;
+            assert_eq!(api.requests(), cursors(&[None]));
+            for _ in 0..2 {
+                let change = app.handle.changes.try_recv();
+                assert_eq!(change.unwrap(), ChatChange::ConversationsChanged);
+            }
+            assert!(app.handle.changes.try_recv().is_err());
+        }
+        app.stop().await;
+    }
+}
+
+/// A chat fetched for an event is stored with its creation time, also when the list has it
+/// twice and the later page has no usable one.
+#[tokio::test(start_paused = true)]
+async fn a_chat_fetched_for_an_event_or_a_reset_keeps_its_start() {
+    let undated = |n| {
+        let mut summary = summary(n, 12, all(0));
+        summary.created_at = "garbage".into();
+        summary
+    };
+    for reset in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        seed(&path, &[1], true);
+        let api = Api::default();
+        let mut app = App::start(&path, &api).await;
+        app.expect_sent([Sent::Hello(5)]).await;
+        api.answer([
+            page(vec![summary(2, 12, all(0))], Some("p2")),
+            page(vec![undated(2), summary(3, 12, all(0))], None),
+        ]);
+        if reset {
+            app.reset(8).await;
+            app.expect_sent([Sent::Hello(8)]).await;
+        } else {
+            for (seq, n) in [(6, 2), (7, 3)] {
+                app.event(seq, EventType::ConversationCreated, n, 0, peer())
+                    .await;
+            }
+            app.caught_up(7).await;
+            app.expect_sent([Sent::Ack(7)]).await;
+        }
+        assert_eq!(api.requests(), cursors(&[None, Some("p2")]));
+        assert_eq!(app.started(2).as_deref(), Some(START), "reset {reset}");
+        assert_eq!(app.started(3).as_deref(), Some(START), "reset {reset}");
+        app.stop().await;
+    }
+}
+
+/// A reset writes every chat again: what the snapshot does not know stays known.
+#[tokio::test(start_paused = true)]
+async fn a_reset_without_a_usable_start_keeps_the_stored_one() {
+    // One run each: the driver stops at the third reset without an event in between.
+    for unusable in ["", "garbage"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        seed(&path, &[1], true);
+        let api = Api::default();
+        let mut app = App::start(&path, &api).await;
+        app.expect_sent([Sent::Hello(5)]).await;
+        for (head, sent) in [(6, START), (7, unusable)] {
+            let mut summary = summary(1, 12, all(0));
+            summary.created_at = sent.into();
+            api.answer([page(vec![summary], None)]);
+            app.reset(head).await;
+            app.expect_sent([Sent::Hello(head)]).await;
+            assert_eq!(app.started(1).as_deref(), Some(START), "{sent:?}");
+        }
+        app.stop().await;
+    }
 }

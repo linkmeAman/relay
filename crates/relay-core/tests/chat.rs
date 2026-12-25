@@ -857,3 +857,75 @@ async fn first_read_of_a_chat_from_a_reset_wakes_the_sender_once() {
     }
     assert!(changes.try_recv().is_err(), "the list did not change");
 }
+
+/// Opening a chat and refreshing the list both store when the server created it. A value
+/// that is no time stores nothing and leaves a known one alone.
+#[tokio::test]
+async fn opened_and_refreshed_chats_store_when_they_started() {
+    const START: &str = "2026-01-01T00:00:00Z";
+    let dir = tempfile::tempdir().unwrap();
+    for refresh in [false, true] {
+        let path = dir.path().join(format!("{refresh}.db"));
+        let store = StoreHandle::open(path, [3; 32]).await.unwrap();
+        let account = Arc::new(AccountService::new(support::Fake::default()));
+        account.restore(support::stored("saved")).await.unwrap();
+        let api = SummaryChat(Arc::new(std::sync::Mutex::new(conversation())));
+        let own = support::stored("").user_id;
+        let service = ChatService::new(api.clone(), account, own, store);
+        for (sent, expected) in [
+            ("garbage", None),
+            (START, Some(START)),
+            ("", Some(START)),
+            ("2026-02-31T00:00:00Z", Some(START)),
+        ] {
+            api.0.lock().unwrap().created_at = sent.into();
+            if refresh {
+                service.refresh_conversations().await.unwrap();
+            } else {
+                service.open_direct("bob".into()).await.unwrap();
+            }
+            let row = service.overview(conversation().id).await.unwrap().unwrap();
+            assert_eq!(row.conversation.created_at.as_deref(), expected, "{sent:?}");
+        }
+    }
+}
+
+/// An app that updates knows its chats but not when they started: the first list refresh
+/// says so once, and reading again finds nothing more to tell.
+#[tokio::test]
+async fn a_refresh_that_only_brings_a_start_is_announced_once() {
+    use relay_core::chat::sync_driver::ChatChange;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let known = conversation();
+    relay_storage::Store::open(&path, &[3; 32])
+        .unwrap()
+        .upsert_conversation(&relay_storage::ConversationRow {
+            id: known.id,
+            peer_user_id: known.peer.user_id,
+            peer_handle: known.peer.handle,
+            last_sequence: known.last_sequence,
+            last_activity: "2026-06-01T00:00:00Z".into(),
+            created_at: None,
+            reported: relay_storage::ReportedCursors::default(),
+        })
+        .unwrap();
+    let store = StoreHandle::open(path, [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let api = SummaryChat(Arc::new(std::sync::Mutex::new(conversation())));
+    let service = ChatService::new(api, account, support::stored("").user_id, store);
+    let mut changes = service.subscribe_changes();
+    let start = async || {
+        let row = service.overview(conversation().id).await.unwrap().unwrap();
+        row.conversation.created_at
+    };
+    assert_eq!(start().await, None);
+    service.refresh_conversations().await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    assert_eq!(start().await.as_deref(), Some("2026-01-01T00:00:00Z"));
+    assert!(changes.try_recv().is_err());
+}

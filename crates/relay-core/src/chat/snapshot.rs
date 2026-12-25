@@ -42,10 +42,12 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
         for mut row in page.conversations.into_iter().map(conversation_row) {
             // A chat can move between pages while they are read. The later page is the newer
             // answer, and storage takes each chat and its history only once. A cursor that
-            // only the earlier page reported is still confirmed (ADR-053 §2).
+            // only the earlier page reported is still confirmed (ADR-053 §2), and so is a
+            // creation time that only the earlier page had.
             match snapshot.conversations.iter_mut().find(|c| c.id == row.id) {
                 Some(earlier) => {
                     row.reported = row.reported.or(earlier.reported);
+                    row.created_at = row.created_at.or(earlier.created_at.take());
                     *earlier = row;
                 }
                 None => snapshot.conversations.push(row),

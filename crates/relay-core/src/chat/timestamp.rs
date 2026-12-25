@@ -40,6 +40,57 @@ pub fn pending_created_at(stored: &str) -> String {
     stored.to_owned()
 }
 
+/// Keeps a server timestamp (`PRO-010`) only when it is a complete RFC 3339 UTC time on a
+/// day that exists. Any other text is an unknown time: readers would turn it into some
+/// other day.
+pub(crate) fn known_utc(value: String) -> Option<String> {
+    is_utc(&value).then_some(value)
+}
+
+/// Whether `value` is `YYYY-MM-DDTHH:MM:SS`, an optional fraction of up to nine digits,
+/// then `Z` or `+00:00`.
+fn is_utc(value: &str) -> bool {
+    const SHAPE: &[u8] = b"dddd-dd-ddTdd:dd:dd";
+    let Some((time, rest)) = value.as_bytes().split_at_checked(SHAPE.len()) else {
+        return false;
+    };
+    let in_shape = time.iter().zip(SHAPE).all(|(byte, shape)| match shape {
+        b'd' => byte.is_ascii_digit(),
+        _ => byte == shape,
+    });
+    if !in_shape {
+        return false;
+    }
+    let number = |from: usize, len: usize| {
+        time[from..from + len]
+            .iter()
+            .fold(0, |n, byte| n * 10 + u32::from(byte - b'0'))
+    };
+    let (year, month) = (number(0, 4), number(5, 2));
+    let days = match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return false,
+    };
+    let zone = match rest.strip_prefix(b".") {
+        Some(rest) => {
+            let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+            if !(1..=9).contains(&digits) {
+                return false;
+            }
+            &rest[digits..]
+        }
+        None => rest,
+    };
+    (1..=days).contains(&number(8, 2))
+        && number(11, 2) < 24
+        && number(14, 2) < 60
+        && number(17, 2) < 60
+        && matches!(zone, b"Z" | b"+00:00")
+}
+
 /// The last second of year 9999, the largest four-digit RFC3339 year.
 const MAX_FORMATTED_SECS: u64 = 253_402_300_799;
 
@@ -78,6 +129,51 @@ mod tests {
             rfc3339_millis(Duration::new(1_798_761_599, 999_999_999)),
             "2026-12-31T23:59:59.999Z"
         );
+    }
+
+    #[test]
+    fn only_a_real_utc_time_is_known() {
+        for good in [
+            "2026-05-03T08:00:00Z",
+            "2026-05-03T08:00:00.1Z",
+            "2026-05-03T23:59:59.123456789Z",
+            "2026-05-03T08:00:00+00:00",
+            "2024-02-29T00:00:00Z",
+            "2000-02-29T00:00:00Z",
+            "2026-12-31T00:00:00Z",
+        ] {
+            assert_eq!(known_utc(good.into()).as_deref(), Some(good));
+        }
+        for bad in [
+            "",
+            "garbage",
+            "2026-05-03",
+            "2026-05-03T08:00:00",
+            "2026-05-03 08:00:00Z",
+            "2026-05-03T08:00Z",
+            "2026-05-03T08:00:00.Z",
+            "2026-05-03T08:00:00.1234567890Z",
+            "2026-05-03T08:00:00.12a4Z",
+            "2026-05-03T08:00:00z",
+            "2026-05-03T08:00:00Z ",
+            " 2026-05-03T08:00:00Z",
+            "2026-05-03T08:00:00+05:30",
+            "2026-5-3T08:00:00Z",
+            "2026-00-03T08:00:00Z",
+            "2026-13-03T08:00:00Z",
+            "2026-05-00T08:00:00Z",
+            "2026-04-31T08:00:00Z",
+            "2026-02-29T08:00:00Z",
+            "1900-02-29T08:00:00Z",
+            "2026-05-03T24:00:00Z",
+            "2026-05-03T08:60:00Z",
+            "2026-05-03T08:00:60Z",
+            "+026-05-03T08:00:00Z",
+            "2026-05-0\u{663}T08:00:00Z",
+            "1764583204",
+        ] {
+            assert_eq!(known_utc(bad.into()), None, "{bad:?}");
+        }
     }
 
     #[test]
