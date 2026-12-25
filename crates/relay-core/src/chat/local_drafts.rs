@@ -110,18 +110,16 @@ impl LocalDrafts {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, dead_code)]
-#[path = "../../tests/support/mod.rs"]
-mod support;
-
-#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::support::{Fake, stored, within};
     use super::*;
     use crate::{
         AccountService, ChatService, CoreError, EngineRuntime, NetworkAccountApi, NetworkChatApi,
-        SessionEvent, StoredSession, chat_runtime::ChatRuntime,
+        SessionEvent, StoredSession,
+        chat_runtime::{
+            ChatRuntime,
+            support::{Fake, stored, within},
+        },
     };
     use relay_domain::ConversationId;
     use relay_protocol::http::HttpErrorCode::{InvalidToken, Unauthorized};

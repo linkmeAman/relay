@@ -745,7 +745,7 @@ async fn run_session_watcher<B: AccountApi>(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, dead_code)]
 #[path = "../tests/support/mod.rs"]
-mod support;
+pub(crate) mod support;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, dead_code)]
