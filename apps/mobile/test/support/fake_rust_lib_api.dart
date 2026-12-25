@@ -38,6 +38,8 @@ class FakeRustLibApi implements RustLibApi {
   Future<void> Function({required String id})? onRevokeDevice;
   Future<User> Function({required String handle})? onLookup;
   Future<ChatOpenOutcome> Function()? onChatOpenOutcome;
+  Future<void> Function({required String dataDir, required List<int> dbKey})?
+  onChatConfigure;
 
   @override
   Future<void> crateApiAccountAccountForgotPassword({required String email}) =>
@@ -111,6 +113,12 @@ class FakeRustLibApi implements RustLibApi {
 
   @override
   Future<ChatOpenOutcome> crateApiChatChatOpenOutcome() => onChatOpenOutcome!();
+
+  @override
+  Future<void> crateApiChatChatConfigure({
+    required String dataDir,
+    required List<int> dbKey,
+  }) => onChatConfigure!(dataDir: dataDir, dbKey: dbKey);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

@@ -647,6 +647,52 @@ void main() {
       },
     );
 
+    // Stopping the engine is no sign-out for it, so the drafts would stay.
+    test('the engine signs out by itself when the address is unreadable '
+        '(ADR-061)', () async {
+      final bridge = FakeEngineBridge();
+      final store = _ThrowingUrlReadStore()
+        ..serverUrl = 'http://127.0.0.1:8080';
+      final engine = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(engine.dispose);
+      await engine.ensureStarted();
+      final auth = FakeAuthRepository();
+      final container = _container(auth, store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+      await controller.login(
+        serverUrl: 'http://127.0.0.1:8080',
+        handle: 'alice',
+        password: 'password123',
+      );
+      auth.engineIdentity = sampleSession().identity;
+      StoredSession? storedAtSignOut;
+      auth.onEngineSignOut = () {
+        storedAtSignOut = store.session;
+        auth.engineIdentity = null;
+        bridge.emit(const EngineSessionEvent.signedOut());
+      };
+      // The engine signs out before it tells the server, which it can't reach.
+      auth.failures['engineSignOut'] = failure(RelayErrorCode.network);
+      store.throwOnReadUrl = true;
+
+      await controller.logout();
+      await engine.flushEvents();
+
+      expect(auth.logoutCalls, 0);
+      expect(auth.engineSignOutCalls, 1);
+      expect(storedAtSignOut, isNotNull);
+      expect(store.session, isNull);
+      expect(bridge.calls, isNot(contains('shutdown')));
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+    });
+
     test('a revoked session does not restart the engine', () async {
       final bridge = FakeEngineBridge();
       final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';

@@ -12,6 +12,7 @@ import 'package:relay/bridge/generated/frb_generated.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
+import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/features/profile/presentation/screens/you_screen.dart';
@@ -294,6 +295,32 @@ void main() {
       expect(services.engineService.currentServerUrl, isNull);
       expect(bridge.startedUrls, isEmpty);
       expect(bridge.calls, ['init']);
+    },
+  );
+
+  test(
+    'the app hands the database over before it restores a session',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            (_) async => '/tmp/relay-chat-test',
+          );
+      final calls = <String>[];
+      final api = FakeRustLibApi()
+        ..onChatConfigure = (({required dataDir, required dbKey}) async =>
+            calls.add('configure $dataDir ${dbKey.length}'))
+        ..onRestore = (({required stored}) async {
+          calls.add('restore');
+          return stored;
+        });
+      final (container, _) = await _appContainer(api, keyStore: _KeyStore());
+
+      await container
+          .read(authRepositoryProvider)
+          .restore(serverUrl: _FakeSession._server, session: sampleSession());
+
+      expect(calls, ['configure /tmp/relay-chat-test 32', 'restore']);
     },
   );
 

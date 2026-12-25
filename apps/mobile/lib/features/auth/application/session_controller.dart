@@ -498,9 +498,10 @@ class SessionController extends Notifier<SessionState> {
   /// Revokes this device on the server, then always ends the session on this
   /// device: secure storage is cleared and the app leaves the signed-in UI
   /// even when the revoke fails. The engine signs itself out before it
-  /// revokes; if it still holds a session after a failed revoke, it is
-  /// restarted so its in-memory credentials and sync driver are gone too
-  /// (ADR-017, CE-043, UIA-033).
+  /// revokes. If it still holds a session, the call never reached it, so it is
+  /// asked again without the server address: only its own sign-out removes the
+  /// drafts (ADR-061). If that fails too, it is restarted so its in-memory
+  /// credentials and sync driver are gone (ADR-017, CE-043, UIA-033).
   Future<void> logout() async {
     final run = ++_restoreRun;
     _loggingOut = true;
@@ -542,6 +543,13 @@ class SessionController extends Notifier<SessionState> {
           } on Object {
             // Local sign-out proceeds even when the server is unreachable.
           }
+        }
+      }
+      if (!revoked && await _engineHoldsSession()) {
+        try {
+          await ref.read(authRepositoryProvider).signOutRunningEngine();
+        } on Object {
+          // The server can't be told, or the engine does not run.
         }
       }
       if (!revoked && await _engineHoldsSession()) {

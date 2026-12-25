@@ -65,6 +65,11 @@ abstract class AuthRepository {
   /// Revokes this device's session on the server. The engine holds the
   /// credentials, so none pass through here (UID-044).
   Future<void> logout({required String serverUrl});
+
+  /// Signs out the session the running engine holds, without starting the
+  /// engine. For a sign-out that can't use [logout], because the server address
+  /// is unreadable: only the engine's own sign-out removes the drafts (ADR-061).
+  Future<void> signOutRunningEngine();
 }
 
 final authRepositoryProvider = Provider<AuthRepository>(

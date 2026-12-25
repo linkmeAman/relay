@@ -207,6 +207,20 @@ class FakeAuthRepository implements AuthRepository {
     final failure = _failure('logout');
     if (failure != null) throw failure;
   }
+
+  int engineSignOutCalls = 0;
+
+  /// Runs as `signOutRunningEngine` starts; by default the engine keeps its
+  /// session, as when it can't be reached.
+  void Function()? onEngineSignOut;
+
+  @override
+  Future<void> signOutRunningEngine() async {
+    engineSignOutCalls += 1;
+    onEngineSignOut?.call();
+    final failure = _failure('engineSignOut');
+    if (failure != null) throw failure;
+  }
 }
 
 class FakeDevicesRepository implements DevicesRepository {
