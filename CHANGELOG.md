@@ -9,6 +9,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ### Fixed
 - The app asks the keyboard not to correct passwords, usernames, email addresses and server addresses, and on Android 8 or newer asks it not to learn passwords. Before, the keyboard could change a password while it was shown with the eye button.
+- If you sign out or change the account while the app is still preparing to send a message, that message is no longer sent from the next account.
 
 ## [0.2.0] - 2026-12-24
 
