@@ -453,3 +453,57 @@ fn unreadable_retained_backup_survives_a_later_recovery_byte_for_byte() {
     assert_eq!(std::fs::read(&wal).unwrap(), b"retained wal");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+/// Drafts are not rescued (ADR-061), and they change nothing for the pending sends.
+#[test]
+fn recovery_with_drafts_restores_pending_sends_and_drops_the_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let rows = broken_migration(&path);
+    insert_draft(&path);
+    let (store, outcome) = open_or_recover(&path, &KEY).unwrap();
+    assert_eq!(
+        outcome,
+        OpenOutcome::Recovered {
+            pending_restored: rows.len(),
+            pending_lost: 0,
+        }
+    );
+    assert_eq!(store.list_in_creation_order().unwrap(), rows);
+    drop(store);
+    assert_eq!(drafts(&path), 0);
+}
+
+/// A confirmed reset that broke off after the main file was deleted still removes drafts
+/// from the log that was left behind (ADR-043, ADR-061).
+#[test]
+fn interrupted_reset_leaves_no_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let store = Store::open(&path, &KEY).unwrap();
+    // After a read this connection uses the log, so the insert below does not tidy it up.
+    store.cursor().unwrap();
+    insert_draft(&path);
+    let wal = std::fs::read(dir.path().join("store.db-wal")).unwrap();
+    drop(store);
+    std::fs::write(dir.path().join("store.db.reset"), b"").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(dir.path().join("store.db-wal"), wal).unwrap();
+    drop(open_or_recover(&path, &KEY).unwrap());
+    assert_eq!(drafts(&path), 0);
+}
+
+fn insert_draft(path: &Path) {
+    connection(path)
+        .execute(
+            "INSERT INTO drafts (conversation_id, session_id, body, send_id) VALUES ('c', 's', X'00', 'i')",
+            [],
+        )
+        .unwrap();
+}
+
+fn drafts(path: &Path) -> i64 {
+    connection(path)
+        .query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))
+        .unwrap()
+}
