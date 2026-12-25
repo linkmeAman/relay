@@ -46,7 +46,7 @@ Sign-in always shows one entry, "Verify email", before any sign-in attempt and a
 
 Everything else in ADR-050 and ADR-051 stays in force, as already amended by ADR-051 and ADR-058. No endpoint, request, response, limit, stored data or verification step changes.
 
-Widget tests must show that sign-in offers exactly one "Verify email" entry before an attempt and after different failures, that it opens the page with the code field and the send action, and that no shown text says "handle". Changes that depend on this record are not merged until it is Accepted. On acceptance, the status lines of ADR-050 and ADR-051 link here; their Decision text stays unchanged.
+Widget tests must show that sign-in offers exactly one "Verify email" entry before an attempt and after different failures, and that it opens the page with the code field and the send action. A test over the app's text file (`app_en.arb`) must show that no shown text says "handle". Changes that depend on this record are not merged until it is Accepted. On acceptance, the status lines of ADR-050 and ADR-051 link here; their Decision text stays unchanged.
 
 ## Consequences
 
