@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate governance conformance report and code-level heuristic scan."""
 import argparse
+import ast
 import re
 import subprocess
 import sys
@@ -596,15 +597,121 @@ def _scan_ce003_file(path: Path, root: Path) -> list[str]:
     return findings
 
 
+def _test_module_files(paths: list[Path]) -> set[Path]:
+    """Find external modules guarded by test and their external descendants."""
+    edges: dict[Path, list[tuple[Path, bool]]] = {}
+    for path in paths:
+        tokens = [t for t in tokenize_rust(path.read_text(encoding='utf-8', errors='replace'))
+                  if t.kind != 'comment']
+        values = [t.value for t in tokens]
+        directory = path.parent if path.name in ('lib.rs', 'main.rs', 'mod.rs') else path.parent / path.stem
+        edges[path] = []
+
+        def requires_test(expr: list[str]) -> bool:
+            if expr == ['test']:
+                return True
+            if len(expr) < 3 or expr[:2] != ['all', '('] or expr[-1] != ')':
+                return False
+            depth = 0
+            start = 2
+            for i in range(2, len(expr) - 1):
+                if expr[i] == '(':
+                    depth += 1
+                elif expr[i] == ')':
+                    depth -= 1
+                elif expr[i] == ',' and depth == 0:
+                    if requires_test(expr[start:i]):
+                        return True
+                    start = i + 1
+            return requires_test(expr[start:-1])
+
+        def walk(start: int, module_dir: Path, attr_dir: Path, inherited_test: bool) -> int:
+            i = start
+            attrs: list[list[str]] = []
+            while i < len(values):
+                if values[i] == '}':
+                    return i + 1
+                if values[i:i + 2] == ['#', '[']:
+                    j, depth = i + 2, 1
+                    while j < len(values) and depth:
+                        depth += (values[j] == '[') - (values[j] == ']')
+                        j += 1
+                    attrs.append(values[i + 2:j - 1])
+                    i = j
+                    continue
+                if values[i] == 'pub':
+                    i += 1
+                    if i < len(values) and values[i] == '(':
+                        while i < len(values) and values[i] != ')':
+                            i += 1
+                        i += 1
+                    continue
+                if values[i] == 'mod' and i + 2 < len(values) and tokens[i + 1].kind == 'word':
+                    name, end = values[i + 1], values[i + 2]
+                    test = inherited_test or any(
+                        len(a) >= 3 and a[:2] == ['cfg', '('] and a[-1] == ')'
+                        and requires_test(a[2:-1]) for a in attrs
+                    )
+                    override = next((a[2] for a in attrs if len(a) == 3 and a[:2] == ['path', '=']), None)
+                    if end == ';':
+                        if override is not None:
+                            try:
+                                raw = re.fullmatch(r'r(\#*)"(.*)"\1', override, re.DOTALL)
+                                target = attr_dir / (raw.group(2) if raw else ast.literal_eval(override))
+                            except (ValueError, SyntaxError, TypeError):
+                                target = None
+                            candidates = [target] if target is not None else []
+                        else:
+                            candidates = [module_dir / (name + '.rs'), module_dir / name / 'mod.rs']
+                        edges[path].extend((target.resolve(), test) for target in candidates if target.is_file())
+                        i += 3
+                        attrs = []
+                        continue
+                    if end == '{':
+                        i = walk(i + 3, module_dir / name, module_dir / name, test)
+                        attrs = []
+                        continue
+                if values[i] == '{':
+                    i = walk(i + 1, module_dir, attr_dir, inherited_test)
+                else:
+                    i += 1
+                attrs = []
+            return i
+
+        walk(0, directory, path.parent, False)
+
+    test_files = {target for declarations in edges.values() for target, test in declarations if test}
+    pending = list(test_files)
+    while pending:
+        for target, _ in edges.get(pending.pop(), []):
+            if target not in test_files:
+                test_files.add(target)
+                pending.append(target)
+    # A file also reached through a production declaration must still be scanned.
+    pending = [path for path in paths if path not in test_files]
+    visited = set(pending)
+    while pending:
+        for target, test in edges.get(pending.pop(), []):
+            if not test:
+                test_files.discard(target)
+                if target not in visited:
+                    visited.add(target)
+                    pending.append(target)
+    return test_files
+
+
 def scan_ce003(root: Path) -> list[str]:
     """Scan specified client/shared crates for unwrap/expect/panic! outside tests."""
+    root = root.resolve()
     findings: list[str] = []
     for crate in CE003_CRATES:
         src_dir = root / 'crates' / crate / 'src'
         if not src_dir.is_dir():
             continue
-        for path in sorted(src_dir.rglob('*.rs')):
-            if path.name == 'frb_generated.rs':
+        paths = sorted(path.resolve() for path in src_dir.rglob('*.rs'))
+        test_files = _test_module_files(paths)
+        for path in paths:
+            if path.name == 'frb_generated.rs' or path in test_files:
                 continue
             findings.extend(_scan_ce003_file(path, root))
     return findings

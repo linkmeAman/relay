@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from conformance_report import SEC001_VERIFIED_PROBES, tokenize_rust
+from conformance_report import SEC001_VERIFIED_PROBES, scan_ce003, tokenize_rust
 
 SCRIPT = Path(__file__).with_name('conformance_report.py')
 
@@ -39,6 +39,64 @@ def logs_only_fixed_literals(args):
 
 
 class ConformanceReportTests(unittest.TestCase):
+    def test_ce003_external_test_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / 'crates' / 'relay-core' / 'src'
+            files = {
+                'lib.rs': '#[cfg(test)]\nmod unit;\nmod feature;\nmod production;\n'
+                          '#[cfg(test)] mod inline { mod child; }\n'
+                          '#[cfg(not(test))] mod not_test;\n'
+                          '#[cfg(any(test, feature = "x"))] mod any_test;\n'
+                          '#[cfg(all(feature = "x", all(test, unix)))]\n'
+                          '// comment\n#[allow(dead_code)]\n#[path = "custom.rs"]\nmod custom;\n'
+                          'const TEXT: &str = "#[cfg(test)] mod fake;";\nmod fake;\n',
+                'unit.rs': 'mod nested;\nfn test() { Some(1).unwrap(); }\n',
+                'unit/nested/mod.rs': 'mod deeper;\nfn test() { panic!(); }\n',
+                'unit/nested/deeper.rs': 'fn test() { Some(1).expect("test"); }\n',
+                'feature.rs': '#[cfg(test)] mod tests;\n#[cfg(test)] mod directory;\n',
+                'feature/tests.rs': 'fn test() { Some(1).unwrap(); }\n',
+                'feature/directory/mod.rs': 'fn test() { panic!(); }\n',
+                'inline/child.rs': 'fn test() { panic!(); }\n',
+                'custom.rs': 'fn test() { Some(1).unwrap(); }\n',
+                'production.rs': 'mod tests;\n',
+                'production/tests.rs': 'fn production() { Some(1).unwrap(); }\n',
+                'not_test.rs': 'fn production() { panic!(); }\n',
+                'any_test.rs': 'fn production() { Some(1).expect("x"); }\n',
+                'fake.rs': 'fn production() { Some(1).unwrap(); }\n',
+            }
+            for name, content in files.items():
+                path = src / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding='utf-8')
+
+            findings = scan_ce003(root)
+            self.assertEqual(len(findings), 4, findings)
+            for name in ('production/tests.rs', 'not_test.rs', 'any_test.rs', 'fake.rs'):
+                self.assertTrue(any(f'/src/{name}:' in finding for finding in findings), name)
+
+    def test_ce003_test_module_path_from_non_mod_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / 'crates' / 'relay-core' / 'src'
+            src.mkdir(parents=True)
+            (src / 'feature.rs').write_text(
+                '#[cfg(test)] #[path = "elsewhere.rs"] pub(crate) mod checks;\n', encoding='utf-8'
+            )
+            (src / 'elsewhere.rs').write_text('fn test() { panic!(); }\n', encoding='utf-8')
+            self.assertEqual(scan_ce003(root), [])
+
+    def test_ce003_shared_file_is_still_scanned_in_production(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / 'crates' / 'relay-core' / 'src'
+            src.mkdir(parents=True)
+            (src / 'lib.rs').write_text(
+                '#[cfg(test)] #[path = "shared.rs"] mod test_copy;\nmod shared;\n', encoding='utf-8'
+            )
+            (src / 'shared.rs').write_text('fn production() { panic!(); }\n', encoding='utf-8')
+            self.assertEqual(len(scan_ce003(root)), 1)
+
     def make_repo(self, root: Path, rules_by_file=None):
         gov = root / 'docs' / 'governance'
         (gov / 'enforcement' / 'scripts').mkdir(parents=True, exist_ok=True)
