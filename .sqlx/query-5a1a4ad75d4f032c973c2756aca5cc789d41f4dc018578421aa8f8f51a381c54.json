@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT from_user, to_user, reason, frozen_delivered_sequence, frozen_read_sequence\n             FROM contact_stops\n             WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)\n             ORDER BY from_user, to_user, reason",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "from_user",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "contact_stops",
+            "name": "from_user"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "to_user",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "contact_stops",
+            "name": "to_user"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "contact_stops",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "frozen_delivered_sequence",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "contact_stops",
+            "name": "frozen_delivered_sequence"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "frozen_read_sequence",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "contact_stops",
+            "name": "frozen_read_sequence"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "5a1a4ad75d4f032c973c2756aca5cc789d41f4dc018578421aa8f8f51a381c54"
+}

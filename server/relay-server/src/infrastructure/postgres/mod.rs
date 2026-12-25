@@ -72,6 +72,7 @@ pub mod failure;
 pub mod ports;
 pub mod users;
 
+mod contact_stops;
 pub mod conversations;
 pub mod messaging;
 pub mod outbox;

@@ -33,6 +33,7 @@ TABLE_OWNERS = {
     'conversations': 'conversations',
     'conversation_counters': 'conversations',
     'conversation_members': 'conversations',
+    'contact_stops': 'conversations',
     'messages': 'messaging',
     'user_events': 'sync',
     'user_event_counters': 'sync',
