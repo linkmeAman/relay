@@ -107,7 +107,12 @@ void screenGoldens(Map<String, ScreenScene> scenes) {
         testWidgets('$name ${view.label} $theme', (tester) async {
           await _pumpScene(tester, scene, view, brightness);
           expect(tester.takeException(), isNull);
-          if (!Platform.isLinux && !autoUpdateGoldenFiles) return;
+          if (!Platform.isLinux) {
+            // Never write a baseline here: only tool/linux-goldens.sh or the
+            // Update goldens workflow may.
+            expect(autoUpdateGoldenFiles, isFalse, reason: 'Linux owns these');
+            return;
+          }
           await expectLater(
             find.byType(RelayApp),
             matchesGoldenFile('screens/${theme}_${name}_${view.label}.png'),
