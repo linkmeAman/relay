@@ -1,0 +1,142 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/app/router/routes.dart';
+import 'package:relay/features/chat/data/chat_models.dart';
+
+import '../../../../support/chat_fakes.dart';
+import '../../../../support/screen_goldens.dart';
+
+/// Whole-screen pictures of the chat list, New chat and one conversation
+/// (UID-040).
+void main() {
+  screenGoldens({
+    'chats': const ScreenScene(chat: _chats),
+    'chats_empty': const ScreenScene(chat: _noChats),
+    'new_chat': const ScreenScene(
+      location: AppRoutes.newChat,
+      chat: _chats,
+      arrange: _findRohan,
+    ),
+    'conversation': const ScreenScene(
+      location: '/conversations/c-1',
+      chat: _chats,
+      type: _typeMessage,
+      views: criticalFieldViews,
+    ),
+  });
+}
+
+Future<void> _findRohan(WidgetTester tester) async {
+  await tester.enterText(find.byType(TextField), 'rohan');
+  // Past the pause the search waits for before it asks.
+  await tester.pump(const Duration(seconds: 1));
+}
+
+Future<void> _typeMessage(WidgetTester tester) =>
+    tester.enterText(find.byType(TextField), 'On my way');
+
+FakeChatRepository _noChats() => FakeChatRepository()
+  ..myHandle = 'meera'
+  ..conversations = [];
+
+FakeChatRepository _chats() => FakeChatRepository()
+  ..myHandle = 'meera'
+  ..knownHandles = {'asha', 'rohan'}
+  ..conversations = [
+    conversation(
+      peerHandle: 'asha',
+      preview: 'Meet at the gate at five, then we walk to the field together',
+      unread: 2,
+      lastSequence: 6,
+      lastRead: 3,
+      at: sampleTime(11, 2),
+    ),
+    conversation(
+      id: 'c-2',
+      peerHandle: 'rohan',
+      preview: 'See you tomorrow then',
+      kind: PreviewKind.self,
+      at: sampleTime(10, 20),
+    ),
+    conversation(
+      id: 'c-3',
+      peerHandle: 'jaya_dev',
+      preview: 'I will bring the tickets',
+      kind: PreviewKind.self,
+      state: PreviewState.pending,
+      at: sampleTime(10, 5),
+    ),
+    conversation(
+      id: 'c-4',
+      peerHandle: 'anil_s',
+      preview: 'Can you call me?',
+      kind: PreviewKind.self,
+      state: PreviewState.failed,
+      at: sampleTime(18, 30, day: 7),
+    ),
+    conversation(
+      id: 'c-5',
+      peerHandle: 'mira',
+      preview: null,
+      kind: PreviewKind.parked,
+      at: sampleTime(16, 0, day: 6),
+    ),
+    conversation(
+      id: 'c-6',
+      peerHandle: 'reena',
+      preview: 'Thanks a lot!',
+      at: sampleTime(9, 15, month: 11, day: 28),
+    ),
+  ]
+  ..messages = {
+    'c-1': [
+      message(
+        id: 'm-7',
+        text: 'Can Rohan come too?',
+        status: ChatMessageStatus.failed,
+        at: sampleTime(11, 4),
+      ),
+      message(
+        id: 'm-6',
+        text: 'See you there',
+        status: ChatMessageStatus.delivered,
+        sequence: 6,
+        at: sampleTime(11, 3),
+      ),
+      message(
+        id: 'm-5',
+        mine: false,
+        text: 'Meet at the gate at five, then we walk to the field together',
+        sequence: 5,
+        at: sampleTime(11, 2),
+      ),
+      message(
+        id: 'm-4',
+        mine: false,
+        text: 'Perfect',
+        sequence: 4,
+        at: sampleTime(11, 2),
+      ),
+      message(
+        id: 'm-3',
+        text: 'I can also bring the ball and two bottles of water',
+        status: ChatMessageStatus.read,
+        sequence: 3,
+        at: sampleTime(10, 44),
+      ),
+      message(
+        id: 'm-2',
+        text: 'Yes, count me in!',
+        status: ChatMessageStatus.read,
+        sequence: 2,
+        at: sampleTime(10, 44),
+      ),
+      message(
+        id: 'm-1',
+        mine: false,
+        text: 'Are you coming to the match on Saturday?',
+        sequence: 1,
+        at: sampleTime(10, 41),
+      ),
+    ],
+  };

@@ -273,5 +273,6 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 ## 9. Golden pipeline
 
 - **Location:** `test/core/ui/goldens/`. Files are named `{light|dark|text200}_<name>.png`.
+- **Whole screens:** `test/features/<feature>/presentation/goldens/`, drawn by `test/support/screen_goldens.dart` from the real app with fakes and sample data from a past year. Files are named `screens/{light|dark}_<scene>_<view>.png`. The views are 392x800 for every scene; sign in, code entry, a conversation and You also get 360x640 at 100% and 200% text, and with the keyboard up where there is a field. Off Linux the scenes must still lay out, but their pixels are not compared.
 - **Fonts in goldens:** `setUpAll` loads the bundled TTFs with `FontLoader` from `assets/fonts/`, so the goldens show real Sora and Inter, not Ahem boxes. Assert that this happens once, in the helper.
-- **Linux-owned:** never update on macOS. Regenerate in a Linux container (P1 §Goldens) and verify in CI.
+- **Linux-owned:** never update on macOS. Regenerate with `update-goldens.yml` or in a Linux container (P1 §Goldens) and verify in CI.
