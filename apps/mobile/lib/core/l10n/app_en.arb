@@ -552,6 +552,16 @@
   "@chatInfoLoadFailed": {
     "description": "Error state of the info page of a chat (design/14 §3.6)."
   },
+  "chatStartedOn": "Chat started on {date}",
+  "@chatStartedOn": {
+    "description": "Info page of a chat, below the name; missing when the date is unknown (design/14 §3.6).",
+    "placeholders": {
+      "date": {
+        "type": "String",
+        "example": "May 3, 2026"
+      }
+    }
+  },
   "chatInfoUnknownTitle": "Chat unavailable.",
   "@chatInfoUnknownTitle": {
     "description": "Info page of a chat this phone does not hold (design/14 §3.6)."

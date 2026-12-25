@@ -11,6 +11,7 @@ import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_scaffold.dart';
 import '../../../../core/ui/components/relay_section.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
+import '../../../../core/ui/formatting/relay_timestamp_label.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/conversation_controller.dart';
@@ -35,6 +36,7 @@ class ChatInfoScreen extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final peer = ref.watch(chatPeerProvider(conversationId));
     final handle = peer.value;
+    final start = ref.watch(chatStartProvider(conversationId));
     return RelayScaffold(
       title: l10n.chatInfoTitle,
       width: RelayContentWidth.list,
@@ -43,6 +45,7 @@ class ChatInfoScreen extends ConsumerWidget {
       child: handle != null
           ? _Identity(
               handle: handle,
+              start: start,
               onCopy: () => copyPeerUsername(context, ref, conversationId),
             )
           : Center(
@@ -72,9 +75,14 @@ class ChatInfoScreen extends ConsumerWidget {
 }
 
 class _Identity extends StatelessWidget {
-  const _Identity({required this.handle, required this.onCopy});
+  const _Identity({
+    required this.handle,
+    required this.start,
+    required this.onCopy,
+  });
 
   final String handle;
+  final DateTime? start;
   final VoidCallback onCopy;
 
   @override
@@ -102,6 +110,10 @@ class _Identity extends StatelessWidget {
               style: Theme.of(context).textTheme.titleLarge,
             ),
           ),
+          if (start case final start?) ...[
+            const SizedBox(height: RelaySpacing.xs),
+            _StartedOn(start),
+          ],
           const SizedBox(height: RelaySpacing.xl),
           RelaySection(
             children: [
@@ -113,6 +125,50 @@ class _Identity extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// The day the chat started, on the calendar of the phone. Nobody reports that
+/// the phone's time zone changed, so it is worked out again whenever the app
+/// comes to the front.
+class _StartedOn extends StatefulWidget {
+  const _StartedOn(this.start);
+
+  final DateTime start;
+
+  @override
+  State<_StartedOn> createState() => _StartedOnState();
+}
+
+class _StartedOnState extends State<_StartedOn> {
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: () => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final date = relayFullDateLabel(
+      widget.start,
+      locale: Localizations.localeOf(context),
+    );
+    return Text(
+      AppLocalizations.of(context).chatStartedOn(date),
+      textAlign: TextAlign.center,
+      style: theme.textTheme.bodyMedium?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
       ),
     );
   }

@@ -70,6 +70,41 @@ void main() {
     });
   });
 
+  group('full date', () {
+    setUpAll(() => Future.wait(['de', 'hi'].map(initializeDateFormatting)));
+
+    test('CI-84 it is always day, month and year, also today', () {
+      for (final (day, expected) in [
+        (now, 'December 9, 2026'),
+        (DateTime(2026, 12, 8, 23, 59), 'December 8, 2026'),
+        (DateTime(2024, 2, 29), 'February 29, 2024'),
+      ]) {
+        expect(relayFullDateLabel(day, locale: locale), expected);
+      }
+    });
+
+    test('it is in the language of the phone', () {
+      final when = DateTime(2026, 5, 3, 12);
+      expect(
+        relayFullDateLabel(when, locale: const Locale('de')),
+        '3. Mai 2026',
+      );
+      expect(relayFullDateLabel(when, locale: const Locale('hi')), '3 मई 2026');
+    });
+
+    test('CI-83 the day is the one of the phone, not of UTC', () {
+      // In every zone but UTC one of these is on another day there.
+      for (final utc in [
+        DateTime.utc(2026, 5, 1, 0, 5),
+        DateTime.utc(2026, 5, 1, 23, 55),
+      ]) {
+        final day = utc.add(utc.toLocal().timeZoneOffset).day;
+        final month = day == 30 ? 'April' : 'May';
+        expect(relayFullDateLabel(utc, locale: locale), '$month $day, 2026');
+      }
+    });
+  });
+
   test('without the ARB words the G2 formats stay', () {
     expect(
       relayTimestampLabel(

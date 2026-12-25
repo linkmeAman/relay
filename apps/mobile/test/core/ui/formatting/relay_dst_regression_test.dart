@@ -17,6 +17,17 @@ void main() {
       isNot(DateTime(2026, 1, 1).timeZoneOffset),
     );
   });
+  test('CI-83 a chat started in the evening in New York', () {
+    // Only in a known zone; elsewhere relay_v2_labels_test.dart compares.
+    if (Platform.environment['RELAY_REQUIRE_DST'] != '1') return;
+    expect(
+      relayFullDateLabel(
+        DateTime.utc(2026, 5, 2, 3, 30),
+        locale: const Locale('en'),
+      ),
+      'May 1, 2026',
+    );
+  });
   test('calendar labels survive spring-forward and fall-back', () {
     for (final (now, yesterday) in [
       (DateTime(2026, 3, 9, 12), DateTime(2026, 3, 8, 12)),

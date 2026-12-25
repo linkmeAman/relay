@@ -180,7 +180,12 @@ Future<GoRouter> pumpSweepScreen(
       overrides: [
         authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
         sessionStoreProvider.overrideWithValue(store),
-        chatRepositoryProvider.overrideWithValue(FakeChatRepository()),
+        chatRepositoryProvider.overrideWithValue(
+          FakeChatRepository()
+            ..conversations = [
+              conversation(startedAt: DateTime.utc(2026, 9, 30)),
+            ],
+        ),
         profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
         devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),
         settingsRepositoryProvider.overrideWithValue(FakeSettingsRepository()),
