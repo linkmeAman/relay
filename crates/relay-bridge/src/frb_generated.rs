@@ -1424,6 +1424,7 @@ impl SseDecode for crate::api::chat::ChatSummary {
         let mut var_peerHandle = <String>::sse_decode(deserializer);
         let mut var_lastSequence = <u64>::sse_decode(deserializer);
         let mut var_lastActivity = <String>::sse_decode(deserializer);
+        let mut var_createdAt = <Option<String>>::sse_decode(deserializer);
         let mut var_lastMessagePreview = <Option<String>>::sse_decode(deserializer);
         let mut var_lastMessageKind = <String>::sse_decode(deserializer);
         let mut var_lastMessageState = <String>::sse_decode(deserializer);
@@ -1437,6 +1438,7 @@ impl SseDecode for crate::api::chat::ChatSummary {
             peer_handle: var_peerHandle,
             last_sequence: var_lastSequence,
             last_activity: var_lastActivity,
+            created_at: var_createdAt,
             last_message_preview: var_lastMessagePreview,
             last_message_kind: var_lastMessageKind,
             last_message_state: var_lastMessageState,
@@ -1924,6 +1926,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::chat::ChatSummary {
             self.peer_handle.into_into_dart().into_dart(),
             self.last_sequence.into_into_dart().into_dart(),
             self.last_activity.into_into_dart().into_dart(),
+            self.created_at.into_into_dart().into_dart(),
             self.last_message_preview.into_into_dart().into_dart(),
             self.last_message_kind.into_into_dart().into_dart(),
             self.last_message_state.into_into_dart().into_dart(),
@@ -2246,6 +2249,7 @@ impl SseEncode for crate::api::chat::ChatSummary {
         <String>::sse_encode(self.peer_handle, serializer);
         <u64>::sse_encode(self.last_sequence, serializer);
         <String>::sse_encode(self.last_activity, serializer);
+        <Option<String>>::sse_encode(self.created_at, serializer);
         <Option<String>>::sse_encode(self.last_message_preview, serializer);
         <String>::sse_encode(self.last_message_kind, serializer);
         <String>::sse_encode(self.last_message_state, serializer);

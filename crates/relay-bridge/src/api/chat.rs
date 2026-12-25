@@ -23,6 +23,9 @@ pub struct ChatSummary {
     pub last_sequence: u64,
     /// Sort key for the chat list: local time of the newest activity.
     pub last_activity: String,
+    /// When the server created the conversation, as an RFC 3339 UTC timestamp (`PRO-010`);
+    /// `None` while this device has not learned it.
+    pub created_at: Option<String>,
     /// Newest pending send, else newest confirmed message; `None` when empty or parked.
     pub last_message_preview: Option<String>,
     /// `none`, `self`, `peer` or `parked`.
@@ -48,6 +51,7 @@ impl From<ConversationOverview> for ChatSummary {
             peer_handle: row.peer_handle,
             last_sequence: row.last_sequence.0,
             last_activity: row.last_activity,
+            created_at: row.created_at,
             last_message_preview: overview.preview,
             last_message_kind: match overview.kind {
                 PreviewKind::None => "none",
@@ -719,7 +723,7 @@ mod tests {
                 peer_handle: "bob".into(),
                 last_sequence: SequenceNumber(9),
                 last_activity: "2026-12-09T00:00:00Z".into(),
-                created_at: None,
+                created_at: Some("2026-05-03T08:00:00Z".into()),
                 reported: relay_core::ReportedCursors::default(),
             },
             last_read_sequence: SequenceNumber(4),
@@ -738,6 +742,11 @@ mod tests {
             (6, 5)
         );
         assert_eq!(dto.last_message_preview.as_deref(), Some("hi"));
+        assert_eq!(dto.last_activity, "2026-12-09T00:00:00Z");
+        assert_eq!(dto.created_at.as_deref(), Some("2026-05-03T08:00:00Z"));
+        let mut undated = overview.clone();
+        undated.conversation.created_at = None;
+        assert_eq!(ChatSummary::from(undated).created_at, None);
         assert_eq!(dto.unread_count, 3);
         for (kind, state, kind_name, state_name) in [
             (PreviewKind::None, PreviewState::None, "none", "none"),

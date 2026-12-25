@@ -171,6 +171,9 @@ final String peerHandle;
 final BigInt lastSequence;
 /// Sort key for the chat list: local time of the newest activity.
 final String lastActivity;
+/// When the server created the conversation, as an RFC 3339 UTC timestamp (`PRO-010`);
+/// `None` while this device has not learned it.
+final String? createdAt;
 /// Newest pending send, else newest confirmed message; `None` when empty or parked.
 final String? lastMessagePreview;
 /// `none`, `self`, `peer` or `parked`.
@@ -186,14 +189,14 @@ final BigInt peerDeliveredSequence;
 /// Peer read confirmed by the server, or zero.
 final BigInt peerReadSequence;
 
-                const ChatSummary({required this.id ,required this.peerUserId ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,});
+                const ChatSummary({required this.id ,required this.peerUserId ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,this.createdAt ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,});
 
 
 
 
 
         @override
-        int get hashCode => id.hashCode^peerUserId.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode;
+        int get hashCode => id.hashCode^peerUserId.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode^createdAt.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode;
 
 
 
@@ -202,7 +205,7 @@ final BigInt peerReadSequence;
             identical(this, other) ||
             other is ChatSummary &&
                 runtimeType == other.runtimeType
-                && id == other.id&& peerUserId == other.peerUserId&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence;
+                && id == other.id&& peerUserId == other.peerUserId&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& createdAt == other.createdAt&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence;
 
             }
 
