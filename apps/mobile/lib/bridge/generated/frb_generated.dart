@@ -6,6 +6,7 @@
 import 'api.dart';
 import 'api/account.dart';
 import 'api/chat.dart';
+import 'api/draft.dart';
 import 'api/engine.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -71,7 +72,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
                   String get codegenVersion => '2.13.0';
 
                   @override
-                  int get rustContentHash => 83825156;
+                  int get rustContentHash => -1902937135;
 
                   static const kDefaultExternalLibraryLoaderConfig = ExternalLibraryLoaderConfig(
                     stem: 'relay_bridge',
@@ -140,6 +141,12 @@ Future<void> crateApiChatChatRetry({required String conversationId , required St
 Future<String> crateApiChatChatSend({required String conversationId , required String body });
 
 Stream<ChatSyncState> crateApiChatChatStateStream();
+
+Future<OpenedDraft> crateApiDraftDraftOpen({required String conversationId });
+
+Future<DraftSaveResult> crateApiDraftDraftSave({required String conversationId , required BigInt ticket , required String text , required bool leaving });
+
+Future<DraftSendResult> crateApiDraftDraftSend({required String conversationId , required BigInt ticket , required String sendId , required String text });
 
 void crateApiEngineEnginePause();
 
@@ -911,11 +918,92 @@ sse_encode_String(body, serializer);
         );
         
 
+@override Future<OpenedDraft> crateApiDraftDraftOpen({required String conversationId })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_opened_draft,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiDraftDraftOpenConstMeta,
+            argValues: [conversationId],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiDraftDraftOpenConstMeta => const TaskConstMeta(
+            debugName: "draft_open",
+            argNames: ["conversationId"],
+        );
+        
+
+@override Future<DraftSaveResult> crateApiDraftDraftSave({required String conversationId , required BigInt ticket , required String text , required bool leaving })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
+sse_encode_u_64(ticket, serializer);
+sse_encode_String(text, serializer);
+sse_encode_bool(leaving, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_draft_save_result,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiDraftDraftSaveConstMeta,
+            argValues: [conversationId, ticket, text, leaving],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiDraftDraftSaveConstMeta => const TaskConstMeta(
+            debugName: "draft_save",
+            argNames: ["conversationId", "ticket", "text", "leaving"],
+        );
+        
+
+@override Future<DraftSendResult> crateApiDraftDraftSend({required String conversationId , required BigInt ticket , required String sendId , required String text })  { return handler.executeNormal(NormalTask(
+            callFfi: (port_) {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_String(conversationId, serializer);
+sse_encode_u_64(ticket, serializer);
+sse_encode_String(sendId, serializer);
+sse_encode_String(text, serializer);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32, port: port_);
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_draft_send_result,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiDraftDraftSendConstMeta,
+            argValues: [conversationId, ticket, sendId, text],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiDraftDraftSendConstMeta => const TaskConstMeta(
+            debugName: "draft_send",
+            argNames: ["conversationId", "ticket", "sendId", "text"],
+        );
+        
+
 @override void crateApiEngineEnginePause()  { return handler.executeSync(SyncTask(
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
             
             },
             codec: 
@@ -940,7 +1028,7 @@ sse_encode_String(body, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
             
             },
             codec: 
@@ -965,7 +1053,7 @@ sse_encode_String(body, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
             
             },
             codec: 
@@ -990,7 +1078,7 @@ sse_encode_String(body, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_box_autoadd_engine_config(config, serializer);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36)!;
             
             },
             codec: 
@@ -1017,7 +1105,7 @@ sse_encode_String(body, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_session_event_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37, port: port_);
             
             },
             codec: 
@@ -1139,6 +1227,19 @@ createdAt: dco_decode_String(arr[3]),
 lastSeenAt: dco_decode_opt_String(arr[4]),
 current: dco_decode_bool(arr[5]),); }
 
+@protected DraftSaveResult dco_decode_draft_save_result(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return DraftSaveResult.values[raw as int]; }
+
+@protected DraftSendKind dco_decode_draft_send_kind(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return DraftSendKind.values[raw as int]; }
+
+@protected DraftSendResult dco_decode_draft_send_result(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+                return DraftSendResult(kind: dco_decode_draft_send_kind(arr[0]),
+sendId: dco_decode_opt_String(arr[1]),
+draftKept: dco_decode_bool(arr[2]),); }
+
 @protected EngineConfig dco_decode_engine_config(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
                 if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
@@ -1180,6 +1281,13 @@ final arr = raw as List<dynamic>;
                 return Me(userId: dco_decode_String(arr[0]),
 handle: dco_decode_String(arr[1]),
 email: dco_decode_String(arr[2]),); }
+
+@protected OpenedDraft dco_decode_opened_draft(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+final arr = raw as List<dynamic>;
+                if (arr.length != 3) throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+                return OpenedDraft(ticket: dco_decode_u_64(arr[0]),
+text: dco_decode_String(arr[1]),
+sendId: dco_decode_String(arr[2]),); }
 
 @protected String? dco_decode_opt_String(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return raw == null ? null : dco_decode_String(raw); }
@@ -1333,6 +1441,20 @@ var var_lastSeenAt = sse_decode_opt_String(deserializer);
 var var_current = sse_decode_bool(deserializer);
 return Device(id: var_id, platform: var_platform, name: var_name, createdAt: var_createdAt, lastSeenAt: var_lastSeenAt, current: var_current); }
 
+@protected DraftSaveResult sse_decode_draft_save_result(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var inner = sse_decode_i_32(deserializer);
+        return DraftSaveResult.values[inner]; }
+
+@protected DraftSendKind sse_decode_draft_send_kind(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var inner = sse_decode_i_32(deserializer);
+        return DraftSendKind.values[inner]; }
+
+@protected DraftSendResult sse_decode_draft_send_result(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_kind = sse_decode_draft_send_kind(deserializer);
+var var_sendId = sse_decode_opt_String(deserializer);
+var var_draftKept = sse_decode_bool(deserializer);
+return DraftSendResult(kind: var_kind, sendId: var_sendId, draftKept: var_draftKept); }
+
 @protected EngineConfig sse_decode_engine_config(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_serverUrl = sse_decode_String(deserializer);
 var var_platform = sse_decode_String(deserializer);
@@ -1393,6 +1515,12 @@ var var_userId = sse_decode_String(deserializer);
 var var_handle = sse_decode_String(deserializer);
 var var_email = sse_decode_String(deserializer);
 return Me(userId: var_userId, handle: var_handle, email: var_email); }
+
+@protected OpenedDraft sse_decode_opened_draft(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var var_ticket = sse_decode_u_64(deserializer);
+var var_text = sse_decode_String(deserializer);
+var var_sendId = sse_decode_String(deserializer);
+return OpenedDraft(ticket: var_ticket, text: var_text, sendId: var_sendId); }
 
 @protected String? sse_decode_opt_String(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -1580,6 +1708,18 @@ sse_encode_opt_String(self.lastSeenAt, serializer);
 sse_encode_bool(self.current, serializer);
  }
 
+@protected void sse_encode_draft_save_result(DraftSaveResult self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.index, serializer); }
+
+@protected void sse_encode_draft_send_kind(DraftSendKind self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.index, serializer); }
+
+@protected void sse_encode_draft_send_result(DraftSendResult self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_draft_send_kind(self.kind, serializer);
+sse_encode_opt_String(self.sendId, serializer);
+sse_encode_bool(self.draftKept, serializer);
+ }
+
 @protected void sse_encode_engine_config(EngineConfig self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_String(self.serverUrl, serializer);
 sse_encode_String(self.platform, serializer);
@@ -1623,6 +1763,12 @@ sse_encode_i_32(self.length, serializer);
 sse_encode_String(self.userId, serializer);
 sse_encode_String(self.handle, serializer);
 sse_encode_String(self.email, serializer);
+ }
+
+@protected void sse_encode_opened_draft(OpenedDraft self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_u_64(self.ticket, serializer);
+sse_encode_String(self.text, serializer);
+sse_encode_String(self.sendId, serializer);
  }
 
 @protected void sse_encode_opt_String(String? self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
