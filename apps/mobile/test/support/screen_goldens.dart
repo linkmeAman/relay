@@ -132,6 +132,7 @@ Future<void> _pumpScene(
   tester.platformDispatcher
     ..platformBrightnessTestValue = brightness
     ..textScaleFactorTestValue = view.textScale
+    ..alwaysUse24HourFormatTestValue = false
     // Carets, draw-ins and transitions rest in their final frame.
     ..accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
       disableAnimations: true,
