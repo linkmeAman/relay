@@ -42,6 +42,13 @@ abstract class ChatRepository {
   /// (ADR-032 §3).
   Future<ConversationSummary?> conversation(String conversationId);
 
+  /// One stored conversation now and again whenever the chat list changed;
+  /// null while this device doesn't hold it. It only reads what the phone has
+  /// and never asks the server. The preview can be behind: a pending send
+  /// alone is no change here. Once it has answered, a read that fails changes
+  /// nothing: the last answer stands until the next change.
+  Stream<ConversationSummary?> watchConversation(String conversationId);
+
   /// Records that the user read up to [upToSequence]. The local read cursor
   /// never moves backwards (ADR-032 §3); the engine also reports the position
   /// to the server, so the peer gets a read receipt (ADR-053 §3).
@@ -119,6 +126,10 @@ class UnimplementedChatRepository implements ChatRepository {
 
   @override
   Future<ConversationSummary?> conversation(String conversationId) =>
+      _unavailable();
+
+  @override
+  Stream<ConversationSummary?> watchConversation(String conversationId) =>
       _unavailable();
 
   @override

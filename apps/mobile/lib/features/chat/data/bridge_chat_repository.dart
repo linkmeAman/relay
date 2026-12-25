@@ -35,6 +35,14 @@ DateTime _localTimestamp(String value) {
   return DateTime.tryParse(value)?.toLocal() ?? DateTime.now();
 }
 
+/// Reads when the server created a chat (`PRO-010`). Unlike [_localTimestamp] it
+/// never answers with another time: no text, text that is no time and a time
+/// without a zone are all unknown.
+DateTime? _startedAt(String? value) {
+  final time = value == null ? null : DateTime.tryParse(value);
+  return time != null && time.isUtc ? time : null;
+}
+
 /// Maps the engine's sync state to the app's phase (design/14); a state this
 /// build does not know keeps the last known phase. `reset_required` is the
 /// engine waiting on a server that can't name its snapshot head, which only a
@@ -283,6 +291,38 @@ class BridgeChatRepository implements ChatRepository {
     await _ensureConfigured();
     final dto = await _call(() => _api.conversation(conversationId));
     return dto == null ? null : _mapConversation(dto);
+  }
+
+  @override
+  Stream<ConversationSummary?> watchConversation(String conversationId) =>
+      _untilAccountEnds(_watchConversation(conversationId));
+
+  /// Attached before the first read, like [watchConversations]. A change of
+  /// messages or pending sends touches neither the name nor the start of a
+  /// chat, and the engine announces what else it stored as `conversations`.
+  Stream<ConversationSummary?> _watchConversation(
+    String conversationId,
+  ) async* {
+    await _ensureConfigured();
+    final reads = StreamController<void>();
+    final subscription = _invalidations
+        .where(
+          (invalidation) =>
+              invalidation.kind == 'conversations' ||
+              invalidation.kind == _resyncAll,
+        )
+        .listen((_) => reads.add(null));
+    try {
+      yield await conversation(conversationId);
+      // A short restart of the engine must not take away what is on screen.
+      yield* reads.stream
+          .asyncMap((_) => conversation(conversationId))
+          .handleError((Object _) {}, test: (_) => !_accountEnded);
+    } finally {
+      await subscription.cancel();
+      // Not awaited, as in [watchConversations].
+      unawaited(reads.close());
+    }
   }
 
   @override
@@ -985,6 +1025,7 @@ class BridgeChatRepository implements ChatRepository {
       id: dto.id,
       peerHandle: dto.peerHandle,
       lastActivityAt: _localTimestamp(dto.lastActivity),
+      startedAt: _startedAt(dto.createdAt),
       lastMessagePreview: dto.lastMessagePreview,
       previewKind: _previewKind(dto.lastMessageKind),
       previewState: _previewState(dto.lastMessageState),

@@ -3,12 +3,14 @@ import 'dart:async';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:relay/features/chat/application/chat_items.dart';
 import 'package:relay/features/chat/application/conversation_controller.dart';
 import 'package:relay/features/chat/application/timeline_builder.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 
 import '../../../support/chat_fakes.dart';
+import '../../../support/chat_info_fakes.dart';
 
 /// Past the 300 ms markRead debounce.
 Future<void> afterDebounce() =>
@@ -22,6 +24,15 @@ ChatMessage peer(int sequence) => message(
   sequence: sequence,
   at: _day.add(Duration(minutes: sequence)),
 );
+
+final _accountProvider = NotifierProvider<_Account, String>(_Account.new);
+
+class _Account extends Notifier<String> {
+  @override
+  String build() => 'A';
+
+  void select(String account) => state = account;
+}
 
 /// A container whose conversation controller and timeline stay alive.
 ProviderContainer _listen(FakeChatRepository repository) {
@@ -224,6 +235,96 @@ void main() {
     final below = entries[divider - 1] as TimelineBubble;
     expect(below.item.id, 'p3');
   });
+
+  test('the divider stays when the stored summary changes', () async {
+    final providers = await open(repository);
+    repository.setConversations([conversation(lastRead: 4)]);
+    await pumpEventQueue();
+
+    expect(
+      providers
+          .read(conversationSummaryProvider('c-1'))
+          .value
+          ?.lastReadSequence,
+      4,
+    );
+    expect(
+      providers.read(conversationControllerProvider('c-1')).lastReadAtOpen,
+      2,
+    );
+    final entries = providers.read(timelineProvider('c-1')).value!.entries;
+    expect(entries, contains(const TimelineUnreadDivider()));
+  });
+
+  test('the same summary again tells nobody', () async {
+    final start = DateTime.utc(2026, 5, 3, 8);
+    repository.conversations = [conversation(startedAt: start)];
+    final providers = ProviderContainer(
+      overrides: [chatRepositoryProvider.overrideWithValue(repository)],
+    );
+    addTearDown(providers.dispose);
+    final starts = <DateTime?>[];
+    final summaries = <AsyncValue<ConversationItem?>>[];
+    providers
+      ..listen(chatStartProvider('c-1'), (_, next) => starts.add(next))
+      ..listen(
+        conversationSummaryProvider('c-1'),
+        (_, next) => summaries.add(next),
+      );
+    await pumpEventQueue();
+    expect(starts, [start]);
+    expect(summaries, hasLength(1));
+
+    repository.setConversations([conversation(startedAt: start)]);
+    await pumpEventQueue();
+    expect(starts, [start]);
+    expect(summaries, hasLength(1));
+
+    // Only the start is new.
+    final corrected = start.subtract(const Duration(days: 1));
+    repository.setConversations([conversation(startedAt: corrected)]);
+    await pumpEventQueue();
+    expect(starts, [start, corrected]);
+    expect(summaries, hasLength(2));
+  });
+
+  test(
+    'CI-101 neither name nor start of the old account outlives it',
+    () async {
+      final old = FakeChatRepository()
+        ..conversations = [conversation(startedAt: DateTime.utc(2026, 5, 3))];
+      final next = SummaryChatRepository()
+        ..conversations = [conversation(peerHandle: 'bob')]
+        ..summaryGate = Completer<void>();
+      final providers = ProviderContainer(
+        overrides: [
+          chatRepositoryProvider.overrideWith(
+            (ref) => ref.watch(_accountProvider) == 'A' ? old : next,
+          ),
+        ],
+      );
+      addTearDown(providers.dispose);
+      providers
+        ..listen(chatPeerProvider('c-1'), (_, _) {})
+        ..listen(chatStartProvider('c-1'), (_, _) {});
+      await pumpEventQueue();
+      expect(providers.read(chatPeerProvider('c-1')).value, 'alice');
+      expect(providers.read(chatStartProvider('c-1')), isNotNull);
+
+      providers.read(_accountProvider.notifier).select('B');
+      expect(providers.read(chatPeerProvider('c-1')).value, isNull);
+      expect(providers.read(chatStartProvider('c-1')), isNull);
+      old.setConversations([conversation(startedAt: DateTime.utc(2026, 5, 4))]);
+      await pumpEventQueue();
+      expect(providers.read(chatPeerProvider('c-1')).value, isNull);
+      expect(providers.read(chatStartProvider('c-1')), isNull);
+
+      next.summaryGate!.complete();
+      await pumpEventQueue();
+      expect(providers.read(chatPeerProvider('c-1')).value, 'bob');
+      expect(providers.read(chatStartProvider('c-1')), isNull);
+    },
+  );
 
   test('nothing is marked while scrolled up', () async {
     final providers = await open(repository);

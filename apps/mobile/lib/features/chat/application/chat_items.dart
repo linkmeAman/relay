@@ -14,6 +14,7 @@ class ConversationItem {
     required this.id,
     required this.peerHandle,
     required this.lastActivityAt,
+    this.startedAt,
     this.lastMessagePreview,
     this.previewKind = ChatPreviewKind.none,
     this.previewState = ChatPreviewState.none,
@@ -26,6 +27,7 @@ class ConversationItem {
       id: summary.id,
       peerHandle: summary.peerHandle,
       lastActivityAt: summary.lastActivityAt,
+      startedAt: summary.startedAt,
       lastMessagePreview: summary.lastMessagePreview,
       previewKind: switch (summary.previewKind) {
         PreviewKind.none => ChatPreviewKind.none,
@@ -47,6 +49,9 @@ class ConversationItem {
   final String id;
   final String peerHandle;
   final DateTime lastActivityAt;
+
+  /// When the chat was created, in UTC; null when unknown.
+  final DateTime? startedAt;
   final String? lastMessagePreview;
   final ChatPreviewKind previewKind;
   final ChatPreviewState previewState;
@@ -62,6 +67,7 @@ class ConversationItem {
       other.id == id &&
       other.peerHandle == peerHandle &&
       other.lastActivityAt == lastActivityAt &&
+      other.startedAt == startedAt &&
       other.lastMessagePreview == lastMessagePreview &&
       other.previewKind == previewKind &&
       other.previewState == previewState &&
@@ -73,6 +79,7 @@ class ConversationItem {
     id,
     peerHandle,
     lastActivityAt,
+    startedAt,
     lastMessagePreview,
     previewKind,
     previewState,

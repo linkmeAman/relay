@@ -1039,6 +1039,26 @@ void main() {
       expect(header(), findsOneWidget);
     });
 
+    testWidgets('they come and go with the stored chat', (tester) async {
+      final repository = FakeChatRepository()..conversations = const [];
+      await pumpChat(tester, repository);
+      final header = find.bySemanticsLabel('Chat info for @alice');
+      expect(find.text('Chat'), findsOneWidget);
+      expect(more, findsNothing);
+
+      repository.setConversations([conversation()]);
+      await tester.pumpAndSettle();
+      expect(header, findsOneWidget);
+      expect(more, findsOneWidget);
+      expect(find.text('Chat'), findsNothing);
+
+      repository.setConversations(const []);
+      await tester.pumpAndSettle();
+      expect(header, findsNothing);
+      expect(more, findsNothing);
+      expect(find.text('Chat'), findsOneWidget);
+    });
+
     testWidgets('CI-42, CI-51 no buttons for a chat this phone does not hold', (
       tester,
     ) async {
