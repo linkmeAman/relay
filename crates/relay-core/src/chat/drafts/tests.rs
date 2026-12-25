@@ -195,7 +195,7 @@ async fn confirmed<B: AccountApi>(service: &Service<B>) -> Vec<ClientMessageId> 
 
 /// From now on every `point` fails.
 fn fail_at(service: &Service, points: &'static [StorePoint]) {
-    service.hooks.set(move |point, _| {
+    service.store.hooks.set(move |point, _| {
         if points.contains(&point) {
             Err(StorageError::Database)
         } else {
@@ -211,7 +211,7 @@ fn hang(
     let (entered_tx, entered) = mpsc::unbounded_channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let once = std::sync::Mutex::new(Some(released));
-    service.hooks.set(move |point, _| {
+    service.store.hooks.set(move |point, _| {
         let held = (point == StorePoint::BeforeWrite).then(|| once.lock().unwrap().take());
         if let Some(Some(released)) = held {
             entered_tx.send(()).unwrap();
@@ -366,7 +366,7 @@ fn commands_run_in_the_order_of_their_arrival() {
         let seen = order.clone();
         // Reads back what each write has just stored in one of the chats.
         let texts = std::sync::Mutex::new([None, None]);
-        service.hooks.set(move |point, store| {
+        service.store.hooks.set(move |point, store| {
             if point == StorePoint::AfterWrite {
                 let mut texts = texts.lock().unwrap();
                 for (last, chat) in texts.iter_mut().zip([conversation(), other_chat()]) {
@@ -527,7 +527,7 @@ fn a_send_after_a_failed_save_leaves_no_draft() {
             let (_app, service) = app(dir.path()).await;
             let side = Side::open(&service).await;
             assert_eq!(side.save("old").await, SAVED);
-            service.hooks.set(move |at, _| {
+            service.store.hooks.set(move |at, _| {
                 if at == point {
                     Err(StorageError::Database)
                 } else {
@@ -535,7 +535,7 @@ fn a_send_after_a_failed_save_leaves_no_draft() {
                 }
             });
             assert_eq!(side.save("new").await, Err(CoreError::Storage));
-            service.hooks.set(|_, _| Ok(()));
+            service.store.hooks.set(|_, _| Ok(()));
             assert_eq!(draft_text(&service).await.as_deref(), Some(stored));
             let (_, kept) = side.sent(side.send_id, "newer").await;
             assert!(!kept);
@@ -602,7 +602,7 @@ fn an_unknown_send_is_repeated_with_its_id_and_stored_once() {
             assert_eq!(sent, DraftSendOutcome::Unknown);
             let sent = side.send(side.send_id, "hello").await;
             assert_eq!(sent, DraftSendOutcome::Unknown);
-            service.hooks.set(|_, _| Ok(()));
+            service.store.hooks.set(|_, _| Ok(()));
             if meanwhile != "nothing" {
                 service.store.run(confirm_all).await.unwrap();
             }
@@ -645,7 +645,7 @@ fn nothing_is_saved_while_a_send_has_no_answer() {
         fail_at(&service, &[StorePoint::BeforeWrite, StorePoint::Lookup]);
         let sent = side.send(side.send_id, "one").await;
         assert_eq!(sent, DraftSendOutcome::Unknown);
-        service.hooks.set(|_, _| Ok(()));
+        service.store.hooks.set(|_, _| Ok(()));
         for text in ["one two", ""] {
             let saved = side.save(text).await;
             assert_eq!(saved, Ok(DraftSaveOutcome::SendUnanswered));
@@ -713,7 +713,7 @@ fn a_send_whose_draft_can_not_be_read_has_no_answer() {
         let sent = side.send(side.send_id, "one").await;
         assert_eq!(sent, DraftSendOutcome::Unknown);
         assert!(queued(&service).await.is_empty());
-        service.hooks.set(|_, _| Ok(()));
+        service.store.hooks.set(|_, _| Ok(()));
         let saved = side.save("one two").await;
         assert_eq!(saved, Ok(DraftSaveOutcome::SendUnanswered));
         assert_eq!(draft(&service).await, Some(("one".into(), side.send_id)));
@@ -731,7 +731,7 @@ fn a_send_whose_draft_can_not_be_read_has_no_answer() {
             send_id: side.send_id,
         };
         assert_eq!(side.send(side.send_id, "two").await, not_sent);
-        service.hooks.set(|_, _| Ok(()));
+        service.store.hooks.set(|_, _| Ok(()));
         assert_eq!(side.save("two three").await, SAVED);
     });
 }
@@ -820,7 +820,7 @@ fn a_send_that_failed_for_good_goes_on_with_the_present_id() {
         let present = side.send_id;
         let failed = DraftSendOutcome::NotSent { send_id: present };
         assert_eq!(side.send(lost, "hello").await, failed);
-        service.hooks.set(|_, _| Ok(()));
+        service.store.hooks.set(|_, _| Ok(()));
         assert_eq!(side.save("hello").await, SAVED);
         let (_, kept) = side.sent(present, "hello").await;
         assert!(!kept);
@@ -848,7 +848,7 @@ fn a_send_that_really_fails_can_be_changed_and_sent_again() {
             changes.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
         );
-        service.hooks.set(|_, _| Ok(()));
+        service.store.hooks.set(|_, _| Ok(()));
         assert_eq!(side.save("hello").await, SAVED);
         let (_, kept) = side.sent(side.send_id, "hello").await;
         assert!(!kept);
@@ -931,7 +931,7 @@ fn a_draft_whose_id_was_sent_is_kept_under_a_new_id() {
             assert_eq!(opened, Err(CoreError::Storage));
             assert_eq!(draft(&service).await, Some((text.into(), used)));
             assert_eq!(earlier.save("still the owner").await, SAVED);
-            service.hooks.set(|_, _| Ok(()));
+            service.store.hooks.set(|_, _| Ok(()));
 
             // Here, and where the app was stopped before the new id was saved.
             let (_other_app, restarted) = app(stopped.path()).await;
@@ -966,7 +966,7 @@ fn a_failed_open_leaves_the_present_owner() {
         assert_eq!(write.await.unwrap(), DraftSaved::Stored);
         fail_at(&service, &[StorePoint::NewId]);
         assert!(service.open_draft(conversation()).await.is_err());
-        service.hooks.set(|_, _| Ok(()));
+        service.store.hooks.set(|_, _| Ok(()));
         assert_eq!(owner.save("mine").await, SAVED);
         assert_eq!(draft(&service).await, Some(("mine".into(), owner.send_id)));
     });
@@ -1000,7 +1000,7 @@ fn an_id_that_is_taken_gives_the_draft_a_new_one_first() {
                 let not_sent = DraftSendOutcome::NotSent { send_id: next };
                 assert_eq!(side.send(next, "mine").await, not_sent);
                 assert_eq!(queued(&service).await.len(), 1);
-                service.hooks.set(|_, _| Ok(()));
+                service.store.hooks.set(|_, _| Ok(()));
             }
             let (_, kept) = side.sent(next, "mine").await;
             assert!(!kept);
@@ -1047,7 +1047,7 @@ fn only_the_save_on_leaving_and_a_send_are_announced() {
         fail_at(&service, &[StorePoint::BeforeWrite]);
         assert_eq!(leave("x".into()).await, Err(CoreError::Storage));
         assert_eq!(changes.try_recv(), Ok(ChatChange::ConversationsChanged));
-        service.hooks.set(|_, _| Ok(()));
+        service.store.hooks.set(|_, _| Ok(()));
 
         let (_, kept) = side.sent(side.send_id, "last words").await;
         assert!(!kept);
@@ -1345,7 +1345,7 @@ fn no_answer_shows_text_in_its_debug_output() {
         seen.push(format!("{:?}", side.sending(side.send_id, marker).await));
         fail_at(&service, &[StorePoint::BeforeWrite, StorePoint::Lookup]);
         seen.push(format!("{:?}", side.sending(side.send_id, marker).await));
-        service.hooks.set(|_, _| Ok(()));
+        service.store.hooks.set(|_, _| Ok(()));
         seen.push(format!("{:?}", side.sending(side.send_id, marker).await));
         seen.push(format!("{:?}", side.sending(side.send_id, " ").await));
         for output in seen {

@@ -368,7 +368,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         };
         let (account, own) = (self.account.clone(), self.self_user_id);
         #[cfg(test)]
-        let hooks = self.hooks.clone();
+        let hooks = self.store.hooks.clone();
         let opened = self.store.run(move |store| {
             let _exclusive = exclusive;
             if !account.may_begin(session) {
@@ -491,7 +491,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         let mut state: OwnedMutexGuard<State> = drafts.state.clone().lock_owned().await;
         let account = self.account.clone();
         #[cfg(test)]
-        let hooks = self.hooks.clone();
+        let hooks = self.store.hooks.clone();
         self.store
             .run(move |store| {
                 let owner = match state.owner(&account, session, ticket, conversation_id) {

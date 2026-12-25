@@ -35,7 +35,7 @@ pub(crate) enum StorePoint {
 pub(crate) type StoreHook =
     Arc<dyn Fn(StorePoint, &mut Store) -> Result<(), StorageError> + Send + Sync>;
 
-/// Can be set on a service that is already shared.
+/// Shared by all clones of a store, so it can be set at any time.
 #[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct StoreHooks(Arc<Mutex<Option<StoreHook>>>);
@@ -62,7 +62,7 @@ pub struct StoreHandle {
     store: Arc<Mutex<Store>>,
     outcome: OpenOutcome,
     #[cfg(test)]
-    before_write: Option<Arc<dyn Fn() -> Result<(), StorageError> + Send + Sync>>,
+    pub(crate) hooks: StoreHooks,
 }
 
 /// The store of a dropped service. Weak, so it does not keep the database open.
@@ -110,17 +110,8 @@ impl StoreHandle {
             store: Arc::new(Mutex::new(store)),
             outcome,
             #[cfg(test)]
-            before_write: None,
+            hooks: StoreHooks::default(),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_write_hook(
-        mut self,
-        hook: Arc<dyn Fn() -> Result<(), StorageError> + Send + Sync>,
-    ) -> Self {
-        self.before_write = Some(hook);
-        self
     }
 
     /// Recovery result for this open, including any rows retained in encrypted originals.
@@ -136,13 +127,11 @@ impl StoreHandle {
         op: impl FnOnce(&mut Store) -> Result<T, StorageError> + Send + 'static,
     ) -> Result<Option<T>, CoreError> {
         #[cfg(test)]
-        let hook = self.before_write.clone();
+        let hooks = self.hooks.clone();
         self.run(move |s| {
             if current() {
                 #[cfg(test)]
-                if let Some(hook) = hook {
-                    hook()?;
-                }
+                hooks.at(StorePoint::BeforeWrite, s)?;
                 op(s).map(Some)
             } else {
                 Ok(None)

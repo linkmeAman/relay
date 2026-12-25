@@ -144,8 +144,6 @@ pub struct ChatService<A: ChatApi, B: AccountApi> {
     /// Told when a conversation write has been queued and has to wait for the store.
     #[cfg(test)]
     pub(crate) write_waiting: Option<tokio::sync::mpsc::UnboundedSender<()>>,
-    #[cfg(test)]
-    pub(crate) hooks: store::StoreHooks,
 }
 
 impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
@@ -167,8 +165,6 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             drafts: None,
             #[cfg(test)]
             write_waiting: None,
-            #[cfg(test)]
-            hooks: store::StoreHooks::default(),
         }
     }
     /// Opening/recovery result, including pending rows requiring salvage from `.corrupt`.
@@ -426,7 +422,7 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
         let pending = pending_send(id, conversation_id, body)?;
         let own = self.self_user_id;
         #[cfg(test)]
-        let hooks = self.hooks.clone();
+        let hooks = self.store.hooks.clone();
         self.store
             .run(move |s| {
                 let queue = |s: &mut relay_storage::Store| {
@@ -556,7 +552,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let service = service(&dir).await;
         let mut changes = service.subscribe_changes();
-        service.hooks.set(|point, _| match point {
+        service.store.hooks.set(|point, _| match point {
             StorePoint::AfterWrite => Err(StorageError::Database),
             _ => Ok(()),
         });
@@ -573,7 +569,7 @@ mod tests {
         for parked in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let service = service(&dir).await;
-            service.hooks.set(move |point, store| match point {
+            service.store.hooks.set(move |point, store| match point {
                 StorePoint::AfterWrite => {
                     confirm(store, parked)?;
                     Err(StorageError::Database)
@@ -597,14 +593,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let service = service(&dir).await;
         let mut changes = service.subscribe_changes();
-        service.hooks.set(|point, _| match point {
+        service.store.hooks.set(|point, _| match point {
             StorePoint::BeforeWrite => Err(StorageError::Database),
             _ => Ok(()),
         });
         let sent = service.send(conversation(), "hello".into()).await;
         assert_eq!(sent, Err(CoreError::Storage));
         assert!(service.pending().await.unwrap().is_empty());
-        service.hooks.set(|point, _| match point {
+        service.store.hooks.set(|point, _| match point {
             StorePoint::BeforeWrite => Ok(()),
             _ => Err(StorageError::Database),
         });
