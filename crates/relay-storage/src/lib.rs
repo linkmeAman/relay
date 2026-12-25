@@ -382,6 +382,10 @@ pub(crate) fn open_keyed_connection(
             None => Connection::open(path),
         }
         .map_err(open_error)?;
+        // SEC-001: SQLCipher writes nothing to the system log. The level holds for the whole process;
+        // only failures of its own start, before any connection exists, can't be silenced here.
+        conn.pragma_update(None, "cipher_log_level", "NONE")
+            .map_err(open_error)?;
         // CE-019/CE-021: rusqlite quotes the raw-key value when issuing PRAGMA key.
         conn.pragma_update(None, "key", key_value.as_str())
             .map_err(open_error)?;

@@ -306,6 +306,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn connections_silence_sqlcipher_even_after_wrong_key_and_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let key = [1; 32];
+        let level = |conn: &rusqlite::Connection| -> String {
+            conn.pragma_query_value(None, "cipher_log_level", |row| row.get(0))
+                .unwrap()
+        };
+
+        let store = Store::open(&path, &key).unwrap();
+        assert_eq!(level(&store.conn), "NONE");
+        let readonly =
+            open_keyed_connection(&path, Some(OpenFlags::SQLITE_OPEN_READ_ONLY), &key).unwrap();
+        assert_eq!(level(&readonly), "NONE");
+        drop(readonly);
+        assert!(matches!(
+            Store::open(&path, &[2; 32]),
+            Err(StorageError::Unreadable)
+        ));
+        assert_eq!(level(&store.conn), "NONE");
+        drop(store);
+
+        let (store, outcome) = open_or_recover(&path, &key).unwrap();
+        assert_eq!(outcome, OpenOutcome::Opened);
+        assert_eq!(level(&store.conn), "NONE");
+        store.conn.pragma_update(None, "user_version", 0).unwrap();
+        drop(store);
+        let (store, outcome) = open_or_recover(&path, &key).unwrap();
+        assert!(matches!(outcome, OpenOutcome::Recovered { .. }));
+        assert_eq!(level(&store.conn), "NONE");
+    }
+
+    #[test]
     fn reset_removes_only_the_marked_database_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("relay-a.db");
