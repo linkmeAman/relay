@@ -625,6 +625,11 @@ class SessionController extends Notifier<SessionState> {
     } finally {
       if (_logoutRun == run) _logoutRun = null;
       if (_signOutRun == run) _signOutRun = null;
+      // Only an unexpected error gets here with `busy` still set: the screen
+      // must offer both buttons again. After a sign-in took over, `busy` is its.
+      if (run == _restoreRun && ref.mounted && state.busy) {
+        state = state.copyWith(busy: false);
+      }
     }
   }
 
@@ -661,8 +666,12 @@ class SessionController extends Notifier<SessionState> {
     final signedOut = engine?.signedOutStream.listen((_) => answer());
     try {
       if (await signOut().timeout(engineSignOutLimit)) return;
-    } on TimeoutException {
-      // The engine is stopped below.
+    } on Object catch (error) {
+      // Out of time, or the call itself failed: the engine is stopped below.
+      debugPrint(
+        'SessionController.logout: the engine did not sign out '
+        '(${error.runtimeType})',
+      );
     } finally {
       inTime = false;
       answer();

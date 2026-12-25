@@ -17,11 +17,15 @@ ProviderContainer _container(
   FakeAuthRepository auth,
   FakeSessionStore store, {
   EngineService? engine,
+  bool Function()? storeMissing,
 }) {
   final container = ProviderContainer(
     overrides: [
       authRepositoryProvider.overrideWithValue(auth),
-      sessionStoreProvider.overrideWithValue(store),
+      sessionStoreProvider.overrideWith((ref) {
+        if (storeMissing?.call() ?? false) throw StateError('no store');
+        return store;
+      }),
       if (engine != null) engineServiceProvider.overrideWithValue(engine),
     ],
   );
@@ -758,6 +762,7 @@ void main() {
       late _NextAccountAuth auth;
       late ProviderContainer container;
       late SessionController controller;
+      var storeMissing = false;
 
       SessionState state() => container.read(sessionControllerProvider);
       int stops() => bridge.calls.where((call) => call == 'shutdown').length;
@@ -781,7 +786,13 @@ void main() {
         addTearDown(() => tester.runAsync(engine.dispose));
         await engine.ensureStarted();
         auth = _NextAccountAuth(stops);
-        container = _container(auth, store, engine: engine);
+        storeMissing = false;
+        container = _container(
+          auth,
+          store,
+          engine: engine,
+          storeMissing: () => storeMissing,
+        );
         controller = container.read(sessionControllerProvider.notifier);
         if (stored) return;
         await login('alice');
@@ -884,17 +895,69 @@ void main() {
         expect(state().status, SessionStatus.signedOut);
       });
 
+      /// The restore-failure screen, with alice's session still in the engine.
+      Future<void> failRestore(WidgetTester tester) async {
+        await signIn(tester, stored: true);
+        auth.failures['restore'] = failure(RelayErrorCode.network);
+        await controller.restore();
+        expect(state().status, SessionStatus.restoreFailed);
+        auth
+          ..failures.clear()
+          ..engineIdentity = sampleSession().identity;
+      }
+
+      testWidgets('goes on when the engine call throws at once', (
+        tester,
+      ) async {
+        await failRestore(tester);
+        store.throwOnReadUrl = true;
+        auth.engineSignOutError = StateError('at once');
+        Object? thrown;
+        unawaited(
+          controller.logout().catchError((Object error) {
+            thrown = error;
+          }),
+        );
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+
+        expect(thrown, isNull);
+        expect(stops(), 1);
+        expect(store.session, isNull);
+        expect(state().status, SessionStatus.signedOut);
+        expect(state().busy, isFalse);
+      });
+
+      testWidgets('that breaks off gives both buttons back', (tester) async {
+        await failRestore(tester);
+        storeMissing = true;
+        container.invalidate(sessionStoreProvider);
+        await expectLater(controller.logout(), throwsA(anything));
+
+        expect(state().status, SessionStatus.restoreFailed);
+        expect(state().failure?.code, RelayErrorCode.network);
+        expect(state().busy, isFalse);
+        expect(store.session, isNotNull);
+
+        // Both work again.
+        storeMissing = false;
+        container.invalidate(sessionStoreProvider);
+        auth.failures['restore'] = failure(RelayErrorCode.storage);
+        await controller.restore();
+        expect(auth.restoreCalls, 2);
+        auth.onLogout = () => auth.engineIdentity = null;
+        await controller.logout();
+        expect(auth.logoutCalls, 1);
+        expect(store.session, isNull);
+        expect(state().status, SessionStatus.signedOut);
+      });
+
       for (final slow in ['session read', 'address read', 'clearing']) {
         testWidgets('wins over a retry during its $slow', (tester) async {
-          await signIn(tester, stored: true);
-          auth.failures['restore'] = failure(RelayErrorCode.network);
-          await controller.restore();
-          expect(state().status, SessionStatus.restoreFailed);
+          await failRestore(tester);
           expect(auth.restoreCalls, 1);
-          auth
-            ..failures.clear()
-            ..engineIdentity = sampleSession().identity
-            ..onLogout = () => auth.engineIdentity = null;
+          auth.onLogout = () => auth.engineIdentity = null;
 
           final gate = Completer<void>();
           switch (slow) {
@@ -950,6 +1013,28 @@ void main() {
         expect(auth.engineSignOutCalls, 0);
         expect(stops(), 0);
         expect(state().status, SessionStatus.signedIn);
+      });
+
+      testWidgets('leaves `busy` to a sign-in that is still under way', (
+        tester,
+      ) async {
+        await signIn(tester);
+        final gate = auth.logoutGate = Completer<void>();
+        unawaited(controller.logout());
+        await tester.pump();
+        final server = auth.loginGate = Completer<void>();
+        final next = login('bob');
+        await tester.pump();
+        expect(state().busy, isTrue);
+
+        gate.complete();
+        await tester.pump();
+        expect(state().busy, isTrue);
+
+        server.complete();
+        await tester.pump();
+        expect(await next, isTrue);
+        expect(state().busy, isFalse);
       });
 
       for (final slow in ['session', 'address']) {
@@ -2440,6 +2525,16 @@ class _NextAccountAuth extends FakeAuthRepository {
 
   final int Function() _stops;
   final List<int> stopsBefore = [];
+
+  /// Thrown by the engine's sign-out itself, not by its future.
+  Error? engineSignOutError;
+
+  @override
+  Future<void> signOutRunningEngine() {
+    final error = engineSignOutError;
+    if (error != null) throw error;
+    return super.signOutRunningEngine();
+  }
 
   void _note() {
     if (engineSignOutCalls > 0) stopsBefore.add(_stops());
