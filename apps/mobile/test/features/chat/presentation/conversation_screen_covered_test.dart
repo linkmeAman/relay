@@ -1700,6 +1700,65 @@ void main() {
       });
     }
 
+    testWidgets('CI-93 without movement the reading place stays too', (
+      tester,
+    ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final reading = rig.readingPlace();
+      await rig.openInfo();
+      rig.setHistory(43);
+      await rig.quiet();
+      await rig.pop();
+      rig.expectReadingPlace(reading);
+      expect(rig.marks, [_long], reason: rig.trace);
+    });
+
+    testWidgets('CI-93 a change that moves nothing leaves no trace: later the '
+        'user scrolls freely', (tester) async {
+      List<ChatMessage> read(ChatMessageStatus status) {
+        final [newest, second, ...rest] = _history(_long);
+        return [
+          newest,
+          message(
+            id: second.id,
+            text: second.text,
+            sequence: second.sequence,
+            at: second.sentAt,
+            status: status,
+          ),
+          ...rest,
+        ];
+      }
+
+      final rig = await _openApp(
+        tester,
+        messages: _long,
+        beforeOpen: (repository) =>
+            repository.messages['c-1'] = read(ChatMessageStatus.sent),
+      );
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final reading = rig.readingPlace();
+      await rig.openInfo();
+      rig.repository.setMessages('c-1', read(ChatMessageStatus.read));
+      await rig.quiet();
+      await rig.pop();
+      rig.expectReadingPlace(reading);
+
+      rig.position.jumpTo(rig.position.maxScrollExtent);
+      await tester.pump();
+      final further = rig.readingPlace();
+      await rig.quiet();
+      rig.expectReadingPlace(further);
+    });
+
     testWidgets('CI-05 a send that ends under the page still goes to the '
         'bottom, whatever was being read', (tester) async {
       final rig = await _openApp(tester, messages: _long);

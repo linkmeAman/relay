@@ -18,6 +18,7 @@ import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/chat/application/chat_providers.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
+import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/services/engine/engine_service.dart';
 import 'package:relay/services/secure_storage/database_key_store.dart';
@@ -297,7 +298,8 @@ void main() {
         await app.session.logout();
         await app.login();
         await tester.pumpAndSettle();
-        await _openChat(tester);
+        // No frame ran between the two sessions, so the chat is still open.
+        expect(find.byType(ConversationScreen), findsOneWidget);
         expect(_composerText(tester), isEmpty);
         await tester.enterText(find.byType(TextField), 'Hello again');
         await tester.pump();

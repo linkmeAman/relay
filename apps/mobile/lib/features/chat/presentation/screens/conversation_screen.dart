@@ -137,6 +137,8 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
         if (!mounted || check != _check || _isCovered) return;
+        // From here on the user scrolls: nothing older may move the list.
+        if (!_restoreScheduled) _readingPlace = null;
         final lifecycle = WidgetsBinding.instance.lifecycleState;
         final resumed =
             lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -180,14 +182,27 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     return list.size.height - bottom.dy;
   }
 
-  /// Called when the timeline has changed and its rows have not yet.
-  void _keepReadingPlace() {
+  /// Called when the timeline has changed and its rows have not yet. Only a
+  /// message that gets another row needs to be brought back.
+  void _keepReadingPlace(
+    ConversationTimeline? before,
+    ConversationTimeline? after,
+  ) {
     if (_readingPlace != null || !_isCovered) return;
     if (!_scroll.hasClients || _scroll.position.pixels < _bottomSlop) return;
     final sequence = _highestVisible();
+    final row = _rowOf(sequence, after);
+    if (row < 0 || row == _rowOf(sequence, before)) return;
     final fromBottom = _fromBottom(sequence);
     if (fromBottom != null) _readingPlace = (sequence, fromBottom);
   }
+
+  /// The row of the message with [sequence], or -1.
+  static int _rowOf(int sequence, ConversationTimeline? timeline) =>
+      timeline?.entries.indexWhere(
+        (entry) => entry is TimelineBubble && entry.item.sequence == sequence,
+      ) ??
+      -1;
 
   void _scheduleRestore() {
     if (_restoreScheduled) return;
@@ -217,13 +232,9 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       return;
     }
     // Pushed out of the part that is laid out: look one screen further up.
-    final entries = ref.read(timelineProvider(widget.conversationId)).value;
-    final exists =
-        entries?.entries.any(
-          (entry) => entry is TimelineBubble && entry.item.sequence == sequence,
-        ) ??
-        false;
-    if (!exists || position.pixels >= position.maxScrollExtent) {
+    final timeline = ref.read(timelineProvider(widget.conversationId)).value;
+    if (_rowOf(sequence, timeline) < 0 ||
+        position.pixels >= position.maxScrollExtent) {
       _readingPlace = null;
       return;
     }
@@ -355,8 +366,8 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
         _checkAfterFrame();
       },
     );
-    ref.listen(timelineProvider(widget.conversationId), (_, _) {
-      _keepReadingPlace();
+    ref.listen(timelineProvider(widget.conversationId), (before, after) {
+      _keepReadingPlace(before?.value, after.value);
       _scheduleMeasure();
     });
     final router = GoRouter.maybeOf(context);
