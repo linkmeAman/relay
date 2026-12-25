@@ -18,7 +18,13 @@ pub use account::{
     ports::AccountApi,
     session::{SessionEvent, SessionIdentity, StoredSession},
 };
-pub use chat::{ChatService, Me, network::NetworkChatApi, ports::ChatApi, store::StoreHandle};
+pub use chat::{
+    ChatService, Me,
+    drafts::{DraftRefused, DraftSaveOutcome, DraftSendOutcome, DraftTicket, OpenedDraft},
+    network::NetworkChatApi,
+    ports::ChatApi,
+    store::StoreHandle,
+};
 pub use chat_runtime::{
     ConfirmedMessage, ConversationOverview, ConversationRow, OpenOutcome, PendingSend,
     PendingStatus, PreviewKind, PreviewState, ReceiptCursors, ReportedCursors,

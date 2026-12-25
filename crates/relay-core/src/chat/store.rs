@@ -17,13 +17,52 @@ impl From<StorageError> for CoreError {
     }
 }
 
+/// Where a test can hold, watch or break a command that queues or keeps text.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StorePoint {
+    BeforeWrite,
+    /// The write is committed; an error here is one that comes too late.
+    AfterWrite,
+    Lookup,
+    /// Before the stored draft is read for the next send.
+    ReadDraft,
+    /// Before a stored draft is saved under a new id.
+    NewId,
+}
+
+#[cfg(test)]
+pub(crate) type StoreHook =
+    Arc<dyn Fn(StorePoint, &mut Store) -> Result<(), StorageError> + Send + Sync>;
+
+/// Shared by all clones of a store, so it can be set at any time.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct StoreHooks(Arc<Mutex<Option<StoreHook>>>);
+
+#[cfg(test)]
+impl StoreHooks {
+    pub(crate) fn set(
+        &self,
+        hook: impl Fn(StorePoint, &mut Store) -> Result<(), StorageError> + Send + Sync + 'static,
+    ) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
+    }
+
+    pub(crate) fn at(&self, point: StorePoint, store: &mut Store) -> Result<(), StorageError> {
+        // Not held during the call: a hook may wait while the test sets the next one.
+        let hook = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        hook.map_or(Ok(()), |hook| hook(point, store))
+    }
+}
+
 /// Encrypted SQLite store, with every operation off the async worker threads.
 #[derive(Clone)]
 pub struct StoreHandle {
     store: Arc<Mutex<Store>>,
     outcome: OpenOutcome,
     #[cfg(test)]
-    before_write: Option<Arc<dyn Fn() -> Result<(), StorageError> + Send + Sync>>,
+    pub(crate) hooks: StoreHooks,
 }
 
 /// The store of a dropped service. Weak, so it does not keep the database open.
@@ -71,17 +110,8 @@ impl StoreHandle {
             store: Arc::new(Mutex::new(store)),
             outcome,
             #[cfg(test)]
-            before_write: None,
+            hooks: StoreHooks::default(),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_write_hook(
-        mut self,
-        hook: Arc<dyn Fn() -> Result<(), StorageError> + Send + Sync>,
-    ) -> Self {
-        self.before_write = Some(hook);
-        self
     }
 
     /// Recovery result for this open, including any rows retained in encrypted originals.
@@ -97,13 +127,11 @@ impl StoreHandle {
         op: impl FnOnce(&mut Store) -> Result<T, StorageError> + Send + 'static,
     ) -> Result<Option<T>, CoreError> {
         #[cfg(test)]
-        let hook = self.before_write.clone();
+        let hooks = self.hooks.clone();
         self.run(move |s| {
             if current() {
                 #[cfg(test)]
-                if let Some(hook) = hook {
-                    hook()?;
-                }
+                hooks.at(StorePoint::BeforeWrite, s)?;
                 op(s).map(Some)
             } else {
                 Ok(None)

@@ -12,8 +12,8 @@ use relay_storage::{
 use std::path::{Path, PathBuf};
 
 const KEY: [u8; 32] = [41; 32];
-const QUEUED: DraftSent = DraftSent::Queued { draft_kept: false };
-const ALREADY_SENT: DraftSent = DraftSent::AlreadySent { draft_kept: false };
+const QUEUED: DraftSent = DraftSent::Queued;
+const ALREADY_SENT: DraftSent = DraftSent::AlreadySent;
 
 fn id(n: u64) -> String {
     format!("00000000-0000-0000-0000-{n:012x}")
@@ -394,10 +394,7 @@ fn a_send_leaves_other_text_with_the_same_id_alone() {
     let (_dir, _path, mut store) = new_store();
     save(&store, &draft(1, "new"));
     let old = message(1, "old");
-    assert_eq!(
-        queue(&mut store, &old),
-        DraftSent::Queued { draft_kept: true }
-    );
+    assert_eq!(queue(&mut store, &old), DraftSent::Queued);
     assert_eq!(
         store.draft(chat(1), session(1)).unwrap(),
         Some(draft(1, "new"))
@@ -412,7 +409,7 @@ fn a_send_leaves_other_text_with_the_same_id_alone() {
         for saved in [Some(b"old".as_slice()), None] {
             assert_eq!(
                 store.queue_draft(session(1), &old, saved, own()).unwrap(),
-                DraftSent::AlreadySent { draft_kept: true }
+                DraftSent::AlreadySent
             );
             assert_eq!(
                 store.draft(chat(1), session(1)).unwrap(),
@@ -538,6 +535,33 @@ fn the_peers_message_with_the_same_id_does_not_count_as_sent() {
         .upsert_confirmed(&confirmed(peer(), send_id(1), "hello"), own())
         .unwrap();
     assert_eq!(queue(&mut store, &message(1, "hello")), QUEUED);
+}
+
+#[test]
+fn a_send_is_found_while_it_waits_and_after_its_confirmation() {
+    let (_dir, _path, mut store) = new_store();
+    let look_up = |store: &Store, chat_number: u64, text: &str| {
+        let sent = store.own_send(send_id(1), chat(chat_number), text.as_bytes(), own());
+        sent.unwrap()
+    };
+    assert_eq!(look_up(&store, 1, "hello"), None);
+    // The other person's message with the same id is not this user's send.
+    let theirs = confirmed(peer(), send_id(1), "hello");
+    store.apply_batch(&[theirs], EventSeq(1), own()).unwrap();
+    assert_eq!(look_up(&store, 1, "hello"), None);
+
+    store.enqueue(&message(1, "hello")).unwrap();
+    assert_eq!(look_up(&store, 1, "hello"), Some(true));
+    assert_eq!(look_up(&store, 1, "other"), Some(false));
+    assert_eq!(look_up(&store, 2, "hello"), Some(false));
+
+    let mut mine = confirmed(own(), send_id(1), "hello");
+    mine.id = id(0x1002).parse().unwrap();
+    mine.sequence_number = SequenceNumber(2);
+    store.apply_batch(&[mine], EventSeq(2), own()).unwrap();
+    assert!(store.list_in_creation_order().unwrap().is_empty());
+    assert_eq!(look_up(&store, 1, "hello"), Some(true));
+    assert_eq!(look_up(&store, 1, "other"), Some(false));
 }
 
 #[test]

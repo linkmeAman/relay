@@ -5,6 +5,7 @@ use crate::{
     account::session::{SessionSnapshot, SessionStamp},
     chat::{
         Me,
+        drafts::Drafts,
         local_drafts::{ChatConfig, LocalDrafts, SharedConfig},
         store::RetiredStore,
         sync_driver::{CHAT_CHANGE_CAPACITY, ChatChange},
@@ -78,6 +79,9 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
     /// Told when an open finds the retired store still busy.
     #[cfg(test)]
     barrier_blocked: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    /// Lets the clean-up of drafts fail at the next open.
+    #[cfg(test)]
+    pub(crate) begin_fails: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +115,8 @@ impl<B: AccountApi> ChatRuntime<B> {
             me_delete_hook: None,
             #[cfg(test)]
             barrier_blocked: None,
+            #[cfg(test)]
+            begin_fails: false,
         }
     }
 
@@ -284,6 +290,8 @@ impl<B: AccountApi> ChatRuntime<B> {
         }
         let exclusive = self.recovery.clone().lock_owned().await;
         let opening_account = account.clone();
+        #[cfg(test)]
+        let begin_fails = std::mem::take(&mut self.begin_fails);
         let opened = tokio::task::spawn_blocking(move || {
             // Recovery cannot be aborted; retain serialization after caller cancellation.
             let _exclusive = exclusive;
@@ -292,22 +300,25 @@ impl<B: AccountApi> ChatRuntime<B> {
             let (mut store, outcome) = relay_storage::open_or_recover(&recovery_path, &key)?;
             // A sign-out that has begun keeps its mark. It writes the mark under the lock
             // held here, so it can't begin unseen between this question and the clean-up.
-            if opening_account.may_begin(stamp) {
-                // A failure leaves the mark, which hides the drafts, and the chats still open.
-                let _ = store.begin_session(stamp.identity.session_id);
-            }
-            Ok::<_, CoreError>((store, outcome))
+            let may_begin = opening_account.may_begin(stamp);
+            #[cfg(test)]
+            let may_begin = may_begin && !begin_fails;
+            // A failure leaves the mark, which hides the drafts, and the chats still open.
+            // Opening a draft tries again.
+            let begun = may_begin && store.begin_session(stamp.identity.session_id).is_ok();
+            Ok::<_, CoreError>((store, outcome, begun))
         })
         .await
         .map_err(|_| CoreError::Internal);
         if account.active_stamp().await.ok() != Some(stamp) {
             return Err(CoreError::NotSignedIn);
         }
-        let (store, outcome) = opened??;
+        let (store, outcome, begun) = opened??;
         let store = StoreHandle::from_opened(store, outcome);
         let service = Arc::new(
             ChatService::new(api, account.clone(), stamp.identity.user_id, store)
-                .with_changes(self.changes.clone()),
+                .with_changes(self.changes.clone())
+                .with_drafts(Drafts::new(stamp, self.recovery.clone(), begun)),
         );
         if account
             .pending_me_clear_for(stamp.identity.user_id)

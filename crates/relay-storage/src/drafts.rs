@@ -53,16 +53,9 @@ pub enum DraftSaved {
 #[must_use]
 pub enum DraftSent {
     /// The message is queued.
-    Queued {
-        /// A draft with the same id but other text stays. It needs a new id: this one is
-        /// used now.
-        draft_kept: bool,
-    },
+    Queued,
     /// An earlier attempt had already stored this message; nothing was queued.
-    AlreadySent {
-        /// As for [`DraftSent::Queued`].
-        draft_kept: bool,
-    },
+    AlreadySent,
     /// The id belongs to a message of this user that is not known to be this one: its text
     /// or conversation differs, or its text is withheld (ADR-022). Nothing changed. The
     /// draft needs a new id, and must be saved with it before the next attempt.
@@ -186,8 +179,8 @@ impl Store {
     /// the user may have typed on since the save. After a save with an unknown result, read
     /// the draft first and pass its text. A repeated send passes the same `saved` again.
     ///
-    /// When a draft stays with the same id (`draft_kept`), save it under a new id before
-    /// anything else. An interruption can prevent that, so a draft found later with the id
+    /// Any other draft stays. Read it afterwards: if it has the id of `send`, which is used
+    /// now, save it under a new id before anything else. An interruption can prevent that, so a draft found later with the id
     /// of a stored message gets a new id too. Never drop it, also when its text looks like
     /// that message: the draft a send was made from is already gone, in the same transaction.
     ///
@@ -213,7 +206,13 @@ impl Store {
         if ended {
             return Ok(DraftSent::SessionEnded);
         }
-        let already_sent = match stored_send(&tx, send, self_user_id)? {
+        let already_sent = match stored_send(
+            &tx,
+            send.client_message_id,
+            send.conversation_id,
+            &send.body,
+            self_user_id,
+        )? {
             Some(false) => return Ok(DraftSent::IdTaken),
             Some(true) => true,
             None => {
@@ -228,26 +227,35 @@ impl Store {
             "DELETE FROM drafts WHERE conversation_id = ?1 AND session_id = ?2 AND send_id = ?3 AND body = ?4",
             params![conversation_id, session_id, send_id, saved],
         )?;
-        let draft_kept = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM drafts WHERE conversation_id = ?1 AND session_id = ?2 AND send_id = ?3)",
-            params![conversation_id, session_id, send_id],
-            |r| r.get(0),
-        )?;
         tx.commit()?;
         Ok(if already_sent {
-            DraftSent::AlreadySent { draft_kept }
+            DraftSent::AlreadySent
         } else {
-            DraftSent::Queued { draft_kept }
+            DraftSent::Queued
         })
+    }
+    /// Looks up this user's queued or confirmed message with this id: `None` when there is
+    /// none, otherwise whether it is known to be this very message. A parked message has no
+    /// text to compare (ADR-022), so it never counts as the same.
+    ///
+    /// Queueing can report an error after its commit. This tells whether the message is there.
+    pub fn own_send(
+        &self,
+        id: ClientMessageId,
+        conversation_id: ConversationId,
+        body: &[u8],
+        self_user_id: UserId,
+    ) -> Result<Option<bool>, StorageError> {
+        stored_send(&self.conn, id, conversation_id, body, self_user_id)
     }
 }
 
-/// Whether this user's queued or confirmed message with the id of `send` is that same
-/// message; `None` when there is none. A parked message has no text to compare (ADR-022), so
-/// it never counts as the same.
+/// See [`Store::own_send`].
 fn stored_send(
     conn: &Connection,
-    send: &PendingSend,
+    id: ClientMessageId,
+    conversation_id: ConversationId,
+    body: &[u8],
     self_user_id: UserId,
 ) -> Result<Option<bool>, StorageError> {
     Ok(conn
@@ -257,9 +265,9 @@ fn stored_send(
              SELECT conversation_id = ?2 AND NOT parked AND body = ?3 FROM messages WHERE client_message_id = ?1 AND sender_id = ?4 \
              LIMIT 1",
             params![
-                send.client_message_id.to_string(),
-                send.conversation_id.to_string(),
-                send.body,
+                id.to_string(),
+                conversation_id.to_string(),
+                body,
                 self_user_id.to_string()
             ],
             |r| r.get(0),
@@ -327,7 +335,7 @@ mod tests {
             store
                 .queue_draft(id(2), &send, Some(&send.body), id(9))
                 .unwrap(),
-            DraftSent::Queued { draft_kept: false }
+            DraftSent::Queued
         );
         assert_eq!(store.draft(id(1), id(2)).unwrap(), None);
     }

@@ -2992,10 +2992,10 @@ mod tests {
 
                 let write_attempts = Arc::new(AtomicUsize::new(0));
                 let write_attempts_hook = write_attempts.clone();
-                let store = store.with_write_hook(Arc::new(move || {
+                store.hooks.set(move |_, _| {
                     write_attempts_hook.fetch_add(1, Ordering::SeqCst);
                     Err(StorageError::Database)
-                }));
+                });
 
                 let req1 = "019b0000-0000-7000-8000-000000000011".to_string();
                 let (tx, rx) = mpsc::channel(8);
