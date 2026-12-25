@@ -165,6 +165,26 @@ void main() {
       expect(find.text('That handle is taken'), findsOneWidget);
     });
 
+    testWidgets('only an error asks for more room when scrolled into view', (
+      tester,
+    ) async {
+      EdgeInsets room() =>
+          tester.widget<TextField>(find.byType(TextField)).scrollPadding;
+      Widget field(String? error) => RelayTextField(
+        label: 'Handle',
+        error: error,
+        controller: TextEditingController(),
+      );
+      await tester.pumpWidget(harness(field(null)));
+      expect(room(), const TextField().scrollPadding);
+
+      await tester.pumpWidget(harness(field('That handle is taken')));
+      expect(
+        room().bottom,
+        greaterThan(const TextField().scrollPadding.bottom),
+      );
+    });
+
     testWidgets('an error is an icon plus text, never color alone', (
       tester,
     ) async {
