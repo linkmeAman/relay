@@ -4,7 +4,9 @@
 mod common;
 
 use relay_domain::SequenceNumber;
-use relay_storage::{PendingSend, PendingStatus, SCHEMA_VERSION, StorageError, Store};
+use relay_storage::{
+    Draft, DraftSaved, PendingSend, PendingStatus, SCHEMA_VERSION, StorageError, Store,
+};
 
 const KEY: [u8; 32] = [21; 32];
 const BOB: &str = "00000000-0000-0000-0000-00000000000c";
@@ -413,6 +415,62 @@ fn an_upgrade_leaves_the_start_of_every_chat_unknown_and_keeps_the_rest() {
             .query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))
             .unwrap();
         assert_eq!(drafts, i64::from(from == 4), "v{from}");
+    }
+}
+
+/// ADR-061: an upgrade changes nothing about a sign-out that broke off before it, and a
+/// sign-out can be the first to open an old database.
+#[test]
+fn a_sign_out_before_or_right_after_an_upgrade_still_counts() {
+    let chat = BOB.parse().unwrap();
+    // The session that wrote the draft of version 4.
+    let session = DAN.parse().unwrap();
+    let draft = Draft {
+        conversation_id: chat,
+        session_id: session,
+        body: b"late".to_vec(),
+        send_id: "00000000-0000-0000-0000-000000000402".parse().unwrap(),
+    };
+    for (sql, from) in historical() {
+        for marked_before in [true, false] {
+            let case = format!("v{from}, marked before: {marked_before}");
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.db");
+            fixture(&path, &sql, from);
+            if marked_before {
+                raw(&path)
+                    .execute(
+                        "INSERT INTO settings (key, value) VALUES ('signed_out_session', ?1)",
+                        [DAN],
+                    )
+                    .unwrap();
+            }
+            let mut store = Store::open(&path, &KEY).unwrap();
+            if !marked_before {
+                assert!(store.end_session(session, || true).unwrap(), "{case}");
+            }
+            assert_eq!(store.draft(chat, session).unwrap(), None, "{case}");
+            assert_eq!(
+                store.save_draft(&draft).unwrap(),
+                DraftSaved::SessionEnded,
+                "{case}"
+            );
+            drop(store);
+            assert_eq!(version(&path), SCHEMA_VERSION, "{case}");
+
+            // The same session is restored: it starts without the old draft.
+            let mut store = Store::open(&path, &KEY).unwrap();
+            store.begin_session(session).unwrap();
+            assert_eq!(store.draft(chat, session).unwrap(), None, "{case}");
+            assert_eq!(
+                store.save_draft(&draft).unwrap(),
+                DraftSaved::Stored,
+                "{case}"
+            );
+            assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
+            drop(store);
+            assert_eq!(starts(&path), [None, None], "{case}");
+        }
     }
 }
 
