@@ -628,7 +628,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get signInCreateAccount => 'New here? Create account';
 
   @override
-  String get signInEnterCode => 'Enter email code';
+  String get signInEnterCode => 'Verify email';
 
   @override
   String get bannerVerifiedSignIn => 'Email verified. Sign in to continue.';

@@ -8,11 +8,13 @@ import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_banner.dart';
+import 'package:relay/core/ui/components/relay_code_field.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
 import 'package:relay/features/auth/presentation/screens/sign_in_screen.dart';
+import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/features/auth/presentation/widgets/server_sheet.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
@@ -51,9 +53,13 @@ class _App {
             verified: state.uri.queryParameters[AppRoutes.verifiedParam] == '1',
           ),
         ),
+        GoRoute(
+          path: AppRoutes.verifyEmail,
+          name: AppRoutes.verifyEmailName,
+          builder: (context, state) => const VerifyEmailScreen(),
+        ),
         for (final (path, name) in [
           (AppRoutes.signUp, AppRoutes.signUpName),
-          (AppRoutes.verifyEmail, AppRoutes.verifyEmailName),
           (AppRoutes.forgotPassword, AppRoutes.forgotPasswordName),
         ])
           GoRoute(
@@ -296,7 +302,7 @@ void main() {
     RelayErrorCode.rateLimited,
     RelayErrorCode.internal,
   ]) {
-    testWidgets('code entry and resend are offered after ${code?.wire}', (
+    testWidgets('one Verify email entry is offered after ${code?.wire}', (
       tester,
     ) async {
       final app = _App(
@@ -313,16 +319,19 @@ void main() {
         );
       }
 
-      for (final label in ['Enter email code', 'Send a new code']) {
-        await tester.ensureVisible(find.text(label));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text(label));
-        await tester.pumpAndSettle();
-        expect(app.location, AppRoutes.verifyEmail);
-        expect(app.router.canPop(), isTrue);
-        app.router.pop();
-        await tester.pumpAndSettle();
-      }
+      expect(find.text('Verify email'), findsOneWidget);
+      expect(find.text('Enter email code'), findsNothing);
+      expect(find.text('Send a new code'), findsNothing);
+
+      await tester.ensureVisible(find.text('Verify email'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Verify email'));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.verifyEmail);
+      expect(app.router.canPop(), isTrue);
+      // Entering a code and asking for one are both there at once.
+      expect(find.byType(RelayCodeField), findsOneWidget);
+      expect(find.text('Send me a code').hitTestable(), findsOneWidget);
     });
   }
 
@@ -568,9 +577,9 @@ void main() {
     app.router.pop();
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.text('Enter email code'));
+    await tester.ensureVisible(find.text('Verify email'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Enter email code'));
+    await tester.tap(find.text('Verify email'));
     await tester.pumpAndSettle();
     expect(app.location, AppRoutes.verifyEmail);
     app.router.pop();

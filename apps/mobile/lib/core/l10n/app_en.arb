@@ -826,7 +826,7 @@
   "@signInCreateAccount": {
     "description": "Moves from Sign in to sign-up (design/13 §5)."
   },
-  "signInEnterCode": "Enter email code",
+  "signInEnterCode": "Verify email",
   "@signInEnterCode": {
     "description": "Opens Verify email from Sign in and from the reset success state; always offered (design/13 §5, §8)."
   },

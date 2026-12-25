@@ -157,8 +157,8 @@ no account yet.
 
 1. **Open sign-in:** from Welcome, tap **I already have an account**.
    - **Expected:** "Welcome back" over "Sign in with your username.", with
-     **Sign in**, "Forgot password?", "New here? Create account", "Enter email
-     code" and "Send a new code".
+     **Sign in**, "Forgot password?", "New here? Create account" and "Verify
+     email".
    - **Result:** [ ] Pass [ ] Fail
 2. **Wrong password:** enter `<handle A>` and `<sign-up password A>`, tap
    **Sign in**.
@@ -201,7 +201,7 @@ seen on a device holding an A session; step 6 puts it back into B.
    of at least 10 characters, then tap **Set new password**.
    - **Expected:** "Password updated" over "Password updated. If you haven't
      verified your email, enter a verification code and choose your sign-in
-     password to finish.", with **Sign in** and **Enter email code** buttons.
+     password to finish.", with **Sign in** and **Verify email** buttons.
    - **Result:** [ ] Pass [ ] Fail
 5. **Old and new password:** on phone 1, sign in with the old password, then
    the new one.
