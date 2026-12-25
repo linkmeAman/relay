@@ -2,7 +2,7 @@
 
 mod support;
 
-use relay_core::{AccountService, CoreError, HttpErrorCode, SessionEvent};
+use relay_core::{AccountService, CoreError, HttpErrorCode, SessionEvent, StoredSession};
 use support::{Fake, login_response, stored};
 
 #[tokio::test]
@@ -150,6 +150,45 @@ async fn failed_logout_clears_session_and_current_device_revoke_still_signs_out(
     service.restore(stored("saved-refresh")).await.unwrap();
     service.revoke_device(stored("").device_id).await.unwrap();
     assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
+}
+
+/// The first call waits behind a restore that puts the next session in place (ADR-061).
+#[tokio::test]
+async fn a_late_logout_for_an_ended_session_leaves_the_next_one_alone() {
+    let api = Fake::default();
+    let service = AccountService::new(api.clone());
+    let ended = stored("ended");
+    let next = StoredSession {
+        session_id: "00000000-0000-0000-0000-000000000004".parse().unwrap(),
+        ..stored("next")
+    };
+    service.restore(ended.clone()).await.unwrap();
+    let (mut accepted, release) = api.gate_refresh();
+    let mut restoring = std::pin::pin!(service.restore(next.clone()));
+    let mut late = std::pin::pin!(service.logout_session(ended.session_id));
+    tokio::select! {
+        biased;
+        _ = &mut restoring => panic!("the restore did not wait"),
+        _ = &mut late => panic!("the logout did not wait"),
+        started = support::within("the refresh", accepted.recv()) => started.unwrap(),
+    };
+    release.send(()).unwrap();
+    let (restored, late) = support::within("both", async { tokio::join!(restoring, late) }).await;
+    restored.unwrap();
+    assert_eq!(late, Err(CoreError::NotSignedIn));
+    assert_eq!(service.whoami().await.unwrap().session_id, next.session_id);
+    assert!(matches!(
+        &*service.session_stream().borrow(),
+        SessionEvent::Rotated(_)
+    ));
+    assert!(!api.calls().iter().any(|call| call.starts_with("revoke")));
+
+    // The session it means is signed out, and a repeat has nothing left to do.
+    service.logout_session(next.session_id).await.unwrap();
+    assert_eq!(service.whoami().await, Err(CoreError::NotSignedIn));
+    service.logout_session(next.session_id).await.unwrap();
+    let revokes = api.calls().into_iter().filter(|c| c.starts_with("revoke"));
+    assert_eq!(revokes.count(), 1);
 }
 
 #[tokio::test]
