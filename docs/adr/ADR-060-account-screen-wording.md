@@ -1,6 +1,6 @@
 # ADR-060: Account Screens Say "Username" and Offer One "Verify Email" Entry
 
-- **Status:** Proposed
+- **Status:** Accepted (by the project owner, 2026-12-25)
 - **Date:** 2026-12-25
 - **Deciders:** project owner
 - **Supersedes:** ADR-050 and ADR-051, only in the wording clauses listed below
