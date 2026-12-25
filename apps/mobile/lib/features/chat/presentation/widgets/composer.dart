@@ -53,18 +53,20 @@ class _ComposerState extends ConsumerState<Composer> {
   void _onChanged() => _composer.edit(_text.text);
 
   Future<void> _send() async {
-    final l10n = AppLocalizations.of(context);
     RelayHaptics.sent();
     final result = await _composer.send(_text.text);
-    if (!mounted) return;
-    switch (result) {
-      case SendSucceeded():
-        widget.onSent?.call();
-      case SendFailed(:final failure):
-        RelaySnackbar.show(context, message: relayFailureText(l10n, failure));
-      case SendSkipped():
-        break;
-    }
+    if (mounted && result is SendSucceeded) widget.onSent?.call();
+  }
+
+  /// Says why a send failed, also when an earlier screen of this chat sent it.
+  /// Only a failure that arrives while this screen is open gets here.
+  void _showFailure() {
+    final failure = _composer.takeFailure();
+    if (failure == null) return;
+    RelaySnackbar.show(
+      context,
+      message: relayFailureText(AppLocalizations.of(context), failure),
+    );
   }
 
   /// Follows a change that didn't come from the field: sent text was removed,
@@ -89,6 +91,9 @@ class _ComposerState extends ConsumerState<Composer> {
       composer.select((state) => state.text),
       (_, text) => _show(text),
     );
+    ref.listen(composer.select((state) => state.failure), (_, failure) {
+      if (failure != null) _showFailure();
+    });
     final ComposerState(:text, :sending) = ref.watch(composer);
     final bytes = ComposerController.byteLength(text);
     final tooLong = bytes > ComposerController.maxBytes;

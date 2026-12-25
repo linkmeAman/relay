@@ -337,6 +337,119 @@ void main() {
       expect(_composerText(tester), 'Something else');
     });
 
+    testWidgets('text deleted and typed again while a send runs is kept', (
+      tester,
+    ) async {
+      final repository = _twoChats()..sendGate = Completer<void>();
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello');
+      await _send(tester);
+      await _type(tester, '');
+      await _type(tester, 'Hello again');
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+
+      expect(repository.sentTexts, ['Hello']);
+      expect(_composerText(tester), 'Hello again');
+    });
+
+    testWidgets('the same text typed again while a send runs is kept', (
+      tester,
+    ) async {
+      final repository = _twoChats()..sendGate = Completer<void>();
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello');
+      await _send(tester);
+      await _type(tester, 'Hell');
+      await _type(tester, 'Hello');
+      await _leave(tester);
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+      await _open(tester, 'alice');
+
+      expect(repository.sentTexts, ['Hello']);
+      expect(_composerText(tester), 'Hello');
+    });
+
+    testWidgets('a send that fails after coming back says so once', (
+      tester,
+    ) async {
+      final repository = _twoChats()
+        ..sendGate = Completer<void>()
+        ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello there');
+      await _send(tester);
+      await _leave(tester);
+      await _open(tester, 'alice');
+      expect(find.byType(SnackBar), findsNothing);
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.text("Your local data couldn't be opened. Try again."),
+        ),
+        findsOneWidget,
+      );
+      expect(_composerText(tester), 'Hello there');
+
+      // Nothing waits behind it, and coming back doesn't repeat it.
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      await _leave(tester);
+      await _open(tester, 'alice');
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('a send that fails with no chat open shows no message', (
+      tester,
+    ) async {
+      final repository = _twoChats()
+        ..sendGate = Completer<void>()
+        ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
+      await _pump(tester, AppRoutes.chats, repository: repository);
+
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello there');
+      await _send(tester);
+      await _leave(tester);
+      repository.sendGate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      await _open(tester, 'alice');
+
+      expect(find.byType(SnackBar), findsNothing);
+      expect(_composerText(tester), 'Hello there');
+    });
+
+    testWidgets('each failed send says so, in the same chat again', (
+      tester,
+    ) async {
+      final repository = _twoChats()
+        ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
+      await _pump(tester, AppRoutes.chats, repository: repository);
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello there');
+
+      for (var i = 0; i < 2; i += 1) {
+        await _send(tester);
+        await tester.pumpAndSettle();
+        expect(find.byType(SnackBar), findsOneWidget);
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        expect(find.byType(SnackBar), findsNothing);
+      }
+    });
+
     testWidgets('each chat keeps its own text', (tester) async {
       await _pump(tester, AppRoutes.chats, repository: _twoChats());
 
@@ -380,16 +493,18 @@ void main() {
       expect(_composerText(tester), 'For Alice');
     });
 
-    testWidgets('only spaces are not kept', (tester) async {
-      await _pump(tester, AppRoutes.chats, repository: _twoChats());
+    for (final (name, text) in [('spaces', '   '), ('line breaks', '\n \n')]) {
+      testWidgets('only $name are not kept', (tester) async {
+        await _pump(tester, AppRoutes.chats, repository: _twoChats());
 
-      await _open(tester, 'alice');
-      await _type(tester, '   ');
-      await _leave(tester);
-      await _open(tester, 'alice');
+        await _open(tester, 'alice');
+        await _type(tester, text);
+        await _leave(tester);
+        await _open(tester, 'alice');
 
-      expect(_composerText(tester), isEmpty);
-    });
+        expect(_composerText(tester), isEmpty);
+      });
+    }
 
     testWidgets('text the user deleted does not come back', (tester) async {
       await _pump(tester, AppRoutes.chats, repository: _twoChats());

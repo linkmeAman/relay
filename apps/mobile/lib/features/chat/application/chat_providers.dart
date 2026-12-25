@@ -274,11 +274,12 @@ final class SendSkipped extends SendResult {
   const SendSkipped();
 }
 
-/// What one conversation's composer holds (UID-035): the unsent text and, while
-/// a send runs, the text that was submitted. It is message text, so it stays in
-/// memory only and has no `toString` that would show it (SEC-001).
+/// What one conversation's composer holds (UID-035): the unsent text, while a
+/// send runs the text that was submitted, and a failure not shown yet. It holds
+/// message text, so it stays in memory only and has no `toString` that would
+/// show it (SEC-001).
 class ComposerState {
-  const ComposerState({this.text = '', this.submitted});
+  const ComposerState({this.text = '', this.submitted, this.failure});
 
   /// The text in the field.
   final String text;
@@ -286,16 +287,20 @@ class ComposerState {
   /// The text being sent, or null when no send runs.
   final String? submitted;
 
+  /// Why the last send failed, until a screen has shown it or the user went on.
+  final RelayFailure? failure;
+
   bool get sending => submitted != null;
 
   @override
   bool operator ==(Object other) =>
       other is ComposerState &&
       other.text == text &&
-      other.submitted == submitted;
+      other.submitted == submitted &&
+      other.failure == failure;
 
   @override
-  int get hashCode => Object.hash(text, submitted);
+  int get hashCode => Object.hash(text, submitted, failure);
 }
 
 /// Unsent text outlives its screen but not its account: the app invalidates
@@ -320,6 +325,11 @@ class ComposerController extends Notifier<ComposerState> {
 
   KeepAliveLink? _kept;
 
+  /// Whether the text still starts with the submitted text itself. Once the
+  /// user has changed that part, nothing is removed after the send: the same
+  /// words typed again are new text.
+  bool _submittedIntact = false;
+
   @override
   ComposerState build() {
     // A rebuild has already released the old link.
@@ -330,12 +340,18 @@ class ComposerController extends Notifier<ComposerState> {
   /// Takes over what the field now holds.
   void edit(String text) {
     if (text == state.text) return;
+    final submitted = state.submitted;
+    if (submitted != null && !text.startsWith(submitted)) {
+      _submittedIntact = false;
+    }
     _update(ComposerState(text: text, submitted: state.submitted));
   }
 
   /// Sends [text] trimmed, resolving only once the engine has stored it or
   /// refused it. Success removes the submitted text here, so it is gone even
-  /// when the screen was closed meanwhile; a failure keeps it.
+  /// when the screen was closed meanwhile. A failure keeps the text and waits
+  /// in [ComposerState.failure] for the chat's screen, which may be another one
+  /// than the one that sent.
   Future<SendResult> send(String text) async {
     final body = text.trim();
     if (body.isEmpty || state.sending || byteLength(body) > maxBytes) {
@@ -344,6 +360,7 @@ class ComposerController extends Notifier<ComposerState> {
     // The ref of this account's build: invalidating the provider unmounts it,
     // unlike [ref], which then already belongs to the next account.
     final asked = ref;
+    _submittedIntact = true;
     _update(ComposerState(text: text, submitted: text));
     final result = await _run(
       () => asked.read(chatRepositoryProvider).send(_conversationId, body),
@@ -352,12 +369,23 @@ class ComposerController extends Notifier<ComposerState> {
     final current = state.text;
     _update(
       ComposerState(
-        text: result is SendSucceeded && current.startsWith(text)
+        text: result is SendSucceeded && _submittedIntact
             ? current.substring(text.length)
             : current,
+        failure: result is SendFailed ? result.failure : null,
       ),
     );
     return result;
+  }
+
+  /// Hands out the failure of the last send once, so two screens of this chat
+  /// (one still closing) don't both show it.
+  RelayFailure? takeFailure() {
+    final failure = state.failure;
+    if (failure != null) {
+      _update(ComposerState(text: state.text, submitted: state.submitted));
+    }
+    return failure;
   }
 
   /// Keeps this provider alive only while there is unsent text or a running

@@ -221,6 +221,21 @@ void main() {
       expect(providers.read(composer).sending, isFalse);
     });
 
+    test('hands out a failure once, and none after a new edit', () async {
+      final repository = FakeChatRepository()
+        ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
+      final providers = container(repository);
+      final composer = providers.read(composerProvider('c-1').notifier);
+
+      await composer.send('Hello');
+      expect(composer.takeFailure()?.code, RelayErrorCode.storage);
+      expect(composer.takeFailure(), isNull);
+
+      await composer.send('Hello');
+      composer.edit('Hello you');
+      expect(composer.takeFailure(), isNull);
+    });
+
     test('is gone after an invalidation, with its running send', () async {
       final repository = FakeChatRepository()..sendGate = Completer<void>();
       final providers = container(repository);
