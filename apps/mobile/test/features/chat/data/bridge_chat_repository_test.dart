@@ -94,6 +94,9 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   List<int>? dbKey;
   Object? configureError;
 
+  /// When set, `configure` waits on it.
+  Completer<void>? configureGate;
+
   List<bridge_chat.ChatSummary> summaries = [];
   List<bridge_chat.ChatSummary>? serverSummaries;
   final List<({String conversationId, BigInt upToSequence})> markedRead = [];
@@ -130,6 +133,9 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   String openDirectResult = 'c-1';
   String? openedHandle;
+
+  /// When set, `openDirect` waits on it before it answers.
+  Completer<void>? openDirectGate;
   final List<({String conversationId, String body})> sent = [];
   final List<({String conversationId, String clientMessageId})> retried = [];
   Object? sendError;
@@ -149,12 +155,20 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   Object? openOutcomeError;
   Future<bridge_chat.ChatOpenOutcome> Function()? onOpenOutcome;
   int openOutcomeCalls = 0;
+  int conversationCalls = 0;
+  int changesCalls = 0;
+  int statesCalls = 0;
+  int lookupCalls = 0;
+  int cachedHandleCalls = 0;
 
   void emitChange(String kind, {String? conversationId}) {
     _changes.add(
       bridge_chat.ChatChangeEvent(kind: kind, conversationId: conversationId),
     );
   }
+
+  /// Whether anything still listens to one of the engine's streams.
+  bool get isFollowed => _changes.hasListener || _states.hasListener;
 
   void emitState(String state) {
     _states.add(bridge_chat.ChatSyncState(state: state));
@@ -173,6 +187,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
     configureCalls += 1;
     this.dataDir = dataDir;
     this.dbKey = dbKey;
+    await configureGate?.future;
     final error = configureError;
     if (error != null) throw error;
   }
@@ -196,6 +211,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   @override
   Future<bridge_chat.ChatSummary?> conversation(String conversationId) async {
+    conversationCalls += 1;
     for (final row in summaries) {
       if (row.id == conversationId) return row;
     }
@@ -234,6 +250,7 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   @override
   Future<String> openDirect(String handle) async {
     openedHandle = handle;
+    await openDirectGate?.future;
     return openDirectResult;
   }
 
@@ -338,10 +355,16 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
-  Stream<bridge_chat.ChatChangeEvent> changes() => _changes.stream;
+  Stream<bridge_chat.ChatChangeEvent> changes() {
+    changesCalls += 1;
+    return _changes.stream;
+  }
 
   @override
-  Stream<bridge_chat.ChatSyncState> states() => _states.stream;
+  Stream<bridge_chat.ChatSyncState> states() {
+    statesCalls += 1;
+    return _states.stream;
+  }
 
   int reconnectCalls = 0;
 
@@ -351,10 +374,14 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   }
 
   @override
-  Future<String> currentUserId() async => selfUserId;
+  Future<String> currentUserId() async {
+    lookupCalls += 1;
+    return selfUserId;
+  }
 
   @override
   Future<String> lookupUserId(String handle) async {
+    lookupCalls += 1;
     final error = lookupError;
     if (error != null) throw error;
     final userId = userIds[handle];
@@ -375,7 +402,10 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   int refreshMeCalls = 0;
 
   @override
-  Future<String?> cachedMyHandle() async => cachedHandle;
+  Future<String?> cachedMyHandle() async {
+    cachedHandleCalls += 1;
+    return cachedHandle;
+  }
 
   @override
   Future<String> refreshMyHandle() async {
@@ -1580,6 +1610,328 @@ void main() {
         ('m-1', 'peer-1', ChatMessageStatus.sent),
       ]);
       expect(messages.where((m) => m.text == 'hi'), hasLength(1));
+    });
+  });
+
+  // The engine works for whoever is signed in, so an operation that still
+  // waits in the app when the account changes must not be handed to it.
+  group('an operation of an ended account never reaches the engine', () {
+    late bool currentAccount;
+    late int retryDelays;
+
+    setUp(() {
+      currentAccount = true;
+      retryDelays = 0;
+      repository = BridgeChatRepository(
+        api: api,
+        keyStore: keyStore,
+        dataDirectory: () async => '/tmp/relay-chat-test',
+        retryDelay: (_) {
+          retryDelays += 1;
+          // A loop that never ends fails its test here, instead of spinning.
+          if (retryDelays > 20) return Completer<void>().future;
+          return Future<void>.delayed(Duration.zero);
+        },
+        userId: 'a',
+        isCurrentAccount: () => currentAccount,
+      );
+      api
+        ..summaries = [summary()]
+        ..pendingRows = [pendingRow(status: 'failed')];
+    });
+
+    final notSignedIn = throwsA(
+      isA<RelayFailure>().having(
+        (failure) => failure.code,
+        'code',
+        RelayErrorCode.notSignedIn,
+      ),
+    );
+
+    /// Every engine call but `configure`.
+    int engineCalls() =>
+        api.sent.length +
+        api.retried.length +
+        (1 - api.pendingRows.length) +
+        api.markedRead.length +
+        (api.openedHandle == null ? 0 : 1) +
+        api.reconnectCalls +
+        api.pages.length +
+        api.conversationCalls +
+        api.refreshCalls +
+        api.lookupCalls +
+        api.cachedHandleCalls +
+        api.openOutcomeCalls +
+        api.changesCalls +
+        api.statesCalls;
+
+    final operations = <String, Future<Object?> Function()>{
+      'send': () => repository.send('c-1', 'For Alice'),
+      'retry': () => repository.retry('c-1', 'p-1'),
+      'discard': () => repository.discard('c-1', 'p-1'),
+      'markRead': () => repository.markRead('c-1', 5),
+      'openDirect': () => repository.openDirect('alice'),
+      'reconnect': () => repository.reconnect(),
+      'loadOlder': () => repository.loadOlder('c-1'),
+      'conversation': () => repository.conversation('c-1'),
+      'lookup': () => repository.lookup('alice'),
+      'openOutcome': () => repository.openOutcome(),
+    };
+    final watchers = <String, Stream<Object?> Function()>{
+      'watchConversations': () => repository.watchConversations(),
+      'watchMessages': () => repository.watchMessages('c-1'),
+      'watchMyHandle': () => repository.watchMyHandle(),
+      'watchConnection': () => repository.watchConnection(),
+    };
+
+    for (final MapEntry(key: name, value: operation) in operations.entries) {
+      test('$name waiting for the key', () async {
+        keyStore.gate = Completer<void>();
+        final result = expectLater(operation(), notSignedIn);
+        await pumpEventQueue();
+
+        currentAccount = false;
+        keyStore.gate!.complete();
+        await result;
+
+        expect(engineCalls(), 0);
+        expect(api.configureCalls, 0);
+      });
+
+      test('$name waiting for the engine to be configured', () async {
+        api.configureGate = Completer<void>();
+        final result = expectLater(operation(), notSignedIn);
+        await pumpEventQueue();
+        expect(api.configureCalls, 1);
+
+        currentAccount = false;
+        api.configureGate!.complete();
+        await result;
+
+        expect(engineCalls(), 0);
+      });
+    }
+
+    for (final MapEntry(key: name, value: operation) in {
+      'send': () => repository.send('c-1', 'For Alice'),
+      'the history read': () => repository.loadOlder('c-1'),
+    }.entries) {
+      test('$name repeated after an engine restart', () async {
+        await repository.reconnect();
+        const restarted = bridge.BridgeError(
+          code: 'chat_not_configured',
+          message: '',
+        );
+        api
+          ..sendError = restarted
+          ..historyError = restarted
+          ..configureGate = Completer<void>();
+        final result = expectLater(operation(), notSignedIn);
+        await pumpEventQueue();
+        expect(api.configureCalls, 2);
+        final reads = api.pages.length;
+
+        currentAccount = false;
+        api
+          ..sendError = null
+          ..historyError = null
+          ..configureGate!.complete();
+        await result;
+
+        expect(api.sent, isEmpty);
+        expect(api.pages, hasLength(reads));
+      });
+    }
+
+    test('the second step of an operation', () async {
+      await repository.reconnect();
+      api.openDirectGate = Completer<void>();
+      final opened = expectLater(repository.openDirect('alice'), notSignedIn);
+      await pumpEventQueue();
+      expect(api.openedHandle, 'alice');
+      expect(api.conversationCalls, 0);
+
+      currentAccount = false;
+      api.openDirectGate!.complete();
+      await opened;
+
+      expect(api.conversationCalls, 0);
+    });
+
+    // A sign-out is not a failure: the screens get no error from it.
+    for (final MapEntry(key: name, value: watch) in watchers.entries) {
+      test('$name waiting for the engine, which ends quietly', () async {
+        api.configureGate = Completer<void>();
+        final events = <Object?>[];
+        var done = false;
+        final subscription = watch().listen(
+          events.add,
+          onError: (Object error) => events.add(error),
+          onDone: () => done = true,
+        );
+        addTearDown(subscription.cancel);
+        await pumpEventQueue();
+        expect(api.configureCalls, 1);
+
+        currentAccount = false;
+        api.configureGate!.complete();
+        await pumpEventQueue();
+        api.emitState('live');
+        await pumpEventQueue();
+
+        expect(events, isEmpty);
+        expect(done, isTrue);
+        expect(engineCalls(), 0);
+        expect(retryDelays, 0);
+      });
+
+      test('$name while the engine keeps its streams open', () async {
+        final events = <Object?>[];
+        var done = false;
+        final subscription = watch().listen(
+          events.add,
+          onError: (Object error) => events.add(error),
+          onDone: () => done = true,
+        );
+        addTearDown(subscription.cancel);
+        await pumpEventQueue();
+        api.emitState('connecting');
+        await pumpEventQueue();
+        expect(events, isNotEmpty);
+        expect(api.isFollowed, isTrue);
+        final before = (events.length, engineCalls());
+
+        currentAccount = false;
+        api
+          ..emitState('live')
+          ..emitChange('conversations')
+          ..emitChange('messages', conversationId: 'c-1')
+          ..emitChange('me');
+        await pumpEventQueue();
+
+        expect((events.length, engineCalls()), before);
+        expect(done, isTrue);
+        expect(api.isFollowed, isFalse);
+      });
+    }
+
+    test('a list read that is still running ends without an error', () async {
+      final gate = api.readGate = Completer<void>();
+      api.readStarted = Completer<void>();
+      final events = <Object?>[];
+      var done = false;
+      final subscription = repository.watchConversations().listen(
+        events.add,
+        onError: (Object error) => events.add(error),
+        onDone: () => done = true,
+      );
+      addTearDown(subscription.cancel);
+      await api.readStarted!.future;
+
+      currentAccount = false;
+      gate.complete();
+      await pumpEventQueue();
+
+      expect(events, isEmpty);
+      expect(done, isTrue);
+    });
+
+    test('endAccount closes a stream whose read never returns', () async {
+      final gate = api.readGate = Completer<void>();
+      api.readStarted = Completer<void>();
+      final events = <Object?>[];
+      var done = false;
+      final subscription = repository.watchConversations().listen(
+        events.add,
+        onError: (Object error) => events.add(error),
+        onDone: () => done = true,
+      );
+      addTearDown(subscription.cancel);
+      await api.readStarted!.future;
+      expect(api.isFollowed, isTrue);
+
+      repository.endAccount();
+      await pumpEventQueue();
+      expect(done, isTrue);
+      expect(api.isFollowed, isFalse);
+
+      gate.complete();
+      await pumpEventQueue();
+      expect(events, isEmpty);
+      await expectLater(repository.send('c-1', 'For Alice'), notSignedIn);
+      expect(api.sent, isEmpty);
+    });
+
+    for (final MapEntry(key: name, value: watch) in watchers.entries) {
+      test('$name closes at once for a listener that comes after the end, '
+          'while the engine is still being configured', () async {
+        api.configureGate = Completer<void>();
+        final waiting = expectLater(repository.reconnect(), notSignedIn);
+        await pumpEventQueue();
+        expect(api.configureCalls, 1);
+
+        repository.endAccount();
+        final events = <Object?>[];
+        var done = false;
+        final subscription = watch().listen(
+          events.add,
+          onError: (Object error) => events.add(error),
+          onDone: () => done = true,
+        );
+        addTearDown(subscription.cancel);
+        await pumpEventQueue();
+        final closedWhileWaiting = done;
+
+        api.configureGate!.complete();
+        await waiting;
+        await pumpEventQueue();
+
+        expect(closedWhileWaiting, isTrue);
+        expect(events, isEmpty);
+        expect(engineCalls(), 0);
+        expect(api.configureCalls, 1);
+      });
+    }
+
+    test('streams that end are not followed again', () async {
+      final connection = repository.watchConnection().listen((_) {});
+      final conversations = repository.watchConversations().listen((_) {});
+      addTearDown(connection.cancel);
+      addTearDown(conversations.cancel);
+      await pumpEventQueue();
+      expect((api.statesCalls, api.changesCalls), (1, 1));
+
+      currentAccount = false;
+      await api.dispose();
+      await pumpEventQueue();
+
+      expect((api.statesCalls, api.changesCalls), (1, 1));
+      expect(api.configureCalls, 1);
+      expect(retryDelays, 0);
+    });
+
+    test('loops that already wait for the engine end', () async {
+      final connection = repository.watchConnection().listen((_) {});
+      final conversations = repository.watchConversations().listen((_) {});
+      addTearDown(connection.cancel);
+      addTearDown(conversations.cancel);
+      await pumpEventQueue();
+      // The engine stays down, so both loops keep trying.
+      api.configureError = const bridge.BridgeError(
+        code: 'not_signed_in',
+        message: '',
+      );
+      await api.dispose();
+      await pumpEventQueue(times: 3);
+      expect(retryDelays, inInclusiveRange(2, 19));
+
+      currentAccount = false;
+      final tried = retryDelays;
+      final configured = api.configureCalls;
+      await pumpEventQueue(times: 40);
+
+      expect(retryDelays, tried);
+      expect(api.configureCalls, configured);
     });
   });
 

@@ -69,6 +69,14 @@ ConnectionPhase? _phase(String state) {
 /// [ChatBridgeApi], which keeps working across engine restarts by configuring
 /// and resubscribing again (UIA-015, UIA-018, UIA-029, UID-018, UID-037,
 /// CE-020).
+///
+/// It serves one account only. The engine works for whoever is signed in, so
+/// this class checks right before it hands over a call that its account is
+/// still the current one, also after a wait and before a repeat. That covers
+/// the app's side only: a call already handed over is not taken back, and the
+/// engine decides which account it runs for. Once the account has ended,
+/// operations fail with `not_signed_in`, nothing is followed or tried again,
+/// and every stream closes without an error.
 class BridgeChatRepository implements ChatRepository {
   BridgeChatRepository({
     ChatBridgeApi api = const FrbChatBridgeApi(),
@@ -153,11 +161,68 @@ class BridgeChatRepository implements ChatRepository {
   StreamController<_Invalidation>? _bus;
   bool _recoveryDismissed = false;
 
+  /// Set once the account has ended; it never becomes current again.
+  bool _ended = false;
+
+  /// Closes each stream a screen still listens to, and the engine's changes.
+  final Set<void Function()> _openStreams = {};
+
+  /// Ends this repository with its account: every stream closes at once, even
+  /// though the engine may keep its own open.
+  void endAccount() {
+    _ended = true;
+    for (final close in _openStreams.toList()) {
+      close();
+    }
+  }
+
+  /// Passes [source] on for as long as the account lasts, then closes. Neither
+  /// late data nor an error follows, because a sign-out is not a failure.
+  Stream<T> _untilAccountEnds<T>(Stream<T> source) {
+    late final StreamController<T> controller;
+    StreamSubscription<T>? subscription;
+
+    void close() {
+      _openStreams.remove(close);
+      subscription?.cancel().ignore();
+      subscription = null;
+      unawaited(controller.close());
+    }
+
+    controller = StreamController<T>(
+      sync: true,
+      onListen: () {
+        // Nothing to wait for: the account ended before anyone listened.
+        if (_accountEnded) return close();
+        _openStreams.add(close);
+        subscription = source.listen(
+          (value) => _accountEnded ? endAccount() : controller.add(value),
+          onError: (Object error, StackTrace stackTrace) => _accountEnded
+              ? endAccount()
+              : controller.addError(error, stackTrace),
+          onDone: close,
+        );
+      },
+      onPause: () => subscription?.pause(),
+      onResume: () => subscription?.resume(),
+      onCancel: () {
+        _openStreams.remove(close);
+        final active = subscription;
+        subscription = null;
+        return active?.cancel();
+      },
+    );
+    return controller.stream;
+  }
+
   /// Subscribes to invalidations before the first query and buffers them,
   /// so a change committed while that query runs still causes a reload
   /// (UIA-027, CE-035).
   @override
-  Stream<List<ConversationSummary>> watchConversations() async* {
+  Stream<List<ConversationSummary>> watchConversations() =>
+      _untilAccountEnds(_watchConversations());
+
+  Stream<List<ConversationSummary>> _watchConversations() async* {
     await _ensureConfigured();
     final newSession = _conversationWatchers++ == 0;
     final reads = StreamController<void>();
@@ -183,7 +248,10 @@ class BridgeChatRepository implements ChatRepository {
   /// history read keeps the pending sends and the history this watcher last
   /// read on screen, with the failure as a notice (UID-017, ADR-010).
   @override
-  Stream<MessageWindow> watchMessages(String conversationId) async* {
+  Stream<MessageWindow> watchMessages(String conversationId) =>
+      _untilAccountEnds(_watchMessages(conversationId));
+
+  Stream<MessageWindow> _watchMessages(String conversationId) async* {
     await _ensureConfigured();
     final reads = StreamController<void>();
     final subscription = _invalidations
@@ -297,7 +365,10 @@ class BridgeChatRepository implements ChatRepository {
   }
 
   @override
-  Stream<ConnectionPhase> watchConnection() {
+  Stream<ConnectionPhase> watchConnection() =>
+      _untilAccountEnds(_watchConnection());
+
+  Stream<ConnectionPhase> _watchConnection() {
     late final StreamController<ConnectionPhase> controller;
     var attempt = 0;
     var generation = 0;
@@ -307,9 +378,9 @@ class BridgeChatRepository implements ChatRepository {
     /// Waits with backoff until the engine is configured again; false when
     /// nobody listens any more (CE-020).
     Future<bool> reconnect(int current) async {
-      while (!cancelled && current == generation) {
+      while (!cancelled && !_accountEnded && current == generation) {
         await _retryDelay(_resubscribeDelay(attempt));
-        if (cancelled || current != generation) return false;
+        if (cancelled || _accountEnded || current != generation) return false;
         try {
           await _reconfigure();
         } on Object {
@@ -329,10 +400,14 @@ class BridgeChatRepository implements ChatRepository {
     Future<void> follow({required bool restart}) async {
       final current = ++generation;
       if (cancelled) return;
+      if (_accountEnded) return endAccount();
       if (restart) {
         _configured = false;
         controller.add(ConnectionPhase.offline);
-        if (!await reconnect(current)) return;
+        if (!await reconnect(current)) {
+          if (_accountEnded) endAccount();
+          return;
+        }
         if (cancelled || current != generation) return;
       }
       subscription = _api.states().listen(
@@ -395,7 +470,9 @@ class BridgeChatRepository implements ChatRepository {
   }
 
   @override
-  Stream<String?> watchMyHandle() async* {
+  Stream<String?> watchMyHandle() => _untilAccountEnds(_watchMyHandle());
+
+  Stream<String?> _watchMyHandle() async* {
     await _ensureConfigured();
     // Subscribed before the refresh, so the `me` change it causes is never
     // missed; the buffer holds it until the cached value has been yielded.
@@ -409,7 +486,8 @@ class BridgeChatRepository implements ChatRepository {
       yield* reads.stream.asyncMap((_) => _call(_api.cachedMyHandle));
     } finally {
       await subscription.cancel();
-      await reads.close();
+      // Not awaited, as in [watchConversations].
+      unawaited(reads.close());
     }
   }
 
@@ -446,8 +524,16 @@ class BridgeChatRepository implements ChatRepository {
     'storage_unreadable',
   };
 
+  /// Whether the account this repository was built for has signed out or
+  /// changed.
+  bool get _accountEnded => _ended || !(_isCurrentAccount?.call() ?? true);
+
+  void _requireAccount() {
+    if (_accountEnded) throw const RelayFailure(RelayErrorCode.notSignedIn);
+  }
+
   bool get _ownsAccount =>
-      _userId != null && (_isCurrentAccount?.call() ?? false);
+      _userId != null && !_ended && (_isCurrentAccount?.call() ?? false);
 
   Future<void> _prepareReset() async {
     try {
@@ -500,7 +586,12 @@ class BridgeChatRepository implements ChatRepository {
 
   Future<void> _resetLocalData() async {
     if (!_ownsAccount) return;
-    await _prepareReset();
+    try {
+      await _prepareReset();
+    } on RelayFailure {
+      if (!_ownsAccount) return;
+      rethrow;
+    }
     if (!_ownsAccount) return;
     if (!await _failedResettableOpen()) {
       if (_ownsAccount) _reloadAfterReset();
@@ -590,6 +681,7 @@ class BridgeChatRepository implements ChatRepository {
       throw const RelayFailure(RelayErrorCode.storage);
     }
     final dataDir = _dataDir ??= await _dataDirectory();
+    _requireAccount();
     await guardBridgeCall(
       () => _api.configure(dataDir: dataDir, dbKey: dbKey),
       unwrapBridgeError: _unwrapBridgeError,
@@ -598,8 +690,10 @@ class BridgeChatRepository implements ChatRepository {
 
   /// Runs one bridge call, configuring the engine again and retrying once
   /// when it reports that a restart dropped the chat configuration (CE-020).
+  /// Both times it first checks the account, with nothing awaited in between.
   Future<T> _call<T>(Future<T> Function() action) {
     return guardBridgeCall(() async {
+      _requireAccount();
       try {
         return await action();
       } on Object catch (error) {
@@ -611,6 +705,7 @@ class BridgeChatRepository implements ChatRepository {
         }
         _configured = false;
         await _ensureConfigured();
+        _requireAccount();
         return action();
       }
     }, unwrapBridgeError: _unwrapBridgeError);
@@ -743,6 +838,7 @@ class BridgeChatRepository implements ChatRepository {
   /// engine restarts: watchers stay subscribed and reload after the engine is
   /// configured and subscribed again (CE-020).
   Stream<_Invalidation> get _invalidations {
+    if (_accountEnded) return const Stream<_Invalidation>.empty();
     final existing = _bus;
     if (existing != null) return existing.stream;
 
@@ -751,7 +847,8 @@ class BridgeChatRepository implements ChatRepository {
     var generation = 0;
     StreamSubscription<bridge_chat.ChatChangeEvent>? subscription;
 
-    bool alive() => !controller.isClosed && identical(_bus, controller);
+    bool alive() =>
+        !_accountEnded && !controller.isClosed && identical(_bus, controller);
 
     /// Waits with backoff until the engine is configured again; false when
     /// nobody listens any more (CE-020).
@@ -777,15 +874,20 @@ class BridgeChatRepository implements ChatRepository {
     /// (CE-020).
     Future<void> follow({required bool restart}) async {
       final current = ++generation;
+      if (_accountEnded) return endAccount();
       if (!alive()) return;
       if (restart) {
         _configured = false;
-        if (!await reconnect(current)) return;
+        if (!await reconnect(current)) {
+          if (_accountEnded) endAccount();
+          return;
+        }
         if (!alive() || current != generation) return;
       }
       subscription = _api.changes().listen(
         (event) {
           attempt = 0;
+          if (_accountEnded) return endAccount();
           if (!alive()) return;
           _historyGeneration += 1;
           if (event.kind == _resyncAll) {
@@ -817,9 +919,23 @@ class BridgeChatRepository implements ChatRepository {
       }
     }
 
+    // A watcher that still waits for a read lets go of the bus only after it.
+    void close() {
+      _openStreams.remove(close);
+      generation += 1;
+      subscription?.cancel().ignore();
+      subscription = null;
+      if (identical(_bus, controller)) _bus = null;
+      unawaited(controller.close());
+    }
+
     controller = StreamController<_Invalidation>.broadcast(
-      onListen: () => unawaited(follow(restart: false)),
+      onListen: () {
+        _openStreams.add(close);
+        unawaited(follow(restart: false));
+      },
       onCancel: () async {
+        _openStreams.remove(close);
         generation += 1;
         final active = subscription;
         subscription = null;

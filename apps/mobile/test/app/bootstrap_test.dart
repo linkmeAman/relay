@@ -1,12 +1,13 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/app/bootstrap.dart';
 import 'package:relay/bridge/generated/api.dart' as bridge;
 import 'package:relay/bridge/generated/api/account.dart' as bridge_account;
+import 'package:relay/bridge/generated/api/chat.dart' as bridge_chat;
 import 'package:relay/bridge/generated/frb_generated.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
@@ -50,26 +51,32 @@ class _FakeSession extends SessionController {
   @override
   SessionState build() => _signedIn('user-1');
 
-  void switchTo(String? userId, {String serverUrl = _server}) =>
-      state = userId == null
+  void switchTo(
+    String? userId, {
+    String serverUrl = _server,
+    String sessionId = 'session-1',
+  }) => state = userId == null
       ? const SessionState(status: SessionStatus.signedOut)
-      : _signedIn(userId, serverUrl: serverUrl);
+      : _signedIn(userId, serverUrl: serverUrl, sessionId: sessionId);
 
   void reportUnsavedCredentials() =>
       state = state.copyWith(credentialsUnsaved: true);
 
   static const String _server = 'http://127.0.0.1:8080';
 
-  static SessionState _signedIn(String userId, {String serverUrl = _server}) =>
-      SessionState(
-        status: SessionStatus.signedIn,
-        identity: SessionIdentity(
-          userId: userId,
-          deviceId: 'device-1',
-          sessionId: 'session-1',
-          serverUrl: serverUrl,
-        ),
-      );
+  static SessionState _signedIn(
+    String userId, {
+    String serverUrl = _server,
+    String sessionId = 'session-1',
+  }) => SessionState(
+    status: SessionStatus.signedIn,
+    identity: SessionIdentity(
+      userId: userId,
+      deviceId: 'device-1',
+      sessionId: sessionId,
+      serverUrl: serverUrl,
+    ),
+  );
 }
 
 /// Only the signed-in account's repository reads the key for a reset.
@@ -84,6 +91,41 @@ class _UnreadableKeyStore implements DatabaseKeyStore {
 
   @override
   Future<void> delete() async {}
+}
+
+class _KeyStore implements DatabaseKeyStore {
+  @override
+  Future<Uint8List> readOrCreate() async => Uint8List(32);
+
+  @override
+  Future<void> delete() async {}
+}
+
+/// An engine with an open store whose streams stay open until the test ends.
+class _ChatEngine extends FakeRustLibApi {
+  final changes = StreamController<bridge_chat.ChatChangeEvent>.broadcast();
+  final states = StreamController<bridge_chat.ChatSyncState>.broadcast();
+
+  @override
+  Future<void> crateApiChatChatConfigure({
+    required String dataDir,
+    required List<int> dbKey,
+  }) async {}
+
+  @override
+  Future<List<bridge_chat.ChatSummary>> crateApiChatChatConversations() async =>
+      const [];
+
+  @override
+  Future<void> crateApiChatChatRefreshConversations() async {}
+
+  @override
+  Stream<bridge_chat.ChatChangeEvent> crateApiChatChatChangesStream() =>
+      changes.stream;
+
+  @override
+  Stream<bridge_chat.ChatSyncState> crateApiChatChatStateStream() =>
+      states.stream;
 }
 
 bridge_account.Me _me(String userId, String handle) => bridge_account.Me(
@@ -106,8 +148,9 @@ final Matcher _notSignedIn = throwsA(
 /// The repositories the app itself is built with, so a missing account binding
 /// in [AppServices.app] can't hide behind a test override.
 Future<(ProviderContainer, _FakeSession)> _appContainer(
-  FakeRustLibApi api,
-) async {
+  FakeRustLibApi api, {
+  DatabaseKeyStore? keyStore,
+}) async {
   RustLib.initMock(api: api);
   addTearDown(RustLib.dispose);
   final services = await bootstrap(
@@ -122,6 +165,8 @@ Future<(ProviderContainer, _FakeSession)> _appContainer(
     overrides: [
       ...services.app(const SizedBox.shrink()).overrides,
       sessionControllerProvider.overrideWith(() => session),
+      if (keyStore != null)
+        databaseKeyStoreProvider.overrideWithValue(keyStore),
     ],
   );
   // The app's router listens to the session for as long as the app runs.
@@ -283,6 +328,87 @@ void main() {
     session.switchTo(null);
     await container.read(chatRepositoryProvider).canResetLocalData();
     expect(keys.reads, 2);
+  });
+
+  test('a chat repository ends with its session, also for the same user '
+      'signing in again', () async {
+    final services = await bootstrap(
+      sessionStore: FakeSessionStore(),
+      bridge: FakeEngineBridge(),
+      platform: 'android',
+      deviceName: 'Relay Android',
+    );
+    addTearDown(services.engineService.dispose);
+    final session = _FakeSession();
+    final keys = _UnreadableKeyStore();
+    final container = ProviderContainer.test(
+      overrides: [
+        ...services.app(const SizedBox.shrink()).overrides,
+        sessionControllerProvider.overrideWith(() => session),
+        databaseKeyStoreProvider.overrideWithValue(keys),
+      ],
+    );
+    // Only the session is listened to, as while no chat screen is visible.
+    container.listen(sessionControllerProvider, (previous, next) {});
+    final old = container.read(chatRepositoryProvider);
+
+    session.reportUnsavedCredentials();
+    expect(container.read(chatRepositoryProvider), same(old));
+    await old.canResetLocalData();
+    expect(keys.reads, 1);
+
+    session.switchTo(null);
+    session.switchTo('user-1', sessionId: 'session-2');
+    await old.canResetLocalData();
+    expect(keys.reads, 1);
+    final current = container.read(chatRepositoryProvider);
+    expect(current, isNot(same(old)));
+    await current.canResetLocalData();
+    expect(keys.reads, 2);
+  });
+
+  test('a sign-out closes the chat streams at once, although the engine '
+      'keeps its own open', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (_) async => '/tmp/relay-chat-test',
+        );
+    final engine = _ChatEngine();
+    final (container, session) = await _appContainer(
+      engine,
+      keyStore: _KeyStore(),
+    );
+    // As the update screen's provider does for as long as the app runs.
+    container.listen(chatRepositoryProvider, (_, _) {});
+    final repository = container.read(chatRepositoryProvider);
+    final events = <Object?>[];
+    final ended = <String>[];
+    for (final (name, stream) in <(String, Stream<Object?>)>[
+      ('connection', repository.watchConnection()),
+      ('chats', repository.watchConversations()),
+    ]) {
+      final subscription = stream.listen(
+        events.add,
+        onError: (Object error) => events.add(error),
+        onDone: () => ended.add(name),
+      );
+      addTearDown(subscription.cancel);
+    }
+    await pumpEventQueue();
+    engine.states.add(const bridge_chat.ChatSyncState(state: 'live'));
+    await pumpEventQueue();
+    expect(events, hasLength(2));
+    expect(engine.states.hasListener, isTrue);
+    expect(engine.changes.hasListener, isTrue);
+
+    session.switchTo(null);
+    await pumpEventQueue();
+
+    expect(ended, unorderedEquals(['connection', 'chats']));
+    expect(engine.states.hasListener, isFalse);
+    expect(engine.changes.hasListener, isFalse);
+    expect(events, hasLength(2));
   });
 
   group('You never shows another account (UX-33)', () {
