@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,8 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_badge.dart';
 import 'package:relay/core/ui/components/relay_banner.dart';
 import 'package:relay/core/ui/components/relay_message_bubble.dart';
+import 'package:relay/core/ui/components/relay_settings_row.dart';
+import 'package:relay/core/ui/components/relay_sheet.dart';
 import 'package:relay/core/ui/components/relay_unread_divider.dart';
 import 'package:relay/core/ui/motion/relay_enter.dart';
 import 'package:relay/core/ui/tokens/relay_layout.dart';
@@ -16,7 +19,9 @@ import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 
+import '../../../core/ui/goldens/golden_harness.dart';
 import '../../../support/chat_fakes.dart';
+import '../../../support/chat_info_fakes.dart';
 import '../../../support/pump.dart';
 
 List<Override> overrides(FakeChatRepository repository) => [
@@ -971,6 +976,322 @@ void main() {
     await tester.pumpAndSettle();
     expect(repository.watchMessagesCalls, 2);
     expect(find.text(historyText), findsNothing);
+  });
+
+  group('the header and its menu (design/14 §3.1)', () {
+    setUpAll(loadGoldenFonts);
+
+    Finder header() => find.bySemanticsLabel('Chat info for @alice');
+    final more = find.byTooltip('More chat options');
+
+    Future<void> openMenu(WidgetTester tester) async {
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(find.byType(RelaySheetBody), findsOneWidget);
+    }
+
+    testWidgets('CI-115, CI-116 Back, one header button, the options, then '
+        'the chat', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pumpChat(tester, FakeChatRepository());
+
+      expect(
+        tester.getSemantics(header()),
+        isSemantics(
+          isButton: true,
+          hasTapAction: true,
+          isFocusable: true,
+          label: 'Chat info for @alice',
+        ),
+      );
+      String spoken(SemanticsNode node) =>
+          node.label.isEmpty ? node.tooltip : node.label;
+      final order = [
+        for (final node in tester.semantics.simulatedAccessibilityTraversal())
+          if (spoken(node).isNotEmpty) spoken(node),
+      ];
+      expect(order.take(2), ['Chat info for @alice', 'More chat options']);
+      expect(order.where((label) => label.contains('AL')), isEmpty);
+      final message = order.indexWhere((label) => label.startsWith('You, '));
+      final send = order.indexOf('Send');
+      expect(message, greaterThan(1));
+      expect(send, greaterThan(message));
+      semantics.dispose();
+    });
+
+    testWidgets('CI-41 nothing to tap while the name loads', (tester) async {
+      final repository = SummaryChatRepository()
+        ..summaryGate = Completer<void>();
+      await tester.pumpWidget(
+        relayTestApp(
+          const ConversationScreen(conversationId: 'c-1'),
+          overrides: overrides(repository),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(more, findsNothing);
+      expect(header(), findsNothing);
+
+      repository.summaryGate!.complete();
+      await tester.pumpAndSettle();
+      expect(more, findsOneWidget);
+      expect(header(), findsOneWidget);
+    });
+
+    testWidgets('CI-42, CI-51 no buttons for a chat this phone does not hold', (
+      tester,
+    ) async {
+      await pumpChat(tester, FakeChatRepository()..conversations = const []);
+
+      expect(find.text('Chat'), findsOneWidget);
+      expect(more, findsNothing);
+      expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
+      await tester.tap(find.text('Chat'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('CI-62 a name that can not be read counts as unknown at once', (
+      tester,
+    ) async {
+      final repository = SummaryChatRepository()
+        ..summaryFailure = const RelayFailure(RelayErrorCode.storage);
+      await tester.pumpWidget(
+        relayTestApp(
+          const ConversationScreen(conversationId: 'c-1'),
+          overrides: overrides(repository),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.descendant(of: find.byType(AppBar), matching: find.text('Chat')),
+        findsOneWidget,
+      );
+      expect(more, findsNothing);
+      expect(header(), findsNothing);
+    });
+
+    testWidgets('CI-43 without a router a tap does nothing', (tester) async {
+      await pumpChat(tester, FakeChatRepository());
+      await tester.tap(header());
+      await tester.pumpAndSettle();
+      await openMenu(tester);
+      await tester.tap(find.text('Chat info'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ConversationScreen), findsOneWidget);
+    });
+
+    testWidgets('CI-47, CI-48 the options are Chat info and Copy username', (
+      tester,
+    ) async {
+      await pumpChat(tester, FakeChatRepository());
+      await openMenu(tester);
+
+      expect(find.text('Chat options'), findsOneWidget);
+      final rows = tester
+          .widgetList<RelaySettingsRow>(find.byType(RelaySettingsRow))
+          .toList();
+      expect(
+        [for (final row in rows) (row.title, row.icon)],
+        [
+          ('Chat info', Icons.info_outline_rounded),
+          ('Copy username', Icons.content_copy_rounded),
+        ],
+      );
+      expect(rows.every((row) => row.onTap != null), isTrue);
+    });
+
+    testWidgets('CI-49 Copy username copies the bare username', (tester) async {
+      final copied = captureClipboard(tester);
+      await pumpChat(tester, FakeChatRepository());
+      await openMenu(tester);
+      await tester.tap(find.text('Copy username'));
+      await tester.pumpAndSettle();
+
+      expect(copied, ['alice']);
+      expect(find.text('Username copied.'), findsOneWidget);
+      expect(find.byType(RelaySheetBody), findsNothing);
+    });
+
+    testWidgets('CI-50 a refused copy is not called a success', (tester) async {
+      captureClipboard(tester, refuse: true);
+      await pumpChat(tester, FakeChatRepository());
+      await openMenu(tester);
+      await tester.tap(find.text('Copy username'));
+      await tester.pumpAndSettle();
+
+      expect(find.text("Couldn't copy username."), findsOneWidget);
+      expect(find.text('Username copied.'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    // Taps with a finger are dropped by Flutter for the rest of the frame; what
+    // a screen reader or a keyboard sends is not.
+    testWidgets('two quick activations open one menu and close only it', (
+      tester,
+    ) async {
+      final copied = captureClipboard(tester);
+      await tester.pumpWidget(
+        relayTestApp(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      const ConversationScreen(conversationId: 'c-1'),
+                ),
+              ),
+              child: const Text('below'),
+            ),
+          ),
+          overrides: overrides(FakeChatRepository()),
+        ),
+      );
+      await tester.tap(find.text('below'));
+      await tester.pumpAndSettle();
+      void activate(FinderBase<SemanticsNode> node) {
+        tester.semantics.tap(node);
+        tester.semantics.tap(node);
+      }
+
+      activate(
+        find.semantics.byPredicate(
+          (node) => node.tooltip == 'More chat options',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(RelaySheetBody), findsOneWidget);
+      activate(find.semantics.byLabel('Copy username'));
+      await tester.pumpAndSettle();
+      expect(find.byType(RelaySheetBody), findsNothing);
+      expect(find.byType(ConversationScreen), findsOneWidget);
+      expect(copied, ['alice']);
+    });
+
+    testWidgets('CI-53 a tap outside closes the menu and nothing else', (
+      tester,
+    ) async {
+      await pumpChat(
+        tester,
+        FakeChatRepository()
+          ..messages = {
+            'c-1': [
+              for (var i = 12; i >= 1; i -= 1)
+                message(
+                  id: 'f-$i',
+                  text: 'Failed $i',
+                  status: ChatMessageStatus.failed,
+                ),
+            ],
+          },
+      );
+      await openMenu(tester);
+      // On a failed message, whose own tap would open its options.
+      await tester.tapAt(tester.getCenter(find.text('Failed 7')));
+      await tester.pumpAndSettle();
+      expect(find.byType(RelaySheetBody), findsNothing);
+      expect(find.text('Try again'), findsNothing);
+    });
+
+    testWidgets('CI-54 text and cursor stay while the menu is open', (
+      tester,
+    ) async {
+      await pumpChat(tester, FakeChatRepository());
+      await tester.enterText(composerField, 'Half a thought');
+      final controller = tester.widget<TextField>(composerField).controller!
+        ..selection = const TextSelection.collapsed(offset: 4);
+      await openMenu(tester);
+      await tester.tapAt(const Offset(400, 100));
+      await tester.pumpAndSettle();
+      expect(controller.text, 'Half a thought');
+      expect(controller.selection.baseOffset, 4);
+    });
+
+    for (final (name, scale) in [
+      ('normal text', TextScaler.noScaling),
+      ('200% text', doubleTextScaler),
+    ]) {
+      for (final handle in ['bob', widestHandle]) {
+        testWidgets('CI-39, CI-56, CI-118, CI-120 360 dp wide, $name, '
+            '${handle.length} letters: every target is 48 dp and visible', (
+          tester,
+        ) async {
+          final semantics = tester.ensureSemantics();
+          tester.view
+            ..physicalSize = const Size(360, 640)
+            ..devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await pumpChat(
+            tester,
+            FakeChatRepository()
+              ..conversations = [conversation(peerHandle: handle)],
+            textScaler: scale,
+          );
+          expect(tester.takeException(), isNull);
+
+          final label = find.bySemanticsLabel('Chat info for @$handle');
+          final name = tester.getSemantics(label).rect;
+          expect(name.height, greaterThanOrEqualTo(48));
+          final bar = tester.getRect(find.byType(AppBar));
+          final hint = tester.getRect(find.byIcon(Icons.chevron_right_rounded));
+          expect(hint.size, const Size.square(20));
+          final options = tester.getRect(
+            find.ancestor(of: more, matching: find.byType(IconButton)),
+          );
+          expect(options.width, greaterThanOrEqualTo(48));
+          expect(options.height, greaterThanOrEqualTo(48));
+          expect(options.right, lessThanOrEqualTo(360));
+          expect(options.left, greaterThanOrEqualTo(hint.right));
+          expect(
+            bar.contains(options.bottomRight - const Offset(1, 1)),
+            isTrue,
+          );
+          final text = tester.renderObject<RenderParagraph>(
+            find.descendant(
+              of: find.byType(AppBar),
+              matching: find.text('@$handle'),
+            ),
+          );
+          expect(text.didExceedMaxLines, handle == widestHandle);
+          semantics.dispose();
+        });
+      }
+    }
+
+    testWidgets('CI-121 right to left: the bar mirrors, the name does not', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        relayTestApp(
+          const Directionality(
+            textDirection: TextDirection.rtl,
+            child: ConversationScreen(conversationId: 'c-1'),
+          ),
+          overrides: overrides(FakeChatRepository()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final name = find.descendant(
+        of: find.byType(AppBar),
+        matching: find.text('@alice'),
+      );
+      double x(Finder finder) => tester.getCenter(finder).dx;
+      expect(x(find.text('AL')), greaterThan(x(name)));
+      expect(x(name), greaterThan(x(find.byIcon(Icons.chevron_right_rounded))));
+      expect(x(find.byIcon(Icons.chevron_right_rounded)), greaterThan(x(more)));
+      final paragraph = tester.renderObject<RenderParagraph>(name);
+      double left(int offset) => paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: offset, extentOffset: offset + 1),
+          )
+          .single
+          .left;
+      expect(left(0), lessThan(left(1)));
+    });
   });
 }
 

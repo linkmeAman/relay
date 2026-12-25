@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -11,6 +12,7 @@ import 'package:relay/core/ui/components/relay_avatar_button.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
@@ -46,6 +48,16 @@ Future<GoRouter> _pump(
           conversationId:
               state.pathParameters[AppRoutes.conversationIdParam] ?? '',
         ),
+        routes: [
+          GoRoute(
+            path: AppRoutes.chatInfoSegment,
+            name: AppRoutes.chatInfoName,
+            builder: (context, state) => ChatInfoScreen(
+              conversationId:
+                  state.pathParameters[AppRoutes.conversationIdParam] ?? '',
+            ),
+          ),
+        ],
       ),
       GoRoute(
         path: AppRoutes.you,
@@ -122,6 +134,44 @@ VoidCallback? _sendAction(WidgetTester tester) => tester
     )
     .onPressed;
 
+const String _infoPath = '/conversations/c-1/info';
+
+final Finder _header = find.bySemanticsLabel('Chat info for @alice');
+final Finder _more = find.byTooltip('More chat options');
+
+/// The chat's own bar: Chats, below, has an avatar and names too.
+Finder _inBar(Finder matching) => find.descendant(
+  of: find.descendant(
+    of: find.byType(ConversationScreen),
+    matching: find.byType(AppBar),
+  ),
+  matching: matching,
+);
+
+/// Every way from an open chat to its info page.
+final Map<String, Future<void> Function(WidgetTester)> _waysIn = {
+  'the picture': (tester) => tester.tap(_inBar(find.text('AL'))),
+  'the name': (tester) => tester.tap(_inBar(find.text('@alice'))),
+  'the arrow': (tester) =>
+      tester.tap(_inBar(find.byIcon(Icons.chevron_right_rounded))),
+  'the options': (tester) async {
+    await tester.tap(_more);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Chat info'));
+  },
+};
+
+/// One info page exists, covered pages included, and one step back leaves it.
+Future<void> _expectOnePage(WidgetTester tester, GoRouter router) async {
+  await tester.pumpAndSettle();
+  expect(router.state.uri.path, _infoPath);
+  expect(find.byType(ChatInfoScreen, skipOffstage: false), findsOneWidget);
+  router.pop();
+  await tester.pumpAndSettle();
+  expect(router.state.uri.path, '/conversations/c-1');
+  expect(find.byType(ChatInfoScreen, skipOffstage: false), findsNothing);
+}
+
 void main() {
   testWidgets('the avatar on Chats opens You', (tester) async {
     final router = await _pump(tester, AppRoutes.chats);
@@ -197,6 +247,167 @@ void main() {
 
     expect(handled, isTrue);
     expect(router.state.uri.path, AppRoutes.chats);
+  });
+
+  group('chat info (design/12 §4)', () {
+    for (final MapEntry(key: name, value: enter) in _waysIn.entries) {
+      testWidgets('CI-31, CI-38 $name opens it over the chat, and the way back '
+          'is chat, then Chats', (tester) async {
+        final router = await _pump(tester, AppRoutes.chats);
+        await _open(tester, 'alice');
+        await enter(tester);
+        await tester.pumpAndSettle();
+        expect(router.state.uri.path, _infoPath);
+        expect(find.byType(ChatInfoScreen), findsOneWidget);
+        expect(find.text('Copy username'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(router.state.uri.path, '/conversations/c-1');
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(router.state.uri.path, AppRoutes.chats);
+      });
+
+      testWidgets('CI-89, CI-91 text and cursor survive the way by $name', (
+        tester,
+      ) async {
+        await _pump(tester, AppRoutes.chats, repository: _twoChats());
+        await _open(tester, 'alice');
+        await _type(tester, 'Line one\nline two\nline three');
+        tester.widget<TextField>(find.byType(TextField)).controller!.selection =
+            const TextSelection.collapsed(offset: 12);
+
+        await enter(tester);
+        await tester.pumpAndSettle();
+        expect(find.byType(ChatInfoScreen), findsOneWidget);
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+
+        final field = tester.widget<TextField>(find.byType(TextField));
+        expect(field.controller!.text, 'Line one\nline two\nline three');
+        expect(field.controller!.selection.baseOffset, 12);
+      });
+    }
+
+    testWidgets('CI-35 two taps on the header open one page', (tester) async {
+      final router = await _pump(tester, AppRoutes.chats);
+      await _open(tester, 'alice');
+      await tester.tap(_header);
+      await tester.tap(_header);
+      await _expectOnePage(tester, router);
+
+      // The button works again, also twice with a frame in between.
+      await tester.tap(_header);
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.tap(_header, warnIfMissed: false);
+      await _expectOnePage(tester, router);
+    });
+
+    testWidgets('CI-35 header and option, or the option twice, open one page', (
+      tester,
+    ) async {
+      final router = await _pump(tester, AppRoutes.chats);
+      await _open(tester, 'alice');
+      await tester.tap(_more);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Chat info'));
+      await tester.tap(find.text('Chat info'));
+      await _expectOnePage(tester, router);
+
+      await tester.tap(_header);
+      await tester.tap(_more);
+      await tester.pumpAndSettle();
+      if (find.text('Chat options').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Chat info').last);
+      }
+      await _expectOnePage(tester, router);
+    });
+
+    testWidgets('CI-39 the header reacts up to the edge of its 48 dp', (
+      tester,
+    ) async {
+      final router = await _pump(tester, AppRoutes.chats);
+      await _open(tester, 'alice');
+      final name = tester.getRect(_inBar(find.text('@alice')));
+      for (final dy in [-22.0, 22.0]) {
+        await tester.tapAt(name.center + Offset(0, dy));
+        await _expectOnePage(tester, router);
+      }
+    });
+
+    testWidgets('CI-40 the empty bar next to a short name does nothing', (
+      tester,
+    ) async {
+      final router = await _pump(tester, AppRoutes.chats);
+      await _open(tester, 'alice');
+      final hint = tester.getRect(
+        _inBar(find.byIcon(Icons.chevron_right_rounded)),
+      );
+      final more = tester.getRect(_more);
+      expect(more.left - hint.right, greaterThan(200));
+      await tester.tapAt(Offset((hint.right + more.left) / 2, hint.center.dy));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.path, '/conversations/c-1');
+    });
+
+    testWidgets('CI-52 system back closes the options and stays in the chat', (
+      tester,
+    ) async {
+      final router = await _pump(tester, AppRoutes.chats);
+      await _open(tester, 'alice');
+      await tester.tap(_more);
+      await tester.pumpAndSettle();
+      expect(find.text('Chat options'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Chat options'), findsNothing);
+      expect(router.state.uri.path, '/conversations/c-1');
+    });
+
+    testWidgets('CI-124 it works with a keyboard', (tester) async {
+      final router = await _pump(tester, AppRoutes.chats);
+      await _open(tester, 'alice');
+      Future<void> press(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+
+      bool focused(Finder finder) {
+        final context = FocusManager.instance.primaryFocus?.context;
+        if (context == null) return false;
+        final at = tester.getRect(finder).center;
+        final box = context.findRenderObject()! as RenderBox;
+        return (box.localToGlobal(Offset.zero) & box.size).contains(at) &&
+            box.size.height < 100;
+      }
+
+      Future<void> tabTo(Finder finder) async {
+        for (var i = 0; i < 12 && !focused(finder); i += 1) {
+          await press(LogicalKeyboardKey.tab);
+        }
+        expect(focused(finder), isTrue);
+      }
+
+      await tabTo(_inBar(find.text('@alice')));
+      await press(LogicalKeyboardKey.enter);
+      expect(router.state.uri.path, _infoPath);
+      await tabTo(find.byTooltip('Back'));
+      await press(LogicalKeyboardKey.enter);
+      expect(router.state.uri.path, '/conversations/c-1');
+
+      await tabTo(_more);
+      await press(LogicalKeyboardKey.enter);
+      expect(find.text('Chat options'), findsOneWidget);
+      await press(LogicalKeyboardKey.escape);
+      expect(find.text('Chat options'), findsNothing);
+
+      await tabTo(_more);
+      await press(LogicalKeyboardKey.enter);
+      await tabTo(find.text('Chat info'));
+      await press(LogicalKeyboardKey.enter);
+      expect(router.state.uri.path, _infoPath);
+    });
   });
 
   group('text kept when leaving a chat (UX-30)', () {

@@ -296,6 +296,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get actionCopyUsername => 'Copy username';
 
   @override
+  String get usernameCopyFailed => 'Couldn\'t copy username.';
+
+  @override
   String get usernameCopied => 'Username copied.';
 
   @override
@@ -386,6 +389,33 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String chatInfoFor(String username) {
+    return 'Chat info for @$username';
+  }
+
+  @override
+  String get moreChatOptions => 'More chat options';
+
+  @override
+  String get chatOptionsTitle => 'Chat options';
+
+  @override
+  String get chatInfoTitle => 'Chat info';
+
+  @override
+  String get chatInfoLoading => 'Loading chat info…';
+
+  @override
+  String get chatInfoLoadFailed => 'Couldn\'t load chat info.';
+
+  @override
+  String get chatInfoUnknownTitle => 'Chat unavailable.';
+
+  @override
+  String get chatInfoUnknownBody =>
+      'This chat isn\'t available on this device.';
 
   @override
   String get messageOptionsTitle => 'Message';

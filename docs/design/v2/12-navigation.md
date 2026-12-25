@@ -5,7 +5,7 @@
 ```
  Signed out                                     Signed in
  ──────────                                     ─────────
- Boot ─▶ Welcome ─┬─▶ Sign up (3 steps + code) ─▶ Chats (home) ──▶ Chat with @asha
+ Boot ─▶ Welcome ─┬─▶ Sign up (3 steps + code) ─▶ Chats (home) ──▶ Chat with @asha ──▶ Chat info
                   │                                  │  ▲
                   └─▶ Sign in ─┬─▶ Forgot password   │  └── New chat (FAB)
                                └─▶ Verify email      │
@@ -14,6 +14,7 @@
 ```
 
 - **One home:** Chats. Everything is at most 2 taps from it.
+- **One place for a chat:** the picture and name on top of a chat open **Chat info**. The three-dot button next to it leads there too.
 - **One way to start:** the ember "New chat" button. The empty state points to it too.
 - **One place for "me":** your avatar in the top-right of Chats opens **You**. That screen holds your profile, devices, settings and sign out.
 - No bottom bar, drawer or tabs in v2 (ADR-030).
@@ -34,12 +35,13 @@
 | `chats` | `/chats` | `ChatsScreen` | chat | fade-through (on entry) | signed in |
 | `newChat` | `/chats/new` | `NewChatScreen` | chat | platform drill-down | signed in |
 | `conversation` | `/conversations/:conversationId` | `ConversationScreen` | chat | platform drill-down | signed in |
+| `chatInfo` | `/conversations/:conversationId/info` | `ChatInfoScreen` | chat | platform drill-down | signed in |
 | `you` | `/you` | `YouScreen` | profile | platform drill-down | signed in |
 | `devices` | `/you/devices` | `DevicesScreen` | devices | platform drill-down | signed in |
 | `settings` | `/you/settings` | `SettingsScreen` | settings | platform drill-down | signed in |
 | `licenses` | `/you/settings/licenses` | `LicensesScreen` (wraps Flutter's `LicensePage`) | settings | platform drill-down | signed in |
 
-- `conversation` is a **top-level** route whose path is exactly `/conversations/:conversationId` (UIA-034 push deep link). `newChat`, `devices`, `settings` and `licenses` are nested routes. Old paths `/login`, `/register`, `/home…` and `/check-email` are removed; update the tests that used them (ground rules §5).
+- `conversation` is a **top-level** route whose path is exactly `/conversations/:conversationId` (UIA-034 push deep link). `chatInfo` is nested in it, so a page opened directly has its chat below. The guard allows exactly this one segment after the ID; every other path behind a chat goes to Chats. `newChat`, `devices`, `settings` and `licenses` are nested routes. Old paths `/login`, `/register`, `/home…` and `/check-email` are removed; update the tests that used them (ground rules §5).
 - Remove `HomeShell` and its bottom bar. `ChatsScreen` becomes a full screen with its own `RelayScaffold`.
 - The Server sheet, dialogs and snackbars are not routes.
 
@@ -72,6 +74,7 @@ Driven by `sessionControllerProvider` (`refreshListenable` as today).
 | Sign up step N → N+1 | internal step state (not routes) | system back = previous step (`PopScope(canPop: step == 1)`). On step 4 (code), back shows a dialog (`design/13` §4.4). |
 | Any auth → Chats | guard after `signedIn` | the stack is replaced; back from Chats exits the app |
 | Chats → Conversation | `pushNamed(conversation, pathParameters: {conversationId})` | back to Chats |
+| Conversation → Chat info | `pushNamed(chatInfo, pathParameters: {conversationId})`, only while the router says that this chat is on top | back to the same chat: unsent text, reading place and running sends are as before |
 | Chats → New chat | `pushNamed(newChat)` | back to Chats |
 | New chat → Conversation | `pushReplacementNamed(conversation, …)` | back to **Chats**, not New chat |
 | Conversation opened with no stack (cold deep link, later push) | — | leading back button and system back run `context.canPop() ? pop() : goNamed(chats)` |
@@ -80,6 +83,7 @@ Driven by `sessionControllerProvider` (`refreshListenable` as today).
 
 - **Android predictive back:** add `android:enableOnBackInvokedCallback="true"` to `<application>` in `AndroidManifest.xml`. Use `PopScope`, never `WillPopScope`. Use `canPop: false` only where §4 says so, or where a form has unsaved input that would be lost (sign-up steps 2–3 only).
 - **Pages over a chat:** `PageStackObserver` (`app/router/`), given to the one router, knows which page lies over which. A page counts until its route has completed, so also while it closes. An open chat uses it to stop marking messages as read (`design/14` §3.2). Sheets, dialogs and menus are not pages.
+- **One info page:** ask the router whether the chat is on top, and don't wait for the result of the push: after a router refresh that result never comes.
 - **Chat to chat:** the router gives `ConversationScreen` the conversation ID as its key, so one chat never takes over the state of another.
 - **iOS:** keep the edge swipe working. No full-width horizontal gestures on any screen.
 

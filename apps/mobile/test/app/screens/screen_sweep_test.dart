@@ -17,6 +17,7 @@ import 'package:relay/features/auth/presentation/screens/update_required_screen.
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
@@ -47,6 +48,7 @@ const Map<String, String> sweepScreens = {
   'chats': AppRoutes.chats,
   'new chat': AppRoutes.newChat,
   'conversation': '/conversations/c-1',
+  'chat info': '/conversations/c-1/info',
   'you': AppRoutes.you,
   'devices': AppRoutes.devices,
   'settings': AppRoutes.settings,
@@ -135,6 +137,16 @@ Future<GoRouter> pumpSweepScreen(
           conversationId:
               state.pathParameters[AppRoutes.conversationIdParam] ?? 'c-1',
         ),
+        routes: [
+          GoRoute(
+            path: AppRoutes.chatInfoSegment,
+            name: AppRoutes.chatInfoName,
+            builder: (context, state) => ChatInfoScreen(
+              conversationId:
+                  state.pathParameters[AppRoutes.conversationIdParam] ?? 'c-1',
+            ),
+          ),
+        ],
       ),
       GoRoute(
         path: AppRoutes.you,
@@ -231,6 +243,25 @@ void main() {
         }
       }
       expect(failed, isEmpty, reason: failed.join('; '));
+    });
+  }
+
+  for (final MapEntry(key: themeName, value: themeMode) in themes.entries) {
+    testWidgets('CI-114 the chat with its options open passes the sweep in '
+        '$themeName mode', (tester) async {
+      await pumpSweepScreen(tester, '/conversations/c-1', themeMode: themeMode);
+      await tester.tap(find.byTooltip('More chat options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Chat options'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      for (final guideline in [
+        androidTapTargetGuideline,
+        iOSTapTargetGuideline,
+        labeledTapTargetGuideline,
+        textContrastGuideline,
+      ]) {
+        await expectLater(tester, meetsGuideline(guideline));
+      }
     });
   }
 

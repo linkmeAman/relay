@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,7 +12,6 @@ import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_app_bar.dart';
-import '../../../../core/ui/components/relay_avatar.dart';
 import '../../../../core/ui/components/relay_badge.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
@@ -36,6 +36,7 @@ import '../../application/chat_providers.dart';
 import '../../application/conversation_controller.dart';
 import '../../application/timeline_builder.dart';
 import '../widgets/chat_connection_banner.dart';
+import '../widgets/chat_header.dart';
 import '../widgets/composer.dart';
 import '../widgets/credentials_unsaved_banner.dart';
 
@@ -79,6 +80,13 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   bool _showJump = false;
   bool _measureScheduled = false;
 
+  /// What the user was reading while scrolled up, when messages arrived under
+  /// a page: the sequence and how far the bubble ends above the bottom of the
+  /// list. New rows push the others away, so [_restoreReadingPlace] brings it
+  /// back once they are laid out.
+  (int sequence, double fromBottom)? _readingPlace;
+  bool _restoreScheduled = false;
+
   /// The page of this chat in the navigator.
   Route<dynamic>? _route;
 
@@ -97,6 +105,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
 
   void _registerConfirmed(int sequence, BuildContext bubbleContext) {
     _confirmedBubbles[sequence] = bubbleContext;
+    if (_readingPlace != null) _scheduleRestore();
   }
 
   void _unregisterConfirmed(int sequence, BuildContext bubbleContext) {
@@ -129,6 +138,8 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
         if (!mounted || check != _check || _isCovered) return;
+        // From here on the user scrolls: nothing older may move the list.
+        if (!_restoreScheduled) _readingPlace = null;
         final lifecycle = WidgetsBinding.instance.lifecycleState;
         final resumed =
             lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -153,6 +164,102 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       if (!mounted) return;
       _reportsTo?.setVisibleConfirmed(_highestVisible());
     });
+  }
+
+  /// How far the bubble of [sequence] ends above the bottom of the list; null
+  /// while it is not laid out.
+  double? _fromBottom(int sequence) {
+    final list = _listKey.currentContext?.findRenderObject() as RenderBox?;
+    final bubble = _confirmedBubbles[sequence];
+    if (list == null || !list.hasSize || bubble == null || !bubble.mounted) {
+      return null;
+    }
+    final box = bubble.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !box.attached) return null;
+    final bottom = box.localToGlobal(
+      box.size.bottomLeft(Offset.zero),
+      ancestor: list,
+    );
+    return list.size.height - bottom.dy;
+  }
+
+  /// Called when the timeline has changed and its rows have not yet. Only a
+  /// message that gets another row needs to be brought back.
+  void _keepReadingPlace(
+    ConversationTimeline? before,
+    ConversationTimeline? after,
+  ) {
+    if (_readingPlace != null || !_isCovered) return;
+    if (!_scroll.hasClients || _scroll.position.pixels < _bottomSlop) return;
+    final sequence = _highestVisible();
+    final row = _rowOf(sequence, after);
+    if (row < 0 || row == _rowOf(sequence, before)) return;
+    final fromBottom = _fromBottom(sequence);
+    if (fromBottom != null) _readingPlace = (sequence, fromBottom);
+  }
+
+  /// The row of the message with [sequence], or -1.
+  static int _rowOf(int sequence, ConversationTimeline? timeline) =>
+      timeline?.entries.indexWhere(
+        (entry) => entry is TimelineBubble && entry.item.sequence == sequence,
+      ) ??
+      -1;
+
+  void _scheduleRestore() {
+    if (_restoreScheduled) return;
+    _restoreScheduled = true;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _restoreScheduled = false;
+        if (mounted) _restoreReadingPlace();
+      })
+      ..ensureVisualUpdate();
+  }
+
+  void _restoreReadingPlace() {
+    final place = _readingPlace;
+    if (place == null || !_scroll.hasClients) return;
+    final (sequence, wanted) = place;
+    final position = _scroll.position;
+    final fromBottom = _fromBottom(sequence);
+    if (fromBottom != null) {
+      _readingPlace = null;
+      _scroll.jumpTo(
+        (position.pixels + fromBottom - wanted).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
+      );
+      return;
+    }
+    // Pushed out of the part that is laid out: look one screen further up.
+    final timeline = ref.read(timelineProvider(widget.conversationId)).value;
+    if (_rowOf(sequence, timeline) < 0 ||
+        position.pixels >= position.maxScrollExtent) {
+      _readingPlace = null;
+      return;
+    }
+    _scroll.jumpTo(
+      (position.pixels + position.viewportDimension).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ),
+    );
+    _scheduleRestore();
+  }
+
+  /// The user takes the list: the search for the reading place ends, which
+  /// would pull it away. A finger that only rests starts no scroll yet, and a
+  /// mouse wheel puts no finger down, so the list reports both. The jumps of
+  /// the search itself have no direction.
+  void _onUserTakesList() => _readingPlace = null;
+
+  bool _onUserScroll(UserScrollNotification notification) {
+    if (notification.depth == 0 &&
+        notification.direction != ScrollDirection.idle) {
+      _onUserTakesList();
+    }
+    return false;
   }
 
   /// The highest confirmed sequence inside the list's viewport, or 0.
@@ -239,6 +346,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   /// Animates to the newest message, or jumps when it is more than three
   /// screens away or motion is reduced (`design/14` §3.2).
   void _jumpToLatest() {
+    _readingPlace = null;
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
     if (RelayMotion.reduced(context) ||
@@ -254,6 +362,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   }
 
   void _onSent() {
+    _readingPlace = null;
     if (_scroll.hasClients && _scroll.position.pixels >= _bottomSlop) {
       _scroll.jumpTo(0);
     }
@@ -267,14 +376,15 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       conversationControllerProvider(widget.conversationId)
           .select((state) => state.generation),
       (_, _) {
+        _readingPlace = null;
         _stopReporting();
         _checkAfterFrame();
       },
     );
-    ref.listen(
-      timelineProvider(widget.conversationId),
-      (_, _) => _scheduleMeasure(),
-    );
+    ref.listen(timelineProvider(widget.conversationId), (before, after) {
+      _keepReadingPlace(before?.value, after.value);
+      _scheduleMeasure();
+    });
     final router = GoRouter.maybeOf(context);
     final scaffold = Scaffold(
       appBar: RelayAppBar(
@@ -285,7 +395,8 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
                 icon: const Icon(Icons.arrow_back_rounded),
                 onPressed: () => _back(router),
               ),
-        title: _Header(conversationId: widget.conversationId),
+        title: ChatHeader(conversationId: widget.conversationId),
+        actions: [ChatOptionsButton(conversationId: widget.conversationId)],
       ),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -306,13 +417,19 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
                       if (notification.depth == 0) _onScrollMetrics();
                       return false;
                     },
-                    child: _Body(
-                      conversationId: widget.conversationId,
-                      scroll: _scroll,
-                      listKey: _listKey,
-                      openedAt: _openedAt,
-                      onRegisterConfirmed: _registerConfirmed,
-                      onUnregisterConfirmed: _unregisterConfirmed,
+                    child: NotificationListener<UserScrollNotification>(
+                      onNotification: _onUserScroll,
+                      child: Listener(
+                        onPointerDown: (_) => _onUserTakesList(),
+                        child: _Body(
+                          conversationId: widget.conversationId,
+                          scroll: _scroll,
+                          listKey: _listKey,
+                          openedAt: _openedAt,
+                          onRegisterConfirmed: _registerConfirmed,
+                          onUnregisterConfirmed: _unregisterConfirmed,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -376,33 +493,6 @@ class _RouteReader extends StatelessWidget {
   Widget build(BuildContext context) {
     onRoute(ModalRoute.of(context));
     return child;
-  }
-}
-
-/// The peer's avatar and "@handle" from the stored summary: empty while it
-/// loads, "Chat" when this device doesn't hold the chat (`design/14` §3.1).
-class _Header extends ConsumerWidget {
-  const _Header({required this.conversationId});
-
-  final String conversationId;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context);
-    final peer = ref.watch(
-      conversationSummaryProvider(conversationId)
-          .select((state) => state.whenData((item) => item?.peerHandle)),
-    );
-    if (peer.isLoading) return const SizedBox.shrink();
-    final handle = peer.value;
-    if (handle == null) return Text(l10n.conversationFallbackTitle);
-    return Row(
-      children: [
-        RelayAvatar(handle: handle, size: RelayAvatarSize.md),
-        const SizedBox(width: RelaySpacing.md),
-        Flexible(child: Text('@$handle')),
-      ],
-    );
   }
 }
 
@@ -516,8 +606,7 @@ class _Empty extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final handle = ref.watch(
-      conversationSummaryProvider(conversationId)
-          .select((state) => state.value?.peerHandle),
+      chatPeerProvider(conversationId).select((peer) => peer.value),
     );
     return Center(
       child: SingleChildScrollView(
@@ -724,8 +813,7 @@ class _Bubble extends ConsumerWidget {
     };
     final failed = item.state == MessageState.failed;
     final peer = ref.watch(
-      conversationSummaryProvider(conversationId)
-          .select((state) => state.value?.peerHandle),
+      chatPeerProvider(conversationId).select((peer) => peer.value),
     );
     return Padding(
       padding: EdgeInsets.only(

@@ -8,12 +8,29 @@ import 'timeline_builder.dart';
 
 /// The stored summary of one conversation: its peer for the header, and the
 /// read cursor the screen captures on open (`design/14` §3.1). Null when this
-/// device doesn't hold it.
+/// device doesn't hold it. A storage failure shows at once, as in
+/// [conversationsProvider].
 final conversationSummaryProvider = FutureProvider.autoDispose
     .family<ConversationItem?, String>((ref, conversationId) async {
       final repository = ref.watch(chatRepositoryProvider);
       final summary = await repository.conversation(conversationId);
       return summary == null ? null : ConversationItem.fromData(summary);
+    }, retry: retryUnlessStorage);
+
+/// The username of the person in one chat, null when this device doesn't hold
+/// the chat. Unlike the summary it never carries what an earlier read left:
+/// after an account change that would be a name of the old account.
+final chatPeerProvider = Provider.autoDispose
+    .family<AsyncValue<String?>, String>((ref, conversationId) {
+      final summary = ref.watch(conversationSummaryProvider(conversationId));
+      if (summary.isLoading || summary.retrying) return const AsyncLoading();
+      return switch (summary) {
+        AsyncError(:final error, :final stackTrace) => AsyncError(
+          error,
+          stackTrace,
+        ),
+        _ => AsyncData(summary.value?.peerHandle),
+      };
     });
 
 /// What one open conversation tracks beyond its messages (`design/14` §3.2).

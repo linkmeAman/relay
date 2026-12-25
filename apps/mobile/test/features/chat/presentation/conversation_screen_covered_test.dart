@@ -1,5 +1,6 @@
 // Read marking while a full page lies over an open chat (`design/14` §3.2).
-// The covering pages are stand-ins on real go_router routes.
+// The covering pages are stand-ins on real go_router routes; with the app's own
+// router it is the chat's info page.
 //
 // Every expectation describes the CORRECT behaviour, so a real fault is red.
 // Each case checks in this order: the preconditions, the positive control (the
@@ -9,6 +10,7 @@
 // `--dart-define=COVER_TRACE=true` prints the timeline of every case.
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +20,7 @@ import 'package:relay/app/app.dart';
 import 'package:relay/app/router/app_router.dart';
 import 'package:relay/app/router/page_stack_observer.dart';
 import 'package:relay/app/router/routes.dart';
+import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_badge.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
@@ -25,11 +28,13 @@ import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/chat/presentation/screens/new_chat_screen.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../../support/chat_fakes.dart';
+import '../../../support/chat_info_fakes.dart';
 
 const bool _printTrace = bool.fromEnvironment('COVER_TRACE');
 
@@ -62,7 +67,7 @@ List<ChatMessage> _history(int count) {
 }
 
 /// Reports each read mark at the moment it is made.
-class _LoggingChatRepository extends FakeChatRepository {
+class _LoggingChatRepository extends SummaryChatRepository {
   void Function(int upTo)? onMark;
 
   @override
@@ -123,7 +128,7 @@ class _Rig {
   void log(String event) {
     final top = _isBuilt('third')
         ? 'third'
-        : _isBuilt('cover') || _anywhere(find.byType(NewChatScreen))
+        : _isBuilt('cover') || _anywhere(find.byType(ChatInfoScreen))
         ? 'cover'
         : 'chat';
     final line =
@@ -223,10 +228,38 @@ class _Rig {
     expect(find.byType(ConversationScreen), findsNothing, reason: trace);
   }
 
-  /// In the real app, New chat stands in for the info page.
-  Future<void> coverWithNewChat() async {
-    await pushOver(AppRoutes.newChat);
-    expect(find.byType(NewChatScreen), findsOneWidget);
+  /// In the real app: opens the info page as a user does.
+  Future<void> openInfo() async {
+    log('tap on the header');
+    await tester.tap(find.bySemanticsLabel(RegExp('^Chat info for @')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatInfoScreen), findsOneWidget, reason: trace);
+    expect(find.byType(ConversationScreen), findsNothing, reason: trace);
+  }
+
+  /// The newest message that is whole in view, and how
+  /// far it is from the bottom of the list.
+  (String, double) readingPlace() {
+    final list = tester.getRect(_list);
+    for (var sequence = 200; sequence >= 1; sequence -= 1) {
+      final row = find.text('Message $sequence');
+      if (row.hitTestable().evaluate().isEmpty) continue;
+      final rect = tester.getRect(row);
+      if (rect.top < list.top || rect.bottom > list.bottom) continue;
+      return ('Message $sequence', list.bottom - rect.bottom);
+    }
+    throw StateError('no message in view');
+  }
+
+  /// The message of [place] is still, or again, where the user read it.
+  void expectReadingPlace((String, double) place) {
+    final row = find.text(place.$1).hitTestable();
+    expect(row, findsOneWidget, reason: trace);
+    expect(
+      tester.getRect(_list).bottom - tester.getRect(row).bottom,
+      closeTo(place.$2, 1),
+      reason: trace,
+    );
   }
 
   /// Stores a second chat with [count] peer messages, "Other 1" and up.
@@ -892,8 +925,7 @@ void main() {
     }
   }
 
-  // The real app and its real router. The app has no page over a chat yet, so
-  // New chat, a drill-down like the planned page, is pushed over it.
+  // The real app, its real router and the real page.
   for (final size in [_long, _short]) {
     testWidgets('CI-19 real appRouterProvider, '
         '${size == _long ? 'long' : 'short'} chat, credentials not saved: '
@@ -917,10 +949,7 @@ void main() {
       );
       await _openChat(rig, size);
 
-      rig.push(AppRoutes.newChat);
-      await tester.pumpAndSettle();
-      expect(find.byType(NewChatScreen), findsOneWidget);
-      expect(find.byType(ConversationScreen), findsNothing);
+      await rig.openInfo();
       rig.setHistory(next);
       await rig.quiet();
       rig.logRow(next);
@@ -931,13 +960,13 @@ void main() {
           .change((state) => state.copyWith(credentialsUnsaved: true));
       await tester.pumpAndSettle();
       await rig.quiet();
-      expect(find.byType(NewChatScreen), findsOneWidget);
+      expect(find.byType(ChatInfoScreen), findsOneWidget);
       expect(find.byType(ConversationScreen), findsNothing);
       rig.logRow(next);
       final refreshed = rig.marks;
 
       await rig.pop();
-      expect(find.byType(NewChatScreen), findsNothing);
+      expect(find.byType(ChatInfoScreen), findsNothing);
       rig.expectSeen('Message $next');
       await rig.expectMarkingWorks(next + 1);
 
@@ -1002,14 +1031,26 @@ void main() {
     expect(rig.marks, [4, 5], reason: rig.trace);
   });
 
+  testWidgets('CI-14 the chat options do not cover the chat', (tester) async {
+    final rig = await _open(tester, messages: _short, lastRead: _short);
+    await tester.tap(find.byTooltip('More chat options'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chat options'), findsOneWidget);
+    rig.setHistory(5);
+    await rig.quiet();
+    expect(find.text('Chat options'), findsOneWidget);
+    expect(find.text('Message 5'), findsOneWidget);
+    expect(rig.marks, [4, 5], reason: rig.trace);
+  });
+
   testWidgets('CI-15 scrolled up and covered: two messages stay unread', (
     tester,
   ) async {
     final rig = await _open(tester, messages: _long);
     await tester.drag(find.byType(ListView), const Offset(0, 900));
     await tester.pumpAndSettle();
-    final offset = rig.position.pixels;
-    expect(offset, greaterThan(500));
+    expect(rig.position.pixels, greaterThan(500));
+    final reading = rig.readingPlace();
     await rig.cover();
     rig.setHistory(42);
     await rig.quiet();
@@ -1018,7 +1059,7 @@ void main() {
     await rig.uncover();
     await rig.quiet();
     expect(rig.marks, [40], reason: rig.trace);
-    expect(rig.position.pixels, offset);
+    rig.expectReadingPlace(reading);
     expect(
       find.descendant(of: find.byType(RelayBadge), matching: find.text('2')),
       findsOneWidget,
@@ -1388,19 +1429,19 @@ void main() {
     expect(rig.marks, [4, 5], reason: rig.trace);
   });
 
-  // The app's own router and wiring; New chat stands in for the info page.
+  // The app's own router, wiring and info page.
   group('CI-20 real appRouterProvider:', () {
     testWidgets('CI-02 pages over the chat are built again', (tester) async {
       final rig = await _openApp(tester, messages: _long);
-      await rig.coverWithNewChat();
+      await rig.openInfo();
       rig.setHistory(41);
       await tester.pump();
-      rig.push(AppRoutes.newChat);
-      await tester.pumpAndSettle();
+      await rig.pushOver(AppRoutes.newChat);
+      expect(find.byType(NewChatScreen), findsOneWidget);
       await rig.quiet();
       rig.expectLaidOutUnderCover('Message 41');
       await rig.pop();
-      expect(find.byType(NewChatScreen), findsOneWidget);
+      expect(find.byType(ChatInfoScreen), findsOneWidget);
       final covered = rig.marks;
       await rig.pop();
       rig.expectSeen('Message 41');
@@ -1413,13 +1454,13 @@ void main() {
       tester,
     ) async {
       final rig = await _openApp(tester, messages: _long);
-      rig.push(AppRoutes.newChat);
+      await tester.tap(find.bySemanticsLabel('Chat info for @alice'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       rig.setHistory(41);
       await tester.pump();
       await tester.pump();
-      expect(find.byType(NewChatScreen), findsOneWidget);
+      expect(find.byType(ChatInfoScreen), findsOneWidget);
       expect(find.text('Message 41'), findsOneWidget);
       await tester.pumpAndSettle();
       await rig.quiet();
@@ -1435,7 +1476,7 @@ void main() {
       tester,
     ) async {
       final rig = await _openApp(tester, messages: _short);
-      await rig.coverWithNewChat();
+      await rig.openInfo();
       rig.setHistory(5);
       await rig.quiet();
       final covered = rig.marks;
@@ -1525,13 +1566,13 @@ void main() {
 
     testWidgets('while the chat is covered, it stays covered', (tester) async {
       final (rig, second) = await open(tester);
-      await rig.coverWithNewChat();
+      await rig.openInfo();
       rig.setHistory(41);
       await rig.quiet();
       rig.signIn('user-2');
       await tester.pumpAndSettle();
       await rig.quiet();
-      expect(find.byType(NewChatScreen), findsOneWidget);
+      expect(find.byType(ChatInfoScreen), findsOneWidget);
       final covered = marksOf(second);
       await rig.pop();
       rig.expectSeen('Message 30');
@@ -1539,6 +1580,431 @@ void main() {
       expect(covered, isEmpty, reason: rig.trace);
       expect(rig.marks, [40], reason: rig.trace);
       expect(marksOf(second), [30], reason: rig.trace);
+    });
+
+    // Both accounts have a chat with this id, with different people in it.
+    for (final page in [false, true]) {
+      for (final broken in [false, true]) {
+        testWidgets(
+          'CI-101 ${page ? 'the page' : 'the header'} never shows '
+          'the old name${broken ? ', also when the new one is unreadable' : ''}',
+          (tester) async {
+            final (rig, second) = await open(tester);
+            second.conversations = [conversation(peerHandle: 'carol')];
+            final gate = second.summaryGate = Completer<void>();
+            if (broken) {
+              second.summaryFailure = const RelayFailure(
+                RelayErrorCode.storage,
+              );
+            }
+            if (page) await rig.openInfo();
+            expect(find.text('@alice'), findsOneWidget);
+
+            rig.signIn('user-2');
+            await tester.pump();
+            expect(find.text('@alice'), findsNothing);
+            expect(find.text('Copy username'), findsNothing);
+            expect(find.byTooltip('More chat options'), findsNothing);
+            expect(
+              find.text('Loading chat info…'),
+              page ? findsOneWidget : findsNothing,
+            );
+            gate.complete();
+            for (var frame = 0; frame < 5; frame += 1) {
+              await tester.pump();
+              expect(find.text('@alice'), findsNothing);
+            }
+            expect(find.text('@carol'), broken ? findsNothing : findsOneWidget);
+            if (page && broken) {
+              expect(find.text("Couldn't load chat info."), findsOneWidget);
+            }
+            rig.repository.markReadGates[_long]!.complete();
+            await tester.pumpAndSettle();
+            await rig.quiet();
+          },
+        );
+      }
+    }
+
+    // The copy belongs to the account that is signed in when it is chosen.
+    for (final page in [false, true]) {
+      for (final (name, frame, broken, copies, notice) in [
+        ('at once', false, false, <String>[], "Couldn't copy username."),
+        ('later', true, false, ['carol'], 'Username copied.'),
+        (
+          'later, when the new chat is unreadable',
+          true,
+          true,
+          <String>[],
+          "Couldn't copy username.",
+        ),
+      ]) {
+        // The page then has nothing to copy; CI-101 above covers it.
+        if (page && broken) continue;
+        testWidgets(
+          'CI-101 Copy username ${page ? 'on the page' : 'in the open options'} '
+          'never copies the old name: tapped $name',
+          (tester) async {
+            final (rig, second) = await open(tester);
+            final copied = captureClipboard(tester);
+            second.conversations = [conversation(peerHandle: 'carol')];
+            if (broken) {
+              second.summaryFailure = const RelayFailure(
+                RelayErrorCode.storage,
+              );
+            }
+            if (page) {
+              await rig.openInfo();
+            } else {
+              await tester.tap(find.byTooltip('More chat options'));
+              await tester.pumpAndSettle();
+            }
+
+            rig.signIn('user-2');
+            if (frame) await tester.pumpAndSettle();
+            await tester.tap(find.text('Copy username'));
+            await tester.pumpAndSettle();
+
+            expect(copied, copies);
+            expect(find.text(notice), findsOneWidget);
+            expect(find.text('Chat options'), findsNothing);
+            rig.repository.markReadGates[_long]!.complete();
+            await tester.pumpAndSettle();
+            await rig.quiet();
+          },
+        );
+      }
+    }
+  });
+
+  // The way to the info page and back loses nothing (I7).
+  group('to the info page and back:', () {
+    Finder field() => find.descendant(
+      of: find.byType(ConversationScreen, skipOffstage: false),
+      matching: find.byType(TextField, skipOffstage: false),
+      skipOffstage: false,
+    );
+
+    String text(WidgetTester tester) =>
+        tester.widget<TextField>(field()).controller!.text;
+
+    testWidgets('CI-90 a text that is too long stays and stays marked', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _short);
+      final long = 'x' * 9000;
+      await tester.enterText(field(), long);
+      await tester.pump();
+      const marked = 'That message is too long.';
+      expect(find.text(marked), findsOneWidget);
+      await rig.openInfo();
+      await rig.pop();
+      expect(text(tester), long);
+      expect(find.text(marked), findsOneWidget);
+    });
+
+    testWidgets('CI-92 scrolled up: the same message at the same height', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final reading = rig.readingPlace();
+      await rig.openInfo();
+      await rig.pop();
+      rig.expectReadingPlace(reading);
+    });
+
+    for (final (name, scrolled, arriving, refresh) in [
+      ('three messages', 900.0, 3, false),
+      ('three messages, just above the bottom', 120.0, 3, false),
+      ('three messages and a refresh of the router', 900.0, 3, true),
+      ('more messages than fit the screen', 900.0, 40, false),
+    ]) {
+      testWidgets('CI-93 scrolled up, $name arrive under the page: the '
+          'reading place stays', (tester) async {
+        final rig = await _openApp(tester, messages: _long);
+        await tester.drag(rig._list, Offset(0, scrolled));
+        await tester.pumpAndSettle();
+        final reading = rig.readingPlace();
+        await rig.openInfo();
+        for (var one = 1; one <= arriving; one += 1) {
+          rig.setHistory(_long + one);
+          await tester.pump();
+        }
+        if (refresh) {
+          (rig.container.read(sessionControllerProvider.notifier)
+                  as _TestSession)
+              .change((state) => state.copyWith(credentialsUnsaved: true));
+          await tester.pumpAndSettle();
+        }
+        await rig.quiet();
+        await rig.pop();
+        await rig.quiet();
+
+        rig.expectReadingPlace(reading);
+        expect(rig.marks, [_long], reason: rig.trace);
+        rig.position.jumpTo(0);
+        await tester.pumpAndSettle();
+        await rig.quiet();
+        expect(rig.marks.last, _long + arriving, reason: rig.trace);
+      });
+    }
+
+    testWidgets('CI-93 without movement the reading place stays too', (
+      tester,
+    ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final reading = rig.readingPlace();
+      await rig.openInfo();
+      rig.setHistory(43);
+      await rig.quiet();
+      await rig.pop();
+      rig.expectReadingPlace(reading);
+      expect(rig.marks, [_long], reason: rig.trace);
+    });
+
+    // So many messages that finding the place takes several frames.
+    for (final (user, onMessage, name) in [
+      (null, false, 'it is found'),
+      (PointerDeviceKind.touch, false, 'a finger on the list ends it'),
+      (PointerDeviceKind.touch, true, 'a finger on a message ends it'),
+      (PointerDeviceKind.mouse, false, 'a mouse wheel ends it'),
+    ]) {
+      testWidgets('CI-93 the place is looked for over several frames: $name', (
+        tester,
+      ) async {
+        final rig = await _openApp(tester, messages: _long);
+        await tester.drag(rig._list, const Offset(0, 900));
+        await tester.pumpAndSettle();
+        final reading = rig.readingPlace();
+        await rig.openInfo();
+        rig.setHistory(_long + 160);
+        final before = rig.position.pixels;
+        rig.router.pop();
+        for (var frame = 0; frame < 60; frame += 1) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (rig.position.pixels != before) break;
+        }
+        expect(rig.position.pixels, greaterThan(before), reason: rig.trace);
+        // The chat slides in from the side: now its messages can be touched.
+        for (var frame = 0; frame < 6; frame += 1) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(find.text(reading.$1), findsNothing, reason: 'still looking');
+
+        Future<void> expectStill() async {
+          final still = rig.position.pixels;
+          for (var frame = 0; frame < 20; frame += 1) {
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(rig.position.pixels, still, reason: 'frame $frame');
+          }
+        }
+
+        final center = tester.getCenter(rig._list);
+        if (user == PointerDeviceKind.touch) {
+          // The finger rests first. On a message it could still become a long
+          // press, so no scroll starts yet.
+          final finger = await tester.startGesture(
+            onMessage
+                ? tester.getCenter(find.text(rig.readingPlace().$1))
+                : tester.getRect(rig._list).centerRight - const Offset(8, 0),
+          );
+          await expectStill();
+          await finger.moveBy(const Offset(0, 30));
+          final dragged = rig.position.pixels;
+          await finger.moveBy(const Offset(0, 40));
+          expect(rig.position.pixels, closeTo(dragged + 40, 1));
+          await finger.up();
+          await tester.pumpAndSettle();
+          expect(find.text(reading.$1), findsNothing);
+        } else if (user == PointerDeviceKind.mouse) {
+          final wheel = TestPointer(1, PointerDeviceKind.mouse);
+          await tester.sendEventToBinding(wheel.hover(center));
+          final before = rig.position.pixels;
+          await tester.sendEventToBinding(wheel.scroll(const Offset(0, 30)));
+          expect(rig.position.pixels, isNot(before));
+          await expectStill();
+        } else {
+          await tester.pumpAndSettle();
+          rig.expectReadingPlace(reading);
+        }
+        await rig.quiet();
+
+        // Away from the bottom nothing is read; at the bottom all of it is.
+        expect(rig.marks, [_long], reason: rig.trace);
+        rig.position.jumpTo(0);
+        await tester.pumpAndSettle();
+        await rig.quiet();
+        rig.expectSeen('Message ${_long + 160}');
+        expect(rig.marks, [_long, _long + 160], reason: rig.trace);
+      });
+    }
+
+    testWidgets('CI-93 a change that moves nothing leaves no trace: later the '
+        'user scrolls freely', (tester) async {
+      List<ChatMessage> read(ChatMessageStatus status) {
+        final [newest, second, ...rest] = _history(_long);
+        return [
+          newest,
+          message(
+            id: second.id,
+            text: second.text,
+            sequence: second.sequence,
+            at: second.sentAt,
+            status: status,
+          ),
+          ...rest,
+        ];
+      }
+
+      final rig = await _openApp(
+        tester,
+        messages: _long,
+        beforeOpen: (repository) =>
+            repository.messages['c-1'] = read(ChatMessageStatus.sent),
+      );
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final reading = rig.readingPlace();
+      await rig.openInfo();
+      rig.repository.setMessages('c-1', read(ChatMessageStatus.read));
+      await rig.quiet();
+      await rig.pop();
+      rig.expectReadingPlace(reading);
+
+      rig.position.jumpTo(rig.position.maxScrollExtent);
+      await tester.pump();
+      final further = rig.readingPlace();
+      await rig.quiet();
+      rig.expectReadingPlace(further);
+    });
+
+    testWidgets('CI-05 a send that ends under the page still goes to the '
+        'bottom, whatever was being read', (tester) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final gate = rig.repository.sendGate = Completer<void>();
+      await tester.enterText(field(), 'On my way');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+      await rig.openInfo();
+      rig.setHistory(41);
+      await rig.quiet();
+      gate.complete();
+      await tester.pumpAndSettle();
+      await rig.pop();
+      expect(find.text('On my way').hitTestable(), findsOneWidget);
+    });
+
+    testWidgets('CI-94 a send that ends under the page is there once', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _short);
+      final gate = rig.repository.sendGate = Completer<void>();
+      await tester.enterText(field(), 'On my way');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+      expect(text(tester), 'On my way');
+      await rig.openInfo();
+      gate.complete();
+      await tester.pumpAndSettle();
+      await rig.pop();
+      expect(text(tester), isEmpty);
+      expect(find.text('On my way'), findsOneWidget);
+      expect(rig.repository.sentTexts, ['On my way']);
+    });
+
+    testWidgets('CI-95 a send that fails under the page is not lost', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _short);
+      final gate = rig.repository.sendGate = Completer<void>();
+      rig.repository.failures['send'] = const RelayFailure(
+        RelayErrorCode.storage,
+      );
+      await tester.enterText(field(), 'On my way');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+      await rig.openInfo();
+      gate.complete();
+      await tester.pumpAndSettle();
+      await rig.pop();
+      expect(text(tester), 'On my way');
+      expect(find.textContaining('Not sent'), findsWidgets);
+    });
+
+    testWidgets('CI-96 older messages that load under the page', (
+      tester,
+    ) async {
+      final rig = await _openApp(tester, messages: _long);
+      final gate = rig.repository.loadOlderGate = Completer<void>();
+      rig.position.jumpTo(rig.position.maxScrollExtent - 100);
+      await tester.pump();
+      expect(rig.repository.loadOlderCalls, 1);
+      await tester.tap(find.bySemanticsLabel('Chat info for @alice'));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(ChatInfoScreen), findsOneWidget);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(rig.repository.loadOlderCalls, 1);
+      await rig.pop();
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    });
+
+    testWidgets('CI-97 the "New messages" line stays where it was', (
+      tester,
+    ) async {
+      final rig = await _openApp(
+        tester,
+        messages: _short,
+        beforeOpen: (repository) =>
+            repository.conversations = [conversation(lastRead: 2)],
+      );
+      double line() => tester.getCenter(find.text('New messages')).dy;
+      void expectBetween() {
+        expect(
+          line(),
+          greaterThan(tester.getCenter(find.text('Message 2')).dy),
+        );
+        expect(line(), lessThan(tester.getCenter(find.text('Message 3')).dy));
+      }
+
+      expectBetween();
+      await rig.openInfo();
+      rig.setHistory(5);
+      await rig.quiet();
+      await rig.pop();
+      rig.expectSeen('Message 5');
+      expectBetween();
+    });
+
+    testWidgets('CI-99 the phone is turned on the page', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(400, 800);
+      addTearDown(tester.view.reset);
+      final rig = await _openApp(tester, messages: _short);
+      await tester.enterText(field(), 'Half a thought');
+      await tester.pump();
+      await rig.openInfo();
+      tester.view.physicalSize = const Size(800, 400);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ChatInfoScreen), findsOneWidget);
+      await rig.pop();
+      expect(text(tester), 'Half a thought');
     });
   });
 }

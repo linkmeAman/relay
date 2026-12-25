@@ -17,6 +17,7 @@ import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 
 import '../../../support/chat_fakes.dart';
+import '../../../support/chat_info_fakes.dart';
 import '../../../support/pump.dart';
 
 List<Override> overrides(FakeChatRepository repository) => [
@@ -706,6 +707,21 @@ void main() {
 
     expect(copied, ['alice']);
     expect(find.text('Username copied.'), findsOneWidget);
+  });
+
+  testWidgets('a refused copy of the username is not called a success', (
+    tester,
+  ) async {
+    captureClipboard(tester, refuse: true);
+    await pumpChats(tester, FakeChatRepository());
+    await tester.longPress(find.byType(RelayChatRow));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy username'));
+    await tester.pumpAndSettle();
+
+    expect(find.text("Couldn't copy username."), findsOneWidget);
+    expect(find.text('Username copied.'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('chats survive 200% text', (tester) async {

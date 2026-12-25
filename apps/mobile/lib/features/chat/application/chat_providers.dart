@@ -11,22 +11,23 @@ import 'chat_items.dart';
 
 export 'chat_items.dart';
 
+/// Riverpod's default retry, but none for a storage failure, which then shows
+/// at once: the retries would hide it behind the loading state for about 38
+/// seconds (UID-017).
+Duration? retryUnlessStorage(int retryCount, Object error) =>
+    error is RelayFailure && error.code == RelayErrorCode.storage
+    ? null
+    : ProviderContainer.defaultRetry(retryCount, error);
+
 /// Conversations for the chat list, newest activity first. A storage failure
-/// shows at once: the default retry would hide it behind the loading state for
-/// about 38 seconds (UID-017).
+/// shows at once.
 final conversationsProvider =
-    StreamProvider.autoDispose<List<ConversationItem>>(
-      (ref) {
-        final repository = ref.watch(chatRepositoryProvider);
-        return repository.watchConversations().map(
-          (items) => items.map(ConversationItem.fromData).toList(),
-        );
-      },
-      retry: (retryCount, error) =>
-          error is RelayFailure && error.code == RelayErrorCode.storage
-          ? null
-          : ProviderContainer.defaultRetry(retryCount, error),
-    );
+    StreamProvider.autoDispose<List<ConversationItem>>((ref) {
+      final repository = ref.watch(chatRepositoryProvider);
+      return repository.watchConversations().map(
+        (items) => items.map(ConversationItem.fromData).toList(),
+      );
+    }, retry: retryUnlessStorage);
 
 /// The loaded window of one conversation: its messages and whether the last
 /// history read failed (UID-017, ADR-010). Invalidating it reads again.

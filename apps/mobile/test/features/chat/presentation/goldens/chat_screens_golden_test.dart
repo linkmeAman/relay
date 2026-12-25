@@ -6,8 +6,8 @@ import 'package:relay/features/chat/data/chat_models.dart';
 import '../../../../support/chat_fakes.dart';
 import '../../../../support/screen_goldens.dart';
 
-/// Whole-screen pictures of the chat list, New chat and one conversation
-/// (UID-040).
+/// Whole-screen pictures of the chat list, New chat, one conversation with its
+/// options, and its info page (UID-040).
 void main() {
   screenGoldens({
     'chats': const ScreenScene(chat: _chats),
@@ -23,8 +23,27 @@ void main() {
       type: _typeMessage,
       views: criticalFieldViews,
     ),
+    'chat_options': const ScreenScene(
+      location: '/conversations/c-1',
+      chat: _chats,
+      arrange: _openOptions,
+      views: criticalViews,
+    ),
+    'chat_info': const ScreenScene(
+      location: '/conversations/c-1/info',
+      chat: _chats,
+      views: criticalViews,
+    ),
+    'chat_info_long_name': const ScreenScene(
+      location: '/conversations/c-1/info',
+      chat: _longName,
+      views: [ScreenView.smallText200],
+    ),
   });
 }
+
+Future<void> _openOptions(WidgetTester tester) =>
+    tester.tap(find.byTooltip('More chat options'));
 
 Future<void> _findRohan(WidgetTester tester) async {
   await tester.enterText(find.byType(TextField), 'rohan');
@@ -38,6 +57,12 @@ Future<void> _typeMessage(WidgetTester tester) =>
 FakeChatRepository _noChats() => FakeChatRepository()
   ..myHandle = 'meera'
   ..conversations = [];
+
+/// The longest username, which the info page shows whole.
+FakeChatRepository _longName() => FakeChatRepository()
+  ..conversations = [
+    conversation(peerHandle: 'wilhelmina_montgomery_waterhouse'),
+  ];
 
 FakeChatRepository _chats() => FakeChatRepository()
   ..myHandle = 'meera'
