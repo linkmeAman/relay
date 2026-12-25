@@ -2,7 +2,9 @@
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
+mod drafts;
 mod recovery;
+pub use drafts::*;
 pub use recovery::*;
 
 use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
@@ -67,10 +69,11 @@ fn open_error(error: rusqlite::Error) -> StorageError {
 }
 
 /// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_read_state.sql"),
     include_str!("../migrations/0003_receipt_cursors.sql"),
+    include_str!("../migrations/0004_drafts.sql"),
 ];
 
 /// The newest `user_version` this build can open (CE-024).
@@ -720,8 +723,7 @@ impl Store {
     }
     /// Queues one send; the idempotency key makes duplicates harmless.
     pub fn enqueue(&self, p: &PendingSend) -> Result<(), StorageError> {
-        self.conn.execute("INSERT INTO pending_sends (client_message_id, conversation_id, body, created_at, attempts, last_error, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![p.client_message_id.to_string(), p.conversation_id.to_string(), p.body, p.created_at, p.attempts, p.last_error, match p.status { PendingStatus::Pending => "pending", PendingStatus::Failed => "failed" }])?;
-        Ok(())
+        insert_pending(&self.conn, p)
     }
     /// Pending sends in insertion order on the internal rowid key; the
     /// `created_at` text never decides the order (ADR-032 §4).
@@ -897,7 +899,7 @@ impl Store {
             conversations: committed,
         })
     }
-    /// Replaces conversations and messages with a snapshot, keeping pending sends.
+    /// Replaces conversations and messages with a snapshot, keeping pending sends and drafts.
     pub fn reset_snapshot(
         &mut self,
         snapshot: &Snapshot,
@@ -1069,6 +1071,10 @@ fn upsert_message(
             [m.client_message_id.to_string()],
         )?;
     }
+    Ok(())
+}
+fn insert_pending(conn: &Connection, p: &PendingSend) -> Result<(), StorageError> {
+    conn.execute("INSERT INTO pending_sends (client_message_id, conversation_id, body, created_at, attempts, last_error, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![p.client_message_id.to_string(), p.conversation_id.to_string(), p.body, p.created_at, p.attempts, p.last_error, match p.status { PendingStatus::Pending => "pending", PendingStatus::Failed => "failed" }])?;
     Ok(())
 }
 fn update_activity(conn: &Connection, m: &ConfirmedMessage) -> Result<(), StorageError> {

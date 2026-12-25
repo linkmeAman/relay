@@ -180,7 +180,7 @@
 
 ### CE-022 — Core client SQLite tables
 - **Level:** MUST
-- **Rule:** `relay-storage` MUST maintain the five core tables `conversations`, `messages`, `pending_sends`, `sync_state`, and `settings` as the local client store.
+- **Rule:** `relay-storage` MUST maintain the five core tables `conversations`, `messages`, `pending_sends`, `sync_state`, and `settings` as the local client store. `relay-storage` also keeps the local-only table `drafts` (ADR-061).
 - **Why:** Standardizes local persistence across sync, outgoing queue, and UI queries.
 - **Source:** doc 03 §8
 - **Enforced by:** test:storage-migrations

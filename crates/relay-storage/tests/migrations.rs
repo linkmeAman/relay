@@ -1,8 +1,10 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::panic, clippy::unwrap_used)]
 //! Historical-schema fixtures upgrade with zero pending-send loss (CE-026, TST-014, REL-029).
 
+mod common;
+
 use relay_domain::SequenceNumber;
-use relay_storage::{PendingSend, PendingStatus, SCHEMA_VERSION, Store};
+use relay_storage::{PendingSend, PendingStatus, SCHEMA_VERSION, StorageError, Store};
 
 const KEY: [u8; 32] = [21; 32];
 const BOB: &str = "00000000-0000-0000-0000-00000000000c";
@@ -209,4 +211,126 @@ fn v1_fixture_with_pending_sends_migrates_with_zero_loss() {
     // Reopening an up-to-date store runs no migration and keeps every row.
     let store = Store::open(&path, &KEY).unwrap();
     assert_eq!(store.list_in_creation_order().unwrap(), expected);
+}
+
+/// Every value of the five tables that existed before drafts (CE-022).
+fn core_rows(path: &std::path::Path) -> Vec<String> {
+    let conn = raw(path);
+    let mut rows = Vec::new();
+    for (table, key) in [
+        ("conversations", "id"),
+        ("messages", "id"),
+        ("pending_sends", "rowid"),
+        ("sync_state", "id"),
+        ("settings", "key"),
+    ] {
+        let mut query = conn
+            .prepare(&format!("SELECT * FROM {table} ORDER BY {key}"))
+            .unwrap();
+        let columns = query.column_count();
+        let mut found = query.query([]).unwrap();
+        while let Some(row) = found.next().unwrap() {
+            let values: Vec<rusqlite::types::Value> =
+                (0..columns).map(|i| row.get(i).unwrap()).collect();
+            rows.push(format!("{table} {values:?}"));
+        }
+    }
+    rows
+}
+
+fn version(path: &std::path::Path) -> i64 {
+    raw(path)
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn every_released_schema_gets_an_empty_drafts_table() {
+    for (sql, from) in [
+        (include_str!("fixtures/v1.sql"), 1),
+        (include_str!("fixtures/v2.sql"), 2),
+        (include_str!("fixtures/v3.sql"), 3),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        fixture(&path, sql, from);
+        let store = Store::open(&path, &KEY).unwrap();
+        assert_eq!(
+            store.list_in_creation_order().unwrap(),
+            expected_pending(),
+            "v{from}"
+        );
+        drop(store);
+        assert_eq!(version(&path), SCHEMA_VERSION, "v{from}");
+        let drafts: i64 = raw(&path)
+            .query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(drafts, 0, "v{from}");
+    }
+}
+
+#[test]
+fn v3_upgrade_keeps_every_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v3.sql"), 3);
+    let before = core_rows(&path);
+    assert_eq!(before.len(), 11);
+    drop(Store::open(&path, &KEY).unwrap());
+    assert_eq!(version(&path), SCHEMA_VERSION);
+    assert_eq!(core_rows(&path), before);
+}
+
+#[test]
+fn failed_v3_upgrade_leaves_the_old_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v3.sql"), 3);
+    // A table in the way makes the step to version 4 fail.
+    raw(&path)
+        .execute_batch("CREATE TABLE drafts (other TEXT)")
+        .unwrap();
+    let before = core_rows(&path);
+    assert!(matches!(
+        Store::open(&path, &KEY),
+        Err(StorageError::Migration)
+    ));
+    assert_eq!(version(&path), 3);
+    assert_eq!(core_rows(&path), before);
+}
+
+#[test]
+fn v3_upgrade_killed_at_any_moment_is_whole_or_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    fixture(&path, include_str!("fixtures/v3.sql"), 3);
+    // As on a phone: every database the app has opened is in this mode already.
+    raw(&path)
+        .pragma_update(None, "journal_mode", "WAL")
+        .unwrap();
+    let rows = core_rows(&path);
+    let before = common::wal_len(&path);
+    let store = Store::open(&path, &KEY).unwrap();
+    let (mut old, mut new) = (0, 0);
+    common::each_crash(&path, before, |copy| {
+        let tables: i64 = raw(copy)
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'drafts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        match version(copy) {
+            3 => old += 1,
+            4 => new += 1,
+            other => panic!("version {other}"),
+        }
+        assert_eq!(tables, version(copy) - 3);
+        assert_eq!(core_rows(copy), rows);
+        drop(Store::open(copy, &KEY).unwrap());
+        assert_eq!(version(copy), SCHEMA_VERSION);
+        assert_eq!(core_rows(copy), rows);
+    });
+    assert!(old > 0 && new > 0, "{old} old, {new} new");
+    drop(store);
 }
