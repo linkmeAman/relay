@@ -22,7 +22,7 @@ enum RelayContentWidth {
 /// hero action, lifted above the keyboard with `lg` padding. The bar takes at
 /// most half the page and scrolls inside itself; over the keyboard on a very
 /// low page it takes less, so the focused field still fits, and without room
-/// for a button it is out of reach until the keyboard closes. With [scroll]
+/// for a button it is not there until the keyboard closes. With [scroll]
 /// false the child owns the layout (for lists that scroll themselves).
 class RelayScaffold extends StatelessWidget {
   const RelayScaffold({
@@ -78,7 +78,8 @@ class RelayScaffold extends StatelessWidget {
   /// The tallest [bottomBar] on a page of [height]: half of it. With the
   /// keyboard open it leaves one field its room: always the field itself and a
   /// line of text around the caret, and the error row under it as long as the
-  /// bar still shows a touch target.
+  /// bar still shows a touch target. When even that does not fit, it is 0: the
+  /// form gets the room, and no strip of a button is left to tap.
   double _maxBarHeight(BuildContext context, double height) {
     final half = height / 2;
     if (MediaQuery.viewInsetsOf(context).bottom == 0) return half;
@@ -88,10 +89,11 @@ class RelayScaffold extends StatelessWidget {
     final overField = height - RelaySize.field - line;
     // The field's own line of text grows with the scale, too.
     final overError = overField + RelaySpacing.xl - error;
-    return math.max(
-      0,
-      math.min(half, math.min(overField, math.max(overError, _minBarHeight))),
+    final bar = math.min(
+      half,
+      math.min(overField, math.max(overError, _minBarHeight)),
     );
+    return bar < _minBarHeight ? 0 : bar;
   }
 
   Widget _column(Widget content) {
@@ -149,7 +151,8 @@ class RelayScaffold extends StatelessWidget {
                     _gutter,
                     _barBottom,
                   );
-                  final outOfReach = barHeight < _minBarHeight;
+                  // Without room it stays in the tree, to keep its state.
+                  final outOfReach = barHeight == 0;
                   // Focus moves by position, and what is scrolled out of view
                   // in one area lies behind the other: keep the two apart
                   // (UID-010).
