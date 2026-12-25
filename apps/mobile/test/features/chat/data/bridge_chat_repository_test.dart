@@ -1463,6 +1463,7 @@ void main() {
     }
 
     test('no other watcher fails once its listener left', () async {
+      final events = <Object?>[];
       for (final open in <Stream<Object?> Function()>[
         repository.watchConversations,
         () => repository.watchMessages('c-1'),
