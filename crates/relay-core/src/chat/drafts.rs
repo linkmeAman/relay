@@ -8,25 +8,17 @@
 //! runtime, the session or the network. A sign-out holds the session and waits for
 //! `opening` at most, so the two can't wait for each other.
 
-use super::{ChatService, message_text, pending_send, ports::ChatApi, sync_driver::ChatChange};
-use crate::{AccountApi, AccountService, CoreError, account::session::SessionStamp};
-use relay_domain::{
-    ClientMessageId, ConversationId, IdGenerator, SessionId, UserId, UuidV7Generator,
-};
-use relay_protocol::limits::MAX_BODY_BYTES;
-use relay_storage::{Draft, DraftSaved, DraftSent, PendingSend, StorageError, Store};
-use std::{
-    collections::HashMap,
-    fmt,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-};
-use tokio::sync::{Mutex, OwnedMutexGuard};
+mod owner;
 
-/// Process-wide, so that no later store can take an old ticket for one of its own.
-static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
+use super::{ChatService, message_text, pending_send, ports::ChatApi, sync_driver::ChatChange};
+use crate::{AccountApi, CoreError};
+pub(crate) use owner::Drafts;
+use owner::{Owner, State, Work};
+use relay_domain::{ClientMessageId, ConversationId};
+use relay_protocol::limits::MAX_BODY_BYTES;
+use relay_storage::StorageError;
+use std::fmt;
+use tokio::sync::OwnedMutexGuard;
 
 /// Names the owner of one chat's unsent text. Only the newest ticket of a chat is
 /// accepted; the engine keeps it in memory only.
@@ -105,244 +97,6 @@ pub enum DraftSendOutcome {
     Refused(DraftRefused),
 }
 
-/// The unsent text of one session. A service without it refuses every draft command.
-pub(crate) struct Drafts {
-    session: SessionStamp,
-    /// Held while the clean-up is repeated, because a sign-out writes its mark under it.
-    opening: Arc<Mutex<()>>,
-    state: Arc<Mutex<State>>,
-}
-
-impl Drafts {
-    /// `begun`: whether [`Store::begin_session`] has succeeded for this session.
-    pub(crate) fn new(session: SessionStamp, opening: Arc<Mutex<()>>, begun: bool) -> Self {
-        Self {
-            session,
-            opening,
-            state: Arc::new(Mutex::new(State {
-                begun,
-                owners: HashMap::new(),
-            })),
-        }
-    }
-}
-
-struct State {
-    begun: bool,
-    owners: HashMap<ConversationId, Owner>,
-}
-
-impl State {
-    /// Asked on the store thread directly before the work: a command can wait longer than
-    /// its session lives.
-    fn owner<B: AccountApi>(
-        &mut self,
-        account: &AccountService<B>,
-        session: SessionStamp,
-        ticket: DraftTicket,
-        conversation_id: ConversationId,
-    ) -> Result<&mut Owner, DraftRefused> {
-        if !account.may_begin(session) {
-            // The same session restored again has another store, which knows no owner yet.
-            let restored = account
-                .session_snapshot()
-                .active()
-                .is_some_and(|now| now != session && now.identity == session.identity);
-            return Err(if restored {
-                DraftRefused::NotOpen
-            } else {
-                DraftRefused::SessionEnded
-            });
-        }
-        match self.owners.get_mut(&conversation_id) {
-            None => Err(DraftRefused::NotOpen),
-            Some(owner) if owner.ticket != ticket => Err(DraftRefused::Replaced),
-            Some(owner) => Ok(owner),
-        }
-    }
-}
-
-struct Owner {
-    ticket: DraftTicket,
-    /// The id of the stored draft and of the next save.
-    send_id: ClientMessageId,
-    last_save: LastSave,
-    /// Whether nobody could tell the result of the last send. Until its repeat has an answer
-    /// nothing is saved, so the stored draft stays the one that send was made from.
-    unanswered: bool,
-}
-
-/// The stored text; `None` when nothing is stored.
-type SavedText = Option<Vec<u8>>;
-
-enum LastSave {
-    Completed(SavedText),
-    /// It failed, so the stored draft has to be read before the next send.
-    Unknown,
-}
-
-/// What every command works on.
-struct Work<'a> {
-    store: &'a mut Store,
-    session_id: SessionId,
-    #[cfg(test)]
-    hooks: super::store::StoreHooks,
-}
-
-impl Work<'_> {
-    #[cfg(test)]
-    fn at(&mut self, point: super::store::StorePoint) -> Result<(), StorageError> {
-        self.hooks.at(point, self.store)
-    }
-}
-
-impl Owner {
-    /// Takes over what is stored, and first of all saves it under the present id.
-    fn adopt(
-        &mut self,
-        work: &mut Work<'_>,
-        conversation_id: ConversationId,
-    ) -> Result<SavedText, StorageError> {
-        self.last_save = LastSave::Unknown;
-        #[cfg(test)]
-        work.at(super::store::StorePoint::ReadDraft)?;
-        let mut found = work.store.draft(conversation_id, work.session_id)?;
-        if let Some(draft) = &mut found
-            && draft.send_id != self.send_id
-        {
-            draft.send_id = self.send_id;
-            #[cfg(test)]
-            work.at(super::store::StorePoint::NewId)?;
-            if work.store.save_draft(draft)? != DraftSaved::Stored {
-                return Err(StorageError::Database);
-            }
-        }
-        let text = found.map(|draft| draft.body);
-        self.last_save = LastSave::Completed(text.clone());
-        Ok(text)
-    }
-
-    fn save(
-        &mut self,
-        work: &mut Work<'_>,
-        conversation_id: ConversationId,
-        text: String,
-    ) -> Result<DraftSaveOutcome, StorageError> {
-        if self.unanswered {
-            return Ok(DraftSaveOutcome::SendUnanswered);
-        }
-        let before = std::mem::replace(&mut self.last_save, LastSave::Unknown);
-        #[cfg(test)]
-        work.at(super::store::StorePoint::BeforeWrite)?;
-        let stored = if message_text(&text).is_empty() {
-            work.store.delete_draft(conversation_id, work.session_id)?;
-            None
-        } else {
-            let draft = Draft {
-                conversation_id,
-                session_id: work.session_id,
-                body: text.into_bytes(),
-                send_id: self.send_id,
-            };
-            let refused = match work.store.save_draft(&draft)? {
-                DraftSaved::Stored => None,
-                DraftSaved::TooLong => Some(DraftSaveOutcome::TooLong),
-                DraftSaved::SessionEnded => {
-                    Some(DraftSaveOutcome::Refused(DraftRefused::SessionEnded))
-                }
-            };
-            if let Some(refused) = refused {
-                self.last_save = before;
-                return Ok(refused);
-            }
-            Some(draft.body)
-        };
-        #[cfg(test)]
-        work.at(super::store::StorePoint::AfterWrite)?;
-        self.last_save = LastSave::Completed(stored);
-        Ok(DraftSaveOutcome::Saved)
-    }
-
-    fn queue(
-        &mut self,
-        work: &mut Work<'_>,
-        send: &PendingSend,
-        own: UserId,
-    ) -> Result<DraftSent, StorageError> {
-        // The text of the last completed save, which this send is made from.
-        let saved = match &self.last_save {
-            LastSave::Completed(saved) => saved.clone(),
-            LastSave::Unknown => self.adopt(work, send.conversation_id)?,
-        };
-        #[cfg(test)]
-        work.at(super::store::StorePoint::BeforeWrite)?;
-        let sent = work
-            .store
-            .queue_draft(work.session_id, send, saved.as_deref(), own);
-        #[cfg(test)]
-        work.at(super::store::StorePoint::AfterWrite)?;
-        sent
-    }
-
-    fn send(&mut self, work: &mut Work<'_>, send: &PendingSend, own: UserId) -> DraftSendOutcome {
-        self.unanswered = true;
-        let same_message = match self.queue(work, send, own) {
-            Ok(DraftSent::Queued | DraftSent::AlreadySent) => Some(true),
-            Ok(DraftSent::IdTaken) => Some(false),
-            Ok(DraftSent::SessionEnded) => {
-                return DraftSendOutcome::Refused(DraftRefused::SessionEnded);
-            }
-            // The error can come after the commit, so ask whether the message is there.
-            Err(_) => match look_up(work, send, own) {
-                Ok(found) => found,
-                Err(_) => return DraftSendOutcome::Unknown,
-            },
-        };
-        self.unanswered = false;
-        if same_message.is_none() {
-            return DraftSendOutcome::NotSent {
-                send_id: self.send_id,
-            };
-        }
-        // A used id never names another text. If the user sends an older one again, the
-        // present id is still unused.
-        if self.send_id == send.client_message_id {
-            self.send_id = new_send_id();
-        }
-        // If this fails, the last save counts as unknown, and the next send does it first.
-        let left = self.adopt(work, send.conversation_id);
-        if same_message == Some(true) {
-            DraftSendOutcome::Sent {
-                next_id: self.send_id,
-                draft_kept: !matches!(left, Ok(None)),
-            }
-        } else {
-            DraftSendOutcome::NotSent {
-                send_id: self.send_id,
-            }
-        }
-    }
-}
-
-fn look_up(
-    work: &mut Work<'_>,
-    send: &PendingSend,
-    own: UserId,
-) -> Result<Option<bool>, StorageError> {
-    #[cfg(test)]
-    work.at(super::store::StorePoint::Lookup)?;
-    work.store.own_send(
-        send.client_message_id,
-        send.conversation_id,
-        &send.body,
-        own,
-    )
-}
-
-fn new_send_id() -> ClientMessageId {
-    ClientMessageId(UuidV7Generator.new_id())
-}
-
 impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
     /// Makes the caller the only owner of this chat's unsent text and hands it the text.
     /// It waits for the commands before it, so their result is in the answer, and refuses
@@ -385,28 +139,11 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
                 #[cfg(test)]
                 hooks,
             };
-            let send_id = match work.store.draft(conversation_id, session_id)? {
-                Some(d)
-                    if work
-                        .store
-                        .own_send(d.send_id, conversation_id, &d.body, own)?
-                        .is_none() =>
-                {
-                    d.send_id
-                }
-                _ => new_send_id(),
-            };
-            let mut owner = Owner {
-                ticket: DraftTicket(NEXT_TICKET.fetch_add(1, Ordering::Relaxed)),
-                send_id,
-                last_save: LastSave::Unknown,
-                unanswered: false,
-            };
-            let text = owner.adopt(&mut work, conversation_id)?.unwrap_or_default();
+            let (owner, text) = Owner::open(&mut work, conversation_id, own)?;
             let opened = OpenedDraft {
                 ticket: owner.ticket,
-                text: String::from_utf8_lossy(&text).into_owned(),
-                send_id,
+                text: String::from_utf8_lossy(&text.unwrap_or_default()).into_owned(),
+                send_id: owner.send_id,
             };
             state.owners.insert(conversation_id, owner);
             Ok(Some(opened))

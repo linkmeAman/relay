@@ -1,8 +1,8 @@
 //! A chat's unsent text through its one owner (ADR-061).
 
-use super::*;
+use super::{owner::new_send_id, *};
 use crate::{
-    CoreError, EngineRuntime, NetworkAccountApi, NetworkChatApi,
+    AccountService, CoreError, EngineRuntime, NetworkAccountApi, NetworkChatApi,
     chat::{
         local_drafts::tests::{
             App, KEY, conversation, engine, engine_config, engine_store, gated, is_waiting, killed,
@@ -13,8 +13,11 @@ use crate::{
     chat_runtime::support::{Fake, stored, within},
 };
 use relay_domain::{EventSeq, SequenceNumber};
-use relay_storage::{ConfirmedMessage, ConversationRow, PendingStatus, ReportedCursors, Snapshot};
-use std::path::Path;
+use relay_storage::{
+    ConfirmedMessage, ConversationRow, Draft, DraftSaved, PendingSend, PendingStatus,
+    ReportedCursors, Snapshot, Store,
+};
+use std::{path::Path, sync::Arc};
 use tokio::sync::{broadcast, mpsc};
 
 type Service<B = Fake> = Arc<ChatService<NetworkChatApi, B>>;
