@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
@@ -253,36 +254,58 @@ class FakeChatRepository implements ChatRepository {
     _messages.add(conversationId);
   }
 
-  /// The stored unsent text per conversation. A new owner refuses the one before
-  /// it, as in the engine.
+  /// The stored unsent text per conversation. The draft calls below follow the
+  /// engine's rules (ADR-061), so that breaking one shows in a test.
   final Map<String, String> drafts = {};
   final Map<String, BigInt> _draftOwners = {};
-  final Map<String, int> _draftIds = {};
   int _draftTickets = 0;
+
+  /// The id of the stored draft and of the next save.
+  final Map<String, String> _draftIds = {};
+  final Map<String, int> _draftIdCounts = {};
+
+  /// The owner whose last send has no answer. A new owner knows nothing of it.
+  final Map<String, BigInt> _unanswered = {};
 
   /// Every draft call in order: `open`, `save <text>`, `leave <text>` or
   /// `send <id> <text>`.
   final List<String> draftCalls = [];
 
-  /// The next answers, for a save and a send that do nothing but answer.
+  /// The next answers, for a save and a send that store nothing. What a send's
+  /// answer means for the commands after it holds: [DraftSendUnknown] refuses
+  /// saves until the next certain answer, and a named id is the next one.
   final List<DraftSaveResult> saveAnswers = [];
   final List<DraftSendResult> sendAnswers = [];
 
   /// When set, every draft call waits for it.
   Completer<void>? draftGate;
 
-  String _draftId(String conversationId) =>
-      '$conversationId-send-${_draftIds[conversationId] ??= 1}';
+  String _newDraftId(String conversationId) {
+    final count = (_draftIdCounts[conversationId] ?? 0) + 1;
+    _draftIdCounts[conversationId] = count;
+    return _draftIds[conversationId] = '$conversationId-send-$count';
+  }
+
+  /// The own message that was stored under [sendId], in whatever chat.
+  ChatMessage? _sentAs(String sendId) => messages.values
+      .expand((list) => list)
+      .where((item) => item.senderIsMe && item.clientMessageId == sendId)
+      .firstOrNull;
 
   @override
   Future<OpenedDraft> openDraft(String conversationId) async {
     draftCalls.add('open');
     await draftGate?.future;
     if (failures['openDraft'] case final failure?) throw failure;
+    final text = drafts[conversationId];
+    final id = _draftIds[conversationId];
     return OpenedDraft(
       ticket: _draftOwners[conversationId] = BigInt.from(++_draftTickets),
-      text: drafts[conversationId] ?? '',
-      sendId: _draftId(conversationId),
+      text: text ?? '',
+      // Only a stored text keeps its id, and only if that is still unused.
+      sendId: text != null && id != null && _sentAs(id) == null
+          ? id
+          : _newDraftId(conversationId),
     );
   }
 
@@ -300,9 +323,15 @@ class FakeChatRepository implements ChatRepository {
     final owner = _draftOwners[conversationId];
     if (owner == null) return DraftSaveResult.notOpen;
     if (owner != ticket) return DraftSaveResult.replaced;
-    text.trim().isEmpty
-        ? drafts.remove(conversationId)
-        : drafts[conversationId] = text;
+    if (_unanswered[conversationId] == ticket) {
+      return DraftSaveResult.sendUnanswered;
+    }
+    if (text.trim().isEmpty) {
+      drafts.remove(conversationId);
+      return DraftSaveResult.saved;
+    }
+    if (utf8.encode(text).length > 64 * 1024) return DraftSaveResult.tooLong;
+    drafts[conversationId] = text;
     return DraftSaveResult.saved;
   }
 
@@ -315,19 +344,58 @@ class FakeChatRepository implements ChatRepository {
   }) async {
     draftCalls.add('send $sendId $text');
     await draftGate?.future;
-    if (sendAnswers.isNotEmpty) return sendAnswers.removeAt(0);
+    if (sendAnswers.isNotEmpty) {
+      final answer = sendAnswers.removeAt(0);
+      switch (answer) {
+        case DraftSendUnknown():
+          _unanswered[conversationId] = ticket;
+        case DraftSent(nextSendId: final id) || DraftNotSent(sendId: final id):
+          _unanswered.remove(conversationId);
+          _draftIds[conversationId] = id;
+        default:
+      }
+      return answer;
+    }
+    final body = text.trim();
+    if (body.isEmpty || utf8.encode(body).length > 8 * 1024) {
+      return const DraftNotAccepted();
+    }
     final owner = _draftOwners[conversationId];
     if (owner == null) return const DraftSendNotOpen();
     if (owner != ticket) return const DraftSendReplaced();
-    if (text.trim().isEmpty) return const DraftNotAccepted();
-    sentTexts.add(text.trim());
-    setMessages(conversationId, [
-      message(id: sendId, text: text.trim(), at: DateTime.now()),
-      ...?messages[conversationId],
-    ]);
-    drafts.remove(conversationId);
-    _draftIds.update(conversationId, (id) => id + 1);
-    return DraftSent(nextSendId: _draftId(conversationId), draftKept: false);
+    _unanswered.remove(conversationId);
+
+    final stored = _sentAs(sendId);
+    final sameMessage =
+        stored == null ||
+        (stored.conversationId == conversationId &&
+            !stored.parked &&
+            stored.text == body);
+    if (stored == null) {
+      sentTexts.add(body);
+      setMessages(conversationId, [
+        message(
+          id: sendId,
+          clientId: sendId,
+          conversationId: conversationId,
+          text: body,
+          at: DateTime.now(),
+        ),
+        ...?messages[conversationId],
+      ]);
+    }
+    // A text saved under another id is not the one that was sent, so it stays.
+    var next = _draftIds[conversationId]!;
+    if (next == sendId) {
+      if (sameMessage) drafts.remove(conversationId);
+      next = _newDraftId(conversationId);
+    }
+    return sameMessage
+        ? DraftSent(
+            nextSendId: next,
+            draftKept: drafts.containsKey(conversationId),
+          )
+        : DraftNotSent(sendId: next);
   }
 
   @override
