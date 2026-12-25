@@ -1860,3 +1860,146 @@ async fn push_attempts_migration_upgrades_v0_2_0_and_keeps_its_rows_and_inserts(
         .unwrap();
     pool.close().await;
 }
+
+async fn insert_contact_stop(pool: &sqlx::PgPool, mut row: Value) -> Result<(), String> {
+    // `jsonb_populate_record` fills omitted columns with NULL, so `created_at` needs a value.
+    row.as_object_mut()
+        .unwrap()
+        .entry("created_at")
+        .or_insert_with(|| json!("2026-01-01T00:00:00Z"));
+    let sql =
+        "INSERT INTO contact_stops SELECT * FROM jsonb_populate_record(NULL::contact_stops, $1)";
+    if let Some(e) = sqlx::query(sql).bind(row).execute(pool).await.err() {
+        let pg = e
+            .as_database_error()
+            .unwrap()
+            .downcast_ref::<sqlx::postgres::PgDatabaseError>();
+        return Err(pg
+            .constraint()
+            .or(pg.column())
+            .unwrap_or(pg.message())
+            .to_owned());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn contact_stops_migration_enforces_constraints_and_upgrades_from_0009() {
+    let (_fresh, pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM _sqlx_migrations WHERE version = 10 AND success = true",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(applied, 1);
+
+    for (col, ty, nullable) in [
+        ("from_user", "uuid", "NO"),
+        ("to_user", "uuid", "NO"),
+        ("reason", "text", "NO"),
+        ("frozen_delivered_sequence", "bigint", "YES"),
+        ("frozen_read_sequence", "bigint", "YES"),
+        ("created_at", "timestamp with time zone", "NO"),
+    ] {
+        let (t, n, d) = column_meta(&pool, "contact_stops", col).await;
+        assert_eq!(
+            (t.as_str(), n.as_str(), d.as_deref()),
+            (ty, nullable, (col == "created_at").then_some("now()")),
+            "{col}"
+        );
+    }
+    let sql = "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'contact_stops'";
+    let indexes: Vec<String> = sqlx::query_scalar(sql).fetch_all(&pool).await.unwrap();
+    assert!(
+        indexes
+            .iter()
+            .any(|d| d.contains("contact_stops_to_user_idx")
+                && d.contains("(to_user, from_user, reason)")),
+        "{indexes:?}"
+    );
+
+    let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+    let sql = "INSERT INTO users (id, handle, email, password_hash) VALUES ($1, $2, $3, 'hash')";
+    for (id, handle, email) in [
+        (a, "alice_stops", "alice@example.com"),
+        (b, "bob_stops", "bob@example.com"),
+    ] {
+        sqlx::query(sql)
+            .bind(id)
+            .bind(handle)
+            .bind(email)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let base = json!({"from_user": a, "to_user": b, "reason": "block"});
+    let row = |changes: Value| {
+        let mut r = base.clone();
+        r.as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        r
+    };
+    for changes in [
+        json!({}),
+        json!({"reason": "ended", "frozen_delivered_sequence": 0, "frozen_read_sequence": 0}),
+        json!({"from_user": b, "to_user": a, "frozen_delivered_sequence": 7, "frozen_read_sequence": 3}),
+    ] {
+        assert_eq!(
+            insert_contact_stop(&pool, row(changes.clone())).await,
+            Ok(()),
+            "{changes}"
+        );
+    }
+    let missing = Uuid::now_v7();
+    let mut rejected = vec![
+        ("pkey", json!({})),
+        ("distinct_users", json!({"to_user": a})),
+        ("reason_check", json!({"reason": "muted"})),
+        (
+            "frozen_delivered_sequence_check",
+            json!({"reason": "ended", "frozen_delivered_sequence": -1, "frozen_read_sequence": 0}),
+        ),
+        (
+            "frozen_read_sequence_check",
+            json!({"reason": "ended", "frozen_delivered_sequence": 0, "frozen_read_sequence": -1}),
+        ),
+        (
+            "frozen_together",
+            json!({"reason": "ended", "frozen_delivered_sequence": 1}),
+        ),
+        (
+            "frozen_together",
+            json!({"reason": "ended", "frozen_read_sequence": 1}),
+        ),
+        ("from_user_fkey", json!({"from_user": missing})),
+        ("to_user_fkey", json!({"to_user": missing})),
+    ];
+    for col in ["from_user", "to_user", "reason"] {
+        rejected.push((col, json!({col: null})));
+    }
+    for (expected, changes) in rejected {
+        let r = row(changes);
+        let err = insert_contact_stop(&pool, r.clone()).await.unwrap_err();
+        assert_eq!(
+            err.strip_prefix("contact_stops_").unwrap_or(&err),
+            expected,
+            "{r}"
+        );
+    }
+    pool.close().await;
+
+    // N-1: a database at 0009 keeps its rows and inserts when upgraded to 0010.
+    let (_n_minus_1, pool) = start_postgres().await;
+    migrator_through(9).run(&pool).await.unwrap();
+    seed_v0_2_0_rows(&pool, "alice_stops_upg").await;
+    let before = v0_2_0_rows(&pool).await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    assert_eq!(v0_2_0_rows(&pool).await, before);
+    seed_v0_2_0_rows(&pool, "bob_stops_n1").await;
+    assert_eq!(v0_2_0_rows(&pool).await.len(), 2 * before.len());
+    pool.close().await;
+}
