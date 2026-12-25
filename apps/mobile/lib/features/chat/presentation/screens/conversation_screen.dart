@@ -637,7 +637,11 @@ class _Bubble extends ConsumerWidget {
             !item.sentAt.isBefore(openedAt),
         child: RelayMessageBubble(
           text: item.text,
-          time: relayClockLabel(item.sentAt, locale: locale),
+          time: relayClockLabel(
+            item.sentAt,
+            locale: locale,
+            use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+          ),
           outgoing: item.senderIsMe,
           parked: item.parked,
           position: relayPosition,

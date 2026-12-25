@@ -223,6 +223,9 @@ class _OtherDevicesState extends ConsumerState<_OtherDevices> {
                   relayTimestampLabel(
                     at,
                     locale: locale,
+                    use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(
+                      context,
+                    ),
                     yesterdayLabel: l10n.uiYesterday,
                   ),
                 ),

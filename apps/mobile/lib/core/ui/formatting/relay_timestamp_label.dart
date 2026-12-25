@@ -12,19 +12,38 @@ int _daysAgo(DateTime when, DateTime now) {
   ).difference(DateTime.utc(local.year, local.month, local.day)).inDays;
 }
 
+/// The clock time of [local] on the phone's 12- or 24-hour clock (UID-015).
+///
+/// `jm` alone follows the language, not the phone: a 24-hour language needs an
+/// explicit pattern to show 12 hours.
+String _clock(
+  DateTime local, {
+  required String tag,
+  required bool use24HourFormat,
+}) {
+  if (use24HourFormat) return DateFormat.Hm(tag).format(local);
+  final byLanguage = DateFormat.jm(tag);
+  final is24HourLanguage = byLanguage.pattern!.contains('H');
+  return (is24HourLanguage ? DateFormat('h:mm\u202fa', tag) : byLanguage)
+      .format(local);
+}
+
 /// Formats an authoritative server timestamp for lists and chat rows (UID-015).
 ///
 /// The value is shown in the device's locale and time zone. With
-/// [yesterdayLabel] (the ARB "Yesterday") it follows `design/11` §8: `jm`
-/// today, [yesterdayLabel], `E` (short weekday) within the last 6 days, `MMMd` in the same
+/// [yesterdayLabel] (the ARB "Yesterday") it follows `design/11` §8: a clock
+/// time today, [yesterdayLabel], `E` (short weekday) within the last 6 days, `MMMd` in the same
 /// year, `yMMMd` otherwise. Without it, the G2 screens keep their format: a
 /// time today, a weekday for the last seven days, a date for anything older.
+/// [use24HourFormat] is the phone's setting
+/// (`MediaQuery.alwaysUse24HourFormatOf`) and changes only clock times.
 /// [now] is injectable so the behaviour can be tested.
 /// `initializeDateFormatting` must have run for [locale] first (see
 /// `main.dart` and the tests).
 String relayTimestampLabel(
   DateTime when, {
   required Locale locale,
+  required bool use24HourFormat,
   DateTime? now,
   String? yesterdayLabel,
 }) {
@@ -32,7 +51,9 @@ String relayTimestampLabel(
   final today = (now ?? DateTime.now()).toLocal();
   final days = _daysAgo(local, today);
   final tag = locale.toLanguageTag();
-  if (days == 0) return DateFormat.jm(tag).format(local);
+  if (days == 0) {
+    return _clock(local, tag: tag, use24HourFormat: use24HourFormat);
+  }
   if (yesterdayLabel == null) {
     if (days > 0 && days < 7) return DateFormat.EEEE(tag).format(local);
     return DateFormat.yMMMd(tag).format(local);
@@ -72,6 +93,15 @@ String relayDayLabel(
 
 /// The time shown inside a message bubble: always a clock time, even for
 /// messages from earlier days, whose day is already clear from its chip.
-String relayClockLabel(DateTime when, {required Locale locale}) {
-  return DateFormat.jm(locale.toLanguageTag()).format(when.toLocal());
+/// [use24HourFormat] is the phone's setting, as in [relayTimestampLabel].
+String relayClockLabel(
+  DateTime when, {
+  required Locale locale,
+  required bool use24HourFormat,
+}) {
+  return _clock(
+    when.toLocal(),
+    tag: locale.toLanguageTag(),
+    use24HourFormat: use24HourFormat,
+  );
 }
