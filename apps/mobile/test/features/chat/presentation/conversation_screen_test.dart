@@ -91,7 +91,7 @@ void main() {
 
     expect(find.text('Say hi to @alice'), findsOneWidget);
     expect(
-      find.text("Messages are delivered even if they're offline right now."),
+      find.text('Write a message to start the conversation.'),
       findsOneWidget,
     );
     expect(composerField, findsOneWidget);

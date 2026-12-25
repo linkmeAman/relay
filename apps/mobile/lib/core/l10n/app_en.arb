@@ -32,7 +32,7 @@
   "@verifyPasswordNote": {
     "description": "Explains the password field next to the email code (design/13 §4.4, ADR-051)."
   },
-  "verifyHandleNote": "Your handle is secured only after verification.",
+  "verifyHandleNote": "Your username is secured only after verification.",
   "@verifyHandleNote": {
     "description": "Shown with the email code: signing up does not reserve the handle (design/13 §4.4, ADR-050)."
   },
@@ -172,7 +172,7 @@
   "@errorRateLimited": {
     "description": "The server rate-limited the action, such as sign-in (SEC-018)."
   },
-  "errorNotFound": "No user matches that handle.",
+  "errorNotFound": "No user matches that username.",
   "@errorNotFound": {
     "description": "A lookup or conversation target does not exist."
   },
@@ -252,7 +252,7 @@
   "@settingsTitle": {
     "description": "Title of the settings tab."
   },
-  "chatsEmptyBody": "Start a chat with a friend's username. Your messages reach them even when they're offline.",
+  "chatsEmptyBody": "Start a chat with a friend's username. Messages can wait to send while you're offline.",
   "@chatsEmptyBody": {
     "description": "Explains how to get the first chat."
   },
@@ -496,7 +496,7 @@
       }
     }
   },
-  "conversationEmptyBody": "Messages are delivered even if they're offline right now.",
+  "conversationEmptyBody": "Write a message to start the conversation.",
   "@conversationEmptyBody": {
     "description": "Empty chat body (design/14 §3.2)."
   },
@@ -604,7 +604,7 @@
   "@welcomeTitle": {
     "description": "Welcome screen title (design/13 §2)."
   },
-  "welcomeBody": "Private one-to-one chats that always get there.",
+  "welcomeBody": "Private one-to-one chats.",
   "@welcomeBody": {
     "description": "Welcome screen body (design/13 §2)."
   },
@@ -690,7 +690,7 @@
   "@errorUsernameTaken": {
     "description": "handle_taken when the screen doesn't know which username was taken (design/13 §4.1)."
   },
-  "errorVerifyHandleTaken": "That handle is taken. Choose another; your password will be set when verification succeeds.",
+  "errorVerifyHandleTaken": "That username is taken. Choose another; your password will be set when verification succeeds.",
   "@errorVerifyHandleTaken": {
     "description": "handle_taken after a correct email code: nothing was changed and the code still works (design/13 §4.4, ADR-051)."
   },
@@ -786,7 +786,7 @@
   "@startOverTitle": {
     "description": "Title of the start-over dialog (design/13 §4.4)."
   },
-  "startOverBody": "Your handle is secured only after verification.",
+  "startOverBody": "Your username is secured only after verification.",
   "@startOverBody": {
     "description": "Body of the start-over dialog (design/13 §4.4)."
   },
@@ -798,7 +798,7 @@
   "@verifyLaterTitle": {
     "description": "Title of the dialog when leaving the code step (design/13 §4.4)."
   },
-  "verifyLaterBody": "You can enter a code and choose your sign-in password later from Sign in. Your handle is secured only after verification.",
+  "verifyLaterBody": "You can enter a code and choose your sign-in password later from Sign in. Your username is secured only after verification.",
   "@verifyLaterBody": {
     "description": "Body of the verify-later dialog (design/13 §4.4)."
   },

@@ -22,6 +22,10 @@ void main() {
       relayFailureText(l10n, const RelayFailure(RelayErrorCode.handleTaken)),
       'That username is taken. Try another.',
     );
+    expect(
+      relayFailureText(l10n, const RelayFailure(RelayErrorCode.notFound)),
+      'No user matches that username.',
+    );
   });
 
   test('wire codes parse and unknown codes collapse', () {
@@ -176,7 +180,7 @@ void main() {
           RelayErrorContext.code,
           handle: 'alice',
         ),
-        'That handle is taken. Choose another; your password will be set '
+        'That username is taken. Choose another; your password will be set '
         'when verification succeeds.',
       );
     });

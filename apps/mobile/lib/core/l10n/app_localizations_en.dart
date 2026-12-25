@@ -36,7 +36,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get verifyHandleNote =>
-      'Your handle is secured only after verification.';
+      'Your username is secured only after verification.';
 
   @override
   String get actionSignIn => 'Sign in';
@@ -144,7 +144,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Too many attempts. Wait a moment and try again.';
 
   @override
-  String get errorNotFound => 'No user matches that handle.';
+  String get errorNotFound => 'No user matches that username.';
 
   @override
   String get errorSessionEnded => 'Your session has ended. Sign in again.';
@@ -201,7 +201,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chatsEmptyBody =>
-      'Start a chat with a friend\'s username. Your messages reach them even when they\'re offline.';
+      'Start a chat with a friend\'s username. Messages can wait to send while you\'re offline.';
 
   @override
   String get newChatTitle => 'New chat';
@@ -368,7 +368,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get conversationEmptyBody =>
-      'Messages are delivered even if they\'re offline right now.';
+      'Write a message to start the conversation.';
 
   @override
   String get conversationNewMessages => 'New messages';
@@ -456,7 +456,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get welcomeTitle => 'Pass it on.';
 
   @override
-  String get welcomeBody => 'Private one-to-one chats that always get there.';
+  String get welcomeBody => 'Private one-to-one chats.';
 
   @override
   String get updateRequiredBody =>
@@ -524,7 +524,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get errorVerifyHandleTaken =>
-      'That handle is taken. Choose another; your password will be set when verification succeeds.';
+      'That username is taken. Choose another; your password will be set when verification succeeds.';
 
   @override
   String get signUpEmailTitle => 'What\'s your email?';
@@ -596,7 +596,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get startOverTitle => 'Start over?';
 
   @override
-  String get startOverBody => 'Your handle is secured only after verification.';
+  String get startOverBody =>
+      'Your username is secured only after verification.';
 
   @override
   String get startOverConfirm => 'Start over';
@@ -606,7 +607,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get verifyLaterBody =>
-      'You can enter a code and choose your sign-in password later from Sign in. Your handle is secured only after verification.';
+      'You can enter a code and choose your sign-in password later from Sign in. Your username is secured only after verification.';
 
   @override
   String get verifyLaterConfirm => 'Verify later';

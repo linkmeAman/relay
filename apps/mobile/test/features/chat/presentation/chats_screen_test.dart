@@ -91,8 +91,8 @@ void main() {
     expect(find.text('Welcome, @asha!'), findsOneWidget);
     expect(
       find.text(
-        "Start a chat with a friend's username. Your messages reach them even "
-        "when they're offline.",
+        "Start a chat with a friend's username. Messages can wait to send "
+        "while you're offline.",
       ),
       findsOneWidget,
     );

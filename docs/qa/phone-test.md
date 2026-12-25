@@ -142,8 +142,8 @@ fake the failure by wiping app data.
    password**.
    - **Expected:** "You're verified.", then an automatic sign-in to Chats.
      With no chats yet, the empty state reads "Welcome, @`<handle A>`!" over
-     "Start a chat with a friend's username. Your messages reach them even
-     when they're offline."
+     "Start a chat with a friend's username. Messages can wait to send while
+     you're offline."
    - **Result:** [ ] Pass [ ] Fail
 
 **State at the end:** phone 1 is signed in as `<account A>`; phone 2 is
@@ -240,8 +240,8 @@ phone 2.
 4. **Known handle:** type `<handle B>`.
    - **Expected:** a result row "@`<handle B>`" with "Tap to start
      chatting". Tapping opens the conversation and shows "Say hi to
-     @`<handle B>`" over "Messages are delivered even if they're offline
-     right now."
+     @`<handle B>`" over "Write a message to start the
+     conversation."
    - **Result:** [ ] Pass [ ] Fail
 5. **Back:** tap Back in the conversation.
    - **Expected:** returns to Chats, and the new chat is listed with "No
