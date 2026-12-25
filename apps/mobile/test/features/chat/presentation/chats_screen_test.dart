@@ -26,12 +26,14 @@ Future<void> pumpChats(
   FakeChatRepository repository, {
   VoidCallback? onSignOut,
   TextScaler textScaler = TextScaler.noScaling,
+  bool alwaysUse24HourFormat = false,
 }) async {
   await tester.pumpWidget(
     relayTestApp(
       ChatsScreen(onSignOut: onSignOut),
       overrides: overrides(repository),
       textScaler: textScaler,
+      alwaysUse24HourFormat: alwaysUse24HourFormat,
     ),
   );
   await tester.pumpAndSettle();
@@ -140,6 +142,28 @@ void main() {
     expect(find.bySemanticsLabel('@bob, $time, Hi'), findsOneWidget);
     handle.dispose();
   });
+
+  for (final (use24Hour, time) in [(true, '20:15'), (false, '8:15\u202fPM')]) {
+    final clock = use24Hour ? '24-hour' : '12-hour';
+    testWidgets('a row shows and speaks the time on a $clock phone', (
+      tester,
+    ) async {
+      final handle = tester.ensureSemantics();
+      final now = DateTime.now();
+      final repository = FakeChatRepository()
+        ..conversations = [
+          conversation(at: DateTime(now.year, now.month, now.day, 20, 15)),
+        ];
+      await pumpChats(tester, repository, alwaysUse24HourFormat: use24Hour);
+
+      expect(find.text(time), findsOneWidget);
+      expect(
+        find.bySemanticsLabel('@alice, $time, See you at 12'),
+        findsOneWidget,
+      );
+      handle.dispose();
+    });
+  }
 
   testWidgets('previews show each kind', (tester) async {
     final repository = FakeChatRepository()

@@ -258,13 +258,16 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 ## 8. Formatting (`core/ui/formatting/`, Upd)
 
 - `relayTimestampLabel` (chat-row time):
-  - today: `jm`
+  - today: the clock time, as in `relayClockLabel`
   - yesterday: "Yesterday" (ARB)
   - within the last 6 days: `EEE`
   - same year: `MMMd`
   - otherwise: `yMMMd`
 - `relayDayLabel` (date chip): "Today" / "Yesterday" (ARB), within 6 days `EEEE`, same year `MMMMd`, otherwise `yMMMMd`.
-- `relayClockLabel`: `jm`.
+- `relayClockLabel`: the clock time on the phone's 12- or 24-hour setting, whatever the language:
+  - 24 hours: `Hm`
+  - 12 hours: `jm`, or `h:mm a` when the language's own `jm` is a 24-hour one
+- `relayTimestampLabel` and `relayClockLabel` require `use24HourFormat`. Screens pass `MediaQuery.alwaysUse24HourFormatOf(context)`. The spoken labels use the same text. Day and date formats don't change with it.
 - All use the device locale and time zone (UID-015). Confirmed messages use the server timestamps.
 
 ## 9. Golden pipeline

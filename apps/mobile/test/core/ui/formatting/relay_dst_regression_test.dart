@@ -26,6 +26,7 @@ void main() {
         relayTimestampLabel(
           yesterday,
           locale: const Locale('en'),
+          use24HourFormat: false,
           now: now,
           yesterdayLabel: 'Yesterday',
         ),

@@ -28,6 +28,7 @@ Future<void> pumpChat(
   FakeChatRepository repository, {
   TextScaler textScaler = TextScaler.noScaling,
   bool reducedMotion = false,
+  bool alwaysUse24HourFormat = false,
 }) async {
   await tester.pumpWidget(
     relayTestApp(
@@ -40,6 +41,7 @@ Future<void> pumpChat(
       ),
       overrides: overrides(repository),
       textScaler: textScaler,
+      alwaysUse24HourFormat: alwaysUse24HourFormat,
     ),
   );
   await tester.pumpAndSettle();
@@ -167,6 +169,57 @@ void main() {
     // One chip per day.
     expect(find.text('Today'), findsOneWidget);
     expect(find.text('Yesterday'), findsOneWidget);
+  });
+
+  testWidgets('bubbles show and speak the time on the phone clock', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    final now = DateTime.now();
+    final repository = FakeChatRepository()
+      ..messages = {
+        'c-1': [
+          message(
+            id: 'm-failed',
+            text: 'Not out',
+            status: ChatMessageStatus.failed,
+            at: DateTime(now.year, now.month, now.day, 20, 17),
+          ),
+          message(
+            id: 'm-today',
+            mine: false,
+            text: 'Today text',
+            at: DateTime(now.year, now.month, now.day, 20, 15),
+          ),
+          message(
+            id: 'm-older',
+            mine: false,
+            text: 'Older text',
+            at: DateTime(now.year, now.month, now.day - 1, 21, 5),
+          ),
+        ],
+      };
+
+    // Changing the phone's setting while the chat is open updates it too.
+    for (final (use24Hour, failed, today, older) in [
+      (false, '8:17\u202fPM', '8:15\u202fPM', '9:05\u202fPM'),
+      (true, '20:17', '20:15', '21:05'),
+    ]) {
+      await pumpChat(tester, repository, alwaysUse24HourFormat: use24Hour);
+
+      expect(find.text(failed), findsOneWidget);
+      expect(find.text(today), findsOneWidget);
+      expect(find.text(older), findsOneWidget);
+      expect(
+        find.bySemanticsLabel('@alice, $today. Today text'),
+        findsOneWidget,
+      );
+      expect(
+        find.bySemanticsLabel('@alice, $older. Older text'),
+        findsOneWidget,
+      );
+    }
+    handle.dispose();
   });
 
   testWidgets('bubbles of one group get baton positions', (tester) async {

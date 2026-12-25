@@ -15,6 +15,7 @@ void main() {
     String label(DateTime when) => relayTimestampLabel(
       when,
       locale: locale,
+      use24HourFormat: false,
       now: now,
       yesterdayLabel: 'Yesterday',
     );
@@ -71,7 +72,12 @@ void main() {
 
   test('without the ARB words the G2 formats stay', () {
     expect(
-      relayTimestampLabel(DateTime(2026, 12, 8, 9), locale: locale, now: now),
+      relayTimestampLabel(
+        DateTime(2026, 12, 8, 9),
+        locale: locale,
+        use24HourFormat: false,
+        now: now,
+      ),
       'Tuesday',
     );
     expect(

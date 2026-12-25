@@ -338,6 +338,7 @@ class _ChatRowItem extends ConsumerWidget {
     final time = relayTimestampLabel(
       item.lastActivityAt,
       locale: locale,
+      use24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
       yesterdayLabel: l10n.uiYesterday,
     );
     final kind = _kindOf(item);
