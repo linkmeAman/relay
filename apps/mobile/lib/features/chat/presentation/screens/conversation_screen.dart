@@ -11,7 +11,6 @@ import '../../../../core/errors/relay_failure.dart';
 import '../../../../core/l10n/app_localizations.dart';
 import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/components/relay_app_bar.dart';
-import '../../../../core/ui/components/relay_avatar.dart';
 import '../../../../core/ui/components/relay_badge.dart';
 import '../../../../core/ui/components/relay_banner.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
@@ -36,6 +35,7 @@ import '../../application/chat_providers.dart';
 import '../../application/conversation_controller.dart';
 import '../../application/timeline_builder.dart';
 import '../widgets/chat_connection_banner.dart';
+import '../widgets/chat_header.dart';
 import '../widgets/composer.dart';
 import '../widgets/credentials_unsaved_banner.dart';
 
@@ -79,6 +79,13 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   bool _showJump = false;
   bool _measureScheduled = false;
 
+  /// What the user was reading while scrolled up, when messages arrived under
+  /// a page: the sequence and how far the bubble ends above the bottom of the
+  /// list. New rows push the others away, so [_restoreReadingPlace] brings it
+  /// back once they are laid out.
+  (int sequence, double fromBottom)? _readingPlace;
+  bool _restoreScheduled = false;
+
   /// The page of this chat in the navigator.
   Route<dynamic>? _route;
 
@@ -97,6 +104,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
 
   void _registerConfirmed(int sequence, BuildContext bubbleContext) {
     _confirmedBubbles[sequence] = bubbleContext;
+    if (_readingPlace != null) _scheduleRestore();
   }
 
   void _unregisterConfirmed(int sequence, BuildContext bubbleContext) {
@@ -153,6 +161,79 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       if (!mounted) return;
       _reportsTo?.setVisibleConfirmed(_highestVisible());
     });
+  }
+
+  /// How far the bubble of [sequence] ends above the bottom of the list; null
+  /// while it is not laid out.
+  double? _fromBottom(int sequence) {
+    final list = _listKey.currentContext?.findRenderObject() as RenderBox?;
+    final bubble = _confirmedBubbles[sequence];
+    if (list == null || !list.hasSize || bubble == null || !bubble.mounted) {
+      return null;
+    }
+    final box = bubble.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !box.attached) return null;
+    final bottom = box.localToGlobal(
+      box.size.bottomLeft(Offset.zero),
+      ancestor: list,
+    );
+    return list.size.height - bottom.dy;
+  }
+
+  /// Called when the timeline has changed and its rows have not yet.
+  void _keepReadingPlace() {
+    if (_readingPlace != null || !_isCovered) return;
+    if (!_scroll.hasClients || _scroll.position.pixels < _bottomSlop) return;
+    final sequence = _highestVisible();
+    final fromBottom = _fromBottom(sequence);
+    if (fromBottom != null) _readingPlace = (sequence, fromBottom);
+  }
+
+  void _scheduleRestore() {
+    if (_restoreScheduled) return;
+    _restoreScheduled = true;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _restoreScheduled = false;
+        if (mounted) _restoreReadingPlace();
+      })
+      ..ensureVisualUpdate();
+  }
+
+  void _restoreReadingPlace() {
+    final place = _readingPlace;
+    if (place == null || !_scroll.hasClients) return;
+    final (sequence, wanted) = place;
+    final position = _scroll.position;
+    final fromBottom = _fromBottom(sequence);
+    if (fromBottom != null) {
+      _readingPlace = null;
+      _scroll.jumpTo(
+        (position.pixels + fromBottom - wanted).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
+      );
+      return;
+    }
+    // Pushed out of the part that is laid out: look one screen further up.
+    final entries = ref.read(timelineProvider(widget.conversationId)).value;
+    final exists =
+        entries?.entries.any(
+          (entry) => entry is TimelineBubble && entry.item.sequence == sequence,
+        ) ??
+        false;
+    if (!exists || position.pixels >= position.maxScrollExtent) {
+      _readingPlace = null;
+      return;
+    }
+    _scroll.jumpTo(
+      (position.pixels + position.viewportDimension).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ),
+    );
+    _scheduleRestore();
   }
 
   /// The highest confirmed sequence inside the list's viewport, or 0.
@@ -239,6 +320,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   /// Animates to the newest message, or jumps when it is more than three
   /// screens away or motion is reduced (`design/14` §3.2).
   void _jumpToLatest() {
+    _readingPlace = null;
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
     if (RelayMotion.reduced(context) ||
@@ -254,6 +336,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
   }
 
   void _onSent() {
+    _readingPlace = null;
     if (_scroll.hasClients && _scroll.position.pixels >= _bottomSlop) {
       _scroll.jumpTo(0);
     }
@@ -267,14 +350,15 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       conversationControllerProvider(widget.conversationId)
           .select((state) => state.generation),
       (_, _) {
+        _readingPlace = null;
         _stopReporting();
         _checkAfterFrame();
       },
     );
-    ref.listen(
-      timelineProvider(widget.conversationId),
-      (_, _) => _scheduleMeasure(),
-    );
+    ref.listen(timelineProvider(widget.conversationId), (_, _) {
+      _keepReadingPlace();
+      _scheduleMeasure();
+    });
     final router = GoRouter.maybeOf(context);
     final scaffold = Scaffold(
       appBar: RelayAppBar(
@@ -285,7 +369,8 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
                 icon: const Icon(Icons.arrow_back_rounded),
                 onPressed: () => _back(router),
               ),
-        title: _Header(conversationId: widget.conversationId),
+        title: ChatHeader(conversationId: widget.conversationId),
+        actions: [ChatOptionsButton(conversationId: widget.conversationId)],
       ),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -376,33 +461,6 @@ class _RouteReader extends StatelessWidget {
   Widget build(BuildContext context) {
     onRoute(ModalRoute.of(context));
     return child;
-  }
-}
-
-/// The peer's avatar and "@handle" from the stored summary: empty while it
-/// loads, "Chat" when this device doesn't hold the chat (`design/14` §3.1).
-class _Header extends ConsumerWidget {
-  const _Header({required this.conversationId});
-
-  final String conversationId;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context);
-    final peer = ref.watch(
-      conversationSummaryProvider(conversationId)
-          .select((state) => state.whenData((item) => item?.peerHandle)),
-    );
-    if (peer.isLoading) return const SizedBox.shrink();
-    final handle = peer.value;
-    if (handle == null) return Text(l10n.conversationFallbackTitle);
-    return Row(
-      children: [
-        RelayAvatar(handle: handle, size: RelayAvatarSize.md),
-        const SizedBox(width: RelaySpacing.md),
-        Flexible(child: Text('@$handle')),
-      ],
-    );
   }
 }
 
@@ -516,8 +574,7 @@ class _Empty extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final handle = ref.watch(
-      conversationSummaryProvider(conversationId)
-          .select((state) => state.value?.peerHandle),
+      chatPeerProvider(conversationId).select((peer) => peer.value),
     );
     return Center(
       child: SingleChildScrollView(
@@ -724,8 +781,7 @@ class _Bubble extends ConsumerWidget {
     };
     final failed = item.state == MessageState.failed;
     final peer = ref.watch(
-      conversationSummaryProvider(conversationId)
-          .select((state) => state.value?.peerHandle),
+      chatPeerProvider(conversationId).select((peer) => peer.value),
     );
     return Padding(
       padding: EdgeInsets.only(

@@ -1693,12 +1693,31 @@ void main() {
 
         rig.expectReadingPlace(reading);
         expect(rig.marks, [_long], reason: rig.trace);
-        await tester.tap(find.byTooltip('Jump to latest'));
+        rig.position.jumpTo(0);
         await tester.pumpAndSettle();
         await rig.quiet();
         expect(rig.marks.last, _long + arriving, reason: rig.trace);
       });
     }
+
+    testWidgets('CI-05 a send that ends under the page still goes to the '
+        'bottom, whatever was being read', (tester) async {
+      final rig = await _openApp(tester, messages: _long);
+      await tester.drag(rig._list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      final gate = rig.repository.sendGate = Completer<void>();
+      await tester.enterText(field(), 'On my way');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+      await rig.openInfo();
+      rig.setHistory(41);
+      await rig.quiet();
+      gate.complete();
+      await tester.pumpAndSettle();
+      await rig.pop();
+      expect(find.text('On my way').hitTestable(), findsOneWidget);
+    });
 
     testWidgets('CI-94 a send that ends under the page is there once', (
       tester,

@@ -119,7 +119,7 @@
 
 ```
 ┌──────────────────────────────┐
-│ ← (AS) @asha                 │  RelayAppBar: leading back; title Row(avatar 40, "@asha")
+│ ← (AS) @asha ›             ⋮ │  RelayAppBar: leading back; one button (avatar 40, "@asha", chevron); options
 ├──────────────────────────────┤
 │ ⟳ Waiting for network…       │  RelayConnectionBanner (>2 s)
 ├──────────────────────────────┤
@@ -141,7 +141,10 @@
 
 ### 3.1 Header
 - `ChatRepository.conversation(id)` provides `peerHandle`. This fixes the "@Chats" bug, and the router no longer needs to pass the handle.
-- While it loads, the title is empty. If it is not found, the title is "Chat" (`conversationFallbackTitle`).
+- **Header button** (`ChatHeader`): avatar, name and a 20 dp chevron are one button, at least 48 dp high, that opens Chat info (§3.6). A long name is shortened. Screen readers hear one node, `chatInfoFor` "Chat info for @{username}". The empty bar next to it does nothing.
+- **Options** (`ChatOptionsButton`): `more_vert_rounded`, tooltip `moreChatOptions` "More chat options". It opens a `RelaySheet` titled `chatOptionsTitle` "Chat options" with "Chat info" (`chatInfoTitle`) and "Copy username" (`actionCopyUsername`), in this order. Only options that work are listed; none is greyed out.
+- While the name loads, the title is empty. If the chat is not found or can't be read, the title is "Chat" (`conversationFallbackTitle`); a storage failure shows at once. In all three cases there is neither a header button nor an options button: they would lead to an empty page.
+- After an account change the old name is never shown, also when the new one can't be read.
 - Back uses `canPop ? pop : goNamed(chats)` (`design/12` §4).
 
 ### 3.2 Timeline
@@ -160,6 +163,7 @@
   - After the page has gone, and when the app comes to the front: wait for a frame, read the scroll position, measure what is visible, and only then mark again.
   - Two copies of one chat share one controller. Only the uncovered copy reports; a covered or closed one never stops it.
   - When the account changes, marking stops at once and starts again from nothing.
+  - When the user has scrolled up and messages arrive under the page, the message that was being read is at the same height after coming back.
 - **Jump to latest:**
   - Shown when the scroll offset exceeds one viewport height.
   - A 48 dp `RelayIconButton(tonal, arrow_downward_rounded, tooltip "Jump to latest")` with a `RelayBadge` counting peer messages that arrived while scrolled up.
@@ -208,6 +212,8 @@
 - Jump-to-latest visibility and badge.
 - Send clears the field only after a successful result, and only the submitted text. Failure keeps the text; an edit during a send survives.
 - Failed-message Delete shows a confirmation and calls `discard`.
+- The header button and the options: 48 dp, spoken labels, one page on a double tap, keyboard, right-to-left, a 32-letter name at 200% text, none for an unknown chat.
+- The way to Chat info and back: text and cursor, reading place, running and failing sends.
 - Unsent text: leave and return, a send that ends after leaving, a failure with the chat open again, while it is closing and while it is covered, deleting and typing again during a send, two chats, text with only whitespace, and every way the account can end.
 - The byte limit.
 - Long-press: copy, and retry on failed.
@@ -215,3 +221,27 @@
 - Bubble semantics.
 - 200% text with no overflow.
 - Reduced motion: no enter animation.
+
+### 3.6 Chat info (`ChatInfoScreen`, `/conversations/:conversationId/info`)
+
+```
+┌──────────────────────────────┐
+│ ← Chat info                  │  RelayAppBar
+├──────────────────────────────┤
+│            ( AS )            │  RelayAvatar hero 96, not spoken
+│            @asha             │  titleLarge, a heading, wraps and is never shortened
+│ ┌──────────────────────────┐ │
+│ │ ⧉ Copy username          │ │  RelaySection with one RelaySettingsRow
+│ └──────────────────────────┘ │
+└──────────────────────────────┘
+```
+
+- `RelayScaffold(width: list)`; `xl` above the avatar, `lg` to the name, `xl` to the row.
+- It shows only what this phone holds and sends no request. It has no connection strip; the "credentials not saved" banner does appear. It follows the stored summary of the chat.
+- **Copy username** copies the name without the `@`, as New chat accepts it. The snackbar comes after the phone has answered: `usernameCopied` "Username copied." or `usernameCopyFailed` "Couldn't copy username." The row menu on Chats (§1) uses the same function.
+- **States (UID-017):**
+  - **loading:** `RelayLoadingView(chatInfoLoading "Loading chat info…")`.
+  - **error:** `RelayErrorView(chatInfoLoadFailed "Couldn't load chat info.")`, with Retry only when retryable.
+  - **unknown chat:** `RelayEmptyView(noResult, chatInfoUnknownTitle "Chat unavailable.", chatInfoUnknownBody "This chat isn't available on this device.")`.
+  - **data.**
+- **Tests:** every state, the exact texts, copy and refused copy, 360×640 at 200% text with a 32-letter name, reading order, right-to-left, sign-out, account change and update required on the page.

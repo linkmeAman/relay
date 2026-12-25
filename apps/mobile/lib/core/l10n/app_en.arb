@@ -398,6 +398,10 @@
   "@actionCopyUsername": {
     "description": "Row of the chat row long-press sheet (design/14 §1)."
   },
+  "usernameCopyFailed": "Couldn't copy username.",
+  "@usernameCopyFailed": {
+    "description": "Snackbar when the phone refused to copy a username (design/14 §3.6)."
+  },
   "usernameCopied": "Username copied.",
   "@usernameCopied": {
     "description": "Snackbar after copying a username (design/14 §1)."
@@ -517,6 +521,44 @@
         "example": "2"
       }
     }
+  },
+  "chatInfoFor": "Chat info for @{username}",
+  "@chatInfoFor": {
+    "description": "Screen-reader label of the header of a chat, a button (design/14 §3.1).",
+    "placeholders": {
+      "username": {
+        "type": "String",
+        "example": "asha"
+      }
+    }
+  },
+  "moreChatOptions": "More chat options",
+  "@moreChatOptions": {
+    "description": "Tooltip of the three-dot button of a chat (design/14 §3.1)."
+  },
+  "chatOptionsTitle": "Chat options",
+  "@chatOptionsTitle": {
+    "description": "Title of the sheet behind the three-dot button of a chat (design/14 §3.1)."
+  },
+  "chatInfoTitle": "Chat info",
+  "@chatInfoTitle": {
+    "description": "Title of the info page of a chat, and the row that opens it (design/14 §3.6)."
+  },
+  "chatInfoLoading": "Loading chat info…",
+  "@chatInfoLoading": {
+    "description": "Loading state of the info page of a chat (design/14 §3.6)."
+  },
+  "chatInfoLoadFailed": "Couldn't load chat info.",
+  "@chatInfoLoadFailed": {
+    "description": "Error state of the info page of a chat (design/14 §3.6)."
+  },
+  "chatInfoUnknownTitle": "Chat unavailable.",
+  "@chatInfoUnknownTitle": {
+    "description": "Info page of a chat this phone does not hold (design/14 §3.6)."
+  },
+  "chatInfoUnknownBody": "This chat isn't available on this device.",
+  "@chatInfoUnknownBody": {
+    "description": "Info page body of a chat this phone does not hold (design/14 §3.6)."
   },
   "messageOptionsTitle": "Message",
   "@messageOptionsTitle": {

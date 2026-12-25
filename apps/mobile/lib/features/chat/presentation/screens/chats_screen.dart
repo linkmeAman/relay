@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -22,7 +21,6 @@ import '../../../../core/ui/components/relay_fab.dart';
 import '../../../../core/ui/components/relay_loading_view.dart';
 import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/components/relay_sheet.dart';
-import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/components/relay_status_icon.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
@@ -30,6 +28,7 @@ import '../../../../core/ui/tokens/relay_layout.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 import '../widgets/chat_connection_banner.dart';
+import '../widgets/copy_username.dart';
 import '../widgets/credentials_unsaved_banner.dart';
 import '../widgets/storage_recovery_banner.dart';
 
@@ -418,11 +417,9 @@ class _ChatRowItem extends ConsumerWidget {
       child: RelaySettingsRow(
         title: l10n.actionCopyUsername,
         icon: Icons.content_copy_rounded,
-        onTap: () async {
+        onTap: () {
           Navigator.of(context).pop();
-          await Clipboard.setData(ClipboardData(text: peerHandle));
-          if (!context.mounted) return;
-          RelaySnackbar.show(context, message: l10n.usernameCopied);
+          copyUsername(context, peerHandle);
         },
       ),
     );

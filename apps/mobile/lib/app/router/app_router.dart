@@ -14,6 +14,7 @@ import '../../features/auth/presentation/screens/sign_up_screen.dart';
 import '../../features/auth/presentation/screens/update_required_screen.dart';
 import '../../features/auth/presentation/screens/verify_email_screen.dart';
 import '../../features/auth/presentation/screens/welcome_screen.dart';
+import '../../features/chat/presentation/screens/chat_info_screen.dart';
 import '../../features/chat/presentation/screens/chats_screen.dart';
 import '../../features/chat/presentation/screens/conversation_screen.dart';
 import '../../features/chat/presentation/screens/new_chat_screen.dart';
@@ -45,7 +46,7 @@ const Map<String, Set<String>> _signedOutParams = {
   AppRoutes.signIn: {AppRoutes.handleParam, AppRoutes.verifiedParam},
 };
 
-/// Exact signed-in routes other than parameterized conversation paths.
+/// Exact signed-in routes other than the paths of one chat.
 const Set<String> _signedInExactPaths = {
   AppRoutes.chats,
   AppRoutes.newChat,
@@ -55,17 +56,21 @@ const Set<String> _signedInExactPaths = {
   AppRoutes.licenses,
 };
 
-bool _isConversationPath(String path) {
+/// A chat, one conversation-ID segment, or its info page. Nothing else may
+/// follow the ID.
+bool _isChatPath(String path) {
   const prefix = '/conversations/';
   if (!path.startsWith(prefix)) return false;
-  final id = path.substring(prefix.length);
-  return id.isNotEmpty && !id.contains('/');
+  return switch (path.substring(prefix.length).split('/')) {
+    [final id] || [final id, AppRoutes.chatInfoSegment] => id.isNotEmpty,
+    _ => false,
+  };
 }
 
-/// Screens only a signed-in user may see: declared signed-in routes and a
-/// single conversation-ID segment.
+/// Screens only a signed-in user may see: declared signed-in routes, a chat
+/// and its info page.
 bool _isSignedInPath(String path) =>
-    _signedInExactPaths.contains(path) || _isConversationPath(path);
+    _signedInExactPaths.contains(path) || _isChatPath(path);
 
 /// The redirect guard (UIA-033, `design/12` §3) as a pure function of the
 /// session [status], the app-wide [updateRequired] flag and the requested
@@ -250,6 +255,22 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             ),
           );
         },
+        routes: [
+          GoRoute(
+            path: AppRoutes.chatInfoSegment,
+            name: AppRoutes.chatInfoName,
+            pageBuilder: (context, state) => _drillDown(
+              state,
+              ChatInfoScreen(
+                conversationId:
+                    state.pathParameters[AppRoutes.conversationIdParam] ?? '',
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
       GoRoute(
         path: AppRoutes.you,

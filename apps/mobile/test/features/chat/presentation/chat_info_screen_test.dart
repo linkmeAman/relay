@@ -37,10 +37,12 @@ Future<void> _pump(
 }
 
 /// Every text on screen, top to bottom.
-List<String> _texts(WidgetTester tester) => [
-  for (final text in tester.widgetList<Text>(find.byType(Text)))
-    text.data ?? '',
-];
+List<String> _texts(WidgetTester tester) {
+  double top(Element text) => tester.getTopLeft(find.byWidget(text.widget)).dy;
+  final texts = find.byType(Text).evaluate().toList()
+    ..sort((a, b) => top(a).compareTo(top(b)));
+  return [for (final text in texts) (text.widget as Text).data ?? ''];
+}
 
 FakeChatRepository _named(String handle) =>
     FakeChatRepository()..conversations = [conversation(peerHandle: handle)];
@@ -194,14 +196,14 @@ void main() {
 
       expect(copied, ['alice']);
       expect(find.text('Username copied.'), findsOneWidget);
-      final notice = find.ancestor(
-        of: find.text('Username copied.'),
-        matching: find.byType(SnackBar),
+      SemanticsNode? notice = tester.getSemantics(
+        find.text('Username copied.'),
       );
-      expect(
-        tester.getSemantics(notice),
-        isSemantics(isLiveRegion: true, label: 'Username copied.'),
-      );
+      expect(notice.label, 'Username copied.');
+      while (notice != null && !notice.flagsCollection.isLiveRegion) {
+        notice = notice.parent;
+      }
+      expect(notice, isNotNull, reason: 'a live region holds the text');
       semantics.dispose();
     });
 
@@ -226,17 +228,23 @@ void main() {
       final gate = Completer<void>();
       captureClipboard(tester, gate: gate);
       final repository = SummaryChatRepository();
+      Future<void> leave() => tester.pumpWidget(
+        relayTestApp(
+          const Scaffold(),
+          overrides: [chatRepositoryProvider.overrideWithValue(repository)],
+        ),
+      );
       await _pump(tester, repository);
       await tester.tap(_copy);
       await tester.pump();
-      await tester.pumpWidget(relayTestApp(const Scaffold()));
+      await leave();
       gate.complete();
       await tester.pumpAndSettle();
       expect(find.byType(SnackBar), findsNothing);
 
       repository.summaryGate = Completer<void>();
       await _pump(tester, repository, settle: false);
-      await tester.pumpWidget(relayTestApp(const Scaffold()));
+      await leave();
       repository.summaryGate!.complete();
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

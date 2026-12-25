@@ -4,6 +4,9 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Added
+- Chat info: tap the picture or the name at the top of a chat to see who it is with and to copy the username. The new three-dot button in a chat offers the same.
+
 ### Changed
 - The sign-in screen has one entry, "Verify email", for people who still have to confirm their email. It replaces "Enter email code".
 - Without a connection, "You" now shows your username and email saved on the phone, with a note and Retry, instead of only an error.

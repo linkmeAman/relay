@@ -582,6 +582,12 @@ abstract class AppLocalizations {
   /// **'Copy username'**
   String get actionCopyUsername;
 
+  /// Snackbar when the phone refused to copy a username (design/14 §3.6).
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t copy username.'**
+  String get usernameCopyFailed;
+
   /// Snackbar after copying a username (design/14 §1).
   ///
   /// In en, this message translates to:
@@ -725,6 +731,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 new message} other{{count} new messages}}'**
   String jumpToLatestBadge(int count);
+
+  /// Screen-reader label of the header of a chat, a button (design/14 §3.1).
+  ///
+  /// In en, this message translates to:
+  /// **'Chat info for @{username}'**
+  String chatInfoFor(String username);
+
+  /// Tooltip of the three-dot button of a chat (design/14 §3.1).
+  ///
+  /// In en, this message translates to:
+  /// **'More chat options'**
+  String get moreChatOptions;
+
+  /// Title of the sheet behind the three-dot button of a chat (design/14 §3.1).
+  ///
+  /// In en, this message translates to:
+  /// **'Chat options'**
+  String get chatOptionsTitle;
+
+  /// Title of the info page of a chat, and the row that opens it (design/14 §3.6).
+  ///
+  /// In en, this message translates to:
+  /// **'Chat info'**
+  String get chatInfoTitle;
+
+  /// Loading state of the info page of a chat (design/14 §3.6).
+  ///
+  /// In en, this message translates to:
+  /// **'Loading chat info…'**
+  String get chatInfoLoading;
+
+  /// Error state of the info page of a chat (design/14 §3.6).
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t load chat info.'**
+  String get chatInfoLoadFailed;
+
+  /// Info page of a chat this phone does not hold (design/14 §3.6).
+  ///
+  /// In en, this message translates to:
+  /// **'Chat unavailable.'**
+  String get chatInfoUnknownTitle;
+
+  /// Info page body of a chat this phone does not hold (design/14 §3.6).
+  ///
+  /// In en, this message translates to:
+  /// **'This chat isn\'t available on this device.'**
+  String get chatInfoUnknownBody;
 
   /// Title of the message long-press sheet (design/14 §3.2).
   ///

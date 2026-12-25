@@ -1129,7 +1129,11 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('two taps on an option close only the menu', (tester) async {
+    // Taps with a finger are dropped by Flutter for the rest of the frame; what
+    // a screen reader or a keyboard sends is not.
+    testWidgets('two quick activations open one menu and close only it', (
+      tester,
+    ) async {
       final copied = captureClipboard(tester);
       await tester.pumpWidget(
         relayTestApp(
@@ -1149,10 +1153,21 @@ void main() {
       );
       await tester.tap(find.text('below'));
       await tester.pumpAndSettle();
-      await openMenu(tester);
-      await tester.tap(find.text('Copy username'));
-      await tester.tap(find.text('Copy username'));
+      void activate(FinderBase<SemanticsNode> node) {
+        tester.semantics.tap(node);
+        tester.semantics.tap(node);
+      }
+
+      activate(
+        find.semantics.byPredicate(
+          (node) => node.tooltip == 'More chat options',
+        ),
+      );
       await tester.pumpAndSettle();
+      expect(find.byType(RelaySheetBody), findsOneWidget);
+      activate(find.semantics.byLabel('Copy username'));
+      await tester.pumpAndSettle();
+      expect(find.byType(RelaySheetBody), findsNothing);
       expect(find.byType(ConversationScreen), findsOneWidget);
       expect(copied, ['alice']);
     });
