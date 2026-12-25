@@ -245,6 +245,24 @@ void main() {
     expect(calls, isEmpty);
   });
 
+  test(
+    'an ended account gets no text from an answer that comes late',
+    () async {
+      api.onDraftOpen = ({required conversationId}) async {
+        repository.endAccount();
+        return bridge_draft.OpenedDraft(
+          ticket: ticket,
+          text: 'one',
+          sendId: 's-1',
+        );
+      };
+      await expectLater(
+        repository.openDraft('c-1'),
+        _throws(RelayErrorCode.notSignedIn),
+      );
+    },
+  );
+
   test('a failure as the account ends means signed out', () async {
     api
       ..onDraftSave =
