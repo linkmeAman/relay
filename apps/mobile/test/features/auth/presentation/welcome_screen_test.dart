@@ -90,10 +90,7 @@ void main() {
     await _pump(tester);
 
     expect(find.text('Pass it on.'), findsOneWidget);
-    expect(
-      find.text('Private one-to-one chats that always get there.'),
-      findsOneWidget,
-    );
+    expect(find.text('Private one-to-one chats.'), findsOneWidget);
     expect(find.text('Create account'), findsOneWidget);
     expect(find.text('I already have an account'), findsOneWidget);
     expect(find.text('Server: 192.168.1.46:8080'), findsOneWidget);

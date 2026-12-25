@@ -125,9 +125,9 @@ const String choosePasswordNote =
     'Choose the password you will use to sign in. This replaces any password '
     'entered before email verification.';
 const String handleNotSecuredNote =
-    'Your handle is secured only after verification.';
+    'Your username is secured only after verification.';
 const String verifyHandleTakenText =
-    'That handle is taken. Choose another; your password will be set when '
+    'That username is taken. Choose another; your password will be set when '
     'verification succeeds.';
 
 /// Taps [finder] after scrolling it into view.

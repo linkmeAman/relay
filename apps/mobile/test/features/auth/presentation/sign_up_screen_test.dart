@@ -856,7 +856,7 @@ void main() {
       expect(
         find.text(
           'You can enter a code and choose your sign-in password later from '
-          'Sign in. Your handle is secured only after verification.',
+          'Sign in. Your username is secured only after verification.',
         ),
         findsOneWidget,
       );

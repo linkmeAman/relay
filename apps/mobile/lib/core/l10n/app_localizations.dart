@@ -142,7 +142,7 @@ abstract class AppLocalizations {
   /// Shown with the email code: signing up does not reserve the handle (design/13 §4.4, ADR-050).
   ///
   /// In en, this message translates to:
-  /// **'Your handle is secured only after verification.'**
+  /// **'Your username is secured only after verification.'**
   String get verifyHandleNote;
 
   /// Button that signs in with handle and password.
@@ -334,7 +334,7 @@ abstract class AppLocalizations {
   /// A lookup or conversation target does not exist.
   ///
   /// In en, this message translates to:
-  /// **'No user matches that handle.'**
+  /// **'No user matches that username.'**
   String get errorNotFound;
 
   /// The session was revoked or the token no longer works.
@@ -436,7 +436,7 @@ abstract class AppLocalizations {
   /// Explains how to get the first chat.
   ///
   /// In en, this message translates to:
-  /// **'Start a chat with a friend\'s username. Your messages reach them even when they\'re offline.'**
+  /// **'Start a chat with a friend\'s username. Messages can wait to send while you\'re offline.'**
   String get chatsEmptyBody;
 
   /// Title of the new chat screen.
@@ -705,7 +705,7 @@ abstract class AppLocalizations {
   /// Empty chat body (design/14 §3.2).
   ///
   /// In en, this message translates to:
-  /// **'Messages are delivered even if they\'re offline right now.'**
+  /// **'Write a message to start the conversation.'**
   String get conversationEmptyBody;
 
   /// Divider above the first unread message when a chat opens (design/11 §5).
@@ -849,7 +849,7 @@ abstract class AppLocalizations {
   /// Welcome screen body (design/13 §2).
   ///
   /// In en, this message translates to:
-  /// **'Private one-to-one chats that always get there.'**
+  /// **'Private one-to-one chats.'**
   String get welcomeBody;
 
   /// Body of the blocking update-required screen (design/12 §5, design/13 §10).
@@ -969,7 +969,7 @@ abstract class AppLocalizations {
   /// handle_taken after a correct email code: nothing was changed and the code still works (design/13 §4.4, ADR-051).
   ///
   /// In en, this message translates to:
-  /// **'That handle is taken. Choose another; your password will be set when verification succeeds.'**
+  /// **'That username is taken. Choose another; your password will be set when verification succeeds.'**
   String get errorVerifyHandleTaken;
 
   /// Sign-up step 2 title (design/13 §4.2).
@@ -1095,7 +1095,7 @@ abstract class AppLocalizations {
   /// Body of the start-over dialog (design/13 §4.4).
   ///
   /// In en, this message translates to:
-  /// **'Your handle is secured only after verification.'**
+  /// **'Your username is secured only after verification.'**
   String get startOverBody;
 
   /// Confirms the start-over dialog (design/13 §4.4).
@@ -1113,7 +1113,7 @@ abstract class AppLocalizations {
   /// Body of the verify-later dialog (design/13 §4.4).
   ///
   /// In en, this message translates to:
-  /// **'You can enter a code and choose your sign-in password later from Sign in. Your handle is secured only after verification.'**
+  /// **'You can enter a code and choose your sign-in password later from Sign in. Your username is secured only after verification.'**
   String get verifyLaterBody;
 
   /// Confirms leaving the code step (design/13 §4.4).

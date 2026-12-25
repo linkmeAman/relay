@@ -65,7 +65,7 @@
   - **loading:** `RelayLoadingView(label: chatsLoading "Loading your chats")`, matching the existing test label.
   - **empty:** `RelayEmptyView(illustration: emptyChats)`. The FAB is **hidden** in this state, so there is one hero.
     - Title: `chatsEmptyTitleNamed` "Welcome, @{handle}!" when `myHandle` is known, otherwise `chatsEmptyTitle` "No chats yet".
-    - Body: `chatsEmptyBody` "Start a chat with a friend's username. Your messages reach them even when they're offline."
+    - Body: `chatsEmptyBody` "Start a chat with a friend's username. Messages can wait to send while you're offline."
     - Action: `RelayButton(primary, large, icon: add_comment_rounded, label: actionStartChat "Start a chat")`.
   - **error:** `RelayErrorView(message: mapped)`, with retry only when retryable. A `storage` error adds `RelayButton.text` "Sign out". It first asks with the same dialog as You (`design/15` §1), then calls the injected `onSignOut`. The dialogs for signing out and for resetting the local data always end with "Unsent text on this phone is removed."
   - **data:** the list.
@@ -171,7 +171,7 @@
   - Tapping a failed bubble opens the same sheet.
 - **States:**
   - **loading:** `RelayLoadingView.compact` centered.
-  - **empty:** `RelayEmptyView(handoff, 96)`. Title `conversationEmptyTitle` "Say hi to @{handle}". Body `conversationEmptyBody` "Messages are delivered even if they're offline right now." The composer stays visible and focusable.
+  - **empty:** `RelayEmptyView(handoff, 96)`. Title `conversationEmptyTitle` "Say hi to @{handle}". Body `conversationEmptyBody` "Write a message to start the conversation." The composer stays visible and focusable.
   - **error:** `RelayErrorView` with retry when retryable.
   - **data.**
 
