@@ -26,12 +26,14 @@ void main() {
     WidgetTester tester,
     FakeDevicesRepository devices, {
     TextScaler textScaler = TextScaler.noScaling,
+    bool alwaysUse24HourFormat = false,
   }) async {
     await tester.pumpWidget(
       relayTestApp(
         const DevicesScreen(),
         overrides: overrides(devices),
         textScaler: textScaler,
+        alwaysUse24HourFormat: alwaysUse24HourFormat,
       ),
     );
     await tester.pumpAndSettle();
@@ -164,6 +166,27 @@ void main() {
       findsOneWidget,
     );
   });
+
+  for (final (use24Hour, time) in [(true, '20:15'), (false, '8:15\u202fPM')]) {
+    final clock = use24Hour ? '24-hour' : '12-hour';
+    testWidgets('last active today shows the time on a $clock phone', (
+      tester,
+    ) async {
+      final now = DateTime.now();
+      final devices = FakeDevicesRepository()
+        ..deviceList = [
+          RelayDevice(
+            id: 'device-2',
+            platform: 'ios',
+            name: 'Old iPhone',
+            lastSeenAt: DateTime(now.year, now.month, now.day, 20, 15),
+          ),
+        ];
+      await pumpDevices(tester, devices, alwaysUse24HourFormat: use24Hour);
+
+      expect(find.text('Last active $time'), findsOneWidget);
+    });
+  }
 
   testWidgets('last active falls back to when the device signed in', (
     tester,

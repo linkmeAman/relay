@@ -6,10 +6,12 @@ import 'package:relay/core/ui/theme/app_theme.dart';
 
 /// Pumps a single screen under ProviderScope with test overrides and the real
 /// localization delegates, so screens resolve their copy like the app does.
+/// [alwaysUse24HourFormat] is the phone's clock setting (UID-015).
 Widget relayTestApp(
   Widget child, {
   List<Override> overrides = const [],
   TextScaler textScaler = TextScaler.noScaling,
+  bool alwaysUse24HourFormat = false,
 }) {
   return ProviderScope(
     overrides: overrides,
@@ -18,7 +20,10 @@ Widget relayTestApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       builder: (context, inner) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+        data: MediaQuery.of(context).copyWith(
+          textScaler: textScaler,
+          alwaysUse24HourFormat: alwaysUse24HourFormat,
+        ),
         child: inner!,
       ),
       home: child,
