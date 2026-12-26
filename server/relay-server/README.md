@@ -11,6 +11,9 @@ failure or timeout.
 deployment MUST set `RELAY_METRICS_ADDR` to loopback or the internal monitoring
 network and MUST NEVER publish the metrics port publicly.
 
+`RELAY_CONTACT_STOPS` defaults to off. Turn it on only when every running
+server instance enforces contact stops, as required by ADR-063.
+
 | Folder | Responsibility |
 |---|---|
 | `src/modules/` | Application use cases and repository ports by table owner. |

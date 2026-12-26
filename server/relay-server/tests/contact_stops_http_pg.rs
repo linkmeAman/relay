@@ -36,6 +36,18 @@ impl OutboxWriter<PgTx> for FailOutbox {
     }
 }
 
+struct MissingStops;
+impl relay_server::transport::http::ContactStopsApi for MissingStops {
+    async fn change(
+        &self,
+        _: UserId,
+        _: UserId,
+        _: bool,
+    ) -> Result<bool, relay_server::modules::conversations::ConversationsError> {
+        Err(relay_server::modules::conversations::ConversationsError::NotFound)
+    }
+}
+
 async fn person(pool: &PgPool, handle: &str) -> UserId {
     let id = UserId(Uuid::now_v7());
     sqlx::query("INSERT INTO users (id, handle, email, password_hash, email_verified_at) VALUES ($1, $2, $3, 'hash', now())")
@@ -95,6 +107,21 @@ async fn owner_event_and_stop_commit_or_roll_back_together() {
             .await
             .unwrap();
     assert_eq!(wakes, vec![(owner.0,)]);
+    assert!(stops.remove(owner, peer, Block).await.unwrap());
+    assert!(!stops.remove(owner, peer, Block).await.unwrap());
+    let events: Vec<(Uuid,)> =
+        sqlx::query_as("SELECT user_id FROM user_events WHERE event_type = 'contact.changed'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let wakes: Vec<(Uuid,)> =
+        sqlx::query_as("SELECT user_id FROM outbox_events WHERE topic = 'wake'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(events, vec![(owner.0,), (owner.0,)]);
+    assert_eq!(wakes, vec![(owner.0,), (owner.0,)]);
+    assert!(stops.create(owner, peer, Block).await.unwrap());
     let failing = ContactStopsService::new(
         uow.clone(),
         PgConversationRepository,
@@ -110,7 +137,7 @@ async fn owner_event_and_stop_commit_or_roll_back_together() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(count.0, 1);
+    assert_eq!(count.0, 3);
     assert!(stops.create(owner, peer, Ended).await.unwrap());
     assert!(stops.create(peer, owner, Block).await.unwrap());
     assert!(stops.remove(owner, peer, Block).await.unwrap());
@@ -128,6 +155,17 @@ async fn request(
     path: &str,
     body: &str,
 ) -> (u16, serde_json::Value) {
+    request_body(address, token, method, path, body, false).await
+}
+
+async fn request_body(
+    address: std::net::SocketAddr,
+    token: Option<&str>,
+    method: &str,
+    path: &str,
+    body: &str,
+    chunked: bool,
+) -> (u16, serde_json::Value) {
     let id = path
         .strip_prefix("/v1/contacts/")
         .and_then(|p| p.strip_suffix("/block"))
@@ -135,9 +173,19 @@ async fn request(
     let authorization = token
         .map(|token| format!("Authorization: Bearer {token}\r\n"))
         .unwrap_or_default();
+    let framing = if chunked {
+        format!(
+            "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            body.len()
+        )
+    } else {
+        format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
     let wire = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{authorization}Content-Type: application/json\r\n{framing}"
     );
     tokio::task::spawn_blocking(move || {
         use std::io::{Read, Write};
@@ -145,9 +193,15 @@ async fn request(
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(60)))
             .unwrap();
-        stream.write_all(wire.as_bytes()).unwrap();
+        let written = stream.write_all(wire.as_bytes());
+        if wire.len() < 2_000_000 {
+            written.unwrap();
+        }
         let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
+        let read = stream.read_to_string(&mut response);
+        if wire.len() < 2_000_000 || response.is_empty() {
+            read.unwrap();
+        }
         let (headers, body) = response.split_once("\r\n\r\n").unwrap();
         let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
         if status == 429 {
@@ -160,10 +214,18 @@ async fn request(
         if let Some(id) = id.filter(|id| Uuid::parse_str(id).is_ok()) {
             assert!(!body.contains(&id));
         }
-        (
-            status,
-            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
-        )
+        let body: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        let code = match status {
+            400 => Some("invalid_request"),
+            401 => Some("unauthorized"),
+            404 => Some("not_found"),
+            429 => Some("rate_limited"),
+            _ => None,
+        };
+        if let Some(code) = code {
+            assert_eq!(body["code"], code);
+        }
+        (status, body)
     })
     .await
     .unwrap()
@@ -280,6 +342,10 @@ async fn http_block_unblock_and_limit() {
     let untouched = person(&pool, "peer_4").await;
     let unverified = person(&pool, "peer_2").await;
     let deleted = person(&pool, "peer_3").await;
+    let tester = person(&pool, "tester_1").await;
+    let racer = person(&pool, "racer_1").await;
+    let limited = person(&pool, "limited_1").await;
+    let disabled_user = person(&pool, "disabled_1").await;
     sqlx::query("UPDATE users SET email_verified_at = NULL WHERE id = $1")
         .bind(unverified.0)
         .execute(&pool)
@@ -294,6 +360,10 @@ async fn http_block_unblock_and_limit() {
     let keys = TokenKeyring::new("test".into(), vec![("test".into(), pair.secret)]).unwrap();
     let owner_token = mint_bearer(&pool, &keys, owner).await;
     let peer_token = mint_bearer(&pool, &keys, peer).await;
+    let tester_token = mint_bearer(&pool, &keys, tester).await;
+    let racer_token = mint_bearer(&pool, &keys, racer).await;
+    let limited_token = mint_bearer(&pool, &keys, limited).await;
+    let disabled_token = mint_bearer(&pool, &keys, disabled_user).await;
     let auth = AuthService::new(
         PgAuthPorts::new(
             pool.clone(),
@@ -315,6 +385,7 @@ async fn http_block_unblock_and_limit() {
         PgOutboxWriter,
     ));
     let failing_state = state.clone().with_rate_limits(Default::default());
+    let fake_state = state.clone().with_rate_limits(Default::default());
     let mut disabled = state.clone().with_rate_limits(Default::default());
     disabled.contact_stops_enabled = false;
     let chats = Arc::new(ConversationHttpService::new(
@@ -517,6 +588,170 @@ async fn http_block_unblock_and_limit() {
     assert_eq!(remaining.len(), 2);
     assert!(remaining.contains(&(owner.0, peer.0, "ended".into())));
     assert!(remaining.contains(&(peer.0, owner.0, "block".into())));
+    let tester_path = format!("/v1/contacts/{peer}/block");
+    assert!(stops.create(tester, peer, Block).await.unwrap());
+    let large = "x".repeat(2 * 1024 * 1024 + 1);
+    for method in ["PUT", "DELETE"] {
+        for (body, chunked) in [("x", false), ("x", true), (large.as_str(), false)] {
+            let (status, response) = request_body(
+                address,
+                Some(&tester_token),
+                method,
+                &tester_path,
+                body,
+                chunked,
+            )
+            .await;
+            assert_eq!(status, 400);
+            assert_eq!(response["code"], "invalid_request");
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM contact_stops WHERE from_user = $1 AND to_user = $2 AND reason = 'block'")
+                .bind(tester.0).bind(peer.0).fetch_one(&pool).await.unwrap();
+            assert_eq!(count, 1);
+        }
+        let (status, response) = request(
+            address,
+            Some(&tester_token),
+            method,
+            "/v1/contacts/%FF/block",
+            "",
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert_eq!(response["code"], "invalid_request");
+    }
+    for id in [unverified, deleted] {
+        sqlx::query(
+            "INSERT INTO contact_stops (from_user, to_user, reason) VALUES ($1, $2, 'block')",
+        )
+        .bind(tester.0)
+        .bind(id.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let path = format!("/v1/contacts/{id}/block");
+        assert_eq!(
+            request(address, Some(&tester_token), "DELETE", &path, "")
+                .await
+                .0,
+            204
+        );
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM contact_stops WHERE from_user = $1 AND to_user = $2",
+        )
+        .bind(tester.0)
+        .bind(id.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
+    }
+    assert!(stops.create(limited, peer, Block).await.unwrap());
+    for _ in 0..30 {
+        assert_eq!(
+            request(
+                address,
+                Some(&limited_token),
+                "PUT",
+                "/v1/contacts/invalid/block",
+                ""
+            )
+            .await
+            .0,
+            400
+        );
+    }
+    for method in ["PUT", "DELETE"] {
+        for body in ["", large.as_str()] {
+            let (status, response) =
+                request(address, Some(&limited_token), method, &tester_path, body).await;
+            assert_eq!(status, 429);
+            assert_eq!(response["code"], "rate_limited");
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM contact_stops WHERE from_user = $1 AND to_user = $2 AND reason = 'block'")
+                .bind(limited.0).bind(peer.0).fetch_one(&pool).await.unwrap();
+            assert_eq!(count, 1);
+        }
+    }
+    for _ in 0..30 {
+        assert_eq!(
+            request(
+                disabled_address,
+                Some(&disabled_token),
+                "PUT",
+                &tester_path,
+                ""
+            )
+            .await
+            .0,
+            404
+        );
+    }
+    let (status, response) = request(
+        disabled_address,
+        Some(&disabled_token),
+        "PUT",
+        &tester_path,
+        "",
+    )
+    .await;
+    assert_eq!(status, 429);
+    assert_eq!(response["code"], "rate_limited");
+
+    let fake_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fake_address = fake_listener.local_addr().unwrap();
+    let fake_cancel = CancellationToken::new();
+    let fake_server = tokio::spawn(http::serve(
+        fake_listener,
+        http::contact_stops_router(fake_state, Arc::new(MissingStops)),
+        fake_cancel.clone(),
+    ));
+    for (method, expected, code) in [("PUT", 404, "not_found"), ("DELETE", 401, "unauthorized")] {
+        let (status, response) =
+            request(fake_address, Some(&tester_token), method, &tester_path, "").await;
+        assert_eq!(status, expected);
+        assert_eq!(response["code"], code);
+    }
+    fake_cancel.cancel();
+    fake_server.await.unwrap().unwrap();
+
+    let (status, _) = request(
+        address,
+        Some(&racer_token),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"peer_1"}"#,
+    )
+    .await;
+    assert_eq!(status, 201);
+    let mut previous = 0_i64;
+    for _ in 0..8 {
+        let before_events: i64 = sqlx::query_scalar("SELECT count(*) FROM user_events WHERE user_id = $1 AND event_type = 'contact.changed'").bind(racer.0).fetch_one(&pool).await.unwrap();
+        let before_wakes: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE user_id = $1 AND topic = 'wake'",
+        )
+        .bind(racer.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let (put, delete) = tokio::join!(
+            request(address, Some(&racer_token), "PUT", &tester_path, ""),
+            request(address, Some(&racer_token), "DELETE", &tester_path, "")
+        );
+        assert_eq!(put.0, 204);
+        assert_eq!(delete.0, 204);
+        let current: i64 = sqlx::query_scalar("SELECT count(*) FROM contact_stops WHERE from_user = $1 AND to_user = $2 AND reason = 'block'").bind(racer.0).bind(peer.0).fetch_one(&pool).await.unwrap();
+        let events: i64 = sqlx::query_scalar("SELECT count(*) FROM user_events WHERE user_id = $1 AND event_type = 'contact.changed'").bind(racer.0).fetch_one(&pool).await.unwrap();
+        let wakes: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE user_id = $1 AND topic = 'wake'",
+        )
+        .bind(racer.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let changes = if current == previous { 2 } else { 1 };
+        assert_eq!(events - before_events, changes);
+        assert_eq!(wakes - before_wakes, changes);
+        previous = current;
+    }
     let fail_uow = PgUnitOfWork::new(pool.clone());
     let failing_stops = Arc::new(ContactStopsService::new(
         fail_uow.clone(),

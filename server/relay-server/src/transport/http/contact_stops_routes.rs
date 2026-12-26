@@ -2,8 +2,8 @@ use std::{future::Future, sync::Arc};
 
 use axum::{
     Extension, Router,
-    body::Bytes,
-    extract::{Path, State},
+    body::{Body, to_bytes},
+    extract::{Path, State, rejection::PathRejection},
     http::StatusCode,
     routing::put,
 };
@@ -72,8 +72,8 @@ async fn block<P: AuthPorts, C: ContactStopsApi>(
     State(state): State<AppState<P>>,
     Extension(service): Extension<Arc<C>>,
     caller: AuthenticatedCaller,
-    Path(id): Path<String>,
-    body: Bytes,
+    id: Result<Path<String>, PathRejection>,
+    body: Body,
 ) -> Result<StatusCode, ApiError> {
     change(state, service, caller, id, body, true).await
 }
@@ -82,8 +82,8 @@ async fn unblock<P: AuthPorts, C: ContactStopsApi>(
     State(state): State<AppState<P>>,
     Extension(service): Extension<Arc<C>>,
     caller: AuthenticatedCaller,
-    Path(id): Path<String>,
-    body: Bytes,
+    id: Result<Path<String>, PathRejection>,
+    body: Body,
 ) -> Result<StatusCode, ApiError> {
     change(state, service, caller, id, body, false).await
 }
@@ -92,21 +92,22 @@ async fn change<P: AuthPorts, C: ContactStopsApi>(
     state: AppState<P>,
     service: Arc<C>,
     caller: AuthenticatedCaller,
-    id: String,
-    body: Bytes,
+    id: Result<Path<String>, PathRejection>,
+    body: Body,
     block: bool,
 ) -> Result<StatusCode, ApiError> {
     state.rate_limits.check_contact_stop(caller.user_id)?;
     if block && !state.contact_stops_enabled {
         return Err(ApiError::NotFound);
     }
-    if !body.is_empty() {
-        return Err(ApiError::InvalidRequest);
-    }
+    let Path(id) = id.map_err(|_| ApiError::InvalidRequest)?;
     let other = UserId(id.parse().map_err(|_| ApiError::InvalidRequest)?);
     if other == caller.user_id {
         return Err(ApiError::InvalidRequest);
     }
+    to_bytes(body, 0)
+        .await
+        .map_err(|_| ApiError::InvalidRequest)?;
     service
         .change(caller.user_id, other, block)
         .await
@@ -114,6 +115,8 @@ async fn change<P: AuthPorts, C: ContactStopsApi>(
             ConversationsError::SelfPair | ConversationsError::InvalidRequest => {
                 ApiError::InvalidRequest
             }
+            // DELETE has no not-found response when the caller disappears.
+            ConversationsError::NotFound if !block => ApiError::Unauthorized,
             ConversationsError::NotFound => ApiError::NotFound,
             ConversationsError::Storage(_) => {
                 tracing::error!("contact stop storage operation failed");
