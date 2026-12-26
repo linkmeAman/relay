@@ -1266,7 +1266,16 @@ mod tests {
     }
 }
 
+mod contact_stops_routes;
 mod conversation_routes;
+pub use contact_stops_routes::ContactStopsApi;
+
+pub fn contact_stops_router<P: AuthPorts, C: ContactStopsApi>(
+    state: AppState<P>,
+    service: std::sync::Arc<C>,
+) -> Router {
+    contact_stops_routes::router(state, service)
+}
 
 /// Adds ADR-027 routes without changing the account-only router's state contract.
 pub fn router_with_conversations<

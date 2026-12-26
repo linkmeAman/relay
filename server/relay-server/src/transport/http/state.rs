@@ -6,6 +6,7 @@ pub struct AppState<P: AuthPorts> {
     pub auth: Arc<AuthService<P>>,
     /// Login, registration and WebSocket-connect limits (`SEC-018`, `SEC-019`, `SEC-021`).
     pub rate_limits: HttpRateLimits,
+    pub contact_stops_enabled: bool,
 }
 
 impl<P: AuthPorts> AppState<P> {
@@ -14,6 +15,7 @@ impl<P: AuthPorts> AppState<P> {
         Self {
             auth,
             rate_limits: HttpRateLimits::default(),
+            contact_stops_enabled: false,
         }
     }
 
@@ -29,6 +31,7 @@ impl<P: AuthPorts> Clone for AppState<P> {
         Self {
             auth: Arc::clone(&self.auth),
             rate_limits: self.rate_limits.clone(),
+            contact_stops_enabled: self.contact_stops_enabled,
         }
     }
 }

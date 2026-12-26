@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+#[derive(Clone, Copy)]
+struct CanBlock(bool);
+
 #[derive(Deserialize)]
 struct DirectRequest {
     handle: String,
@@ -98,7 +101,7 @@ fn sequence_number(value: i64) -> Result<SequenceNumber, ApiError> {
 fn optional_sequence_number(value: Option<i64>) -> Result<Option<SequenceNumber>, ApiError> {
     value.map(sequence_number).transpose()
 }
-fn summary(row: ConversationSummary) -> Result<WireConversationSummary, ApiError> {
+fn summary(row: ConversationSummary, can_block: bool) -> Result<WireConversationSummary, ApiError> {
     Ok(WireConversationSummary {
         id: row.id,
         kind: ConversationKind::Direct,
@@ -113,8 +116,7 @@ fn summary(row: ConversationSummary) -> Result<WireConversationSummary, ApiError
         contact_state: Some(ContactState {
             blocked_by_me: row.blocked_by_me,
             ended_by_me: row.ended_by_me,
-            // The switch arrives with stop routes, after all servers can read.
-            can_block: false,
+            can_block,
         }),
         created_at: timestamp(row.created_at)?,
     })
@@ -124,17 +126,20 @@ pub(super) fn router<P: AuthPorts, C: ConversationApi>(
     state: AppState<P>,
     service: Arc<C>,
 ) -> Router {
+    let can_block = state.contact_stops_enabled;
     Router::new()
         .route("/v1/conversations/direct", post(open::<C>))
         .route("/v1/conversations", get(list::<C>))
         .route("/v1/conversations/{id}", get(single::<C>))
         .route("/v1/conversations/{id}/messages", get(history::<C>))
+        .layer(Extension(CanBlock(can_block)))
         .layer(Extension(service))
         .layer(axum::middleware::from_fn(super::trace_route))
         .with_state(state)
 }
 async fn open<C: ConversationApi>(
     Extension(service): Extension<Arc<C>>,
+    Extension(CanBlock(can_block)): Extension<CanBlock>,
     caller: AuthenticatedCaller,
     ApiJson(body): ApiJson<DirectRequest>,
 ) -> Result<(StatusCode, Json<DirectConversationResponse>), ApiError> {
@@ -150,12 +155,13 @@ async fn open<C: ConversationApi>(
             StatusCode::OK
         },
         Json(DirectConversationResponse {
-            conversation: summary(row)?,
+            conversation: summary(row, can_block)?,
         }),
     ))
 }
 async fn list<C: ConversationApi>(
     Extension(service): Extension<Arc<C>>,
+    Extension(CanBlock(can_block)): Extension<CanBlock>,
     caller: AuthenticatedCaller,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Result<Json<ConversationListResponse>, ApiError> {
@@ -168,13 +174,14 @@ async fn list<C: ConversationApi>(
         conversations: rows
             .conversations
             .into_iter()
-            .map(summary)
+            .map(|row| summary(row, can_block))
             .collect::<Result<_, _>>()?,
         next_cursor: rows.next_cursor.map(ConversationCursor::encode),
     }))
 }
 async fn single<C: ConversationApi>(
     Extension(service): Extension<Arc<C>>,
+    Extension(CanBlock(can_block)): Extension<CanBlock>,
     caller: AuthenticatedCaller,
     Path(id): Path<String>,
 ) -> Result<Json<DirectConversationResponse>, ApiError> {
@@ -184,7 +191,7 @@ async fn single<C: ConversationApi>(
         .await
         .map_err(map_error)?;
     Ok(Json(DirectConversationResponse {
-        conversation: summary(row)?,
+        conversation: summary(row, can_block)?,
     }))
 }
 async fn history<C: ConversationApi>(
@@ -514,6 +521,7 @@ mod tests {
         }
         let mut request = builder.body(Body::from(body.to_owned())).unwrap();
         request.extensions_mut().insert(chat);
+        request.extensions_mut().insert(CanBlock(false));
         request
     }
     async fn json(response: Response) -> serde_json::Value {
@@ -538,7 +546,13 @@ mod tests {
         uri: axum::http::Uri,
     ) -> Result<Json<DirectConversationResponse>, ApiError> {
         let id = uri.path().trim_start_matches("/v1/conversations/");
-        single(extension, caller, Path(id.to_owned())).await
+        single(
+            extension,
+            Extension(CanBlock(false)),
+            caller,
+            Path(id.to_owned()),
+        )
+        .await
     }
 
     #[test]
@@ -559,7 +573,7 @@ mod tests {
         value.created_at = OffsetDateTime::parse("2026-12-08T12:00:00Z", &Rfc3339).unwrap();
         assert_eq!(
             serde_json::to_value(DirectConversationResponse {
-                conversation: summary(value).unwrap()
+                conversation: summary(value, false).unwrap()
             })
             .unwrap(),
             fixture
@@ -791,13 +805,24 @@ mod tests {
     }
 
     #[test]
+    fn summary_reports_contact_switch() {
+        for enabled in [false, true] {
+            let value = serde_json::to_value(summary(row(), enabled).unwrap()).unwrap();
+            assert_eq!(value["contact_state"]["can_block"], enabled);
+        }
+    }
+
+    #[test]
     fn summary_omits_absent_cursors_and_rejects_negative_values() {
-        let absent = summary(ConversationSummary {
-            last_read_sequence: None,
-            peer_delivered_sequence: None,
-            peer_read_sequence: None,
-            ..row()
-        })
+        let absent = summary(
+            ConversationSummary {
+                last_read_sequence: None,
+                peer_delivered_sequence: None,
+                peer_read_sequence: None,
+                ..row()
+            },
+            false,
+        )
         .unwrap();
         let value = serde_json::to_value(&absent).unwrap();
         assert!(value.get("last_read_sequence").is_none());
@@ -818,7 +843,7 @@ mod tests {
                 ..row()
             },
         ] {
-            assert!(matches!(summary(bad), Err(ApiError::Internal)));
+            assert!(matches!(summary(bad, false), Err(ApiError::Internal)));
         }
     }
 }

@@ -14,6 +14,8 @@ pub enum ConfigError {
     InvalidBindAddress,
     #[error("RELAY_METRICS_ADDR must be a valid socket address")]
     InvalidMetricsAddress,
+    #[error("RELAY_CONTACT_STOPS must be true or false")]
+    InvalidContactStops,
     #[error("RELAY_DATABASE_URL is required")]
     MissingDatabaseUrl,
     #[error("RELAY_DATABASE_URL must be a valid PostgreSQL connection URL")]
@@ -37,6 +39,17 @@ impl Config {
             .parse()
             .map_err(|_| ConfigError::InvalidBindAddress)?;
         Ok(Self { bind_addr })
+    }
+}
+
+/// Controls whether new contact blocks may be created.
+pub fn contact_stops_enabled(
+    get: impl FnOnce(&str) -> Option<String>,
+) -> Result<bool, ConfigError> {
+    match get("RELAY_CONTACT_STOPS").as_deref() {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err(ConfigError::InvalidContactStops),
     }
 }
 
@@ -172,6 +185,16 @@ mod tests {
     use super::{
         AuthConfig, Config, ConfigError, DEFAULT_DB_MAX_CONNECTIONS, DatabaseConfig, MetricsConfig,
     };
+
+    #[test]
+    fn contact_stops_setting_is_strict_and_defaults_off() {
+        assert!(!super::contact_stops_enabled(|_| None).unwrap());
+        assert!(!super::contact_stops_enabled(|_| Some("false".into())).unwrap());
+        assert!(super::contact_stops_enabled(|_| Some("true".into())).unwrap());
+        for invalid in ["", "1", "TRUE", " true "] {
+            assert!(super::contact_stops_enabled(|_| Some(invalid.into())).is_err());
+        }
+    }
 
     #[test]
     fn auth_config_validates_and_redacts() {

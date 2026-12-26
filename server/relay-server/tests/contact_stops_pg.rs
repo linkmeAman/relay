@@ -68,7 +68,15 @@ enum Receipt {
 #[derive(Clone)]
 struct World {
     pool: PgPool,
-    stops: Arc<ContactStopsService<PgUnitOfWork, PgConversationRepository, PgUserRepository>>,
+    stops: Arc<
+        ContactStopsService<
+            PgUnitOfWork,
+            PgConversationRepository,
+            PgUserRepository,
+            postgres::sync::PgSyncRepository,
+            postgres::outbox::PgOutboxWriter,
+        >,
+    >,
     receipts: Arc<ReceiptsService<PgReceiptsPorts>>,
 }
 
@@ -94,6 +102,11 @@ impl World {
                 PgUnitOfWork::new(pool.clone()),
                 PgConversationRepository,
                 UserService::new(PgUserRepository::new(pool.clone())),
+                relay_server::modules::sync::SyncService::new(
+                    PgUnitOfWork::new(pool.clone()),
+                    postgres::sync::PgSyncRepository,
+                ),
+                postgres::outbox::PgOutboxWriter,
             )),
             receipts: Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone()))),
             pool,

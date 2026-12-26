@@ -10,16 +10,16 @@ Relay HTTP responses use a fixed error body shape:
 
 | Code | HTTP status | When | Endpoints |
 |---|---|---|---|
-| `invalid_request` | 400 | Malformed or invalid request body or field (for example a code that is not six digits, or a password outside the 10-128 scalar policy), or a missing, `null` or wrong-typed required field, such as `new_password` on verify (ADR-051; the optional `handle` may be omitted, and `null` counts as omitted) | All JSON endpoints (`POST /v1/auth/*`) |
+| `invalid_request` | 400 | Malformed or invalid request body or field (for example a code that is not six digits, or a password outside the 10-128 scalar policy), or a missing, `null` or wrong-typed required field, such as `new_password` on verify (ADR-051; the optional `handle` may be omitted, and `null` counts as omitted) | All JSON endpoints (`POST /v1/auth/*`), `PUT /v1/contacts/{user_id}/block`, `DELETE /v1/contacts/{user_id}/block` |
 | `invalid_code` | 400 | Wrong, expired, burned, used, or no active code issued, an already-verified account on verify, or an unknown or deleted email (one uniform body, ADR-031) | `POST /v1/auth/verify-email`, `POST /v1/auth/password-reset/confirm` |
 | `invalid_credentials` | 401 | Unknown handle, unverified handle, or wrong password (uniform response, ADR-050) | `POST /v1/auth/login` |
-| `unauthorized` | 401 | Missing, invalid or expired access token | Bearer endpoints (`POST /v1/auth/logout`, `GET /v1/me`, `GET /v1/devices`, `DELETE /v1/devices/{id}`, `POST /v1/conversations/direct`, `GET /v1/conversations`, `GET /v1/conversations/{id}`, `GET /v1/conversations/{id}/messages`) |
+| `unauthorized` | 401 | Missing, invalid or expired access token | Bearer endpoints (`POST /v1/auth/logout`, `GET /v1/me`, `GET /v1/devices`, `DELETE /v1/devices/{id}`, `POST /v1/conversations/direct`, `GET /v1/conversations`, `GET /v1/conversations/{id}`, `GET /v1/conversations/{id}/messages`, `PUT /v1/contacts/{user_id}/block`, `DELETE /v1/contacts/{user_id}/block`) |
 | `token_reused` | 401 | A rotated refresh token was reused; its family is revoked | `POST /v1/auth/refresh` |
 | `email_not_verified` | 403 | Legacy catalog code; `POST /v1/auth/login` no longer emits this status under ADR-050 | — |
-| `not_found` | 404 | The referenced device or conversation does not exist or is inaccessible, or the direct-conversation peer is unavailable | `DELETE /v1/devices/{id}`, `POST /v1/conversations/direct`, `GET /v1/conversations/{id}`, `GET /v1/conversations/{id}/messages` |
+| `not_found` | 404 | The referenced device or conversation does not exist or is inaccessible, or the direct-conversation peer is unavailable | `DELETE /v1/devices/{id}`, `POST /v1/conversations/direct`, `GET /v1/conversations/{id}`, `GET /v1/conversations/{id}/messages`, `PUT /v1/contacts/{user_id}/block` |
 | `handle_taken` | 409 | The handle is already claimed by a verified account | `POST /v1/auth/register`, `POST /v1/auth/verify-email` (post-proof only, ADR-050) |
 | `device_limit` | 409 | The user already has the maximum number of active devices | `POST /v1/auth/login` |
-| `rate_limited` | 429 | Too many requests from this client, counted over a rolling window: 10 login attempts per 15 minutes per (handle, IP), and after the nth wrong-credential failure of that (handle, IP) in the window the next attempt waits `min(2^(n-1), 30)` seconds, and only one attempt per (handle, IP) is processed at a time (`SEC-018`, ADR-047), 5 registration requests per hour per IP (`SEC-019`), 20 WebSocket connects per minute per IP (`SEC-021`). Carries a `Retry-After` header. | `POST /v1/auth/login`, `POST /v1/auth/register` (every request counts, checked before the body is read), `GET /v1/ws` (refused before the upgrade and before the token check) |
+| `rate_limited` | 429 | Too many requests from this client, counted over a rolling window: 10 login attempts per 15 minutes per (handle, IP), and after the nth wrong-credential failure of that (handle, IP) in the window the next attempt waits `min(2^(n-1), 30)` seconds, and only one attempt per (handle, IP) is processed at a time (`SEC-018`, ADR-047), 5 registration requests per hour per IP (`SEC-019`), 20 WebSocket connects per minute per IP (`SEC-021`), 30 block or unblock requests per minute per authenticated person. Carries a `Retry-After` header. | `POST /v1/auth/login`, `POST /v1/auth/register` (every request counts, checked before the body is read), `GET /v1/ws` (refused before the upgrade and before the token check), `PUT /v1/contacts/{user_id}/block`, `DELETE /v1/contacts/{user_id}/block` |
 | `internal` | 500 | Unexpected server error | Any endpoint |
 
 `POST /v1/auth/verify-email/resend` and `POST /v1/auth/password-reset/request`
@@ -43,7 +43,7 @@ never verifies a pending account.
 - `rate_limited` always comes with a standard `Retry-After` header: whole seconds, rounded up,
   at least 1. It is the HTTP carrier of the WebSocket `retry_after_ms` hint; clients wait at
   least that long before retrying. The wait is:
-  - registration and WebSocket connects: the time until the oldest counted request leaves the
+  - registration, WebSocket connects and contact changes: the time until the oldest counted request leaves the
     window;
   - login: the longest that applies of the time until the oldest counted attempt leaves the
     window and the failure delay after the latest wrong-credential failure; or 1 s while

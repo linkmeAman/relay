@@ -98,6 +98,7 @@ pub struct HttpRateLimits {
     login: LoginLimiter<(Handle, PeerIp)>,
     registration: WindowLimiter<PeerIp>,
     ws_connect: WindowLimiter<PeerIp>,
+    contact_stops: WindowLimiter<relay_domain::UserId>,
 }
 
 /// The production limits: [`LOGIN_RATE`], [`REGISTRATION_RATE`], [`WS_CONNECT_RATE`].
@@ -124,7 +125,12 @@ impl HttpRateLimits {
         Self {
             login: LoginLimiter::new(login, MAX_TRACKED_KEYS, now.clone()),
             registration: WindowLimiter::new(registration, MAX_TRACKED_KEYS, now.clone()),
-            ws_connect: WindowLimiter::new(ws_connect, MAX_TRACKED_KEYS, now),
+            ws_connect: WindowLimiter::new(ws_connect, MAX_TRACKED_KEYS, now.clone()),
+            contact_stops: WindowLimiter::new(
+                Window::new(30, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now,
+            ),
         }
     }
 
@@ -149,6 +155,11 @@ impl HttpRateLimits {
     /// Counts one registration request from `peer` (`SEC-019`).
     pub fn check_registration(&self, peer: PeerIp) -> Result<(), ApiError> {
         self.registration.check(peer).map_err(limited)
+    }
+
+    /// Counts a block or unblock request for the authenticated caller.
+    pub fn check_contact_stop(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.contact_stops.check(user).map_err(limited)
     }
 
     /// Counts one WebSocket connect from `peer`, before any auth work (`SEC-021`).
@@ -262,6 +273,20 @@ pub(super) mod tests {
             drop(limits.check_login(&handle("alice"), ip(1)).unwrap());
         }
         assert!(limits.check_login(&handle("alice"), ip(1)).is_err());
+    }
+
+    #[test]
+    fn contact_changes_share_a_per_user_rolling_limit() {
+        let (limits, clock) = manual_limits();
+        let first = relay_domain::UserId(uuid::Uuid::from_u128(1));
+        let second = relay_domain::UserId(uuid::Uuid::from_u128(2));
+        for _ in 0..30 {
+            limits.check_contact_stop(first).unwrap();
+        }
+        assert_eq!(retry_after(limits.check_contact_stop(first)), 60);
+        limits.check_contact_stop(second).unwrap();
+        clock.store(60, Ordering::SeqCst);
+        limits.check_contact_stop(first).unwrap();
     }
 
     #[test]

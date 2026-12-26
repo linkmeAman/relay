@@ -16,7 +16,9 @@ use relay_server::{
     infrastructure::postgres::{
         self, PgTx, PgUnitOfWork,
         conversations::PgConversationRepository,
+        outbox::PgOutboxWriter,
         ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
+        sync::PgSyncRepository,
         users::PgUserRepository,
     },
     modules::{
@@ -31,6 +33,7 @@ use relay_server::{
         devices::Platform,
         messaging::{ContentType, MessageBody, MessagingError, MessagingService, SendCommand},
         receipts::ReceiptsService,
+        sync::SyncService,
         users::{Email, Handle, Password, UserService},
     },
 };
@@ -133,7 +136,15 @@ struct World {
     pool: PgPool,
     email: RecordingEmailSender,
     auth: Arc<AuthService<PgAuthPorts<RecordingEmailSender, NoopKicker>>>,
-    stops: Arc<ContactStopsService<PgUnitOfWork, PgConversationRepository, PgUserRepository>>,
+    stops: Arc<
+        ContactStopsService<
+            PgUnitOfWork,
+            PgConversationRepository,
+            PgUserRepository,
+            PgSyncRepository,
+            PgOutboxWriter,
+        >,
+    >,
     messaging: Arc<MessagingService<PgMessagingPorts>>,
     receipts: Arc<ReceiptsService<PgReceiptsPorts>>,
 }
@@ -178,6 +189,8 @@ impl World {
                 PgUnitOfWork::new(pool.clone()),
                 PgConversationRepository,
                 UserService::new(PgUserRepository::new(pool.clone())),
+                SyncService::new(PgUnitOfWork::new(pool.clone()), PgSyncRepository),
+                PgOutboxWriter,
             )),
             messaging: Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone()))),
             receipts: Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone()))),
@@ -392,7 +405,7 @@ async fn stop_and_send_wait_at_pair_lock_in_both_orders() {
     // 1. Stop first, send second: send waits at pair lock and is refused without writing anything.
     let [user_a, user_b] = world.people().await;
     let chat = world.open_chat(user_a, user_b).await;
-    let baseline = world.effects(chat, user_a, user_b).await;
+    let [msgs, seq, events, seqs, outbox] = world.effects(chat, user_a, user_b).await;
 
     let pause = world.hold(781).await;
     let stop = spawn!(world, w => w.create_stop(user_a, user_b, Block));
@@ -404,7 +417,11 @@ async fn stop_and_send_wait_at_pair_lock_in_both_orders() {
     pause.commit().await.unwrap();
     assert!(done(stop).await);
     assert_eq!(done(send).await, Err(MessagingError::NotFound));
-    assert_eq!(world.effects(chat, user_a, user_b).await, baseline);
+    // The stop adds one owner event and wake; the refused send adds nothing.
+    assert_eq!(
+        world.effects(chat, user_a, user_b).await,
+        [msgs, seq, events + 1, seqs + 1, outbox + 1]
+    );
 
     // 2. Send first, stop second: stop waits at pair lock and the first send delivers completely.
     let [user_c, user_d] = world.people().await;
@@ -424,14 +441,15 @@ async fn stop_and_send_wait_at_pair_lock_in_both_orders() {
     assert_eq!(outcome.sequence_number, SequenceNumber(1));
     assert!(!outcome.duplicate);
     assert!(done(late_stop).await);
+    // The stop adds one owner event and wake alongside the accepted send.
     assert_eq!(
         world.effects(chat2, user_c, user_d).await,
         [
             msgs_before + 1,
             seq_before + 1,
-            ev_before + 2,
-            seqs_before + 2,
-            out_before + 3,
+            ev_before + 3,
+            seqs_before + 3,
+            out_before + 4,
         ]
     );
     assert_eq!(

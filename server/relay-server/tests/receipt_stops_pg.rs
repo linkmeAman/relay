@@ -15,6 +15,7 @@ use relay_server::{
     infrastructure::postgres::{
         self, PgTx, PgUnitOfWork,
         conversations::PgConversationRepository,
+        outbox::PgOutboxWriter,
         ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
         sync::PgSyncRepository,
         users::PgUserRepository,
@@ -79,7 +80,15 @@ enum Receipt {
 #[derive(Clone)]
 struct World {
     pool: PgPool,
-    stops: Arc<ContactStopsService<PgUnitOfWork, PgConversationRepository, PgUserRepository>>,
+    stops: Arc<
+        ContactStopsService<
+            PgUnitOfWork,
+            PgConversationRepository,
+            PgUserRepository,
+            PgSyncRepository,
+            PgOutboxWriter,
+        >,
+    >,
     receipts: Arc<ReceiptsService<PgReceiptsPorts>>,
 }
 
@@ -105,6 +114,8 @@ impl World {
                 PgUnitOfWork::new(pool.clone()),
                 PgConversationRepository,
                 UserService::new(PgUserRepository::new(pool.clone())),
+                SyncService::new(PgUnitOfWork::new(pool.clone()), PgSyncRepository),
+                PgOutboxWriter,
             )),
             receipts: Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone()))),
             pool,
@@ -328,7 +339,8 @@ async fn freezes_are_independent_and_last_until_the_last_reason_is_removed() {
     .fetch_one(&world.pool)
     .await
     .unwrap();
-    assert_eq!(wakes, prior_wakes + 1);
+    // B's own block adds one wake for B.
+    assert_eq!(wakes, prior_wakes + 2);
     assert!(events(&world, a, a, "message.read").await >= 2);
     assert_eq!(events(&world, a, b, "message.read").await, 0);
     assert!(world.remove(a, b, Block).await);
@@ -349,7 +361,8 @@ async fn freezes_are_independent_and_last_until_the_last_reason_is_removed() {
     .fetch_one(&world.pool)
     .await
     .unwrap();
-    assert_eq!(wakes, prior_wakes + 1);
+    // B's own block adds one wake for B.
+    assert_eq!(wakes, prior_wakes + 2);
     assert!(world.remove(a, b, Ended).await);
     assert_eq!(summary(&world, chat, b).await, (6, 5, 1));
     assert_eq!(
