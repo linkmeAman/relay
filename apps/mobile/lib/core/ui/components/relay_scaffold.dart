@@ -6,6 +6,7 @@ import '../tokens/relay_layout.dart';
 import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
 import 'relay_app_bar.dart';
+import 'relay_bottom_inset.dart';
 
 /// How wide a screen's content column may grow (`design/10` §4).
 enum RelayContentWidth {
@@ -40,6 +41,7 @@ class RelayScaffold extends StatefulWidget {
     this.width = RelayContentWidth.form,
     this.leading,
     this.topBanner,
+    this.scrollBehindBottom = false,
   });
 
   final String? title;
@@ -59,6 +61,10 @@ class RelayScaffold extends StatefulWidget {
 
   /// Sits under the app bar, e.g. the connection banner.
   final Widget? topBanner;
+
+  /// Lets scrolling content extend behind the enclosing bottom bar, with room
+  /// to scroll clear of it. A page with its own [bottomBar] stays above it.
+  final bool scrollBehindBottom;
 
   @override
   State<RelayScaffold> createState() => _RelayScaffoldState();
@@ -118,6 +124,10 @@ class _RelayScaffoldState extends State<RelayScaffold> {
     final title = widget.title;
     final bottomBar = widget.bottomBar;
     final topBanner = widget.topBanner;
+    final behindBottom =
+        widget.scrollBehindBottom &&
+        bottomBar == null &&
+        relayBottomInset(context) > 0;
     return Scaffold(
       appBar: widget.showAppBar
           ? RelayAppBar(
@@ -129,6 +139,7 @@ class _RelayScaffoldState extends State<RelayScaffold> {
       floatingActionButton: widget.floatingActionButton,
       bottomNavigationBar: widget.bottomNavigationBar,
       body: SafeArea(
+        bottom: !behindBottom,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -157,6 +168,11 @@ class _RelayScaffoldState extends State<RelayScaffold> {
                       ? SingleChildScrollView(
                           keyboardDismissBehavior:
                               ScrollViewKeyboardDismissBehavior.onDrag,
+                          padding: behindBottom
+                              ? EdgeInsets.only(
+                                  bottom: relayBottomScrollPadding(context),
+                                )
+                              : null,
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.stretch,

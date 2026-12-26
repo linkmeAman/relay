@@ -12,6 +12,7 @@ import '../../../../core/ui/brand/relay_illustration.dart';
 import '../../../../core/ui/brand/relay_wordmark.dart';
 import '../../../../core/ui/components/relay_app_bar.dart';
 import '../../../../core/ui/components/relay_avatar_button.dart';
+import '../../../../core/ui/components/relay_bottom_inset.dart';
 import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_chat_row.dart';
 import '../../../../core/ui/components/relay_dialog.dart';
@@ -39,7 +40,15 @@ const double _wordmarkHeight = 22;
 /// under the connection banner, the avatar that opens You and the New chat
 /// FAB (UIA-039). It is the root, so back exits the app.
 class ChatsScreen extends ConsumerStatefulWidget {
-  const ChatsScreen({super.key, this.onSignOut, this.credentialsUnsaved});
+  const ChatsScreen({
+    super.key,
+    this.onSignOut,
+    this.credentialsUnsaved,
+    this.showYou = true,
+  });
+
+  /// Whether the You avatar button is shown in the app bar.
+  final bool showYou;
 
   /// Offered next to a local storage error.
   final VoidCallback? onSignOut;
@@ -80,24 +89,30 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
           child: RelayWordmark(height: _wordmarkHeight),
         ),
         actions: [
-          RelayAvatarButton(
-            handle: myHandle,
-            tooltip: l10n.youTitle,
-            onPressed: () => context.pushNamed(AppRoutes.youName),
-          ),
-          const SizedBox(width: RelaySpacing.sm),
+          if (widget.showYou) ...[
+            RelayAvatarButton(
+              handle: myHandle,
+              tooltip: l10n.youTitle,
+              onPressed: () => context.pushNamed(AppRoutes.youName),
+            ),
+            const SizedBox(width: RelaySpacing.sm),
+          ],
         ],
       ),
       // One hero when empty: the empty state's button, not the FAB.
       floatingActionButton: hasChats
-          ? RelayFab(
-              label: l10n.actionNewChat,
-              icon: Icons.add_comment_rounded,
-              extended: _fabExtended,
-              onPressed: () => context.pushNamed(AppRoutes.newChatName),
+          ? Padding(
+              padding: EdgeInsets.only(bottom: relayBottomInset(context)),
+              child: RelayFab(
+                label: l10n.actionNewChat,
+                icon: Icons.add_comment_rounded,
+                extended: _fabExtended,
+                onPressed: () => context.pushNamed(AppRoutes.newChatName),
+              ),
             )
           : null,
       body: SafeArea(
+        bottom: !hasChats || count.hasError || relayBottomInset(context) == 0,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -327,7 +342,10 @@ class _ConversationList extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: RelayLayout.listWidth),
         child: ListView.builder(
-          padding: const EdgeInsets.symmetric(vertical: RelaySpacing.xs),
+          padding: EdgeInsets.only(
+            top: RelaySpacing.xs,
+            bottom: RelaySpacing.xs + relayBottomScrollPadding(context),
+          ),
           itemCount: length,
           itemBuilder: (context, index) => _ChatRowItem(index: index),
         ),

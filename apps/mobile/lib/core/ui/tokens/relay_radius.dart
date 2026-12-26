@@ -6,6 +6,9 @@ abstract final class RelayRadius {
   /// Sender-side corners that face the next bubble of the same group.
   static const double joined = 8;
 
+  /// Corner radius of a colored settings icon tile.
+  static const double settingsIcon = 10;
+
   /// Chips, date chips, small cards and snackbars.
   static const double sm = 12;
 

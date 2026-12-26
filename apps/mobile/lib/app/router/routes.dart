@@ -20,6 +20,9 @@ abstract final class AppRoutes {
   static const String blockedPeopleName = 'blockedPeople';
   static const String licensesName = 'licenses';
 
+  /// Memes destination; exists only when `RELAY_TASTE` is on.
+  static const String tasteName = 'taste';
+
   static const String boot = '/';
   static const String welcome = '/welcome';
   static const String signUp = '/sign-up';
@@ -61,4 +64,5 @@ abstract final class AppRoutes {
   static const String settings = '$you/$settingsSegment';
   static const String blockedPeople = '$settings/$blockedPeopleSegment';
   static const String licenses = '$settings/$licensesSegment';
+  static const String taste = '/memes';
 }

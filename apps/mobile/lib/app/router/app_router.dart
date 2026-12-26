@@ -14,6 +14,7 @@ import '../../features/auth/presentation/screens/sign_up_screen.dart';
 import '../../features/auth/presentation/screens/update_required_screen.dart';
 import '../../features/auth/presentation/screens/verify_email_screen.dart';
 import '../../features/auth/presentation/screens/welcome_screen.dart';
+import '../../features/chat/application/chat_providers.dart';
 import '../../features/chat/presentation/screens/blocked_people_screen.dart';
 import '../../features/chat/presentation/screens/chat_info_screen.dart';
 import '../../features/chat/presentation/screens/chats_screen.dart';
@@ -25,9 +26,12 @@ import '../../features/profile/presentation/screens/you_screen.dart';
 import '../../features/settings/presentation/screens/licenses_screen.dart';
 import '../../features/settings/presentation/screens/settings_screen.dart';
 import '../screens/boot_screen.dart';
+import '../taste_switch.dart';
 import '../update_required_provider.dart';
 import 'page_stack_observer.dart';
 import 'routes.dart';
+import 'taste_routes.dart';
+import 'taste_shell.dart';
 
 /// Screens only a signed-out user may see (`design/12` §2).
 const Set<String> _signedOutPaths = {
@@ -82,6 +86,7 @@ String? appRedirect({
   required SessionStatus status,
   required bool updateRequired,
   required Uri uri,
+  bool taste = false,
 }) {
   final path = uri.path;
   if (updateRequired) {
@@ -93,6 +98,9 @@ String? appRedirect({
     case SessionStatus.restoreFailed:
       return path == AppRoutes.restore ? null : AppRoutes.restore;
     case SessionStatus.signedIn:
+      if (taste && isTastePath(path)) {
+        return path == AppRoutes.taste ? null : AppRoutes.taste;
+      }
       return _isSignedInPath(path) ? null : AppRoutes.chats;
     case SessionStatus.signedOut:
       if (!_signedOutPaths.contains(path)) return AppRoutes.welcome;
@@ -128,11 +136,17 @@ String? _email(GoRouterState state) =>
 /// UIA-033). Sign-out and the server URL cross feature lines, so the router
 /// injects them into You and Settings (`design/12` §6, UIA-010).
 final appRouterProvider = Provider<GoRouter>((ref) {
+  final taste = ref.watch(tasteSwitchProvider);
   final refresh = ValueNotifier<int>(0);
   final credentialsUnsaved = ValueNotifier<bool>(
     ref.read(sessionControllerProvider).credentialsUnsaved,
   );
   ref.listen(sessionControllerProvider, (previous, next) {
+    if (taste &&
+        (previous?.identity?.userId != next.identity?.userId ||
+            previous?.identity?.serverUrl != next.identity?.serverUrl)) {
+      ref.invalidate(conversationsProvider);
+    }
     refresh.value += 1;
     if (credentialsUnsaved.value != next.credentialsUnsaved) {
       credentialsUnsaved.value = next.credentialsUnsaved;
@@ -145,15 +159,132 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   ref.onDispose(credentialsUnsaved.dispose);
   final pages = PageStackObserver();
 
+  GoRoute chatsRoute() => GoRoute(
+    path: AppRoutes.chats,
+    name: AppRoutes.chatsName,
+    pageBuilder: (context, state) => _fadeThrough(
+      state,
+      ChatsScreen(
+        onSignOut: () => ref.read(sessionControllerProvider.notifier).logout(),
+        credentialsUnsaved: credentialsUnsaved,
+        showYou: !taste,
+      ),
+    ),
+    routes: [
+      GoRoute(
+        path: AppRoutes.newChatSegment,
+        name: AppRoutes.newChatName,
+        pageBuilder: (context, state) => _drillDown(
+          state,
+          NewChatScreen(
+            topBanner: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
+          ),
+        ),
+      ),
+    ],
+  );
+
+  GoRoute youRoute() => GoRoute(
+    path: AppRoutes.you,
+    name: AppRoutes.youName,
+    pageBuilder: (context, state) => _drillDown(
+      state,
+      YouScreen(
+        tasteEnabled: taste,
+        onSignOut: () => ref.read(sessionControllerProvider.notifier).logout(),
+        topBanner: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
+      ),
+    ),
+    routes: [
+      GoRoute(
+        path: AppRoutes.devicesSegment,
+        name: AppRoutes.devicesName,
+        pageBuilder: (context, state) => _drillDown(
+          state,
+          DevicesScreen(
+            topBanner: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
+          ),
+        ),
+      ),
+      GoRoute(
+        path: AppRoutes.settingsSegment,
+        name: AppRoutes.settingsName,
+        pageBuilder: (context, state) => _drillDown(
+          state,
+          SettingsScreen(
+            serverUrl: ref.read(sessionControllerProvider).identity?.serverUrl,
+            topBanner: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
+          ),
+        ),
+        routes: [
+          GoRoute(
+            path: AppRoutes.blockedPeopleSegment,
+            name: AppRoutes.blockedPeopleName,
+            pageBuilder: (context, state) => _drillDown(
+              state,
+              BlockedPeopleScreen(
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
+                ),
+              ),
+            ),
+          ),
+          GoRoute(
+            path: AppRoutes.licensesSegment,
+            name: AppRoutes.licensesName,
+            pageBuilder: (context, state) => _drillDown(
+              state,
+              LicensesScreen(
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
+                ),
+                showTopBanner: credentialsUnsaved,
+              ),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  Uri? pendingTasteLink;
   final router = GoRouter(
     initialLocation: AppRoutes.boot,
     observers: [pages],
     refreshListenable: refresh,
-    redirect: (context, state) => appRedirect(
-      status: ref.read(sessionControllerProvider).status,
-      updateRequired: ref.read(updateRequiredProvider),
-      uri: state.uri,
-    ),
+    redirect: (context, state) {
+      final status = ref.read(sessionControllerProvider).status;
+      final updateRequired = ref.read(updateRequiredProvider);
+      if (taste &&
+          status == SessionStatus.unknown &&
+          isTastePath(state.uri.path)) {
+        pendingTasteLink = state.uri;
+      }
+      if (status == SessionStatus.signedOut || updateRequired) {
+        pendingTasteLink = null;
+      }
+      if (status == SessionStatus.signedIn &&
+          !updateRequired &&
+          pendingTasteLink != null) {
+        final link = pendingTasteLink;
+        pendingTasteLink = null;
+        if (link != null) {
+          return appRedirect(
+                status: status,
+                updateRequired: updateRequired,
+                uri: link,
+                taste: taste,
+              ) ??
+              link.toString();
+        }
+      }
+      return appRedirect(
+        status: status,
+        updateRequired: updateRequired,
+        uri: state.uri,
+        taste: taste,
+      );
+    },
     routes: [
       GoRoute(
         path: AppRoutes.boot,
@@ -214,32 +345,28 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) =>
             _fadeThrough(state, const UpdateRequiredScreen()),
       ),
-      GoRoute(
-        path: AppRoutes.chats,
-        name: AppRoutes.chatsName,
-        pageBuilder: (context, state) => _fadeThrough(
-          state,
-          ChatsScreen(
-            onSignOut: () =>
-                ref.read(sessionControllerProvider.notifier).logout(),
-            credentialsUnsaved: credentialsUnsaved,
-          ),
-        ),
-        routes: [
-          GoRoute(
-            path: AppRoutes.newChatSegment,
-            name: AppRoutes.newChatName,
-            pageBuilder: (context, state) => _drillDown(
-              state,
-              NewChatScreen(
-                topBanner: CredentialsUnsavedBanner(
-                  unsaved: credentialsUnsaved,
+      if (taste)
+        StatefulShellRoute.indexedStack(
+          builder: (context, state, shell) =>
+              TasteShell(shell: shell, path: state.uri.path),
+          branches: [
+            StatefulShellBranch(routes: [chatsRoute()]),
+            StatefulShellBranch(
+              routes: [
+                tasteRoute(
+                  page: _drillDown,
+                  topBanner: () =>
+                      CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
                 ),
-              ),
+              ],
             ),
-          ),
-        ],
-      ),
+            StatefulShellBranch(routes: [youRoute()]),
+          ],
+        )
+      else ...[
+        chatsRoute(),
+        youRoute(),
+      ],
       GoRoute(
         path: AppRoutes.conversation,
         name: AppRoutes.conversationName,
@@ -271,75 +398,6 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 ),
               ),
             ),
-          ),
-        ],
-      ),
-      GoRoute(
-        path: AppRoutes.you,
-        name: AppRoutes.youName,
-        pageBuilder: (context, state) => _drillDown(
-          state,
-          YouScreen(
-            onSignOut: () =>
-                ref.read(sessionControllerProvider.notifier).logout(),
-            topBanner: CredentialsUnsavedBanner(unsaved: credentialsUnsaved),
-          ),
-        ),
-        routes: [
-          GoRoute(
-            path: AppRoutes.devicesSegment,
-            name: AppRoutes.devicesName,
-            pageBuilder: (context, state) => _drillDown(
-              state,
-              DevicesScreen(
-                topBanner: CredentialsUnsavedBanner(
-                  unsaved: credentialsUnsaved,
-                ),
-              ),
-            ),
-          ),
-          GoRoute(
-            path: AppRoutes.settingsSegment,
-            name: AppRoutes.settingsName,
-            pageBuilder: (context, state) => _drillDown(
-              state,
-              SettingsScreen(
-                serverUrl: ref
-                    .read(sessionControllerProvider)
-                    .identity
-                    ?.serverUrl,
-                topBanner: CredentialsUnsavedBanner(
-                  unsaved: credentialsUnsaved,
-                ),
-              ),
-            ),
-            routes: [
-              GoRoute(
-                path: AppRoutes.blockedPeopleSegment,
-                name: AppRoutes.blockedPeopleName,
-                pageBuilder: (context, state) => _drillDown(
-                  state,
-                  BlockedPeopleScreen(
-                    topBanner: CredentialsUnsavedBanner(
-                      unsaved: credentialsUnsaved,
-                    ),
-                  ),
-                ),
-              ),
-              GoRoute(
-                path: AppRoutes.licensesSegment,
-                name: AppRoutes.licensesName,
-                pageBuilder: (context, state) => _drillDown(
-                  state,
-                  LicensesScreen(
-                    topBanner: CredentialsUnsavedBanner(
-                      unsaved: credentialsUnsaved,
-                    ),
-                    showTopBanner: credentialsUnsaved,
-                  ),
-                ),
-              ),
-            ],
           ),
         ],
       ),

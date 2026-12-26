@@ -1207,5 +1207,41 @@
         "example": "alice"
       }
     }
+  },
+  "navigationTab": "{label}, tab {position} of {total}",
+  "@navigationTab": {
+    "description": "Tab label and position.",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      },
+      "position": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "navigationUnread": "{count, plural, =0{Chats} =1{Chats, 1 unread message} other{Chats, {count} unread messages}}",
+  "@navigationUnread": {
+    "description": "Chats tab unread count.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "navigationChats": "Chats",
+  "@navigationChats": {
+    "description": "Chats navigation label."
+  },
+  "tasteTitle": "Memes",
+  "@tasteTitle": {
+    "description": "Title of the Memes area."
+  },
+  "tasteUnavailable": "Memes is not open right now. Your chats work as always.",
+  "@tasteUnavailable": {
+    "description": "Shown on Memes when the area is not open yet."
   }
 }

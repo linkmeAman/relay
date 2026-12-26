@@ -569,6 +569,60 @@ void main() {
       );
     });
 
+    testWidgets('tone draws a 34 dp colored tile around a 20 dp icon', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        harness(
+          const Column(
+            children: [
+              RelaySettingsRow(
+                key: Key('accent'),
+                title: 'Devices',
+                icon: Icons.devices_rounded,
+                tone: RelaySettingsTone.accent,
+              ),
+              RelaySettingsRow(
+                key: Key('brand'),
+                title: 'Settings',
+                icon: Icons.settings_rounded,
+                tone: RelaySettingsTone.brand,
+              ),
+              RelaySettingsRow(
+                key: Key('error'),
+                title: 'Sign out',
+                icon: Icons.logout_rounded,
+                destructive: true,
+                tone: RelaySettingsTone.brand,
+              ),
+            ],
+          ),
+        ),
+      );
+      final scheme = schemeOf(tester, find.byType(Column).first);
+      for (final (key, iconData, bg, fg) in [
+        ('accent', Icons.devices_rounded, scheme.secondary, scheme.onSecondary),
+        ('brand', Icons.settings_rounded, scheme.primary, scheme.onPrimary),
+        ('error', Icons.logout_rounded, scheme.error, scheme.onError),
+      ]) {
+        final iconFinder = find.descendant(
+          of: find.byKey(Key(key)),
+          matching: find.byIcon(iconData),
+        );
+        final icon = tester.widget<Icon>(iconFinder);
+        expect(icon.size, 20);
+        expect(icon.color, fg);
+        final tileFinder = find
+            .ancestor(of: iconFinder, matching: find.byType(Container))
+            .first;
+        final container = tester.widget<Container>(tileFinder);
+        expect(tester.getSize(tileFinder), const Size.square(34));
+        final box = container.decoration! as BoxDecoration;
+        expect(box.color, bg);
+        expect(box.borderRadius, BorderRadius.circular(10));
+      }
+    });
+
     testWidgets('a chevron, unless a trailing widget replaces it', (
       tester,
     ) async {
