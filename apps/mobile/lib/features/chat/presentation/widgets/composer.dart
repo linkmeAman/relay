@@ -114,16 +114,30 @@ class _ComposerState extends ConsumerState<Composer> {
 
   /// Follows a change that didn't come from the field: the stored text was read,
   /// sent text was removed, or the account ended. The cursor keeps its distance
-  /// to the end.
+  /// to the end, and so does a half-composed word that lies behind what was
+  /// removed.
   void _show(String text) {
     final current = _text.value;
     if (current.text == text) return;
+    final removed = current.text.length - text.length;
     final offset = current.selection.isValid
-        ? current.selection.baseOffset - (current.text.length - text.length)
+        ? current.selection.baseOffset - removed
         : text.length;
+    final composing = current.composing;
+    final keepsWord =
+        composing.isValid &&
+        removed > 0 &&
+        composing.start >= removed &&
+        current.text.endsWith(text);
     _text.value = TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: offset.clamp(0, text.length)),
+      composing: keepsWord
+          ? TextRange(
+              start: composing.start - removed,
+              end: composing.end - removed,
+            )
+          : TextRange.empty,
     );
   }
 

@@ -399,6 +399,45 @@ void main() {
     });
   }
 
+  for (final (name, composing, kept) in [
+    (
+      'behind the sent text goes on',
+      const TextRange(start: 6, end: 9),
+      const TextRange(start: 1, end: 4),
+    ),
+    (
+      'that touches the sent text ends',
+      const TextRange(start: 3, end: 9),
+      TextRange.empty,
+    ),
+  ]) {
+    testWidgets('a half-composed word $name', (tester) async {
+      final phone = _phone()..sendGate = Completer<void>();
+      await _start(tester, phone);
+      await _type(tester, 'Hello');
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+      tester.testTextInput.updateEditingValue(
+        TextEditingValue(
+          text: 'Hello you',
+          selection: const TextSelection.collapsed(offset: 9),
+          composing: composing,
+        ),
+      );
+      await tester.pump();
+      phone.sendGate!.complete();
+      await tester.pumpAndSettle();
+      expect(
+        _box(tester).controller!.value,
+        TextEditingValue(
+          text: ' you',
+          selection: const TextSelection.collapsed(offset: 4),
+          composing: kept,
+        ),
+      );
+    });
+  }
+
   testWidgets('DT-55 a save that fails says so once, until one works', (
     tester,
   ) async {
