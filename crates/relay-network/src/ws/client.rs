@@ -1300,6 +1300,7 @@ mod tests {
         sender
             .send_sync_hello(SyncHello {
                 cursor: relay_domain::EventSeq(0),
+                whole_author_parked: None,
             })
             .await
             .unwrap();
@@ -1359,6 +1360,7 @@ mod tests {
         sender
             .send_sync_hello(SyncHello {
                 cursor: relay_domain::EventSeq(0),
+                whole_author_parked: None,
             })
             .await
             .unwrap();
@@ -1473,6 +1475,7 @@ mod tests {
         sender
             .send_sync_hello(SyncHello {
                 cursor: relay_domain::EventSeq(0),
+                whole_author_parked: None,
             })
             .await
             .unwrap();
@@ -1515,6 +1518,7 @@ mod tests {
         sender
             .send_sync_hello(SyncHello {
                 cursor: relay_domain::EventSeq(0),
+                whole_author_parked: None,
             })
             .await
             .unwrap();
@@ -1653,6 +1657,7 @@ mod tests {
         sender
             .send_sync_hello(SyncHello {
                 cursor: relay_domain::EventSeq(0),
+                whole_author_parked: None,
             })
             .await
             .unwrap();

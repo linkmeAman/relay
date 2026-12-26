@@ -1762,6 +1762,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn server_hello_parses_without_enforcement() {
+        let mut h = Harness::start();
+        let mut hello: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/protocol/fixtures/ws/sync_hello_whole_author_parked.json"
+        ))
+        .unwrap();
+        hello["payload"]["cursor"] = json!(0);
+        let capable: relay_protocol::Envelope<SyncHello> =
+            serde_json::from_value(hello.clone()).unwrap();
+        assert_eq!(capable.payload.whole_author_parked, Some(true));
+        h.send_json(hello.clone()).await;
+        let answer = h.recv_json().await;
+        assert_eq!(answer["type"], "sync.caught_up");
+        hello["payload"]
+            .as_object_mut()
+            .unwrap()
+            .remove("whole_author_parked");
+        h.send_json(hello).await;
+        assert_eq!(h.recv_json().await, answer);
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn sync_hello_pages_all_events_including_conversation_created_and_caught_up() {
         let mut h = Harness::start();
         h.sync.state.lock().unwrap().page_size = 2;

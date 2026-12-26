@@ -66,6 +66,7 @@ impl SyncSender for FakeSender {
         unreachable!()
     }
     async fn send_hello(&self, hello: SyncHello) -> Result<(), WsError> {
+        assert_eq!(hello.whole_author_parked, Some(true));
         self.0.send(hello.cursor).unwrap();
         Ok(())
     }

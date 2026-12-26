@@ -165,6 +165,14 @@ These routes require a bearer token and enforce a 32 KB request body limit. Unkn
   { "reason": "harassment" }
   ```
 
+## `sync.hello` whole-author deletion capability (ADR-062)
+
+The optional `whole_author_parked` field is `true` when this app build clears
+all stored messages of a deleted author. A missing or null field means no, as
+does `false`. Before account deletion is switched on, the server will require
+apps without this capability to update before syncing. The current server
+parses the field without enforcing it.
+
 ## Safety polling (`ADR-057`, `BE-027`)
 
 Each connection starts a 15-second timer, phased by device ID. A poll position

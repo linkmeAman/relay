@@ -909,7 +909,10 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     Action::SendHello { cursor } => {
                         match send_cancellable(
                             &self.cancel,
-                            sender.send_hello(SyncHello { cursor }),
+                            sender.send_hello(SyncHello {
+                                cursor,
+                                whole_author_parked: Some(true),
+                            }),
                         )
                         .await?
                         {

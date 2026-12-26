@@ -273,7 +273,14 @@ async fn listen_with_schedule(
         };
 
         reconnector.on_connected(started.elapsed());
-        let step = if sender.send_sync_hello(SyncHello { cursor }).await.is_err() {
+        let step = if sender
+            .send_sync_hello(SyncHello {
+                cursor,
+                whole_author_parked: None,
+            })
+            .await
+            .is_err()
+        {
             Ok(ListenStep::TransientDrop)
         } else {
             let mut connection = Connection {

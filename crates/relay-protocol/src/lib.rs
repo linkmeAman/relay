@@ -158,6 +158,9 @@ impl fmt::Debug for AuthRefresh {
 pub struct SyncHello {
     /// Last event sequence this device applied; `0` replays from the start.
     pub cursor: EventSeq,
+    /// Whether the client clears all stored messages of a deleted author.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_author_parked: Option<bool>,
 }
 
 /// Payload for server `sync.caught_up` frames (`ADR-015`, `PRO-035`).
@@ -632,6 +635,33 @@ mod tests {
         assert_eq!(limited.code, ErrorCode::RateLimited);
         assert!(limited.retryable);
         assert_eq!(limited.retry_after_ms, Some(2500));
+    }
+
+    #[test]
+    fn hello_capability_optional() {
+        round_trip::<SyncHello>(include_str!(
+            "../../../docs/protocol/fixtures/ws/sync_hello_whole_author_parked.json"
+        ));
+        for (value, expected) in [
+            (json!({"cursor": 0}), None),
+            (json!({"cursor": 0, "whole_author_parked": null}), None),
+            (
+                json!({"cursor": 0, "whole_author_parked": false}),
+                Some(false),
+            ),
+            (
+                json!({"cursor": 0, "whole_author_parked": true}),
+                Some(true),
+            ),
+        ] {
+            let hello: SyncHello = serde_json::from_value(value).unwrap();
+            assert_eq!(hello.whole_author_parked, expected);
+            let serialized = serde_json::to_value(hello).unwrap();
+            assert_eq!(
+                serialized.get("whole_author_parked"),
+                expected.map(|value| json!(value)).as_ref()
+            );
+        }
     }
 
     #[test]
