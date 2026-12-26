@@ -1535,6 +1535,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'You blocked @{handle}. {notice}'**
   String composerBlockedNotice(String handle, String notice);
+
+  /// Section title above Blocked people in Settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy'**
+  String get settingsPrivacySection;
+
+  /// Title of the Blocked people screen and its row in Settings (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'Blocked people'**
+  String get blockedPeopleTitle;
+
+  /// Loading label of the Blocked people screen (UID-017).
+  ///
+  /// In en, this message translates to:
+  /// **'Loading blocked people'**
+  String get blockedPeopleLoading;
+
+  /// Empty state title of the Blocked people screen (UID-017).
+  ///
+  /// In en, this message translates to:
+  /// **'No blocked people'**
+  String get blockedPeopleEmptyTitle;
+
+  /// Empty state body of the Blocked people screen (UID-017).
+  ///
+  /// In en, this message translates to:
+  /// **'People you block can\'t message you, and you can\'t message them.'**
+  String get blockedPeopleEmptyBody;
+
+  /// Button that loads the next page of blocked people.
+  ///
+  /// In en, this message translates to:
+  /// **'Load more'**
+  String get blockedPeopleLoadMore;
+
+  /// Loading label while fetching another page of blocked people.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading more'**
+  String get blockedPeopleLoadingMore;
+
+  /// Snackbar shown after unblocking someone from Blocked people.
+  ///
+  /// In en, this message translates to:
+  /// **'Unblocked @{handle}.'**
+  String blockedPeopleUnblocked(String handle);
 }
 
 class _AppLocalizationsDelegate

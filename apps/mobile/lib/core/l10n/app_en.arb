@@ -1169,5 +1169,43 @@
         "example": "Not saved on this phone yet."
       }
     }
+  },
+  "settingsPrivacySection": "Privacy",
+  "@settingsPrivacySection": {
+    "description": "Section title above Blocked people in Settings."
+  },
+  "blockedPeopleTitle": "Blocked people",
+  "@blockedPeopleTitle": {
+    "description": "Title of the Blocked people screen and its row in Settings (ADR-063)."
+  },
+  "blockedPeopleLoading": "Loading blocked people",
+  "@blockedPeopleLoading": {
+    "description": "Loading label of the Blocked people screen (UID-017)."
+  },
+  "blockedPeopleEmptyTitle": "No blocked people",
+  "@blockedPeopleEmptyTitle": {
+    "description": "Empty state title of the Blocked people screen (UID-017)."
+  },
+  "blockedPeopleEmptyBody": "People you block can't message you, and you can't message them.",
+  "@blockedPeopleEmptyBody": {
+    "description": "Empty state body of the Blocked people screen (UID-017)."
+  },
+  "blockedPeopleLoadMore": "Load more",
+  "@blockedPeopleLoadMore": {
+    "description": "Button that loads the next page of blocked people."
+  },
+  "blockedPeopleLoadingMore": "Loading more",
+  "@blockedPeopleLoadingMore": {
+    "description": "Loading label while fetching another page of blocked people."
+  },
+  "blockedPeopleUnblocked": "Unblocked @{handle}.",
+  "@blockedPeopleUnblocked": {
+    "description": "Snackbar shown after unblocking someone from Blocked people.",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "alice"
+      }
+    }
   }
 }

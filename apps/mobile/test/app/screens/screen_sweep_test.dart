@@ -17,6 +17,8 @@ import 'package:relay/features/auth/presentation/screens/update_required_screen.
 import 'package:relay/features/auth/presentation/screens/verify_email_screen.dart';
 import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/contacts_repository.dart';
+import 'package:relay/features/chat/presentation/screens/blocked_people_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
@@ -57,6 +59,7 @@ const Map<String, String> sweepScreens = {
   'devices': AppRoutes.devices,
   'settings': AppRoutes.settings,
   'licenses': AppRoutes.licenses,
+  'blocked people': AppRoutes.blockedPeople,
 };
 
 /// Pumps [location] at a 360×690 dp phone screen with fakes, in the theme and
@@ -172,6 +175,11 @@ Future<GoRouter> pumpSweepScreen(
                 name: AppRoutes.licensesName,
                 builder: (context, state) => const LicensesScreen(),
               ),
+              GoRoute(
+                path: AppRoutes.blockedPeopleSegment,
+                name: AppRoutes.blockedPeopleName,
+                builder: (context, state) => const BlockedPeopleScreen(),
+              ),
             ],
           ),
         ],
@@ -199,6 +207,18 @@ Future<GoRouter> pumpSweepScreen(
                 contact: mayBlock,
               ),
             ],
+        ),
+        contactsRepositoryProvider.overrideWithValue(
+          FakeContactsRepository()
+            ..pages = {
+              null: const BlockedPeoplePage(
+                people: [
+                  BlockedPerson(userId: 'u-bob', handle: 'bob'),
+                  BlockedPerson(userId: 'u-dave', handle: 'dave'),
+                ],
+                nextCursor: 'p2',
+              ),
+            },
         ),
         profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
         devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),

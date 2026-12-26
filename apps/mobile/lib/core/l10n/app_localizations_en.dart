@@ -876,4 +876,31 @@ class AppLocalizationsEn extends AppLocalizations {
   String composerBlockedNotice(String handle, String notice) {
     return 'You blocked @$handle. $notice';
   }
+
+  @override
+  String get settingsPrivacySection => 'Privacy';
+
+  @override
+  String get blockedPeopleTitle => 'Blocked people';
+
+  @override
+  String get blockedPeopleLoading => 'Loading blocked people';
+
+  @override
+  String get blockedPeopleEmptyTitle => 'No blocked people';
+
+  @override
+  String get blockedPeopleEmptyBody =>
+      'People you block can\'t message you, and you can\'t message them.';
+
+  @override
+  String get blockedPeopleLoadMore => 'Load more';
+
+  @override
+  String get blockedPeopleLoadingMore => 'Loading more';
+
+  @override
+  String blockedPeopleUnblocked(String handle) {
+    return 'Unblocked @$handle.';
+  }
 }
