@@ -202,6 +202,15 @@ class BridgeAuthRepository implements AuthRepository {
   }
 
   @override
+  Future<bool> deleteAccount(String password) async {
+    final result = await guardBridgeCall(
+      () => bridge_account.accountDelete(password: password),
+      unwrapBridgeError: _unwrapBridgeError,
+    );
+    return result == bridge_account.AccountDeletionResult.deleted;
+  }
+
+  @override
   Future<void> logout({
     required String serverUrl,
     required String sessionId,

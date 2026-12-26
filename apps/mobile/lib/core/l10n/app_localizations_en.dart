@@ -197,6 +197,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get messageStatusFailed => 'Not sent';
 
   @override
+  String get settingsAccountSection => 'Account';
+
+  @override
+  String get deleteAccountTitle => 'Delete account';
+
+  @override
+  String get deleteAccountExplanation =>
+      'You are signed out at once on all your devices. Your password, sessions, devices and their notification details are removed, and unsent text on all of them too.\n\nIn your chats, others see \"Message deleted\" from \"Deleted user\". The server keeps your sent messages hidden; they are not erased automatically. Messages already on another copy of the app can\'t be recalled.\n\nYour username and email can be used again for a new account.\n\nThis can\'t be undone.';
+
+  @override
+  String get deleteAccountWrongPassword => 'Wrong password.';
+
+  @override
+  String get deleteAccountUnavailable =>
+      'This server doesn\'t offer account deletion.';
+
+  @override
+  String get deleteAccountUnknown =>
+      'Relay couldn\'t confirm whether your account was deleted. You can try again.';
+
+  @override
   String get settingsTitle => 'Settings';
 
   @override
@@ -515,6 +536,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get licensesTitle => 'Open-source licenses';
+
+  @override
+  String get accountDeleted => 'Your account was deleted.';
 
   @override
   String get welcomeTitle => 'Pass it on.';

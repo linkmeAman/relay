@@ -119,6 +119,33 @@ pub enum SessionEventKind {
     SignedOut,
 }
 
+/// Whether deletion was confirmed by the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountDeletionResult {
+    /// The account was deleted.
+    Deleted,
+    /// The outcome could not be confirmed.
+    Unknown,
+}
+
+impl From<relay_core::DeletionOutcome> for AccountDeletionResult {
+    fn from(value: relay_core::DeletionOutcome) -> Self {
+        match value {
+            relay_core::DeletionOutcome::Deleted => Self::Deleted,
+            relay_core::DeletionOutcome::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Confirm account deletion with the current password.
+pub async fn account_delete(password: String) -> Result<AccountDeletionResult, BridgeError> {
+    guard_async(async {
+        let _switch = super::ACCOUNT_SWITCH.write().await;
+        Ok(service()?.delete_account(password).await?.into())
+    })
+    .await
+}
+
 #[frb(ignore)]
 fn service() -> Result<Arc<AccountService<NetworkAccountApi>>, BridgeError> {
     Ok(EngineRuntime::global()?.account()?)
@@ -325,6 +352,17 @@ pub async fn session_stream(sink: StreamSink<SessionEvent>) -> Result<(), Bridge
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deletion_result_mapping() {
+        assert_eq!(
+            AccountDeletionResult::from(relay_core::DeletionOutcome::Deleted),
+            AccountDeletionResult::Deleted
+        );
+        assert_eq!(
+            AccountDeletionResult::from(relay_core::DeletionOutcome::Unknown),
+            AccountDeletionResult::Unknown
+        );
+    }
     #[test]
     fn me_debug_redacts_email() {
         let me = Me {

@@ -7,6 +7,12 @@ use std::future::Future;
 /// Implementations preserve catalogued server codes and redact transport errors.
 /// Secrets are owned request values, never diagnostics; authorization is server-owned.
 pub trait AccountApi: Send + Sync + 'static {
+    /// Requests deletion once; an ambiguous answer is returned as in progress.
+    fn delete_account(
+        &self,
+        access: String,
+        body: AccountDeletionRequest,
+    ) -> impl Future<Output = Result<AccountDeletionStatus, CoreError>> + Send;
     /// Registers a handle, email and password; a verification email follows.
     fn register(&self, body: RegisterRequest)
     -> impl Future<Output = Result<(), CoreError>> + Send;

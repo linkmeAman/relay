@@ -83,6 +83,7 @@ String relayFailureText(
       return l10n.errorStorage;
     // The server no longer sends this code (ADR-050).
     case RelayErrorCode.emailNotVerified:
+    case RelayErrorCode.deletionUnavailable:
     case RelayErrorCode.chatNotConfigured:
     case RelayErrorCode.internal:
     case RelayErrorCode.unknown:

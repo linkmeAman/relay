@@ -40,6 +40,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected String dco_decode_String(dynamic raw);
 
+@protected AccountDeletionResult dco_decode_account_deletion_result(dynamic raw);
+
 @protected BlockedPeoplePage dco_decode_blocked_people_page(dynamic raw);
 
 @protected BlockedPersonRow dco_decode_blocked_person_row(dynamic raw);
@@ -184,6 +186,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected String sse_decode_String(SseDeserializer deserializer);
 
+@protected AccountDeletionResult sse_decode_account_deletion_result(SseDeserializer deserializer);
+
 @protected BlockedPeoplePage sse_decode_blocked_people_page(SseDeserializer deserializer);
 
 @protected BlockedPersonRow sse_decode_blocked_person_row(SseDeserializer deserializer);
@@ -327,6 +331,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_StreamSink_session_event_Sse(RustStreamSink<SessionEvent> self, SseSerializer serializer);
 
 @protected void sse_encode_String(String self, SseSerializer serializer);
+
+@protected void sse_encode_account_deletion_result(AccountDeletionResult self, SseSerializer serializer);
 
 @protected void sse_encode_blocked_people_page(BlockedPeoplePage self, SseSerializer serializer);
 

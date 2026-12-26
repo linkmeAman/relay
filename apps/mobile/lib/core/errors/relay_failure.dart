@@ -5,6 +5,7 @@ enum RelayErrorCode {
   invalidToken('invalid_token'),
   invalidCode('invalid_code'),
   invalidCredentials('invalid_credentials'),
+  deletionUnavailable('deletion_unavailable'),
   unauthorized('unauthorized'),
   tokenReused('token_reused'),
   emailNotVerified('email_not_verified'),

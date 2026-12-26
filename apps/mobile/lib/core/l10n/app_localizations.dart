@@ -427,6 +427,42 @@ abstract class AppLocalizations {
   /// **'Not sent'**
   String get messageStatusFailed;
 
+  /// Settings section for account controls.
+  ///
+  /// In en, this message translates to:
+  /// **'Account'**
+  String get settingsAccountSection;
+
+  /// Account deletion screen and action title.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete account'**
+  String get deleteAccountTitle;
+
+  /// Consequences of deleting an account.
+  ///
+  /// In en, this message translates to:
+  /// **'You are signed out at once on all your devices. Your password, sessions, devices and their notification details are removed, and unsent text on all of them too.\n\nIn your chats, others see \"Message deleted\" from \"Deleted user\". The server keeps your sent messages hidden; they are not erased automatically. Messages already on another copy of the app can\'t be recalled.\n\nYour username and email can be used again for a new account.\n\nThis can\'t be undone.'**
+  String get deleteAccountExplanation;
+
+  /// Password field error after a refused deletion.
+  ///
+  /// In en, this message translates to:
+  /// **'Wrong password.'**
+  String get deleteAccountWrongPassword;
+
+  /// Deletion is disabled on this server.
+  ///
+  /// In en, this message translates to:
+  /// **'This server doesn\'t offer account deletion.'**
+  String get deleteAccountUnavailable;
+
+  /// Deletion outcome could not be confirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay couldn\'t confirm whether your account was deleted. You can try again.'**
+  String get deleteAccountUnknown;
+
   /// Title of the settings tab.
   ///
   /// In en, this message translates to:
@@ -947,6 +983,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open-source licenses'**
   String get licensesTitle;
+
+  /// Confirmation shown after account deletion.
+  ///
+  /// In en, this message translates to:
+  /// **'Your account was deleted.'**
+  String get accountDeleted;
 
   /// Welcome screen title (design/13 §2).
   ///

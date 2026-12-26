@@ -601,6 +601,31 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
+  /// Deletes the account and returns whether the server confirmed it. The
+  /// engine's sign-out is shown at once, also before the answer is here; a
+  /// confirmed deletion then replaces its reason.
+  Future<bool> deleteAccount(String password) async {
+    final identity = state.identity;
+    final run = _restoreRun;
+    final deleted = await ref
+        .read(authRepositoryProvider)
+        .deleteAccount(password);
+    if (!deleted || !ref.mounted) return deleted;
+    if (state.identity == identity) {
+      await logout(accountDeleted: true);
+    } else if (state.status == SessionStatus.signedOut &&
+        _restoreRun == run + 1) {
+      // Only that sign-out happened since: no later login or restore.
+      state = SessionState(
+        status: SessionStatus.signedOut,
+        accountDeleted: true,
+        serverConfigured: state.serverConfigured,
+        credentialsNotCleared: state.credentialsNotCleared,
+      );
+    }
+    return deleted;
+  }
+
   /// Revokes this device on the server, then always ends the session on this
   /// device: secure storage is cleared and the app leaves the signed-in UI
   /// even when the revoke fails. The engine signs itself out before it
@@ -608,7 +633,8 @@ class SessionController extends Notifier<SessionState> {
   /// asked again without the server address: only its own sign-out removes the
   /// drafts (ADR-061). If that fails too, it is restarted so its in-memory
   /// credentials and sync driver are gone (ADR-017, CE-043, UIA-033).
-  Future<void> logout() async {
+  /// [accountDeleted] shows the deletion confirmation after sign-out.
+  Future<void> logout({bool accountDeleted = false}) async {
     final run = ++_restoreRun;
     _logoutRun = run;
     _signOutRun = run;
@@ -692,6 +718,7 @@ class SessionController extends Notifier<SessionState> {
       // the engine is asked for the server too.
       state = SessionState(
         status: SessionStatus.signedOut,
+        accountDeleted: accountDeleted,
         serverConfigured:
             state.serverConfigured || (engine?.serverConfigured ?? false),
         credentialsNotCleared: state.credentialsNotCleared,
@@ -710,6 +737,7 @@ class SessionController extends Notifier<SessionState> {
       if (!ref.mounted || run != _restoreRun) return;
       state = SessionState(
         status: SessionStatus.signedOut,
+        accountDeleted: accountDeleted,
         serverConfigured: state.serverConfigured,
         credentialsNotCleared: credentialsNotCleared,
       );

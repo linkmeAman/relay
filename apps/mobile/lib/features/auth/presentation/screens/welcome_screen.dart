@@ -52,6 +52,9 @@ class WelcomeScreen extends ConsumerWidget {
         (session) => _signedOutRemotely(session.failure),
       ),
     );
+    final accountDeleted = ref.watch(
+      sessionControllerProvider.select((session) => session.accountDeleted),
+    );
     final credentialsNotCleared = ref.watch(
       sessionControllerProvider.select(
         (session) => session.credentialsNotCleared,
@@ -84,7 +87,13 @@ class WelcomeScreen extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (signedOut) ...[
+          if (accountDeleted) ...[
+            RelayBanner(
+              message: l10n.accountDeleted,
+              kind: RelayBannerKind.success,
+            ),
+            const SizedBox(height: RelaySpacing.xl),
+          ] else if (signedOut) ...[
             RelayBanner(
               message: l10n.bannerDeviceSignedOut,
               kind: RelayBannerKind.info,

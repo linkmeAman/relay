@@ -34,6 +34,75 @@ ProviderContainer _container(
 }
 
 void main() {
+  test('an unconfirmed deletion keeps the signed-in session', () async {
+    final auth = FakeAuthRepository()..deletionResult = false;
+    final store = FakeSessionStore();
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+    await controller.login(
+      serverUrl: 'http://127.0.0.1:8080',
+      handle: 'alice',
+      password: 'password123',
+    );
+    final before = store.session;
+    expect(await controller.deleteAccount('password'), isFalse);
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.signedIn,
+    );
+    expect(store.session, before);
+    expect(auth.logoutCalls, 0);
+  });
+  for (final eventFirst in [true, false]) {
+    test(
+      'deletion confirmation survives sign-out event first: $eventFirst',
+      () async {
+        final bridge = FakeEngineBridge();
+        final store = FakeSessionStore();
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+        final auth = FakeAuthRepository();
+        final container = _container(auth, store, engine: engine);
+        final controller = container.read(sessionControllerProvider.notifier);
+        await controller.login(
+          serverUrl: 'http://127.0.0.1:8080',
+          handle: 'alice',
+          password: 'password123',
+        );
+        bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+        await Future<void>.delayed(Duration.zero);
+        await engine.flushEvents();
+        final gate = Completer<void>();
+        auth.deletionGate = gate;
+        final deletion = controller.deleteAccount('password');
+        if (eventFirst) {
+          bridge.emit(const EngineSessionEvent.signedOut());
+          await Future<void>.delayed(Duration.zero);
+          await engine.flushEvents();
+          final early = container.read(sessionControllerProvider);
+          expect(early.status, SessionStatus.signedOut);
+          expect(early.failure?.code, RelayErrorCode.unauthorized);
+        }
+        gate.complete();
+        expect(await deletion, isTrue);
+        if (!eventFirst) {
+          bridge.emit(const EngineSessionEvent.signedOut());
+          await Future<void>.delayed(Duration.zero);
+          await engine.flushEvents();
+        }
+        final state = container.read(sessionControllerProvider);
+        expect(state.status, SessionStatus.signedOut);
+        expect(state.accountDeleted, isTrue);
+        expect(state.failure, isNull);
+        expect(store.session, isNull);
+      },
+    );
+  }
   _earlyClearTests();
   _clearNoticeTests();
   _sessionStorageRegressions();

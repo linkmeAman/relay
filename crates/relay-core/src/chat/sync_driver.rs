@@ -2146,10 +2146,11 @@ mod tests {
         AccountApi, AccountService, ChatApi, CoreError, SessionIdentity, StoreHandle,
         StoredSession,
         http::{
-            ConversationListResponse, ConversationMessagesResponse, ConversationSummary,
-            DeviceListResponse, HistoryQuery, LoginRequest, LoginResponse, MeResponse,
-            PasswordResetConfirm, PasswordResetRequest, RefreshRequest, RefreshResponse,
-            RegisterRequest, UserLookupResponse, VerifyEmailRequest, VerifyEmailResendRequest,
+            AccountDeletionRequest, AccountDeletionStatus, ConversationListResponse,
+            ConversationMessagesResponse, ConversationSummary, DeviceListResponse, HistoryQuery,
+            LoginRequest, LoginResponse, MeResponse, PasswordResetConfirm, PasswordResetRequest,
+            RefreshRequest, RefreshResponse, RegisterRequest, UserLookupResponse,
+            VerifyEmailRequest, VerifyEmailResendRequest,
         },
     };
     use relay_domain::{
@@ -2661,6 +2662,13 @@ mod tests {
     #[derive(Clone, Default)]
     struct DummyAccountApi;
     impl AccountApi for DummyAccountApi {
+        async fn delete_account(
+            &self,
+            _: String,
+            _: AccountDeletionRequest,
+        ) -> Result<AccountDeletionStatus, CoreError> {
+            unreachable!()
+        }
         async fn register(&self, _: RegisterRequest) -> Result<(), CoreError> {
             unreachable!()
         }

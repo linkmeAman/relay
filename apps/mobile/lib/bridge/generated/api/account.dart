@@ -9,10 +9,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 
             // These functions are ignored because they are not marked as `pub`: `service`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `try_from`
 
 
-            /// Register and request the verification email.
+            /// Confirm account deletion with the current password.
+Future<AccountDeletionResult>  accountDelete({required String password }) => RustLib.instance.api.crateApiAccountAccountDelete(password: password);
+
+/// Register and request the verification email.
 Future<void>  accountRegister({required String handle , required String email , required String password }) => RustLib.instance.api.crateApiAccountAccountRegister(handle: handle, email: email, password: password);
 
 /// Verify the email with the six-digit code from the email (ADR-031).
@@ -61,7 +64,17 @@ Future<void>  accountResetPassword({required String email , required String code
 /// It must persist every observed rotation before initiating further app actions.
 Stream<SessionEvent>  sessionStream() => RustLib.instance.api.crateApiAccountSessionStream();
 
-            /// Active-device information returned by the server.
+            /// Whether deletion was confirmed by the server.
+enum AccountDeletionResult {
+                    /// The account was deleted.
+deleted,
+/// The outcome could not be confirmed.
+unknown,
+                    ;
+                    
+                }
+
+/// Active-device information returned by the server.
 class Device  {
                 /// Device UUID issued for this login; a fresh login registers a new device.
 final String id;

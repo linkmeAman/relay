@@ -31,6 +31,7 @@ import 'package:relay/features/profile/presentation/screens/you_screen.dart';
 import 'package:relay/features/settings/data/settings_repository.dart';
 import 'package:relay/features/settings/presentation/screens/licenses_screen.dart';
 import 'package:relay/features/settings/presentation/screens/settings_screen.dart';
+import 'package:relay/features/settings/presentation/screens/delete_account_screen.dart';
 import 'package:relay/features/taste/application/taste_pictures.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
@@ -64,6 +65,7 @@ const Map<String, String> sweepScreens = {
   'settings': AppRoutes.settings,
   'licenses': AppRoutes.licenses,
   'blocked people': AppRoutes.blockedPeople,
+  'delete account': AppRoutes.deleteAccount,
 };
 
 /// The pages of Memes, which exist only with the build switch on (ADR-066), and
@@ -198,6 +200,12 @@ Future<GoRouter> pumpSweepScreen(
                 path: AppRoutes.blockedPeopleSegment,
                 name: AppRoutes.blockedPeopleName,
                 builder: (context, state) => const BlockedPeopleScreen(),
+              ),
+              GoRoute(
+                path: AppRoutes.deleteAccountSegment,
+                name: AppRoutes.deleteAccountName,
+                builder: (context, state) =>
+                    DeleteAccountScreen(onDelete: (_) async => false),
               ),
             ],
           ),
