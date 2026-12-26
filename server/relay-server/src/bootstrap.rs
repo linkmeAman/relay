@@ -257,6 +257,7 @@ pub async fn run() -> anyhow::Result<()> {
             relay_domain::SystemClock,
         ));
     background_tasks.spawn(taste_pruner.run(background_token.clone()));
+    background_tasks.spawn(deletion_worker(&pool, &metrics).run(background_token.clone()));
     if let Some((metrics_addr, metrics_listener)) = metrics_listener {
         tracing::info!(metrics_addr = %metrics_addr, "metrics listener starting");
         spawn_metrics_server(
@@ -331,6 +332,40 @@ pub async fn run() -> anyhow::Result<()> {
     pool.close().await;
     serve_result?;
     Ok(())
+}
+
+fn deletion_worker(
+    pool: &sqlx::PgPool,
+    metrics: &ServerMetrics,
+) -> crate::modules::deletion::DeletionWorker<
+    postgres::PgUnitOfWork,
+    postgres::conversations::PgConversationRepository,
+    postgres::messaging::PgMessageRepository,
+    postgres::users::PgUserRepository,
+    postgres::sync::PgSyncRepository,
+    postgres::outbox::PgOutboxWriter,
+    postgres::devices::PgDeviceRepository,
+    postgres::auth::PgSessionRepository,
+    postgres::email_codes::PgEmailCodeRepository,
+    postgres::push_attempts::PgRemovalPushAttempts,
+    postgres::deletion_matching::PgRemovalMatching,
+    postgres::deletion_jobs::PgDeletionJobs,
+> {
+    crate::modules::deletion::DeletionWorker {
+        uow: postgres::PgUnitOfWork::new(pool.clone()),
+        chats: postgres::conversations::PgConversationRepository,
+        messages: postgres::messaging::PgMessageRepository,
+        users: postgres::users::PgUserRepository::new(pool.clone()),
+        sync: postgres::sync::PgSyncRepository,
+        outbox: postgres::outbox::PgOutboxWriter,
+        devices: postgres::devices::PgDeviceRepository::new(pool.clone()),
+        sessions: postgres::auth::PgSessionRepository::new(pool.clone()),
+        credentials: postgres::email_codes::PgEmailCodeRepository::new(pool.clone()),
+        push: postgres::push_attempts::PgRemovalPushAttempts,
+        matching: postgres::deletion_matching::PgRemovalMatching::new(pool.clone()),
+        jobs: postgres::deletion_jobs::PgDeletionJobs(pool.clone()),
+        metrics: Arc::new(metrics.deletion()),
+    }
 }
 
 type MatchingTasteService = crate::modules::taste::TasteService<

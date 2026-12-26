@@ -67,3 +67,9 @@ If a release is unsafe, stop sharing and tell anyone who received it. In GitHub 
 The migration allows an empty email and password for deleted accounts and an empty sender device for removed messages. An account that is already marked as deleted loses its email, password and username; its messages stay.
 
 An older server still starts on this database, so check which version you start. Once an account was deleted with a version that offers deletion, go back only to a server that can read messages without a sender device; older ones can't show those chats.
+
+## Account deletion job
+
+The background job cleans up accounts with existing deletion jobs. No version offers account deletion yet.
+Monitor `relay_deletion_open_jobs`, `relay_deletion_oldest_open_job_seconds`, and `relay_deletion_failed_batches_total`.
+An open job older than 24 hours needs a look.

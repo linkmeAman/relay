@@ -21,6 +21,7 @@ use relay_server::{
         AuthService, PasswordHasherPool, TokenKeyring,
         email::{EmailError, EmailSender, OutgoingEmail},
     },
+    modules::deletion::DeletionMetrics,
     observability::ServerMetrics,
     transport::{
         http::{self, state::AppState},
@@ -263,6 +264,9 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         metrics.safety_polls().record_poll(outcome);
     }
 
+    metrics.deletion().set_open(3, 42);
+    metrics.deletion().batch_failed();
+
     let (status, ct_openmetrics, vary_om, body_om) = send_http(
         addr,
         "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
@@ -277,6 +281,15 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
     assert!(body_om.ends_with("# EOF\n"), "{body_om}");
 
     for expected in [
+        "# HELP relay_deletion_open_jobs ",
+        "# TYPE relay_deletion_open_jobs gauge",
+        "relay_deletion_open_jobs 3",
+        "# HELP relay_deletion_oldest_open_job_seconds ",
+        "# TYPE relay_deletion_oldest_open_job_seconds gauge",
+        "relay_deletion_oldest_open_job_seconds 42",
+        "# HELP relay_deletion_failed_batches ",
+        "# TYPE relay_deletion_failed_batches counter",
+        "relay_deletion_failed_batches_total 1",
         "# HELP relay_outbox_attempts ",
         "# TYPE relay_outbox_attempts counter",
         "relay_outbox_attempts_total{outcome=\"published\"} 2",

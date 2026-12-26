@@ -17,13 +17,36 @@ use relay_server::{
     },
 };
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use testcontainers_modules::{
     postgres::Postgres,
     testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
 };
 use time::OffsetDateTime;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+#[derive(Default)]
+struct TestMetrics {
+    failed: AtomicU64,
+    updated: Notify,
+}
+
+impl DeletionMetrics for TestMetrics {
+    fn set_open(&self, count: u64, _: u64) {
+        if count == 0 {
+            self.updated.notify_one();
+        }
+    }
+
+    fn batch_failed(&self) {
+        self.failed.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 async fn setup() -> (ContainerAsync<Postgres>, PgPool) {
     let container = Postgres::default()
@@ -46,7 +69,7 @@ async fn setup() -> (ContainerAsync<Postgres>, PgPool) {
 fn make_worker<M: RemovalMatching<PgTx>>(
     pool: PgPool,
     matching: M,
-    metrics: Arc<DeletionMetrics>,
+    metrics: Arc<dyn DeletionMetrics>,
 ) -> DeletionWorker<
     PgUnitOfWork,
     PgConversationRepository,
@@ -151,7 +174,7 @@ async fn creation_retry_fairness_and_lease_takeover() {
     let worker = make_worker(
         pool.clone(),
         PgRemovalMatching::new(pool.clone()),
-        Arc::new(DeletionMetrics::default()),
+        Arc::new(TestMetrics::default()),
     );
     worker.run_once(1).await.unwrap();
     let finished: bool =
@@ -244,7 +267,7 @@ async fn one_batch_at_a_time_parks_three_chats_and_preserves_peers() {
     let worker = make_worker(
         pool.clone(),
         PgRemovalMatching::new(pool.clone()),
-        Arc::new(DeletionMetrics::default()),
+        Arc::new(TestMetrics::default()),
     );
     for _ in 0..12 {
         worker.run_once(1).await.unwrap();
@@ -326,7 +349,7 @@ async fn failure_backs_off_without_stopping_other_jobs() {
     let b = user(&pool).await;
     job(&pool, a).await;
     job(&pool, b).await;
-    let metrics = Arc::new(DeletionMetrics::default());
+    let metrics = Arc::new(TestMetrics::default());
     let worker = make_worker(pool.clone(), Failing(a), metrics.clone());
     worker.run_once(2).await.unwrap();
     let failure: (i32, bool) = sqlx::query_as(
@@ -344,7 +367,7 @@ async fn failure_backs_off_without_stopping_other_jobs() {
             .await
             .unwrap();
     assert!(finished);
-    assert_eq!(metrics.snapshot().2, 1);
+    assert_eq!(metrics.failed.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
@@ -389,12 +412,12 @@ async fn simultaneous_workers_and_deleted_peers_do_not_deadlock() {
     let first = make_worker(
         pool.clone(),
         PgRemovalMatching::new(pool.clone()),
-        Arc::new(DeletionMetrics::default()),
+        Arc::new(TestMetrics::default()),
     );
     let second = make_worker(
         pool.clone(),
         PgRemovalMatching::new(pool.clone()),
-        Arc::new(DeletionMetrics::default()),
+        Arc::new(TestMetrics::default()),
     );
     for _ in 0..8 {
         let (x, y) = tokio::join!(first.run_once(1), second.run_once(1));
@@ -440,7 +463,7 @@ async fn expired_worker_cannot_finish_after_lease_is_taken() {
             entered: entered.clone(),
             resume: resume.clone(),
         },
-        Arc::new(DeletionMetrics::default()),
+        Arc::new(TestMetrics::default()),
     );
     let task = tokio::spawn(async move { worker.run_once(10).await });
     entered.notified().await;
@@ -460,7 +483,7 @@ async fn expired_worker_cannot_finish_after_lease_is_taken() {
     let replacement = make_worker(
         pool.clone(),
         PgRemovalMatching::new(pool.clone()),
-        Arc::new(DeletionMetrics::default()),
+        Arc::new(TestMetrics::default()),
     );
     replacement.run_once(1).await.unwrap();
     let finished: bool =
@@ -470,4 +493,34 @@ async fn expired_worker_cannot_finish_after_lease_is_taken() {
             .await
             .unwrap();
     assert!(finished);
+}
+
+#[tokio::test]
+async fn background_worker_finishes_existing_job() {
+    let (_container, pool) = setup().await;
+    let author = user(&pool).await;
+    job(&pool, author).await;
+    let metrics = Arc::new(TestMetrics::default());
+    let worker = make_worker(
+        pool.clone(),
+        PgRemovalMatching::new(pool.clone()),
+        metrics.clone(),
+    );
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(worker.run(cancel.clone()));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        metrics.updated.notified(),
+    )
+    .await
+    .unwrap();
+    let finished: bool =
+        sqlx::query_scalar("SELECT finished_at IS NOT NULL FROM deletion_jobs WHERE user_id=$1")
+            .bind(author.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(finished);
+    cancel.cancel();
+    task.await.unwrap();
 }
