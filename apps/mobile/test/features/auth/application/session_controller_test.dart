@@ -269,6 +269,7 @@ void main() {
     await controller.logout();
 
     expect(auth.logoutCalls, 1);
+    expect(auth.signedOutSessions, ['session-1']);
     expect(store.session, isNull);
     expect(store.clearCalls, greaterThan(0));
     expect(
@@ -502,6 +503,7 @@ void main() {
     expect(container.read(sessionControllerProvider).identity, isNull);
     await controller.logout();
     expect(auth.logoutCalls, 1);
+    expect(auth.signedOutSessions, ['session-1']);
     expect(store.session, isNull);
   });
 
@@ -688,6 +690,7 @@ void main() {
 
       expect(auth.logoutCalls, 0);
       expect(auth.engineSignOutCalls, 1);
+      expect(auth.signedOutSessions, ['session-1']);
       expect(storedAtSignOut, isNotNull);
       expect(store.session, isNull);
       expect(bridge.calls, isNot(contains('shutdown')));
@@ -905,6 +908,49 @@ void main() {
           ..failures.clear()
           ..engineIdentity = sampleSession().identity;
       }
+
+      testWidgets('names the session that the engine says it holds', (
+        tester,
+      ) async {
+        await signIn(tester);
+        auth.engineIdentity = const SessionIdentity(
+          userId: 'user-1',
+          deviceId: 'device-1',
+          sessionId: 'held',
+        );
+        store.throwOnReadUrl = true;
+        auth.onEngineSignOut = () => auth.engineIdentity = null;
+        unawaited(controller.logout());
+        await tester.pump();
+
+        expect(auth.signedOutSessions, ['held']);
+        expect(stops(), 0);
+        expect(state().status, SessionStatus.signedOut);
+      });
+
+      testWidgets('names the session it knows when the engine does not say '
+          'which one it holds', (tester) async {
+        for (final known in [true, false]) {
+          await signIn(tester);
+          if (!known) {
+            await failRestore(tester);
+            store.readFails = true;
+          }
+          store.throwOnReadUrl = true;
+          auth.identityGate = Completer<void>()
+            ..future.ignore()
+            ..completeError(StateError('unreadable'));
+          unawaited(controller.logout());
+          await tester.pump();
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+
+          expect(auth.signedOutSessions, known ? ['session-1'] : isEmpty);
+          expect(stops(), 1);
+          expect(store.session, isNull);
+          expect(state().status, SessionStatus.signedOut);
+        }
+      });
 
       testWidgets('goes on when the engine call throws at once', (
         tester,
@@ -2530,10 +2576,10 @@ class _NextAccountAuth extends FakeAuthRepository {
   Error? engineSignOutError;
 
   @override
-  Future<void> signOutRunningEngine() {
+  Future<void> signOutRunningEngine({required String sessionId}) {
     final error = engineSignOutError;
     if (error != null) throw error;
-    return super.signOutRunningEngine();
+    return super.signOutRunningEngine(sessionId: sessionId);
   }
 
   void _note() {
@@ -2576,6 +2622,7 @@ class _NextAccountAuth extends FakeAuthRepository {
 class _ThrowingUrlReadStore extends FakeSessionStore {
   bool throwOnReadUrl = false;
   bool throwOnWriteUrl = false;
+  bool readFails = false;
 
   /// Holds the next read of the session or of the address, or the next clear.
   Completer<void>? readGate;
@@ -2595,6 +2642,7 @@ class _ThrowingUrlReadStore extends FakeSessionStore {
     final gate = readGate;
     readGate = null;
     await gate?.future;
+    if (readFails) throw StateError('keychain locked');
     return super.readSession();
   }
 

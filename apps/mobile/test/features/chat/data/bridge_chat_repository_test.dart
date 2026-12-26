@@ -86,6 +86,10 @@ bridge_chat.PendingMessage pendingRow({
 }
 
 class _FakeChatBridgeApi implements ChatBridgeApi {
+  /// Drafts have a test file of their own.
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+
   final StreamController<bridge_chat.ChatChangeEvent> _changes =
       StreamController<bridge_chat.ChatChangeEvent>.broadcast();
   final StreamController<bridge_chat.ChatSyncState> _states =

@@ -352,7 +352,7 @@ void main() {
             code: 'not_signed_in',
             message: '',
           ))
-          ..onLogout = (() async {})
+          ..onLogout = (({required sessionId}) async {})
           ..onLogin = (({required handle, required password}) async =>
               const bridge_account.StoredSession(
                 userId: 'user-2',

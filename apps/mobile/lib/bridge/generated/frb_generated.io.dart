@@ -6,6 +6,7 @@
 import 'api.dart';
 import 'api/account.dart';
 import 'api/chat.dart';
+import 'api/draft.dart';
 import 'api/engine.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -62,6 +63,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected Device dco_decode_device(dynamic raw);
 
+@protected DraftSaveResult dco_decode_draft_save_result(dynamic raw);
+
+@protected DraftSendKind dco_decode_draft_send_kind(dynamic raw);
+
+@protected DraftSendResult dco_decode_draft_send_result(dynamic raw);
+
 @protected EngineConfig dco_decode_engine_config(dynamic raw);
 
 @protected int dco_decode_i_32(dynamic raw);
@@ -81,6 +88,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
 @protected Me dco_decode_me(dynamic raw);
+
+@protected OpenedDraft dco_decode_opened_draft(dynamic raw);
 
 @protected String? dco_decode_opt_String(dynamic raw);
 
@@ -146,6 +155,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected Device sse_decode_device(SseDeserializer deserializer);
 
+@protected DraftSaveResult sse_decode_draft_save_result(SseDeserializer deserializer);
+
+@protected DraftSendKind sse_decode_draft_send_kind(SseDeserializer deserializer);
+
+@protected DraftSendResult sse_decode_draft_send_result(SseDeserializer deserializer);
+
 @protected EngineConfig sse_decode_engine_config(SseDeserializer deserializer);
 
 @protected int sse_decode_i_32(SseDeserializer deserializer);
@@ -165,6 +180,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
 @protected Me sse_decode_me(SseDeserializer deserializer);
+
+@protected OpenedDraft sse_decode_opened_draft(SseDeserializer deserializer);
 
 @protected String? sse_decode_opt_String(SseDeserializer deserializer);
 
@@ -230,6 +247,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_device(Device self, SseSerializer serializer);
 
+@protected void sse_encode_draft_save_result(DraftSaveResult self, SseSerializer serializer);
+
+@protected void sse_encode_draft_send_kind(DraftSendKind self, SseSerializer serializer);
+
+@protected void sse_encode_draft_send_result(DraftSendResult self, SseSerializer serializer);
+
 @protected void sse_encode_engine_config(EngineConfig self, SseSerializer serializer);
 
 @protected void sse_encode_i_32(int self, SseSerializer serializer);
@@ -249,6 +272,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_list_prim_u_8_strict(Uint8List self, SseSerializer serializer);
 
 @protected void sse_encode_me(Me self, SseSerializer serializer);
+
+@protected void sse_encode_opened_draft(OpenedDraft self, SseSerializer serializer);
 
 @protected void sse_encode_opt_String(String? self, SseSerializer serializer);
 

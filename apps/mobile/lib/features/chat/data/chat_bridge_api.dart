@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../../bridge/generated/api/account.dart' as bridge_account;
 import '../../../bridge/generated/api/chat.dart' as bridge_chat;
+import '../../../bridge/generated/api/draft.dart' as bridge_draft;
 
 /// Seam over the generated chat and account bridge calls, so the chat
 /// repository can be tested without `RustLib` (UIA-015, UIA-018).
@@ -36,6 +37,24 @@ abstract class ChatBridgeApi {
   });
 
   Future<String> send({required String conversationId, required String body});
+
+  /// The three calls for the unsent text of a chat (ADR-061); see
+  /// `ChatRepository` for what their answers mean.
+  Future<bridge_draft.OpenedDraft> openDraft(String conversationId);
+
+  Future<bridge_draft.DraftSaveResult> saveDraft({
+    required String conversationId,
+    required BigInt ticket,
+    required String text,
+    required bool leaving,
+  });
+
+  Future<bridge_draft.DraftSendResult> sendDraft({
+    required String conversationId,
+    required BigInt ticket,
+    required String sendId,
+    required String text,
+  });
 
   Future<List<bridge_chat.PendingMessage>> pending(String conversationId);
 
@@ -138,6 +157,41 @@ class FrbChatBridgeApi implements ChatBridgeApi {
   @override
   Future<String> send({required String conversationId, required String body}) {
     return bridge_chat.chatSend(conversationId: conversationId, body: body);
+  }
+
+  @override
+  Future<bridge_draft.OpenedDraft> openDraft(String conversationId) {
+    return bridge_draft.draftOpen(conversationId: conversationId);
+  }
+
+  @override
+  Future<bridge_draft.DraftSaveResult> saveDraft({
+    required String conversationId,
+    required BigInt ticket,
+    required String text,
+    required bool leaving,
+  }) {
+    return bridge_draft.draftSave(
+      conversationId: conversationId,
+      ticket: ticket,
+      text: text,
+      leaving: leaving,
+    );
+  }
+
+  @override
+  Future<bridge_draft.DraftSendResult> sendDraft({
+    required String conversationId,
+    required BigInt ticket,
+    required String sendId,
+    required String text,
+  }) {
+    return bridge_draft.draftSend(
+      conversationId: conversationId,
+      ticket: ticket,
+      sendId: sendId,
+      text: text,
+    );
   }
 
   @override

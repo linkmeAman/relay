@@ -3,13 +3,15 @@
 use super::{BridgeError, guard_async};
 use crate::frb_generated::StreamSink;
 use flutter_rust_bridge::frb;
+use relay_core::account::session::SessionStamp;
 use relay_core::chat::sync_driver::{ChatChange, SyncState};
 use relay_core::chat::timestamp;
 use relay_core::{
-    ChatService, ConfirmedMessage, ConversationOverview, CoreError, EngineRuntime,
+    AccountService, ChatService, ConfirmedMessage, ConversationOverview, CoreError, EngineRuntime,
     NetworkAccountApi, NetworkChatApi, OpenOutcome, PendingSend, PendingStatus, PreviewKind,
     PreviewState, ReceiptCursors, SequenceNumber, UserId,
 };
+use std::sync::Arc;
 
 /// Local conversation summary, ordered by the core's last-activity query (ADR-032 §2).
 pub struct ChatSummary {
@@ -331,34 +333,54 @@ pub async fn chat_reconnect() -> Result<(), BridgeError> {
     .await
 }
 
-// The read guard pins bridge account switches for the whole operation; session failures
-// still invalidate through the core's session watcher.
+/// The signed-in user's chat service, with the session it belongs to.
 #[frb(ignore)]
-async fn with_chat<T, F>(
-    action: impl FnOnce(std::sync::Arc<ChatService<NetworkChatApi, NetworkAccountApi>>, UserId) -> F,
-) -> Result<T, BridgeError>
-where
-    F: std::future::Future<Output = Result<T, BridgeError>>,
-{
-    let _session = super::ACCOUNT_SWITCH.read().await;
+pub(crate) struct SignedInChat {
+    pub(crate) chat: Arc<ChatService<NetworkChatApi, NetworkAccountApi>>,
+    pub(crate) account: Arc<AccountService<NetworkAccountApi>>,
+    pub(crate) stamp: SessionStamp,
+}
+
+// The caller holds the read side of `ACCOUNT_SWITCH`.
+#[frb(ignore)]
+pub(crate) async fn signed_in_chat() -> Result<SignedInChat, CoreError> {
     let engine = EngineRuntime::global()?;
     let account = engine.account()?;
     let stamp = match account.active_stamp().await {
         Ok(stamp) => stamp,
         Err(CoreError::NotSignedIn) => {
             engine.require_chat_configured().await?;
-            return Err(CoreError::NotSignedIn.into());
+            return Err(CoreError::NotSignedIn);
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
     let selected = engine.chat().await;
     if account.active_stamp().await.ok() != Some(stamp) {
-        return Err(CoreError::NotSignedIn.into());
+        return Err(CoreError::NotSignedIn);
     }
-    let result = match selected {
-        Ok(chat) => action(chat, stamp.identity.user_id).await,
-        Err(error) => Err(error.into()),
-    };
+    Ok(SignedInChat {
+        chat: selected?,
+        account,
+        stamp,
+    })
+}
+
+// The read guard pins bridge account switches for the whole operation; session failures
+// still invalidate through the core's session watcher.
+#[frb(ignore)]
+async fn with_chat<T, F>(
+    action: impl FnOnce(Arc<ChatService<NetworkChatApi, NetworkAccountApi>>, UserId) -> F,
+) -> Result<T, BridgeError>
+where
+    F: std::future::Future<Output = Result<T, BridgeError>>,
+{
+    let _session = super::ACCOUNT_SWITCH.read().await;
+    let SignedInChat {
+        chat,
+        account,
+        stamp,
+    } = signed_in_chat().await?;
+    let result = action(chat, stamp.identity.user_id).await;
     if account.active_stamp().await.ok() != Some(stamp) {
         return Err(CoreError::NotSignedIn.into());
     }
@@ -612,7 +634,7 @@ mod tests {
     #[tokio::test]
     async fn account_switch_waits_for_active_chat_scope() {
         let session = super::super::ACCOUNT_SWITCH.read().await;
-        let logout = super::super::account::account_logout();
+        let logout = super::super::account::account_logout(ID.into());
         tokio::pin!(logout);
         tokio::select! {
             biased;

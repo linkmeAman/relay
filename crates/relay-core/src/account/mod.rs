@@ -10,14 +10,14 @@ pub mod session;
 
 use crate::{CoreError, chat::local_drafts::LocalDrafts};
 use ports::AccountApi;
-use relay_domain::{Clock, DeviceId, SystemClock, UserId};
+use relay_domain::{Clock, DeviceId, SessionId, SystemClock, UserId};
 use relay_protocol::http::*;
 use session::{
     Session, SessionEvent, SessionGeneration, SessionIdentity, SessionSnapshot, SessionStamp,
     SpentTokens, StoredSession,
 };
 use std::{collections::HashMap, fmt, future::Future};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, MutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
 /// Runs a future unless `cancel` fires first, returning `None` on cancellation.
@@ -379,7 +379,25 @@ impl<A: AccountApi> AccountService<A> {
     }
     /// Sign out locally before attempting remote revocation, even if it fails.
     pub async fn logout(&self) -> Result<(), CoreError> {
-        let mut session = self.session.lock().await;
+        self.end_and_revoke(self.session.lock().await).await
+    }
+    /// [`Self::logout`] for the session the caller means. A late call for one that has ended
+    /// must not reach the next: with another session signed in, it is `NotSignedIn` and
+    /// nothing is done. With none, there is nothing left to do.
+    pub async fn logout_session(&self, session_id: SessionId) -> Result<(), CoreError> {
+        let session = self.session.lock().await;
+        if session
+            .as_ref()
+            .is_some_and(|s| s.stored.session_id != session_id)
+        {
+            return Err(CoreError::NotSignedIn);
+        }
+        self.end_and_revoke(session).await
+    }
+    async fn end_and_revoke(
+        &self,
+        mut session: MutexGuard<'_, Option<Session>>,
+    ) -> Result<(), CoreError> {
         let current = self.sign_out(&mut session).await;
         drop(session);
         let Some(current) = current else {

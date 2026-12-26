@@ -1,5 +1,6 @@
 import 'package:relay/bridge/generated/api/account.dart';
 import 'package:relay/bridge/generated/api/chat.dart';
+import 'package:relay/bridge/generated/api/draft.dart';
 import 'package:relay/bridge/generated/frb_generated.dart';
 
 class FakeRustLibApi implements RustLibApi {
@@ -32,7 +33,7 @@ class FakeRustLibApi implements RustLibApi {
     required String newPassword,
   })?
   onResetPassword;
-  Future<void> Function()? onLogout;
+  Future<void> Function({required String sessionId})? onLogout;
   Future<Identity> Function()? onWhoami;
   Future<List<Device>> Function()? onListDevices;
   Future<void> Function({required String id})? onRevokeDevice;
@@ -40,6 +41,21 @@ class FakeRustLibApi implements RustLibApi {
   Future<ChatOpenOutcome> Function()? onChatOpenOutcome;
   Future<void> Function({required String dataDir, required List<int> dbKey})?
   onChatConfigure;
+  Future<OpenedDraft> Function({required String conversationId})? onDraftOpen;
+  Future<DraftSaveResult> Function({
+    required String conversationId,
+    required BigInt ticket,
+    required String text,
+    required bool leaving,
+  })?
+  onDraftSave;
+  Future<DraftSendResult> Function({
+    required String conversationId,
+    required BigInt ticket,
+    required String sendId,
+    required String text,
+  })?
+  onDraftSend;
 
   @override
   Future<void> crateApiAccountAccountForgotPassword({required String email}) =>
@@ -55,7 +71,8 @@ class FakeRustLibApi implements RustLibApi {
   }) => onLogin!(handle: handle, password: password);
 
   @override
-  Future<void> crateApiAccountAccountLogout() => onLogout!();
+  Future<void> crateApiAccountAccountLogout({required String sessionId}) =>
+      onLogout!(sessionId: sessionId);
 
   @override
   Future<User> crateApiAccountAccountLookup({required String handle}) =>
@@ -119,6 +136,37 @@ class FakeRustLibApi implements RustLibApi {
     required String dataDir,
     required List<int> dbKey,
   }) => onChatConfigure!(dataDir: dataDir, dbKey: dbKey);
+
+  @override
+  Future<OpenedDraft> crateApiDraftDraftOpen({
+    required String conversationId,
+  }) => onDraftOpen!(conversationId: conversationId);
+
+  @override
+  Future<DraftSaveResult> crateApiDraftDraftSave({
+    required String conversationId,
+    required BigInt ticket,
+    required String text,
+    required bool leaving,
+  }) => onDraftSave!(
+    conversationId: conversationId,
+    ticket: ticket,
+    text: text,
+    leaving: leaving,
+  );
+
+  @override
+  Future<DraftSendResult> crateApiDraftDraftSend({
+    required String conversationId,
+    required BigInt ticket,
+    required String sendId,
+    required String text,
+  }) => onDraftSend!(
+    conversationId: conversationId,
+    ticket: ticket,
+    sendId: sendId,
+    text: text,
+  );
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
