@@ -59,6 +59,26 @@ void main() {
     );
   });
 
+  testWidgets('the screen says what is removed and what stays (UID-026)', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      relayTestApp(
+        DeleteAccountScreen(onDelete: FakeAuthRepository().deleteAccount),
+      ),
+    );
+    for (final part in [
+      'Your password, sessions, devices and their notification details are '
+          'removed, and unsent text on this phone too.',
+      'others see "Message deleted" from "Deleted user"',
+      'The server keeps your sent messages hidden; they are not erased '
+          'automatically.',
+      "This can't be undone.",
+    ]) {
+      expect(find.textContaining(part), findsOneWidget);
+    }
+  });
+
   testWidgets('the action is disabled and announces progress while waiting', (
     tester,
   ) async {

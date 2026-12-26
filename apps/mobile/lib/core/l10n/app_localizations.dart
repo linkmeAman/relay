@@ -442,7 +442,7 @@ abstract class AppLocalizations {
   /// Consequences of deleting an account.
   ///
   /// In en, this message translates to:
-  /// **'Your account and sign-in are removed at once on all your devices. Unsent text on this phone is removed too.\n\nYour messages are hidden from the people you wrote with, who see \"Deleted user\". Messages they already have on another copy of the app can\'t be recalled.\n\nYour username and email can be used again for a new account.\n\nThis can\'t be undone.'**
+  /// **'You are signed out at once on all your devices. Your password, sessions, devices and their notification details are removed, and unsent text on this phone too.\n\nIn your chats, others see \"Message deleted\" from \"Deleted user\". The server keeps your sent messages hidden; they are not erased automatically. Messages already on another copy of the app can\'t be recalled.\n\nYour username and email can be used again for a new account.\n\nThis can\'t be undone.'**
   String get deleteAccountExplanation;
 
   /// Password field error after a refused deletion.
