@@ -2967,6 +2967,7 @@ mod tests {
             peer: relay_protocol::http::ConversationPeer {
                 user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
                 handle: "peer".into(),
+                deleted: false,
             },
             last_sequence: relay_domain::SequenceNumber(1),
             last_read_sequence: None,

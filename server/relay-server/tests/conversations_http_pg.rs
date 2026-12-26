@@ -642,6 +642,83 @@ fn assert_summary_cursors(
 }
 
 #[tokio::test]
+async fn summary_reports_deleted_peer() {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let config =
+        DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
+    let pool = postgres::connect_pool(&config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+    let alice = user(&pool, "summary_alice").await;
+    let bob = user(&pool, "summary_bob").await;
+    let (address, tokens, cancel, server) = setup_cursor_test_server(&pool, &[alice]).await;
+    let token = &tokens[0];
+    let (status, opened) = request(
+        address,
+        Some(token),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"summary_bob"}"#,
+    )
+    .await;
+    assert_eq!(status, 201);
+    assert!(opened["conversation"]["peer"].get("deleted").is_none());
+    let id = opened["conversation"]["id"].as_str().unwrap();
+    assert_eq!(opened["conversation"]["last_sequence"], 0);
+    common::delete_user(&pool, bob).await.unwrap();
+    let (status, list) = request(address, Some(token), "GET", "/v1/conversations", "").await;
+    assert_eq!(status, 200);
+    let (status, single) = request(
+        address,
+        Some(token),
+        "GET",
+        &format!("/v1/conversations/{id}"),
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let summary = &single["conversation"];
+    assert_eq!(&list["conversations"][0], summary);
+    assert_eq!(summary["id"], id);
+    assert_eq!(summary["last_sequence"], 0);
+    assert_eq!(summary["peer"]["user_id"], bob.0.to_string());
+    assert_eq!(summary["peer"]["handle"], bob.0.simple().to_string());
+    assert_eq!(summary["peer"]["deleted"], true);
+    let (status, _) = request(
+        address,
+        Some(token),
+        "GET",
+        &format!("/v1/users/by-handle/{}", bob.0.simple()),
+        "",
+    )
+    .await;
+    assert_eq!(status, 404);
+    let replacement = user(&pool, "summary_bob").await;
+    let (status, lookup) = request(
+        address,
+        Some(token),
+        "GET",
+        "/v1/users/by-handle/summary_bob",
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(lookup["user_id"], replacement.0.to_string());
+    assert_ne!(replacement, bob);
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn summary_receipt_cursors_on_open_and_list() {
     let container = Postgres::default()
         .with_tag("17-alpine")

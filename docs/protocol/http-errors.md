@@ -59,3 +59,5 @@ never verifies a pending account.
 This catalogue is implemented by `relay_server::transport::http::error::ApiError` and the
 `ApiJson` extractor (`transport::http::extract`), which maps every body-parsing rejection to
 `invalid_request`.
+
+A deleted account cannot be resolved by handle, including its placeholder; these lookups return `404 not_found`.

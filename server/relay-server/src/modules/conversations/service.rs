@@ -702,6 +702,7 @@ mod http_service_tests {
                 id: row.id,
                 peer_user_id: if caller == user(1) { user(2) } else { user(1) },
                 peer_handle: if caller == user(1) { "bob" } else { "alice" }.into(),
+                peer_deleted: false,
                 last_sequence: 0,
                 last_read_sequence: Some(0),
                 peer_delivered_sequence: Some(0),

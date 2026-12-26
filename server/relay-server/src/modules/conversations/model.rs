@@ -38,6 +38,7 @@ pub struct ConversationSummary {
     pub id: ConversationId,
     pub peer_user_id: UserId,
     pub peer_handle: String,
+    pub peer_deleted: bool,
     pub activity_at: OffsetDateTime,
     pub last_sequence: i64,
     pub last_read_sequence: Option<i64>,

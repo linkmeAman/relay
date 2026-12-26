@@ -1130,6 +1130,7 @@ impl ChatApi for EmptyConversation {
                 peer: ConversationPeer {
                     user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
                     handle: "peer".into(),
+                    deleted: false,
                 },
                 last_sequence: relay_domain::SequenceNumber(0),
                 last_read_sequence: None,
@@ -2250,6 +2251,7 @@ fn test_conversation(n: u8) -> ConversationSummary {
         peer: ConversationPeer {
             user_id: "00000000-0000-0000-0000-000000000099".parse().unwrap(),
             handle: format!("peer{n}"),
+            deleted: false,
         },
         last_sequence: relay_domain::SequenceNumber(1),
         last_read_sequence: None,

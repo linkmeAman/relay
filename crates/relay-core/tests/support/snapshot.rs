@@ -114,6 +114,7 @@ fn conversation(n: u8) -> ConversationSummary {
         peer: ConversationPeer {
             user_id: peer(),
             handle: format!("peer{n}"),
+            deleted: false,
         },
         last_sequence: SequenceNumber(3),
         last_read_sequence: None,

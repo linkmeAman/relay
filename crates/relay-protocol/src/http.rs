@@ -379,13 +379,20 @@ pub struct DirectConversationRequest {
     pub handle: String,
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 /// Peer identity summary embedded in a direct `ConversationSummary`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationPeer {
     /// Peer account UUID.
     pub user_id: UserId,
-    /// Peer verified handle.
+    /// Peer handle, or a placeholder when the account is deleted.
     pub handle: String,
+    /// Whether the peer is known to be deleted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deleted: bool,
 }
 
 /// The caller's contact stops and whether new blocks are available.
@@ -914,6 +921,9 @@ mod tests {
         round_trip::<ConversationListResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/conversation_list_response_with_cursors.json"
         ));
+        round_trip::<DirectConversationResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/conversation_deleted_peer_response.json"
+        ));
         round_trip::<ConversationMessagesResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/conversation_messages_response.json"
         ));
@@ -930,6 +940,38 @@ mod tests {
         round_trip::<BlockedPeopleResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/blocked_people_response_with_cursor.json"
         ));
+    }
+
+    #[test]
+    fn summary_live_peer_and_old_wire() {
+        #[derive(Deserialize)]
+        struct LegacyPeer {
+            user_id: UserId,
+            handle: String,
+        }
+        let fixture = include_str!(
+            "../../../docs/protocol/fixtures/http/conversation_deleted_peer_response.json"
+        );
+        let mut value: Value = serde_json::from_str(fixture).unwrap();
+        let legacy: LegacyPeer =
+            serde_json::from_value(value["conversation"]["peer"].clone()).unwrap();
+        assert_eq!(legacy.user_id.to_string().replace('-', ""), legacy.handle);
+        let deleted: DirectConversationResponse = serde_json::from_value(value.clone()).unwrap();
+        assert!(deleted.conversation.peer.deleted);
+        value["conversation"]["peer"]["deleted"] = json!(false);
+        let live: DirectConversationResponse = serde_json::from_value(value.clone()).unwrap();
+        assert!(!live.conversation.peer.deleted);
+        assert!(
+            serde_json::to_value(&live).unwrap()["conversation"]["peer"]
+                .get("deleted")
+                .is_none()
+        );
+        value["conversation"]["peer"]
+            .as_object_mut()
+            .unwrap()
+            .remove("deleted");
+        let old: DirectConversationResponse = serde_json::from_value(value).unwrap();
+        assert!(!old.conversation.peer.deleted);
     }
 
     #[test]

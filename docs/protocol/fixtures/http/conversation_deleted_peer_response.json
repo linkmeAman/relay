@@ -1,0 +1,21 @@
+{
+  "conversation": {
+    "id": "019b0000-0000-7000-8000-000000000100",
+    "kind": "direct",
+    "peer": {
+      "user_id": "019b0000-0000-7000-8000-000000000010",
+      "handle": "019b0000000070008000000000000010",
+      "deleted": true
+    },
+    "last_sequence": 5,
+    "last_read_sequence": 2,
+    "peer_delivered_sequence": 4,
+    "peer_read_sequence": 3,
+    "created_at": "2026-12-08T12:00:00Z",
+    "contact_state": {
+      "blocked_by_me": true,
+      "ended_by_me": false,
+      "can_block": false
+    }
+  }
+}
