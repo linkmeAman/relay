@@ -10,14 +10,18 @@ must carry the `compat` label and document its impact on deployed clients
 
 ## Memes availability (ADR-065, ADR-069)
 
-`GET /v1/matching/status` requires a bearer token and returns `{ "available": true }` only when the switch is on and the account is listed. Otherwise it returns `{ "available": false }`, without a reason. When the switch is on and the caller has an open membership (including when `available` is `false` for an unlisted or delisted account), the response also includes `"membership_id": "<uuid>"`; otherwise `membership_id` is omitted. A storage failure on status returns an error (`500 internal`), not an absent `membership_id`. Unknown fields are ignored. Status is limited to 60 requests per minute per account. The gate covers `/v1/matching` and every path beneath `/v1/matching/`, including unimplemented paths. Other than `GET /v1/matching/status`, they require authentication and return `403 matching_unavailable` when the switch is off or the account is unlisted. `DELETE /v1/matching/membership/{id}` is a taste-data route: it requires the global switch to be on (`RELAY_MATCHING`), not list membership. `POST /v1/matching/membership` is not a taste-data route even when `adult` is `false`.
+`GET /v1/matching/status` requires a bearer token and returns `{ "available": true }` only when the switch is on and the account is listed. Otherwise it returns `{ "available": false }`, without a reason. When the switch is on and the caller has an open membership (including when `available` is `false` for an unlisted or delisted account), the response also includes `"membership_id": "<uuid>"`; otherwise `membership_id` is omitted. While that membership has an open introduction, the response also includes `"introduction_id": "<uuid>"`, so that somebody who was taken off the list can still report it; it says nothing else about the introduction. A storage failure on status returns an error (`500 internal`), not an absent ID. Unknown fields are ignored. Status is limited to 60 requests per minute per account. The gate covers `/v1/matching` and every path beneath `/v1/matching/`, including unimplemented paths. Other than `GET /v1/matching/status`, they require authentication and return `403 matching_unavailable` when the switch is off or the account is unlisted. `DELETE /v1/matching/membership/{id}` and `POST /v1/matching/introductions/{id}/report` are taste-data routes: they require the global switch to be on (`RELAY_MATCHING`), not list membership. `POST /v1/matching/membership` is not a taste-data route even when `adult` is `false`.
 
 Example (`GET /v1/matching/status`):
 ```json
-{ "available": true, "membership_id": "019b0000-0000-7000-8000-000000000101" }
+{ "available": true, "membership_id": "019b0000-0000-7000-8000-000000000101", "introduction_id": "019b0000-0000-7000-8000-000000000301" }
 ```
 
 ## Memes membership, cards and answers (ADR-064, ADR-065, ADR-069)
+
+`GET /v1/matching/pictures/{hash}` requires a bearer token and a 64-character lowercase hexadecimal hash. A successful response contains the picture bytes, `Content-Type: image/webp` or `image/jpeg`, and `Cache-Control: private, max-age=31536000, immutable`. An invalid hash returns `400`; an unavailable picture returns `404` without cache headers. The limit is 300 requests per minute per account.
+
+Example: `GET /v1/matching/pictures/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` returns `200` with `Content-Type: image/webp` and the picture bytes.
 
 All routes under `/v1/matching/membership*` require a bearer token (user and device come only from the token) and enforce a 32 KB request body limit. Unknown wire enum values and malformed inputs return `400 invalid_request` without repeating user input. Per-account rolling limits: reads (`GET membership`, `GET cards`, `GET answers`) 120/min; changes (`PUT profile`, `PUT paused`, `PUT introductions`, `DELETE membership`) 30/min; answers (`PUT answers`) 60/min; joining (`POST membership`) 10/hr.
 
@@ -121,6 +125,44 @@ All routes under `/v1/matching/membership*` require a bearer token (user and dev
   Response:
   ```json
   { "results": [{ "card_id": "019b0000-0000-7000-8000-000000000201", "status": "saved" }] }
+  ```
+
+## Introductions (ADR-065, ADR-069)
+
+These routes require a bearer token and enforce a 32 KB request body limit. Unknown wire enum values and malformed inputs return `400 invalid_request` without repeating user input. An introduction that is foreign or unknown is always the same `404 not_found`; so is the reply to a closed one. A closed introduction can still be reported until the clean-up removes it. Per-account rolling limits: `GET introduction` 60/min, `PUT reply` 30/min, `POST report` 30/min.
+
+- `GET /v1/matching/introduction` (`200`, `404 not_found` without an open membership): exactly one of `introduction` and `reason` is set. `reason` is `switched_off`, `not_enough_answers` or `waiting`. `shared` holds up to three memes both people liked, `reply` is the caller's own answer (`interested`, `not_now` or `null`), and `conversation_id` appears once both were interested. Nothing tells the caller about the other person's answer before that.
+  ```json
+  {
+    "introduction": {
+      "id": "019b0000-0000-7000-8000-000000000301",
+      "nickname": "sam",
+      "shared": [{ "id": "019b0000-0000-7000-8000-000000000201", "position": 1, "description": "cat at desk", "picture": "0000000000000000000000000000000000000000000000000000000000000001" }],
+      "closes_at": "2026-12-31T18:00:00Z",
+      "reply": null
+    },
+    "reason": null
+  }
+  ```
+  Without an introduction:
+  ```json
+  { "introduction": null, "reason": "waiting" }
+  ```
+
+- `PUT /v1/matching/introductions/{id}/reply` (`200`, `404 not_found`, `400 invalid_request`): the answer can be changed until there is a match or the introduction closes. `matched: false` never says why. After a match the same chat is returned whatever is sent; it is an ordinary direct conversation in both people's lists.
+  Request:
+  ```json
+  { "reply": "interested" }
+  ```
+  Response:
+  ```json
+  { "matched": true, "conversation_id": "019b0000-0000-7000-8000-000000000401" }
+  ```
+
+- `POST /v1/matching/introductions/{id}/report` (`204` including repeats, `404 not_found`, `400 invalid_request`; taste-data route allowed without list membership): `reason` is `spam`, `harassment`, `underage`, `sexual`, `threat` or `other`. When blocking is available (`RELAY_CONTACT_STOPS`), it also blocks the other person. The first report counts; a repeat changes nothing. Empty response body (`204 No Content`).
+  Request:
+  ```json
+  { "reason": "harassment" }
   ```
 
 ## Safety polling (`ADR-057`, `BE-027`)

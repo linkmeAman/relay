@@ -1271,8 +1271,12 @@ mod tests {
 
 mod contact_stops_routes;
 mod conversation_routes;
+mod taste_meeting_routes;
+mod taste_picture_routes;
 mod taste_routes;
 pub use contact_stops_routes::ContactStopsApi;
+pub use taste_meeting_routes::{IntroductionApi, ReportApi, meeting_router};
+pub use taste_picture_routes::picture_router;
 pub use taste_routes::TasteApi;
 
 pub fn contact_stops_router<P: AuthPorts, C: ContactStopsApi>(

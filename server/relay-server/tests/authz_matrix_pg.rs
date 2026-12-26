@@ -4,8 +4,11 @@
 //! Every conversation-scoped HTTP route and both WebSocket operations are exercised with a
 //! member, a non-member, a revoked device and a deleted user. The non-member rows also cover
 //! requests a client UI would never send (a known conversation id, another user's device id).
+//! The Memes routes are exercised with every kind of caller of ADR-069.
 
 mod common;
+#[path = "common/taste_meeting.rs"]
+mod taste_meeting;
 
 use std::{sync::Arc, time::Duration};
 
@@ -40,7 +43,7 @@ use relay_server::{
         messaging::{ContentType, MessageBody, MessagingService, SendCommand},
         receipts::ReceiptsService,
         sync::SyncService,
-        taste::{AdultAnswer, JoinOutcome, Profile as TasteProfile, TasteService},
+        taste::{AdultAnswer, JoinOutcome, PictureService, Profile as TasteProfile, TasteService},
         users::{Handle, UserService},
     },
     transport::{
@@ -692,6 +695,8 @@ async fn authz_matrix_matching_routes_per_operation() {
     let removed = insert_user(&pool, "taste_removed").await;
     let revoked = insert_user(&pool, "taste_revoked").await;
     let deleted = insert_user(&pool, "taste_deleted").await;
+    let third = insert_user(&pool, "taste_third").await;
+    let fourth = insert_user(&pool, "taste_fourth").await;
 
     let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
     let keys = TokenKeyring::new(
@@ -759,16 +764,30 @@ async fn authz_matrix_matching_routes_per_operation() {
         panic!("expected removed user to join");
     };
 
-    let card_id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO taste_cards (id, position, language, description, picture_hash, rights_record)
-         VALUES ($1, 1, 'en', 'card', $2, 'rights')",
+    let card_id = taste_meeting::card(&pool, 1, 7, "image/webp", b"picture", false).await;
+    let introduction = taste_meeting::introduce(
+        &pool,
+        1,
+        [(listed, listed_member.id), (removed, removed_member.id)].map(|(user, id)| {
+            taste_meeting::Member {
+                user,
+                id,
+                nickname: "member",
+            }
+        }),
+        &[card_id],
     )
-    .bind(card_id)
-    .bind(&[7_u8; 32][..])
-    .execute(&pool)
-    .await
-    .unwrap();
+    .await;
+    let foreign_introduction = taste_meeting::introduce(
+        &pool,
+        2,
+        [
+            taste_meeting::member(&pool, third, "third").await,
+            taste_meeting::member(&pool, fourth, "fourth").await,
+        ],
+        &[card_id],
+    )
+    .await;
 
     let registry = ConnectionRegistry::default();
     let auth = Arc::new(AuthService::new(
@@ -791,9 +810,25 @@ async fn authz_matrix_matching_routes_per_operation() {
             _ => None,
         })
         .unwrap();
+        let introductions = taste_meeting::introductions(&matching_pool, state.matching.clone());
+        state = state.with_introductions(introductions.clone());
         let mut app = http::router(state.clone());
         if enabled {
-            app = app.merge(http::taste_router(state.clone(), Arc::clone(&taste)));
+            app = app
+                .merge(http::taste_router(state.clone(), Arc::clone(&taste)))
+                .merge(http::picture_router(
+                    state.clone(),
+                    Arc::new(PictureService::new(
+                        PgUnitOfWork::new(matching_pool.clone()),
+                        PgTasteRepository,
+                    )),
+                ))
+                .merge(http::meeting_router(
+                    state.clone(),
+                    introductions,
+                    taste_meeting::introductions(&pool, state.matching.clone()),
+                    taste_meeting::reports(&pool),
+                ));
         }
         let router = http::apply_matching_gate(app, state);
         let cancel = cancel.clone();
@@ -839,7 +874,7 @@ async fn authz_matrix_matching_routes_per_operation() {
     })
     .to_string();
 
-    let routes_for = |id: Uuid| {
+    let routes_for = |id: Uuid, introduction: Uuid| {
         [
             ("GET", "/v1/matching/status".to_owned(), String::new()),
             ("GET", "/v1/matching/membership".to_owned(), String::new()),
@@ -879,12 +914,30 @@ async fn authz_matrix_matching_routes_per_operation() {
                 put_answers_body.clone(),
             ),
             (
+                "GET",
+                format!("/v1/matching/pictures/{}", "07".repeat(32)),
+                String::new(),
+            ),
+            ("GET", "/v1/matching/introduction".to_owned(), String::new()),
+            (
+                "PUT",
+                format!("/v1/matching/introductions/{introduction}/reply"),
+                json!({"reply": "not_now"}).to_string(),
+            ),
+            (
+                "POST",
+                format!("/v1/matching/introductions/{introduction}/report"),
+                json!({"reason": "spam"}).to_string(),
+            ),
+            (
                 "DELETE",
                 format!("/v1/matching/membership/{id}"),
                 String::new(),
             ),
         ]
     };
+    // Leaving and reporting work without being on the list (ADR-069).
+    let taste_data = |method: &str, path: &str| method == "DELETE" || path.ends_with("/report");
 
     // 1. No token, invalid token, revoked device, deleted account -> 401 on every route.
     for (label, token) in [
@@ -893,14 +946,14 @@ async fn authz_matrix_matching_routes_per_operation() {
         ("revoked_device", Some(revoked_token.as_str())),
         ("deleted_user", Some(deleted_token.as_str())),
     ] {
-        for (method, path, body) in routes_for(listed_member.id) {
+        for (method, path, body) in routes_for(listed_member.id, introduction) {
             let (status, resp) = http_request(active_addr, token, method, &path, &body).await;
             assert_eq!(status, 401, "{label} {method} {path}: {resp}");
             assert_eq!(json_code(&resp), "unauthorized");
         }
     }
 
-    // 2. Switch off -> status returns available:false without membership_id; all other routes 403.
+    // 2. Switch off -> status returns available:false and no ID; all other routes 403.
     let (status, resp) = http_request(
         off_addr,
         Some(&listed_token),
@@ -914,18 +967,23 @@ async fn authz_matrix_matching_routes_per_operation() {
         serde_json::from_str::<Value>(&resp).unwrap(),
         json!({"available": false})
     );
-    for (method, path, body) in routes_for(listed_member.id).into_iter().skip(1).chain([(
-        "POST",
-        "/v1/matching/membership".to_owned(),
-        join_refused.clone(),
-    )]) {
+    for (method, path, body) in routes_for(listed_member.id, introduction)
+        .into_iter()
+        .skip(1)
+        .chain([(
+            "POST",
+            "/v1/matching/membership".to_owned(),
+            join_refused.clone(),
+        )])
+    {
         let (status, resp) =
             http_request(off_addr, Some(&listed_token), method, &path, &body).await;
         assert_eq!(status, 403, "switch_off {method} {path}: {resp}");
         assert_eq!(json_code(&resp), "matching_unavailable");
     }
 
-    // 3. Unlisted account -> status available:false, DELETE is a taste-data route (404 for foreign id),
+    // 3. Unlisted account -> status available:false, leaving and reporting are taste-data routes
+    //    (404 for foreign ids),
     //    every other route (including POST with adult:false) is 403 matching_unavailable.
     let (status, resp) = http_request(
         active_addr,
@@ -940,19 +998,18 @@ async fn authz_matrix_matching_routes_per_operation() {
         serde_json::from_str::<Value>(&resp).unwrap(),
         json!({"available": false})
     );
-    let (status, resp) = http_request(
-        active_addr,
-        Some(&unlisted_token),
-        "DELETE",
-        &format!("/v1/matching/membership/{}", listed_member.id),
-        "",
-    )
-    .await;
-    assert_eq!(status, 404, "unlisted delete foreign: {resp}");
-    assert_eq!(json_code(&resp), "not_found");
-    for (method, path, body) in routes_for(listed_member.id)
+    for (method, path, body) in routes_for(listed_member.id, introduction)
         .into_iter()
-        .filter(|(m, p, _)| *m != "DELETE" && p != "/v1/matching/status")
+        .filter(|(m, p, _)| taste_data(m, p))
+    {
+        let (status, resp) =
+            http_request(active_addr, Some(&unlisted_token), method, &path, &body).await;
+        assert_eq!(status, 404, "unlisted foreign {method} {path}: {resp}");
+        assert_eq!(json_code(&resp), "not_found");
+    }
+    for (method, path, body) in routes_for(listed_member.id, introduction)
+        .into_iter()
+        .filter(|(m, p, _)| !taste_data(m, p) && p != "/v1/matching/status")
         .chain([(
             "POST",
             "/v1/matching/membership".to_owned(),
@@ -965,8 +1022,9 @@ async fn authz_matrix_matching_routes_per_operation() {
         assert_eq!(json_code(&resp), "matching_unavailable");
     }
 
-    // 4. Removed-with-data account -> status reveals open membership_id while available:false;
-    //    all non-DELETE routes (incl. POST adult:false) are 403; DELETE succeeds (204) and clears it.
+    // 4. Removed-with-data account -> status reveals the open membership and introduction while
+    //    available:false; every route but leaving and reporting (incl. POST adult:false) is 403;
+    //    both succeed (204), and leaving clears the status.
     let (status, resp) = http_request(
         active_addr,
         Some(&removed_token),
@@ -978,11 +1036,12 @@ async fn authz_matrix_matching_routes_per_operation() {
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&resp).unwrap(),
-        json!({"available": false, "membership_id": removed_member.id})
+        json!({"available": false, "membership_id": removed_member.id,
+            "introduction_id": introduction})
     );
-    for (method, path, body) in routes_for(removed_member.id)
+    for (method, path, body) in routes_for(removed_member.id, introduction)
         .into_iter()
-        .filter(|(m, p, _)| *m != "DELETE" && p != "/v1/matching/status")
+        .filter(|(m, p, _)| !taste_data(m, p) && p != "/v1/matching/status")
         .chain([("POST", "/v1/matching/membership".to_owned(), join_refused)])
     {
         let (status, resp) =
@@ -990,15 +1049,14 @@ async fn authz_matrix_matching_routes_per_operation() {
         assert_eq!(status, 403, "removed {method} {path}: {resp}");
         assert_eq!(json_code(&resp), "matching_unavailable");
     }
-    let (status, _) = http_request(
-        active_addr,
-        Some(&removed_token),
-        "DELETE",
-        &format!("/v1/matching/membership/{}", removed_member.id),
-        "",
-    )
-    .await;
-    assert_eq!(status, 204);
+    for (method, path, body) in routes_for(removed_member.id, introduction)
+        .into_iter()
+        .filter(|(m, p, _)| taste_data(m, p))
+    {
+        let (status, resp) =
+            http_request(active_addr, Some(&removed_token), method, &path, &body).await;
+        assert_eq!(status, 204, "removed {method} {path}: {resp}");
+    }
     let (status, resp) = http_request(
         active_addr,
         Some(&removed_token),
@@ -1013,27 +1071,47 @@ async fn authz_matrix_matching_routes_per_operation() {
         json!({"available": false})
     );
 
-    // 5. Listed account -> every route succeeds in order, and foreign IDs return 404.
-    for (method, path, body) in routes_for(removed_member.id)
-        .into_iter()
-        .filter(|(m, p, _)| !(*m == "GET" && p == "/v1/matching/status") && !(*m == "POST"))
-    {
+    // 5. Listed account -> routes without an ID answer for the caller, foreign IDs return 404,
+    //    and every route succeeds in order with the caller's own IDs.
+    let foreign_ids = [removed_member.id, foreign_introduction].map(|id| id.to_string());
+    for (method, path, body) in routes_for(removed_member.id, foreign_introduction) {
         let (status, resp) =
             http_request(active_addr, Some(&listed_token), method, &path, &body).await;
-        if method == "GET" && path == "/v1/matching/membership" {
-            assert_eq!(status, 200, "listed own membership: {resp}");
-            let body: Value = serde_json::from_str(&resp).unwrap();
-            assert_eq!(body["membership"]["id"], listed_member.id.to_string());
-            assert_eq!(body["newest"], listed_member.id.to_string());
-        } else {
+        if foreign_ids.iter().any(|id| path.contains(id)) {
             assert_eq!(status, 404, "listed foreign/closed {method} {path}: {resp}");
             assert_eq!(json_code(&resp), "not_found");
+            continue;
+        }
+        assert_eq!(status, 200, "listed own {method} {path}: {resp}");
+        if path.starts_with("/v1/matching/pictures/") {
+            assert_eq!(resp, "picture");
+            continue;
+        }
+        let body: Value = serde_json::from_str(&resp).unwrap();
+        match (method, path.as_str()) {
+            ("GET", "/v1/matching/status") => assert_eq!(
+                body,
+                json!({"available": true, "membership_id": listed_member.id,
+                    "introduction_id": introduction})
+            ),
+            ("GET", "/v1/matching/membership") => {
+                assert_eq!(body["membership"]["id"], listed_member.id.to_string());
+                assert_eq!(body["newest"], listed_member.id.to_string());
+            }
+            ("POST", "/v1/matching/membership") => {
+                assert_eq!(body["outcome"], "joined");
+                assert_eq!(body["membership"]["id"], listed_member.id.to_string());
+            }
+            ("GET", "/v1/matching/introduction") => {
+                assert_eq!(body["introduction"]["id"], introduction.to_string());
+            }
+            _ => panic!("route without an expected answer: {method} {path}"),
         }
     }
-    for (method, path, body) in routes_for(listed_member.id) {
+    for (method, path, body) in routes_for(listed_member.id, introduction) {
         let (status, resp) =
             http_request(active_addr, Some(&listed_token), method, &path, &body).await;
-        let expected = if method == "DELETE" { 204 } else { 200 };
+        let expected = if taste_data(method, &path) { 204 } else { 200 };
         assert_eq!(status, expected, "listed {method} {path}: {resp}");
     }
 

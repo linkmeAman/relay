@@ -105,6 +105,10 @@ pub struct HttpRateLimits {
     taste_leaves: WindowLimiter<relay_domain::UserId>,
     taste_answers: WindowLimiter<relay_domain::UserId>,
     taste_joins: WindowLimiter<relay_domain::UserId>,
+    taste_pictures: WindowLimiter<relay_domain::UserId>,
+    taste_introduction: WindowLimiter<relay_domain::UserId>,
+    taste_replies: WindowLimiter<relay_domain::UserId>,
+    taste_reports: WindowLimiter<relay_domain::UserId>,
 }
 
 /// The production limits: [`LOGIN_RATE`], [`REGISTRATION_RATE`], [`WS_CONNECT_RATE`].
@@ -164,6 +168,26 @@ impl HttpRateLimits {
             ),
             taste_joins: WindowLimiter::new(
                 Window::new(10, Duration::from_secs(60 * 60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            taste_pictures: WindowLimiter::new(
+                Window::new(300, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            taste_introduction: WindowLimiter::new(
+                Window::new(60, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            taste_replies: WindowLimiter::new(
+                Window::new(30, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            taste_reports: WindowLimiter::new(
+                Window::new(30, Duration::from_secs(60)),
                 MAX_TRACKED_KEYS,
                 now,
             ),
@@ -226,6 +250,22 @@ impl HttpRateLimits {
     /// Counts a join request (`POST` membership) for the caller.
     pub fn check_taste_join(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
         self.taste_joins.check(user).map_err(limited)
+    }
+
+    pub fn check_taste_picture(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.taste_pictures.check(user).map_err(limited)
+    }
+
+    pub fn check_taste_introduction(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.taste_introduction.check(user).map_err(limited)
+    }
+
+    pub fn check_taste_reply(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.taste_replies.check(user).map_err(limited)
+    }
+
+    pub fn check_taste_report(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.taste_reports.check(user).map_err(limited)
     }
 
     /// Counts one WebSocket connect from `peer`, before any auth work (`SEC-021`).
@@ -371,6 +411,10 @@ pub(super) mod tests {
             (HttpRateLimits::check_taste_leave, 30, 60),
             (HttpRateLimits::check_taste_answer, 60, 60),
             (HttpRateLimits::check_taste_join, 10, 3_600),
+            (HttpRateLimits::check_taste_picture, 300, 60),
+            (HttpRateLimits::check_taste_introduction, 60, 60),
+            (HttpRateLimits::check_taste_reply, 30, 60),
+            (HttpRateLimits::check_taste_report, 30, 60),
         ] {
             clock.store(base, Ordering::SeqCst);
             for _ in 0..count {
