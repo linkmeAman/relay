@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_answers (membership_id, card_id, answer, tone, answered_at) VALUES ($1, $2, $3, $4, now()) ON CONFLICT (membership_id, card_id) DO UPDATE SET answer = EXCLUDED.answer, tone = EXCLUDED.tone, answered_at = EXCLUDED.answered_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fcf0ba5dc218d3d210a36b02425cae6518125bbb57935bb51d965a6af56125ce"
+}

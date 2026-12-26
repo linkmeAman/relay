@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, nickname, city, language, intent, humour_tags, introductions_enabled, paused, generation FROM taste_memberships WHERE user_id = $1 AND left_at IS NULL",
+  "query": "SELECT id, nickname, city, language, intent, humour_tags, consent_version, introductions_enabled, paused, generation FROM taste_memberships WHERE user_id = $1 AND left_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,17 @@
       },
       {
         "ordinal": 6,
+        "name": "consent_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "consent_version"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "introductions_enabled",
         "type_info": "Bool",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "paused",
         "type_info": "Bool",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "generation",
         "type_info": "Int8",
         "origin": {
@@ -117,8 +128,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "e3bb9eab1227769e063afd403add5913186c0ac2cb8fe9d9c7120d31ed43a2e1"
+  "hash": "b2063b58fb78a33a43306b5ebdcbf549f53e45d72cd34c972703d29b3bc907ac"
 }

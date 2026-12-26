@@ -100,6 +100,11 @@ pub struct HttpRateLimits {
     ws_connect: WindowLimiter<PeerIp>,
     contact_stops: WindowLimiter<relay_domain::UserId>,
     matching_status: WindowLimiter<relay_domain::UserId>,
+    taste_reads: WindowLimiter<relay_domain::UserId>,
+    taste_changes: WindowLimiter<relay_domain::UserId>,
+    taste_leaves: WindowLimiter<relay_domain::UserId>,
+    taste_answers: WindowLimiter<relay_domain::UserId>,
+    taste_joins: WindowLimiter<relay_domain::UserId>,
 }
 
 /// The production limits: [`LOGIN_RATE`], [`REGISTRATION_RATE`], [`WS_CONNECT_RATE`].
@@ -134,6 +139,31 @@ impl HttpRateLimits {
             ),
             matching_status: WindowLimiter::new(
                 Window::new(60, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            taste_reads: WindowLimiter::new(
+                Window::new(120, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            taste_changes: WindowLimiter::new(
+                Window::new(30, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            taste_leaves: WindowLimiter::new(
+                Window::new(30, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            taste_answers: WindowLimiter::new(
+                Window::new(60, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            taste_joins: WindowLimiter::new(
+                Window::new(10, Duration::from_secs(60 * 60)),
                 MAX_TRACKED_KEYS,
                 now,
             ),
@@ -171,6 +201,31 @@ impl HttpRateLimits {
     /// Counts a status request for the authenticated account.
     pub fn check_matching_status(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
         self.matching_status.check(user).map_err(limited)
+    }
+
+    /// Counts a taste read request (`GET` membership, cards, answers) for the caller.
+    pub fn check_taste_read(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.taste_reads.check(user).map_err(limited)
+    }
+
+    /// Counts a taste membership change (`PUT` profile/paused/introductions).
+    pub fn check_taste_change(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.taste_changes.check(user).map_err(limited)
+    }
+
+    /// Counts a leave request independently of joins and other changes.
+    pub fn check_taste_leave(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.taste_leaves.check(user).map_err(limited)
+    }
+
+    /// Counts an answer upload batch (`PUT` answers) for the caller.
+    pub fn check_taste_answer(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.taste_answers.check(user).map_err(limited)
+    }
+
+    /// Counts a join request (`POST` membership) for the caller.
+    pub fn check_taste_join(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.taste_joins.check(user).map_err(limited)
     }
 
     /// Counts one WebSocket connect from `peer`, before any auth work (`SEC-021`).
@@ -298,6 +353,37 @@ pub(super) mod tests {
         limits.check_contact_stop(second).unwrap();
         clock.store(60, Ordering::SeqCst);
         limits.check_contact_stop(first).unwrap();
+    }
+
+    #[test]
+    fn taste_limits_enforce_per_account_windows_and_refills() {
+        let (limits, clock) = manual_limits();
+        let first = relay_domain::UserId(uuid::Uuid::from_u128(1));
+        let second = relay_domain::UserId(uuid::Uuid::from_u128(2));
+        let mut base = 0_u64;
+        for (check, count, window_secs) in [
+            (
+                HttpRateLimits::check_taste_read as fn(&HttpRateLimits, relay_domain::UserId) -> _,
+                120,
+                60,
+            ),
+            (HttpRateLimits::check_taste_change, 30, 60),
+            (HttpRateLimits::check_taste_leave, 30, 60),
+            (HttpRateLimits::check_taste_answer, 60, 60),
+            (HttpRateLimits::check_taste_join, 10, 3_600),
+        ] {
+            clock.store(base, Ordering::SeqCst);
+            for _ in 0..count {
+                check(&limits, first).unwrap();
+            }
+            assert_eq!(retry_after(check(&limits, first)), window_secs);
+            check(&limits, second).unwrap();
+            clock.store(base + window_secs - 1, Ordering::SeqCst);
+            assert_eq!(retry_after(check(&limits, first)), 1);
+            clock.store(base + window_secs, Ordering::SeqCst);
+            check(&limits, first).unwrap();
+            base += window_secs + 100;
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use super::{Membership, Profile};
+use super::{Membership, MembershipOverview, Profile};
 use crate::modules::uow::StorageError;
 use relay_domain::UserId;
 use sqlx::types::Uuid;
@@ -20,6 +20,11 @@ pub trait TasteReader<Tx: Send>: Send + Sync {
         tx: &mut Tx,
         user: UserId,
     ) -> impl Future<Output = Result<Option<Uuid>, StorageError>> + Send;
+    fn overview(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<Option<MembershipOverview>, StorageError>> + Send;
 }
 
 pub trait TasteWriter<Tx: Send>: Send + Sync {

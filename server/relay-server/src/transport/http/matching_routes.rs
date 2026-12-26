@@ -5,9 +5,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use relay_protocol::http::{MatchingStatusResponse, paths};
+use relay_protocol::{
+    http::{MatchingStatusResponse, paths},
+    taste::paths as taste_paths,
+};
 
-use super::{error::ApiError, state::AppState};
+use super::{error::ApiError, state::AppState, taste_routes};
 use crate::modules::auth::{AuthPorts, AuthenticatedCaller};
 
 pub(super) fn router<P: AuthPorts>() -> Router<AppState<P>> {
@@ -24,8 +27,7 @@ fn taste_data_route(method: &axum::http::Method, path: &str) -> bool {
     if *method == axum::http::Method::GET && path == "/v1/matching/test-taste/{id}" {
         return true;
     }
-    let _ = (method, path);
-    false
+    *method == axum::http::Method::DELETE && path == taste_paths::MEMBERSHIP_BY_ID
 }
 
 async fn gate<P: AuthPorts>(
@@ -66,8 +68,21 @@ async fn status<P: AuthPorts>(
     axum::Extension(caller): axum::Extension<AuthenticatedCaller>,
 ) -> Result<Json<MatchingStatusResponse>, ApiError> {
     state.rate_limits.check_matching_status(caller.user_id)?;
+    let membership_id = if state.matching.enabled() {
+        match &state.taste {
+            Some(taste) => taste
+                .open_membership_id(caller.user_id)
+                .await
+                .map_err(taste_routes::map_error)?,
+            None => None,
+        }
+    } else {
+        None
+    };
     Ok(Json(MatchingStatusResponse {
         available: state.matching.may_use_memes(caller.user_id),
+        membership_id,
+        introduction_id: None,
     }))
 }
 
@@ -80,13 +95,28 @@ mod tests {
         modules::{
             auth::testing::harness,
             devices::Platform,
+            taste::TasteError,
+            uow::StorageError,
             users::{Email, Handle, Password},
         },
-        transport::http::{rate_limit::tests::serve_as, router},
+        transport::http::{rate_limit::tests::serve_as, router, state::TasteStatusLookup},
     };
-    use std::{net::SocketAddr, sync::Arc};
+    use relay_domain::UserId;
+    use sqlx::types::Uuid;
+    use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_util::sync::CancellationToken;
+
+    struct StubTaste(Result<Option<Uuid>, TasteError>);
+    impl TasteStatusLookup for StubTaste {
+        fn open_membership_id(
+            &self,
+            _: UserId,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Uuid>, TasteError>> + Send + '_>> {
+            let result = self.0;
+            Box::pin(async move { result })
+        }
+    }
 
     async fn request(
         address: SocketAddr,
@@ -165,6 +195,7 @@ mod tests {
         }
         let owner = logins[0].user_id.to_string();
         let tester = logins[1].user_id.to_string();
+        let open_id = Uuid::from_u128(99);
         let mut state = AppState::new(Arc::new(auth));
         state.matching = access(true, &owner, &tester);
         let stop = CancellationToken::new();
@@ -186,36 +217,98 @@ mod tests {
             &stop,
         )
         .await;
+        let active_with_id = serve_as(
+            apply_gate(
+                routes(
+                    state
+                        .clone()
+                        .with_taste(Arc::new(StubTaste(Ok(Some(open_id))))),
+                ),
+                state
+                    .clone()
+                    .with_taste(Arc::new(StubTaste(Ok(Some(open_id))))),
+            ),
+            [127, 0, 0, 1],
+            &stop,
+        )
+        .await;
+        let failing_status = serve_as(
+            apply_gate(
+                routes(
+                    state
+                        .clone()
+                        .with_taste(Arc::new(StubTaste(Err(TasteError::Storage(StorageError))))),
+                ),
+                state
+                    .clone()
+                    .with_taste(Arc::new(StubTaste(Err(TasteError::Storage(StorageError))))),
+            ),
+            [127, 0, 0, 1],
+            &stop,
+        )
+        .await;
         state.matching = access(false, &owner, &tester);
         let off = serve_as(
-            apply_gate(routes(state.clone()), state.clone()),
+            apply_gate(
+                routes(
+                    state
+                        .clone()
+                        .with_taste(Arc::new(StubTaste(Ok(Some(open_id))))),
+                ),
+                state
+                    .clone()
+                    .with_taste(Arc::new(StubTaste(Ok(Some(open_id))))),
+            ),
             [127, 0, 0, 1],
             &stop,
         )
         .await;
         state.matching = access(true, "", "");
         let removed = serve_as(
-            apply_gate(routes(state.clone()), state),
+            apply_gate(
+                routes(
+                    state
+                        .clone()
+                        .with_taste(Arc::new(StubTaste(Ok(Some(open_id))))),
+                ),
+                state.with_taste(Arc::new(StubTaste(Ok(Some(open_id))))),
+            ),
             [127, 0, 0, 1],
             &stop,
         )
         .await;
         let token = |i: usize| Some(logins[i].access_token.as_str());
         for (addr, index, expected) in [
-            (active, 0, true),
-            (active, 1, true),
-            (active, 2, false),
-            (off, 0, false),
-            (removed, 0, false),
+            (active, 0, serde_json::json!({"available": true})),
+            (active, 1, serde_json::json!({"available": true})),
+            (active, 2, serde_json::json!({"available": false})),
+            (off, 0, serde_json::json!({"available": false})),
+            (
+                removed,
+                0,
+                serde_json::json!({"available": false, "membership_id": open_id}),
+            ),
+            (
+                active_with_id,
+                2,
+                serde_json::json!({"available": false, "membership_id": open_id}),
+            ),
         ] {
             let (status, _, body) =
                 request(addr, "GET", paths::MATCHING_STATUS, token(index)).await;
             assert_eq!(status, 200);
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&body).unwrap(),
-                serde_json::json!({"available": expected})
+                expected
             );
         }
+        let (status, _, body) =
+            request(failing_status, "GET", paths::MATCHING_STATUS, token(0)).await;
+        assert_eq!(status, 500);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],
+            "internal"
+        );
         for path in [
             paths::MATCHING_STATUS,
             "/v1/matching/test-ordinary",
@@ -278,7 +371,7 @@ mod tests {
             403
         );
         // The active, off and removed routers share the same per-account limiter.
-        for _ in 0..57 {
+        for _ in 0..56 {
             assert_eq!(
                 request(active, "GET", paths::MATCHING_STATUS, token(0))
                     .await

@@ -6,7 +6,7 @@ use crate::modules::{
     uow::{EligibilityBarrier, StorageError, UnitOfWork},
     users::{UserRepository, UserService},
 };
-use relay_domain::{IdGenerator, UserId};
+use relay_domain::{DeviceId, IdGenerator, UserId};
 use sqlx::types::Uuid;
 
 pub struct TasteService<U: UnitOfWork, R, B, US, I> {
@@ -66,6 +66,10 @@ where
             self.uow.commit(tx).await?;
             return Ok(JoinOutcome::Refused);
         }
+        if consent != CONSENT_VERSION {
+            return Err(TasteError::InvalidInput);
+        }
+        let profile = profile.validated()?;
         if let Some(member) = self.repo.membership(&mut tx, user).await? {
             self.uow.commit(tx).await?;
             return Ok(JoinOutcome::Joined(member));
@@ -74,10 +78,6 @@ where
         if newest != after {
             return Ok(JoinOutcome::Stale { newest });
         }
-        if consent != CONSENT_VERSION {
-            return Err(TasteError::InvalidInput);
-        }
-        let profile = profile.validated()?;
         self.repo.answer(&mut tx, user, false).await?;
         let member = self
             .repo
@@ -87,19 +87,7 @@ where
         Ok(JoinOutcome::Joined(member))
     }
     pub async fn membership(&self, user: UserId) -> Result<Option<Membership>, TasteError> {
-        if self
-            .users
-            .profile(user)
-            .await
-            .map_err(|_| StorageError)?
-            .is_none()
-        {
-            return Err(TasteError::NotFound);
-        }
-        let mut tx = self.uow.begin().await?;
-        let member = self.repo.membership(&mut tx, user).await?;
-        self.uow.commit(tx).await?;
-        Ok(member)
+        Ok(self.membership_overview(user).await?.membership)
     }
     async fn change(
         &self,
@@ -173,5 +161,166 @@ where
         }
         self.uow.commit(tx).await?;
         Ok(())
+    }
+}
+
+impl<U, R, B, US, I> TasteService<U, R, B, US, I>
+where
+    U: UnitOfWork,
+    R: TasteReader<U::Tx>,
+    B: EligibilityBarrier<U::Tx>,
+    US: UserRepository<U::Tx>,
+{
+    /// A plain read without the barrier or a row lock, for an account that is not deleted.
+    async fn read_period(&self, user: UserId, id: Uuid) -> Result<(U::Tx, Membership), TasteError> {
+        let mut tx = self.uow.begin().await?;
+        let overview = self
+            .repo
+            .overview(&mut tx, user)
+            .await?
+            .ok_or(TasteError::NotFound)?;
+        let member = overview
+            .membership
+            .filter(|m| m.id == id)
+            .ok_or(TasteError::NotMember)?;
+        Ok((tx, member))
+    }
+
+    pub async fn membership_overview(
+        &self,
+        user: UserId,
+    ) -> Result<super::MembershipOverview, TasteError> {
+        let mut tx = self.uow.begin().await?;
+        let overview = self
+            .repo
+            .overview(&mut tx, user)
+            .await?
+            .ok_or(TasteError::NotFound)?;
+        self.uow.commit(tx).await?;
+        Ok(overview)
+    }
+}
+
+impl<U, R, B, US, I> TasteService<U, R, B, US, I>
+where
+    U: UnitOfWork,
+    R: TasteReader<U::Tx> + super::TasteAnswersReader<U::Tx>,
+    B: EligibilityBarrier<U::Tx>,
+    US: UserRepository<U::Tx>,
+{
+    pub async fn deck(
+        &self,
+        user: UserId,
+        id: Uuid,
+        after: i32,
+        limit: i64,
+    ) -> Result<super::CardsPage, TasteError> {
+        if after < 0 || !(1..=50).contains(&limit) {
+            return Err(TasteError::InvalidInput);
+        }
+        let page_limit = usize::try_from(limit).map_err(|_| TasteError::InvalidInput)?;
+        let (mut tx, member) = self.read_period(user, id).await?;
+        let mut cards = self
+            .repo
+            .deck(&mut tx, &member.profile.language, after, limit + 1)
+            .await?;
+        self.uow.commit(tx).await?;
+        let next_after = (cards.len() > page_limit)
+            .then(|| {
+                cards.truncate(page_limit);
+                cards.last().map(|card| card.position)
+            })
+            .flatten();
+        Ok(super::CardsPage { cards, next_after })
+    }
+
+    pub async fn answers(
+        &self,
+        user: UserId,
+        id: Uuid,
+        after: Option<Uuid>,
+        limit: i64,
+    ) -> Result<super::AnswersPage, TasteError> {
+        if !(1..=50).contains(&limit) {
+            return Err(TasteError::InvalidInput);
+        }
+        let page_limit = usize::try_from(limit).map_err(|_| TasteError::InvalidInput)?;
+        let (mut tx, _) = self.read_period(user, id).await?;
+        let mut answers = self.repo.answers(&mut tx, id, after, limit + 1).await?;
+        self.uow.commit(tx).await?;
+        let next_after = (answers.len() > page_limit)
+            .then(|| {
+                answers.truncate(page_limit);
+                answers.last().map(|answer| answer.card_id)
+            })
+            .flatten();
+        Ok(super::AnswersPage {
+            answers,
+            next_after,
+        })
+    }
+}
+
+impl<U, R, B, US, I> TasteService<U, R, B, US, I>
+where
+    U: UnitOfWork,
+    R: TasteReader<U::Tx> + super::TasteAnswersWriter<U::Tx>,
+    B: EligibilityBarrier<U::Tx>,
+    US: UserRepository<U::Tx>,
+{
+    async fn begin_answers(
+        &self,
+        user: UserId,
+        id: Uuid,
+    ) -> Result<(U::Tx, Membership), TasteError> {
+        let mut tx = self.uow.begin().await?;
+        if self
+            .users
+            .lock_active(&mut tx, user)
+            .await
+            .map_err(|_| StorageError)?
+            .is_none()
+        {
+            return Err(TasteError::NotFound);
+        }
+        let member = self
+            .repo
+            .membership(&mut tx, user)
+            .await?
+            .filter(|m| m.id == id)
+            .ok_or(TasteError::NotMember)?;
+        Ok((tx, member))
+    }
+
+    pub async fn save_answers(
+        &self,
+        user: UserId,
+        device: DeviceId,
+        id: Uuid,
+        items: &[super::Answer],
+    ) -> Result<Vec<super::AnswerResult>, TasteError> {
+        super::answers::validate(items)?;
+        let (mut tx, member) = self.begin_answers(user, id).await?;
+        if !self.repo.lock_device(&mut tx, user, device).await? {
+            return Err(TasteError::InvalidDevice);
+        }
+        let mut sorted: Vec<_> = items.iter().enumerate().collect();
+        sorted.sort_unstable_by_key(|(_, item)| item.card_id);
+        let mut results = vec![super::AnswerStatus::Gone; items.len()];
+        for (index, item) in sorted {
+            results[index] = self
+                .repo
+                .save(&mut tx, id, device, &member.profile.language, item)
+                .await?;
+        }
+        self.uow.commit(tx).await?;
+        Ok(items
+            .iter()
+            .zip(results)
+            .map(|(item, status)| super::AnswerResult {
+                card_id: item.card_id,
+                status,
+            })
+            .collect())
     }
 }

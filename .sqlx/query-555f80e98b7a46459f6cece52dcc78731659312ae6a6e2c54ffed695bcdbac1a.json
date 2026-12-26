@@ -1,0 +1,157 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                m.id AS \"id?\",\n                m.nickname AS \"nickname?\",\n                m.city AS \"city?\",\n                m.language AS \"language?\",\n                m.intent AS \"intent?\",\n                m.humour_tags AS \"humour_tags?\",\n                m.consent_version AS \"consent_version?\",\n                m.introductions_enabled AS \"introductions_enabled?\",\n                m.paused AS \"paused?\",\n                m.generation AS \"generation?\",\n                (\n                    SELECT id\n                    FROM taste_memberships\n                    WHERE user_id = u.id\n                    ORDER BY joined_at DESC, id DESC\n                    LIMIT 1\n                ) AS \"newest?\",\n                COALESCE(\n                    (SELECT answer = 'refused' FROM taste_adult_answers WHERE user_id = u.id),\n                    false\n                ) AS \"refused!\",\n                COALESCE(\n                    (\n                        SELECT count(*)\n                        FROM taste_answers\n                        WHERE membership_id = m.id\n                          AND answer IN ('like', 'pass')\n                    ),\n                    0\n                ) AS \"answered!\"\n            FROM users u\n            LEFT JOIN taste_memberships m\n                ON m.user_id = u.id AND m.left_at IS NULL\n            WHERE u.id = $1\n              AND u.deleted_at IS NULL\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "nickname?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "nickname"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "city?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "city"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "language?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "language"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "intent?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "intent"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "humour_tags?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "humour_tags"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "consent_version?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "consent_version"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "introductions_enabled?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "introductions_enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "paused?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "paused"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "generation?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "generation"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "newest?",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "refused!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "answered!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "555f80e98b7a46459f6cece52dcc78731659312ae6a6e2c54ffed695bcdbac1a"
+}

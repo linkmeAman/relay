@@ -147,6 +147,17 @@ pub async fn run() -> anyhow::Result<()> {
     let mut state = AppState::new(auth.clone());
     state.contact_stops_enabled = contact_stops_enabled;
     state.matching = matching;
+    let (matching_pool, taste_service) = match start_matching(&state.matching, &db_config).await {
+        Ok(Some((matching_pool, taste_service))) => {
+            state = state.with_taste(taste_service.clone());
+            (Some(matching_pool), Some(taste_service))
+        }
+        Ok(None) => (None, None),
+        Err(err) => {
+            pool.close().await;
+            return Err(err);
+        }
+    };
     let uow = postgres::PgUnitOfWork::new(pool.clone());
     let conversations = Arc::new(crate::modules::conversations::ConversationHttpService::new(
         crate::modules::conversations::ConversationsService::new(
@@ -227,14 +238,15 @@ pub async fn run() -> anyhow::Result<()> {
     )
     .with_close_metrics(Arc::new(metrics.ws_close()))
     .with_safety_poll_metrics(Arc::new(metrics.safety_polls()));
+    let mut app = http::router_with_chat_unchecked(state.clone(), conversations, ws_state.clone())
+        .merge(http::contact_stops_router(state.clone(), contact_stops))
+        .merge(http::readiness_router_with_state(readiness.clone()));
+    if let Some(taste) = taste_service {
+        app = app.merge(http::taste_router(state.clone(), taste));
+    }
     let serve_result = serve_with_ordered_drain(
         listener,
-        http::apply_matching_gate(
-            http::router_with_chat_unchecked(state.clone(), conversations, ws_state.clone())
-                .merge(http::contact_stops_router(state.clone(), contact_stops))
-                .merge(http::readiness_router_with_state(readiness.clone())),
-            state,
-        ),
+        http::apply_matching_gate(app, state),
         readiness,
         accept_token,
         ws_state,
@@ -250,9 +262,45 @@ pub async fn run() -> anyhow::Result<()> {
     auth.shutdown_email().await;
     background_token.cancel();
     shutdown_tasks(background_tasks).await;
+    if let Some(matching_pool) = matching_pool {
+        matching_pool.close().await;
+    }
     pool.close().await;
     serve_result?;
     Ok(())
+}
+
+type MatchingTasteService = crate::modules::taste::TasteService<
+    postgres::PgUnitOfWork,
+    postgres::taste::PgTasteRepository,
+    postgres::conversations::PgConversationRepository,
+    postgres::users::PgUserRepository,
+    relay_domain::UuidV7Generator,
+>;
+
+async fn start_matching(
+    matching: &MatchingAccess,
+    db_config: &DatabaseConfig,
+) -> anyhow::Result<Option<(sqlx::PgPool, Arc<MatchingTasteService>)>> {
+    if !matching.enabled() {
+        return Ok(None);
+    }
+    let matching_pool = postgres::connect_matching_pool(db_config)
+        .await
+        .map_err(|err| {
+            postgres::failure::log_storage_failure("matching_pool_connect", &err);
+            anyhow::anyhow!("failed to connect matching database pool")
+        })?;
+    let service = Arc::new(crate::modules::taste::TasteService::new(
+        postgres::PgUnitOfWork::new(matching_pool.clone()),
+        postgres::taste::PgTasteRepository,
+        postgres::conversations::PgConversationRepository,
+        crate::modules::users::UserService::new(postgres::users::PgUserRepository::new(
+            matching_pool.clone(),
+        )),
+        relay_domain::UuidV7Generator,
+    ));
+    Ok(Some((matching_pool, service)))
 }
 
 /// Binds the dedicated internal `/metrics` listener, failing startup with context on error (`OPS-017`, `BE-047`).
@@ -380,6 +428,26 @@ mod tests {
             Command::from_arg(Some("unknown")),
             Err(CliError::UnknownSubcommand(ref s)) if s == "unknown"
         ));
+    }
+
+    #[tokio::test]
+    async fn start_matching_skips_when_off_and_fails_clearly_when_pool_fails() {
+        let db = crate::config::DatabaseConfig::from_env(|k| {
+            (k == "RELAY_DATABASE_URL")
+                .then(|| "postgres://postgres:secret_pw@127.0.0.1:1/relay".to_owned())
+        })
+        .unwrap();
+        let off = crate::config::MatchingAccess::default();
+        assert!(super::start_matching(&off, &db).await.unwrap().is_none());
+
+        let on = crate::config::MatchingAccess::from_env(|k| {
+            (k == "RELAY_MATCHING").then(|| "true".to_owned())
+        })
+        .unwrap();
+        let err = super::start_matching(&on, &db).await.err().unwrap();
+        let msg = err.to_string();
+        assert!(msg.contains("matching database pool"), "{msg}");
+        assert!(!msg.contains("secret_pw"));
     }
 
     #[tokio::test]
