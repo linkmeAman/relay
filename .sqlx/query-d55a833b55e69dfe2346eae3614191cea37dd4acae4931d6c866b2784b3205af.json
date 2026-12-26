@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO messages (id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (sender_id, client_message_id) DO NOTHING RETURNING id, conversation_id, sequence_number, sender_id, sender_device_id AS \"sender_device_id?\", client_message_id, content_type, body, created_at, parked_at",
+  "query": "SELECT m.id, m.conversation_id, m.sequence_number, m.sender_id, m.sender_device_id AS \"sender_device_id?\", m.client_message_id, m.content_type, CASE WHEN u.deleted_at IS NOT NULL THEN NULL ELSE m.body END AS \"body?\", m.created_at, m.parked_at, (u.deleted_at IS NOT NULL) AS \"author_deleted!\" FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = $1 AND ($2::bigint IS NULL OR m.sequence_number < $2) ORDER BY m.sequence_number DESC LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -82,14 +82,9 @@
       },
       {
         "ordinal": 7,
-        "name": "body",
+        "name": "body?",
         "type_info": "Bytea",
-        "origin": {
-          "Table": {
-            "table": "messages",
-            "name": "body"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 8,
@@ -112,18 +107,19 @@
             "name": "parked_at"
           }
         }
+      },
+      {
+        "ordinal": 10,
+        "name": "author_deleted!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid",
         "Int8",
-        "Uuid",
-        "Uuid",
-        "Uuid",
-        "Text",
-        "Bytea"
+        "Int8"
       ]
     },
     "nullable": [
@@ -134,10 +130,11 @@
       false,
       false,
       false,
-      true,
+      null,
       false,
-      true
+      true,
+      null
     ]
   },
-  "hash": "4c797f280f1806e275c315fc1f4c7dc03b964094da8f932087b5a2594f8a5352"
+  "hash": "d55a833b55e69dfe2346eae3614191cea37dd4acae4931d6c866b2784b3205af"
 }

@@ -469,3 +469,190 @@ async fn verify_password_update_public_lookup_and_lock_active() {
 
     pool.close().await;
 }
+
+#[tokio::test]
+async fn email_lookup_skips_deleted_user_while_live_lookups_stay_unchanged() {
+    let (_container, pool) = setup_postgres().await;
+    let uow = PgUnitOfWork::new(pool.clone());
+    let service = UserService::new(PgUserRepository::new(pool.clone()));
+
+    let verified_at = datetime!(2026-12-08 10:00:00 UTC);
+    let live_pending_id = UserId(Uuid::now_v7());
+    let live_pending_handle = Handle::parse("live_pend").unwrap();
+    let live_pending_email = Email::parse("Live.Pending@Example.COM").unwrap();
+    let pending_hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdDE$aGFzaDE".to_owned();
+
+    let live_verified_id = UserId(Uuid::now_v7());
+    let live_verified_handle = Handle::parse("live_ver").unwrap();
+    let live_verified_email = Email::parse("Live.Verified@Example.COM").unwrap();
+    let verified_hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdDI$aGFzaDI".to_owned();
+
+    let del_pending_id = UserId(Uuid::now_v7());
+    let del_pending_handle = Handle::parse("del_pend").unwrap();
+    let del_pending_email = Email::parse("Del.Pending@Example.COM").unwrap();
+
+    let del_verified_id = UserId(Uuid::now_v7());
+    let del_verified_handle = Handle::parse("del_ver").unwrap();
+    let del_verified_email = Email::parse("Del.Verified@Example.COM").unwrap();
+
+    let mut tx = uow.begin().await.unwrap();
+    for (id, handle, email) in [
+        (live_pending_id, &live_pending_handle, &live_pending_email),
+        (
+            live_verified_id,
+            &live_verified_handle,
+            &live_verified_email,
+        ),
+        (del_pending_id, &del_pending_handle, &del_pending_email),
+        (del_verified_id, &del_verified_handle, &del_verified_email),
+    ] {
+        assert_eq!(
+            service
+                .create_user(
+                    &mut tx,
+                    NewUser {
+                        id,
+                        handle: handle.clone(),
+                        email: email.clone(),
+                        password_hash: pending_hash.clone(),
+                    },
+                )
+                .await
+                .unwrap(),
+            CreateUserOutcome::Created
+        );
+    }
+    for (id, handle) in [
+        (live_verified_id, &live_verified_handle),
+        (del_verified_id, &del_verified_handle),
+    ] {
+        assert_eq!(
+            service
+                .claim_and_verify(&mut tx, id, handle, verified_hash.clone(), verified_at)
+                .await
+                .unwrap(),
+            ClaimHandleOutcome::Claimed
+        );
+    }
+    uow.commit(tx).await.unwrap();
+
+    sqlx::query("UPDATE users SET deleted_at = $2 WHERE id = ANY($1)")
+        .bind(&[del_pending_id.0, del_verified_id.0][..])
+        .bind(verified_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Deleted accounts are skipped by email, handle, public handle, and profile lookups.
+    for email in [
+        "del.pending@example.com",
+        "Del.Pending@Example.COM",
+        "del.verified@example.com",
+        "Del.Verified@Example.COM",
+    ] {
+        assert!(
+            service
+                .find(UserLookup::NormalizedEmail(email))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(
+        service
+            .find(UserLookup::VerifiedHandle(&del_verified_handle))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        service
+            .find_public_by_handle(&del_verified_handle)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(service.profile(del_pending_id).await.unwrap().is_none());
+    assert!(service.profile(del_verified_id).await.unwrap().is_none());
+
+    // Live users retain identical lookup behavior for pending and verified accounts.
+    let found_live_pending = service
+        .find(UserLookup::NormalizedEmail("live.pending@example.com"))
+        .await
+        .unwrap()
+        .expect("live pending user returned by normalized email");
+    assert_eq!(found_live_pending.id, live_pending_id);
+    assert_eq!(found_live_pending.email, live_pending_email);
+    assert_eq!(found_live_pending.password_hash, pending_hash);
+    assert_eq!(found_live_pending.email_verified_at, None);
+    assert_eq!(found_live_pending.deleted_at, None);
+    assert!(
+        service
+            .find(UserLookup::VerifiedHandle(&live_pending_handle))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        service
+            .find_public_by_handle(&live_pending_handle)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        service
+            .profile(live_pending_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .email,
+        live_pending_email
+    );
+
+    let found_live_verified = service
+        .find(UserLookup::NormalizedEmail("live.verified@example.com"))
+        .await
+        .unwrap()
+        .expect("live verified user returned by normalized email");
+    assert_eq!(found_live_verified.id, live_verified_id);
+    assert_eq!(found_live_verified.email, live_verified_email);
+    assert_eq!(found_live_verified.password_hash, verified_hash);
+    assert_eq!(found_live_verified.email_verified_at, Some(verified_at));
+    assert_eq!(found_live_verified.deleted_at, None);
+    assert_eq!(
+        service
+            .find(UserLookup::VerifiedHandle(&live_verified_handle))
+            .await
+            .unwrap()
+            .as_ref()
+            .map(|u| u.id),
+        Some(live_verified_id)
+    );
+    assert_eq!(
+        service
+            .find_public_by_handle(&live_verified_handle)
+            .await
+            .unwrap(),
+        Some((live_verified_id, live_verified_handle))
+    );
+    assert_eq!(
+        service
+            .profile(live_verified_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .email,
+        live_verified_email
+    );
+    let mut tx = uow.begin().await.unwrap();
+    let locked = service
+        .lock_active(&mut tx, live_verified_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(locked.password_hash, verified_hash);
+    drop(tx);
+
+    pool.close().await;
+}

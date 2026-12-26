@@ -210,7 +210,8 @@ async fn history<C: ConversationApi>(
         .messages
         .into_iter()
         .map(|row| {
-            let parked = row.parked_at.is_some();
+            // ADR-062 hides bodies of deleted authors like parked messages before cleanup runs.
+            let parked = row.parked_at.is_some() || row.author_deleted;
             Ok(MessageSummary {
                 id: row.id,
                 sequence_number: row.sequence_number,
@@ -429,6 +430,7 @@ mod tests {
     #[derive(Default)]
     struct Chat {
         created: AtomicBool,
+        author_deleted: AtomicBool,
     }
     fn row() -> ConversationSummary {
         ConversationSummary {
@@ -494,6 +496,7 @@ mod tests {
             }
             assert_eq!(before, Some(SequenceNumber(3)));
             assert_eq!(limit, 2);
+            let author_deleted = self.author_deleted.load(Ordering::SeqCst);
             let messages = [2, 1]
                 .into_iter()
                 .map(|seq| StoredMessage {
@@ -506,7 +509,8 @@ mod tests {
                     body: MessageBody::new("private text".into()).unwrap(),
                     sequence_number: SequenceNumber(seq),
                     created_at: OffsetDateTime::UNIX_EPOCH,
-                    parked_at: (seq == 2).then_some(OffsetDateTime::UNIX_EPOCH),
+                    parked_at: (seq == 2 && !author_deleted).then_some(OffsetDateTime::UNIX_EPOCH),
+                    author_deleted: seq == 2 && author_deleted,
                 })
                 .collect();
             Ok(HistoryPage {
@@ -778,6 +782,24 @@ mod tests {
             parsed.messages[1].sender_device_id,
             DeviceId(Uuid::from_u128(5))
         );
+    }
+    #[tokio::test]
+    async fn history_treats_deleted_author_like_parked_message() {
+        let (state, token, _) = auth_state();
+        let chat = Arc::new(Chat {
+            created: AtomicBool::new(false),
+            author_deleted: AtomicBool::new(true),
+        });
+        let path = format!("/v1/conversations/{}/messages?before=3&limit=2", row().id);
+        let response = history_request
+            .call(request(chat, &path, Some(&token), ""), state)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json(response).await;
+        assert_eq!(body["messages"][0]["parked"], true);
+        assert!(body["messages"][0].get("body").is_none());
+        assert_eq!(body["messages"][1]["parked"], false);
+        assert_eq!(body["messages"][1]["body"], "private text");
     }
     #[tokio::test]
     async fn every_operation_rejects_missing_invalid_revoked_and_deleted_callers() {

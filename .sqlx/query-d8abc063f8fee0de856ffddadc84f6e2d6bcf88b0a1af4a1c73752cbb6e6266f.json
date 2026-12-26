@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT handle, password_hash, email_verified_at\n            FROM users\n            WHERE id = $1\n              AND deleted_at IS NULL\n            FOR NO KEY UPDATE\n            ",
+  "query": "\n            SELECT handle, password_hash AS \"password_hash!\", email_verified_at\n            FROM users\n            WHERE id = $1\n              AND deleted_at IS NULL\n            FOR NO KEY UPDATE\n            ",
   "describe": {
     "columns": [
       {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "password_hash",
+        "name": "password_hash!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -48,5 +48,5 @@
       true
     ]
   },
-  "hash": "1cdaea6f26371dc08080d4693ae42737741f59fb376578e963cd56fbf401890e"
+  "hash": "d8abc063f8fee0de856ffddadc84f6e2d6bcf88b0a1af4a1c73752cbb6e6266f"
 }

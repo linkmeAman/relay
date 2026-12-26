@@ -136,7 +136,9 @@ impl UserRepository<TxFake> for Fake {
                         && u.record.email_verified_at.is_some()
                         && u.record.deleted_at.is_none()
                 }
-                UserLookup::NormalizedEmail(e) => u.record.email.normalized() == e,
+                UserLookup::NormalizedEmail(e) => {
+                    u.record.email.normalized() == e && u.record.deleted_at.is_none()
+                }
             })
             .map(|u| u.record.clone()))
     }

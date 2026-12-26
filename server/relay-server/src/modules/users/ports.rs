@@ -121,7 +121,7 @@ pub trait UserRepository<Tx: Send>: Send + Sync {
         user: NewUser,
     ) -> impl Future<Output = Result<CreateUserOutcome, UsersError>> + Send;
 
-    /// Fetches a user by handle or normalized email (including deleted rows for uniform login checks).
+    /// Fetches a non-deleted user by verified handle or normalized email.
     fn find(
         &self,
         lookup: UserLookup<'_>,
