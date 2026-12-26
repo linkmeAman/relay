@@ -345,6 +345,39 @@ void main() {
       expect(chat.commands, isEmpty);
     });
 
+    // The box is empty and stored, so only the news for the list keeps it.
+    void leaveEmptied(_Chat chat) {
+      chat.opened();
+      chat.typeAndSave('one');
+      chat.type('');
+      chat.saved();
+      chat.commands;
+      chat.leave();
+      expect(chat.commands, ['leave 1 ""']);
+      expect(chat.inMemory, isTrue);
+    }
+
+    _test('an emptied box stays until the list was told', (chat) {
+      leaveEmptied(chat);
+      chat.enter();
+      expect(chat.commands, isEmpty, reason: 'no second owner');
+      chat.saved();
+      chat.leave();
+      expect(chat.commands, isEmpty);
+      expect(chat.inMemory, isFalse);
+    });
+
+    _test('an emptied box tells the list again after "not open"', (chat) {
+      leaveEmptied(chat);
+      chat.answer(DraftSaveResult.notOpen);
+      expect(chat.commands, ['open']);
+      chat.opened('', 2);
+      expect(chat.commands, ['leave 2 ""']);
+      chat.saved();
+      expect(chat.commands, isEmpty);
+      expect(chat.inMemory, isFalse);
+    });
+
     _test('comes after a save under way', (chat) {
       chat.opened();
       chat.commands;

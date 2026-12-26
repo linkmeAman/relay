@@ -431,6 +431,8 @@ class _DraftOwner {
   Future<void> _work() async {
     if (_working || !_ref.mounted) return;
     _working = true;
+    // The news for the list alone has nothing else that keeps the box.
+    _keep();
     while (true) {
       final command = _next();
       if (command == null) break;
