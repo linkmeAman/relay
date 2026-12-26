@@ -16,6 +16,7 @@ use prometheus_client::{
 
 use crate::{
     infrastructure::outbox::publisher::OutboxMetrics,
+    modules::deletion::DeletionMetrics,
     transport::ws::{
         CloseOutcome, CloseReason, ReceiptMetrics, ReceiptOperation, ReceiptOutcome,
         SafetyPollMetrics, SafetyPollOutcome, WsCloseMetrics,
@@ -216,6 +217,9 @@ pub struct RetentionRunLabels {
 #[derive(Debug)]
 pub struct ServerMetrics {
     registry: Registry,
+    deletion_open: Gauge,
+    deletion_oldest_seconds: Gauge,
+    deletion_failed_batches: Counter,
     outbox_attempts: Family<AttemptLabels, Counter>,
     outbox_batch_errors: Counter,
     outbox_dead_letter: Counter,
@@ -239,6 +243,25 @@ impl ServerMetrics {
     /// Creates an isolated `Registry` and registers all v1 outbox, retention and WebSocket close metrics.
     pub fn new() -> Self {
         let mut registry = Registry::default();
+
+        let deletion_open = Gauge::default();
+        registry.register(
+            "relay_deletion_open_jobs",
+            "Current number of open account deletion jobs",
+            deletion_open.clone(),
+        );
+        let deletion_oldest_seconds = Gauge::default();
+        registry.register(
+            "relay_deletion_oldest_open_job_seconds",
+            "Age in seconds of the oldest open account deletion job",
+            deletion_oldest_seconds.clone(),
+        );
+        let deletion_failed_batches = Counter::default();
+        registry.register(
+            "relay_deletion_failed_batches",
+            "Total failed account deletion batches",
+            deletion_failed_batches.clone(),
+        );
 
         let outbox_attempts = Family::<AttemptLabels, Counter>::default();
         let _ = outbox_attempts.get_or_create(&AttemptLabels {
@@ -353,6 +376,9 @@ impl ServerMetrics {
 
         Self {
             registry,
+            deletion_open,
+            deletion_oldest_seconds,
+            deletion_failed_batches,
             outbox_attempts,
             outbox_batch_errors,
             outbox_dead_letter,
@@ -370,6 +396,15 @@ impl ServerMetrics {
     /// Returns a read-only reference to the underlying Prometheus registry.
     pub fn registry(&self) -> &Registry {
         &self.registry
+    }
+
+    /// Returns the account deletion metrics adapter.
+    pub fn deletion(&self) -> PrometheusDeletionMetrics {
+        PrometheusDeletionMetrics {
+            open: self.deletion_open.clone(),
+            oldest_seconds: self.deletion_oldest_seconds.clone(),
+            failed_batches: self.deletion_failed_batches.clone(),
+        }
     }
 
     /// Returns a lightweight `OutboxMetrics` adapter backed by this registry's handles.
@@ -536,5 +571,25 @@ impl SafetyPollMetrics for PrometheusSafetyPollMetrics {
         self.polls
             .get_or_create(&SafetyPollLabels { outcome })
             .inc();
+    }
+}
+
+/// Registry-backed aggregate account deletion metrics.
+#[derive(Clone, Debug)]
+pub struct PrometheusDeletionMetrics {
+    open: Gauge,
+    oldest_seconds: Gauge,
+    failed_batches: Counter,
+}
+
+impl DeletionMetrics for PrometheusDeletionMetrics {
+    fn set_open(&self, count: u64, oldest_seconds: u64) {
+        self.open.set(count.min(i64::MAX as u64) as i64);
+        self.oldest_seconds
+            .set(oldest_seconds.min(i64::MAX as u64) as i64);
+    }
+
+    fn batch_failed(&self) {
+        self.failed_batches.inc();
     }
 }
