@@ -188,15 +188,29 @@
 - **Over 7,000 bytes:** show the helper `composerBytesLeft` "{count, plural, =1{1 byte left} other{{count} bytes left}}". Over 8192: an error "That message is too long." with Send disabled.
 - **On send:**
   1. Light haptic.
-  2. Take `submitted = controller.text`, then call `composer.send(submitted)`. Change `ComposerController.send` to **return a result** (`Future<bool>`, or a sealed `SendResult`). Today it catches errors and resolves normally, so awaiting it proves nothing.
+  2. Take `submitted = controller.text`, then call `composer.send(submitted)`, which returns a sealed `SendResult`. The text goes to the engine as typed; only the engine trims it.
   3. On success, remove the submitted text only while it is still untouched at the start of the field; text typed after it stays. Once the user has changed or deleted that part during the send, leave the field alone, even if they typed the same words again.
   4. On failure, keep the text and show a snackbar with the mapped error.
   5. Tests: a repository failure keeps the text; an edit while sending survives; success clears it.
 - **Unsent text:**
-  - `ComposerState` holds the text and the text being sent, outside the screen, one per conversation. The field's controller stays in the widget (UID-034).
-  - Text survives leaving the chat. Text with only whitespace is not kept.
+  - `ComposerController` is the only owner of a chat's unsent text (ADR-061): it reads, saves and sends it, one command at a time. `ComposerState` holds the text and the text being sent, outside the screen, one per conversation. The field's controller stays in the widget (UID-034).
+  - Text survives leaving the chat, closing the app and restarting the phone, up to the last completed save. Text with only whitespace is not kept.
+  - **Reading:** until the stored text is there, the field takes no typing (`readOnly`) and looks as always. Then the text is there with the cursor at the end.
+  - **Saving** (`DraftSaveTimes`, start values to be measured): about 1 second after the last key, about every 3 seconds while typing goes on, and at once on leaving the chat, when something covers it, on going to the background and on emptying the field. Nothing is saved when nothing changed. A save shows nothing and builds nothing again. The chat list hears only of the save on leaving.
+  - **The line under the field** has a 16 dp `warning_rounded` icon, is a live region and keeps its place while its button runs:
+
+    | Situation | Text | The field |
+    |---|---|---|
+    | the stored text can't be read | `composerDraftUnreadable` "Your unsent text could not be loaded." + `actionTryAgain` "Try again" | takes no typing |
+    | the result of a send is unknown | `composerSendUnanswered` "Relay can't tell yet whether this was sent." + "Try again" | takes no typing |
+    | a save failed | `composerDraftNotSaved` "Not saved on this phone yet. If Relay closes now, this text is lost." | as always |
+    | over 64 KiB | `composerDraftTooLong` "Too long to be kept. If Relay closes, this text is lost." | as always |
+
+    "Not saved" goes when a save has worked. The next try comes with the next change, on leaving and on going to the background. The text stays in memory until then.
+  - **Result of a send unknown:** "Try again" repeats the same text with the same id (ADR-006). Nothing is saved before it has an answer. Text typed during the send stays in the field and is saved after that.
+  - With large text over the keyboard, the bar scrolls when it needs more room than the chat has.
   - A send goes on when the chat is closed. Success removes the submitted text there; a failure keeps it. If the chat is open again when the send fails, its screen shows the usual snackbar, once. The snackbar shows only while this chat is in front. If something lies over the open chat, the snackbar waits until that has closed. If the chat is closing or closed, there is no message, then or later; the text is simply still there on return. Until the send has ended, Send stays off for this chat, also after coming back.
-  - It is kept in memory only: never written to storage, never logged (SEC-001). It is gone when the app is closed, and nothing in the app promises otherwise. Persistent drafts are out of scope.
+  - It is stored only in the engine's encrypted database and is never logged (SEC-001).
   - It ends with its account: any sign-out, a forced one too, a change of account and a confirmed reset of the local data remove it, even if the same user signs in again.
 
 ### 3.4 Status display (UID-019/020)
@@ -216,7 +230,7 @@
 - Failed-message Delete shows a confirmation and calls `discard`.
 - The header button and the options: 48 dp, spoken labels, one page on a double tap, keyboard, right-to-left, a 32-letter name at 200% text, none for an unknown chat.
 - The way to Chat info and back: text and cursor, reading place, running and failing sends.
-- Unsent text: leave and return, a send that ends after leaving, a failure with the chat open again, while it is closing and while it is covered, deleting and typing again during a send, two chats, text with only whitespace, and every way the account can end.
+- Unsent text: leave and return, a send that ends after leaving, a failure with the chat open again, while it is closing and while it is covered, deleting and typing again during a send, two chats, text with only whitespace, and every way the account can end. Also a new app side, slow and failing reads and saves, the save times, every answer to a send, and the app ended around a save and a send.
 - The byte limit.
 - Long-press: copy, and retry on failed.
 - The connection banner, including the `connectionFailed` threshold, retry button semantics/action and retained session.
