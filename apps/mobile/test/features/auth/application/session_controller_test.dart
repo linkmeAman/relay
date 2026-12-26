@@ -34,6 +34,7 @@ ProviderContainer _container(
 }
 
 void main() {
+  _earlyClearTests();
   _clearNoticeTests();
   _sessionStorageRegressions();
   test('restore on start refreshes and persists the session', () async {
@@ -2491,6 +2492,94 @@ void _sessionStorageRegressions() {
   );
 }
 
+void _earlyClearTests() {
+  const url = 'http://127.0.0.1:8080';
+
+  for (final mode in ['success', 'hang', 'fail', 'rotation', 'normal']) {
+    testWidgets('sign-out $mode clears credentials around engine stop', (
+      tester,
+    ) async {
+      final store = _NoticeStore()
+        ..session = sampleSession()
+        ..serverUrl = url;
+      final engine = _ObservedEndEngine(store);
+      addTearDown(engine.dispose);
+      final auth = FakeAuthRepository()
+        ..engineIdentity = sampleSession().identity;
+      if (mode != 'normal') {
+        auth.failures['logout'] = failure(RelayErrorCode.network);
+      }
+      if (mode == 'rotation') {
+        engine.onEnd = () async {
+          await store.writeSession(sampleSession(refreshToken: 'rotated'));
+        };
+      }
+      final container = _container(auth, store, engine: engine);
+      final controller = container.read(sessionControllerProvider.notifier);
+      final gate = mode == 'hang' || mode == 'fail'
+          ? (store.clearGate = Completer<void>())
+          : null;
+      unawaited(controller.logout());
+      await tester.pump();
+      if (mode == 'hang') {
+        expect(engine.ends, 0);
+        await tester.pump(SessionController.restoreTimeout);
+        expect(engine.ends, 1);
+        expect(
+          container.read(sessionControllerProvider).status,
+          SessionStatus.signedOut,
+        );
+        gate!.complete();
+      } else if (mode == 'fail') {
+        gate!.completeError(StateError('clear failed'));
+      }
+      await tester.pump();
+      expect(engine.ends, mode == 'normal' ? 0 : 1);
+      if (mode == 'success' || mode == 'rotation') {
+        expect(engine.sessionAtEnd, isNull);
+      }
+      expect(store.session, isNull);
+      expect(store.clearCalls, mode == 'normal' || mode == 'fail' ? 1 : 2);
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+    });
+  }
+
+  testWidgets('superseded queued early clear cannot remove a newer login', (
+    tester,
+  ) async {
+    final store = _NoticeStore()
+      ..session = sampleSession()
+      ..serverUrl = url;
+    final engine = _ObservedEndEngine(store);
+    addTearDown(engine.dispose);
+    final auth = FakeAuthRepository()
+      ..engineIdentity = sampleSession().identity
+      ..loginResult = sampleSession(refreshToken: 'new');
+    auth.failures['logout'] = failure(RelayErrorCode.network);
+    final container = _container(auth, store, engine: engine);
+    final controller = container.read(sessionControllerProvider.notifier);
+    final gate = Completer<void>();
+    unawaited(engine.coordinateSession(() => gate.future));
+    unawaited(controller.logout());
+    await tester.pump();
+    final login = controller.login(
+      serverUrl: url,
+      handle: 'new',
+      password: 'password',
+    );
+    await tester.pump(SessionController.restoreTimeout);
+    expect(engine.ends, 1);
+    gate.complete();
+    await tester.pump();
+    expect(await login, isTrue);
+    expect(store.session?.refreshToken, 'new');
+    expect(store.clearCalls, 0);
+  });
+}
+
 void _clearNoticeTests() {
   const url = 'http://127.0.0.1:8080';
   const limit = SessionController.clearNoticeLimit;
@@ -2709,6 +2798,27 @@ void _clearNoticeTests() {
       isFalse,
     );
   });
+}
+
+class _ObservedEndEngine extends EngineService {
+  _ObservedEndEngine(this.store)
+    : super(
+        bridge: FakeEngineBridge(),
+        sessionStore: store,
+        platform: 'android',
+      );
+
+  final FakeSessionStore store;
+  int ends = 0;
+  StoredSession? sessionAtEnd;
+  Future<void> Function()? onEnd;
+
+  @override
+  Future<void> endLocalSession() async {
+    ends += 1;
+    sessionAtEnd = store.session;
+    await onEnd?.call();
+  }
 }
 
 class _NoticeStore extends FakeSessionStore {

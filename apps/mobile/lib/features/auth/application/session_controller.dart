@@ -588,9 +588,7 @@ class SessionController extends Notifier<SessionState> {
         'SessionController.logout: clearSession failed (${error.runtimeType})',
       );
       // Nobody waits for this, so the controller can be gone by now.
-      if (ref.mounted &&
-          run == _restoreRun &&
-          state.status == SessionStatus.signedOut) {
+      if (ref.mounted && run == _restoreRun) {
         state = state.copyWith(credentialsNotCleared: true);
       }
     }
@@ -688,6 +686,7 @@ class SessionController extends Notifier<SessionState> {
         await (_engineEnding ??= _endEngineSession(
           engine,
           sessionId,
+          run,
         ).whenComplete(() => _engineEnding = null));
       }
       var credentialsNotCleared = false;
@@ -740,7 +739,11 @@ class SessionController extends Notifier<SessionState> {
   /// with the engine when it returns its future, and the stop ends it.
   ///
   /// [meant] is the session to end when the engine can't say which one it holds.
-  Future<void> _endEngineSession(EngineService? engine, String? meant) async {
+  Future<void> _endEngineSession(
+    EngineService? engine,
+    String? meant,
+    int run,
+  ) async {
     final answered = Completer<void>();
     void answer() {
       if (!answered.isCompleted) answered.complete();
@@ -781,6 +784,13 @@ class SessionController extends Notifier<SessionState> {
       inTime = false;
       answer();
       unawaited(signedOut?.cancel());
+    }
+    try {
+      await _commitStorage(run, _clearSession).timeout(restoreTimeout);
+    } on Object catch (error) {
+      debugPrint(
+        'SessionController.logout: early clearSession failed (${error.runtimeType})',
+      );
     }
     try {
       await engine?.endLocalSession();
