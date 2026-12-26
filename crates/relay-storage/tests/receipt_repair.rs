@@ -28,6 +28,7 @@ fn all(value: u64) -> Report {
 }
 fn row(n: u64, last_sequence: u64, (read, delivered, peer_read): Report) -> ConversationRow {
     ConversationRow {
+        peer_deleted: false,
         id: chat(n),
         peer_user_id: user(PEER),
         peer_handle: "bob".into(),
@@ -84,7 +85,7 @@ fn upgraded(path: &std::path::Path) -> Store {
     let mut store = Store::open(path, &KEY).unwrap();
     let chats = [row(1, 10, (Some(6), Some(8), Some(5))), row(2, 10, all(0))];
     store
-        .apply_batch_with_effects(&chats, &[], &[], &[], EventSeq(0), user(OWN))
+        .apply_batch_with_effects(&chats, &[], &[], &[], &[], EventSeq(0), user(OWN))
         .unwrap();
     older_build_moves_cursor(path, 9);
     store
@@ -181,7 +182,15 @@ fn reported_own_read_moves_only_the_local_cursor_and_is_announced() {
     assert_eq!(positions(&store, 1), (5, 9, 9, 9));
     let mut store_summary = || {
         store
-            .apply_batch_with_effects(&[row(1, 10, all(9))], &[], &[], &[], EventSeq(0), user(OWN))
+            .apply_batch_with_effects(
+                &[row(1, 10, all(9))],
+                &[],
+                &[],
+                &[],
+                &[],
+                EventSeq(0),
+                user(OWN),
+            )
             .unwrap()
             .affected_conversations
     };
@@ -289,6 +298,7 @@ fn marked_read_stays_unconfirmed_until_the_server_reports_it() {
                 &[],
                 &[],
                 &[own_read(seq)],
+                &[],
                 &[],
                 EventSeq(9 + seq),
                 user(OWN),

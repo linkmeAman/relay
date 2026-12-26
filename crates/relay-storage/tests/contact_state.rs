@@ -21,6 +21,7 @@ fn peer() -> UserId {
 }
 fn row(n: u64) -> ConversationRow {
     ConversationRow {
+        peer_deleted: false,
         id: id(n),
         peer_user_id: peer(),
         peer_handle: "peer".into(),
@@ -66,7 +67,7 @@ fn cursor_and_mark_commit_or_rollback_together() {
     raw(&path).execute_batch("CREATE TRIGGER reject_cursor BEFORE UPDATE OF event_cursor ON sync_state BEGIN SELECT RAISE(ABORT, 'reject'); END;").unwrap();
     assert!(
         store
-            .apply_batch_with_effects(&[], &[msg(1, 1)], &[], &[id(1)], EventSeq(1), own())
+            .apply_batch_with_effects(&[], &[msg(1, 1)], &[], &[id(1)], &[], EventSeq(1), own())
             .is_err()
     );
     assert_eq!(store.cursor().unwrap(), EventSeq(0));
@@ -84,6 +85,7 @@ fn cursor_and_mark_commit_or_rollback_together() {
                 &[msg(1, 1), msg(99, 1)],
                 &[],
                 &[id(1), id(3)],
+                &[],
                 EventSeq(5),
                 own(),
             )
@@ -101,6 +103,7 @@ fn cursor_and_mark_commit_or_rollback_together() {
             &[msg(1, 1), msg(3, 1)],
             &[],
             &[id(1), id(2), id(3)],
+            &[],
             EventSeq(2),
             own(),
         )
@@ -121,14 +124,14 @@ fn contact_mark_rolls_back_with_the_batch() {
     let mut store = Store::open(&path, &[31; 32]).unwrap();
     store.upsert_conversation(&row(1)).unwrap();
     store
-        .apply_batch_with_effects(&[], &[msg(1, 1)], &[], &[], EventSeq(1), own())
+        .apply_batch_with_effects(&[], &[msg(1, 1)], &[], &[], &[], EventSeq(1), own())
         .unwrap();
 
     // Catches raising the mark in a second transaction after the batch.
     raw(&path).execute_batch("CREATE TRIGGER reject_wanted BEFORE UPDATE OF contact_wanted ON conversations BEGIN SELECT RAISE(ABORT, 'reject'); END;").unwrap();
     assert!(
         store
-            .apply_batch_with_effects(&[], &[msg(1, 2)], &[], &[id(1)], EventSeq(2), own())
+            .apply_batch_with_effects(&[], &[msg(1, 2)], &[], &[id(1)], &[], EventSeq(2), own())
             .is_err()
     );
     assert_eq!(store.cursor().unwrap(), EventSeq(1));
@@ -140,7 +143,7 @@ fn contact_mark_rolls_back_with_the_batch() {
 
     // Same batch after removing the trigger works and marks the chat due.
     store
-        .apply_batch_with_effects(&[], &[msg(1, 2)], &[], &[id(1)], EventSeq(2), own())
+        .apply_batch_with_effects(&[], &[msg(1, 2)], &[], &[id(1)], &[], EventSeq(2), own())
         .unwrap();
     assert_eq!(store.cursor().unwrap(), EventSeq(2));
     assert_eq!(store.page(id(1), None, 10).unwrap().len(), 2);
@@ -157,13 +160,13 @@ fn older_batch_cursor_and_repair_status_with_contact_change() {
     let mut store = Store::open(&path, &[31; 32]).unwrap();
     store.upsert_conversation(&row(1)).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[], EventSeq(5), own())
+        .apply_batch_with_effects(&[], &[], &[], &[], &[], EventSeq(5), own())
         .unwrap();
     assert!(!store.receipts_need_repair().unwrap());
 
     // Older batch cursor never moves the cursor back and keeps receipts repaired.
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(3), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(3), own())
         .unwrap();
     assert_eq!(store.cursor().unwrap(), EventSeq(5));
     assert!(!store.receipts_need_repair().unwrap());
@@ -178,7 +181,7 @@ fn older_batch_cursor_and_repair_status_with_contact_change() {
         .unwrap();
     assert!(store.receipts_need_repair().unwrap());
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(11), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(11), own())
         .unwrap();
     assert_eq!(store.cursor().unwrap(), EventSeq(11));
     assert!(store.receipts_need_repair().unwrap());
@@ -196,17 +199,17 @@ fn overlapping_fetches_keep_new_marks_and_absent_state() {
     store.upsert_conversation(&chat).unwrap();
     store.upsert_conversation(&row(2)).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(2)], EventSeq(1), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(2)], &[], EventSeq(1), own())
         .unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(2), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(2), own())
         .unwrap();
     assert_eq!(
         store.due_contact_summaries(None, 1).unwrap(),
         vec![(id(1), 1)]
     );
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(3), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(3), own())
         .unwrap();
     let state = ContactState {
         blocked_by_me: true,
@@ -221,7 +224,7 @@ fn overlapping_fetches_keep_new_marks_and_absent_state() {
     );
     store.apply_contact_summary(&chat, 2).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(4), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(4), own())
         .unwrap();
     chat.contact_state = None;
     store.apply_contact_summary(&chat, 1).unwrap();
@@ -304,10 +307,10 @@ fn out_of_order_answers_for_marks_1_and_2_keep_newer_state_and_stay_clear() {
     let mut store = Store::open(dir.path().join("store.db"), &[31; 32]).unwrap();
     store.upsert_conversation(&row(1)).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(1), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(1), own())
         .unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(2), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(2), own())
         .unwrap();
 
     let state1 = ContactState {
@@ -385,7 +388,7 @@ fn reset_during_running_fetch_keeps_chat_due_after_late_old_answer() {
     initial.contact_state = Some(old_state);
     store.upsert_conversation(&initial).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(1), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(1), own())
         .unwrap();
     assert_eq!(
         store.due_contact_summaries(None, 10).unwrap(),
@@ -473,7 +476,7 @@ fn stale_summary_changing_stop_raises_mark_once_without_looping() {
     store.upsert_conversation(&switched).unwrap();
     switched.contact_state = Some(open_state);
     store
-        .apply_batch_with_effects(&[switched.clone()], &[], &[], &[], EventSeq(0), own())
+        .apply_batch_with_effects(&[switched.clone()], &[], &[], &[], &[], EventSeq(0), own())
         .unwrap();
     switched.contact_state = Some(can_block_only);
     switched.reported = ReportedCursors {
@@ -488,7 +491,7 @@ fn stale_summary_changing_stop_raises_mark_once_without_looping() {
 
     // Event -> fetch applied -> stale list requested earlier arrives via batch: due again once.
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(1), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(1), own())
         .unwrap();
     let mut fetched = row(1);
     fetched.contact_state = Some(blocked_state);
@@ -498,7 +501,7 @@ fn stale_summary_changing_stop_raises_mark_once_without_looping() {
     let mut stale_list = row(1);
     stale_list.contact_state = Some(open_state);
     store
-        .apply_batch_with_effects(&[stale_list], &[], &[], &[], EventSeq(0), own())
+        .apply_batch_with_effects(&[stale_list], &[], &[], &[], &[], EventSeq(0), own())
         .unwrap();
     assert_eq!(
         store.due_contact_summaries(None, 10).unwrap(),
@@ -540,7 +543,7 @@ fn apply_contact_summary_ignores_chat_removed_by_reset_and_reports_changes() {
     let mut store = Store::open(dir.path().join("store.db"), &[31; 32]).unwrap();
     store.upsert_conversation(&row(1)).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(1), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(1), own())
         .unwrap();
 
     // Removing the chat by reset means a late summary answer does nothing and never recreates it.
@@ -573,7 +576,7 @@ fn apply_contact_summary_ignores_chat_removed_by_reset_and_reports_changes() {
     // Stored chat reports list_changed, peer_cursors_moved, and committed accurately.
     store.upsert_conversation(&row(2)).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(2)], EventSeq(3), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(2)], &[], EventSeq(3), own())
         .unwrap();
     let mut summary2 = row(2);
     summary2.last_sequence = SequenceNumber(3);
@@ -597,7 +600,7 @@ fn apply_contact_summary_ignores_chat_removed_by_reset_and_reports_changes() {
         }
     );
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(2)], EventSeq(4), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(2)], &[], EventSeq(4), own())
         .unwrap();
     summary2.reported.peer_delivered_sequence = Some(SequenceNumber(2));
     assert_eq!(
@@ -737,7 +740,7 @@ fn apply_contact_summary_reports_list_changes_and_unchanged_committed_row() {
 
     // Only contact_state changed.
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(1), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(1), own())
         .unwrap();
     summary.contact_state = Some(ContactState {
         blocked_by_me: true,
@@ -790,7 +793,7 @@ fn contact_only_change_is_reported_by_upsert_repair_and_batch_once() {
     let mut new_batch_chat = row(2);
     new_batch_chat.contact_state = Some(state1);
     let first_batch = store
-        .apply_batch_with_effects(&[new_batch_chat], &[], &[], &[], EventSeq(1), own())
+        .apply_batch_with_effects(&[new_batch_chat], &[], &[], &[], &[], EventSeq(1), own())
         .unwrap();
     assert!(first_batch.affected_conversations.is_empty());
 
@@ -821,11 +824,11 @@ fn contact_only_change_is_reported_by_upsert_repair_and_batch_once() {
     // 3. apply_batch_with_effects reports a contact-only change on a stored chat, not a repeat.
     chat1.contact_state = Some(state4);
     let batch = store
-        .apply_batch_with_effects(&[chat1.clone()], &[], &[], &[], EventSeq(2), own())
+        .apply_batch_with_effects(&[chat1.clone()], &[], &[], &[], &[], EventSeq(2), own())
         .unwrap();
     assert_eq!(batch.affected_conversations, vec![id(1)]);
     let repeat_batch = store
-        .apply_batch_with_effects(&[chat1.clone()], &[], &[], &[], EventSeq(3), own())
+        .apply_batch_with_effects(&[chat1.clone()], &[], &[], &[], &[], EventSeq(3), own())
         .unwrap();
     assert!(repeat_batch.affected_conversations.is_empty());
 
@@ -835,7 +838,7 @@ fn contact_only_change_is_reported_by_upsert_repair_and_batch_once() {
     assert!(store.repair_receipts(&[chat1.clone()]).unwrap().is_empty());
     assert!(
         store
-            .apply_batch_with_effects(&[chat1], &[], &[], &[], EventSeq(4), own())
+            .apply_batch_with_effects(&[chat1], &[], &[], &[], &[], EventSeq(4), own())
             .unwrap()
             .affected_conversations
             .is_empty()
@@ -860,10 +863,10 @@ fn finish_contact_fetch_completes_only_its_mark_and_keeps_state() {
 
     // Raise two marks (wanted = 2).
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(1), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(1), own())
         .unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(2), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(2), own())
         .unwrap();
 
     // Completing mark 1 leaves the newer mark 2 due and keeps stored contact_state.
@@ -881,7 +884,7 @@ fn finish_contact_fetch_completes_only_its_mark_and_keeps_state() {
 
     // A later change raises mark 3 (proving contact_done stopped at 2, not 99).
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(3), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(3), own())
         .unwrap();
     assert_eq!(
         store.due_contact_summaries(None, 10).unwrap(),
@@ -901,10 +904,10 @@ fn finishing_mark_2_then_late_mark_1_stays_clear() {
     let mut store = Store::open(dir.path().join("store.db"), &[31; 32]).unwrap();
     store.upsert_conversation(&row(1)).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(1), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(1), own())
         .unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(2), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(2), own())
         .unwrap();
     assert_eq!(
         store.due_contact_summaries(None, 10).unwrap(),
@@ -930,7 +933,7 @@ fn apply_contact_summary_without_contact_state_completes_mark_and_keeps_state() 
     chat.contact_state = Some(state);
     store.upsert_conversation(&chat).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(1), own())
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], &[], EventSeq(1), own())
         .unwrap();
     assert_eq!(
         store.due_contact_summaries(None, 10).unwrap(),
@@ -954,7 +957,15 @@ fn due_contact_summaries_paginates_past_failing_chats() {
         store.upsert_conversation(&row(n)).unwrap();
     }
     store
-        .apply_batch_with_effects(&[], &[], &[], &[id(1), id(2), id(3)], EventSeq(1), own())
+        .apply_batch_with_effects(
+            &[],
+            &[],
+            &[],
+            &[id(1), id(2), id(3)],
+            &[],
+            EventSeq(1),
+            own(),
+        )
         .unwrap();
     assert_eq!(
         store.due_contact_summaries(None, 2).unwrap(),

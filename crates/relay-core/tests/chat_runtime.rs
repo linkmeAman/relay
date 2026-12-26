@@ -563,6 +563,7 @@ fn cold_offline_restore_opens_cached_chat_and_recovers_to_live() {
         let store = relay_storage::Store::open(&db_path, &[1; 32]).unwrap();
         store
             .upsert_conversation(&relay_storage::ConversationRow {
+                peer_deleted: false,
                 id: conversation,
                 peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
                 peer_handle: "peer".into(),

@@ -99,6 +99,7 @@ async fn reset_required_preserves_pending_and_stops() {
     let path = dir.path().join("store.db");
     let conversation = "00000000-0000-0000-0000-000000000010".parse().unwrap();
     let original = relay_storage::ConversationRow {
+        peer_deleted: false,
         id: conversation,
         peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
         peer_handle: "peer".into(),
@@ -279,6 +280,7 @@ async fn catch_up_live_peer_and_cancel() {
     relay_storage::Store::open(&path, &[3; 32])
         .unwrap()
         .upsert_conversation(&relay_storage::ConversationRow {
+            peer_deleted: false,
             id: conversation,
             peer_user_id: peer,
             peer_handle: "peer".into(),
@@ -480,6 +482,7 @@ async fn outbound_waits_for_catchup_and_confirms() {
     relay_storage::Store::open(&path, &[3; 32])
         .unwrap()
         .upsert_conversation(&relay_storage::ConversationRow {
+            peer_deleted: false,
             id: conversation,
             peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
             peer_handle: "peer".into(),
@@ -2865,6 +2868,7 @@ async fn offline_restore_never_connects_empty_and_recovers_to_flush_pending() {
             relay_storage::Store::open(&path, &[3; 32])
                 .unwrap()
                 .upsert_conversation(&relay_storage::ConversationRow {
+                    peer_deleted: false,
                     id: conversation,
                     peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
                     peer_handle: "peer".into(),
@@ -3032,6 +3036,7 @@ async fn offline_restore_recovery_rejection_signs_out_and_keeps_pending() {
         relay_storage::Store::open(&path, &[3; 32])
             .unwrap()
             .upsert_conversation(&relay_storage::ConversationRow {
+                peer_deleted: false,
                 id: conversation,
                 peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
                 peer_handle: "peer".into(),
@@ -3496,6 +3501,7 @@ async fn receipt_batch_commits_atomically_survives_crash_before_ack_and_gap_resy
         let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
         store
             .upsert_conversation(&relay_storage::ConversationRow {
+                peer_deleted: false,
                 id: conv,
                 peer_user_id: peer,
                 peer_handle: "peer".into(),
@@ -3808,6 +3814,7 @@ async fn failed_receipt_batch_stores_nothing_acks_nothing_and_announces_no_chang
         let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
         store
             .upsert_conversation(&relay_storage::ConversationRow {
+                peer_deleted: false,
                 id: conv,
                 peer_user_id: peer,
                 peer_handle: "peer".into(),
@@ -4065,6 +4072,7 @@ async fn unknown_actor_refreshes_at_most_once_per_connection() {
         let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
         store
             .upsert_conversation(&relay_storage::ConversationRow {
+                peer_deleted: false,
                 id: conv,
                 peer_user_id: peer,
                 peer_handle: "peer".into(),
@@ -4167,6 +4175,7 @@ async fn best_effort_refresh_does_not_hide_ended_session() {
         let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
         store
             .upsert_conversation(&relay_storage::ConversationRow {
+                peer_deleted: false,
                 id: conv,
                 peer_user_id: peer,
                 peer_handle: "peer".into(),
@@ -4640,6 +4649,7 @@ async fn transient_list_error_skips_receipt_only_chat_and_commits_later_events_t
         let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
         store
             .upsert_conversation(&relay_storage::ConversationRow {
+                peer_deleted: false,
                 id: known_conv.id,
                 peer_user_id: peer,
                 peer_handle: "peer10".into(),
@@ -4975,6 +4985,7 @@ async fn unattributable_receipts_above_i64_max_advance_cursor_in_driver() {
         let store = relay_storage::Store::open(&path, &[3; 32]).unwrap();
         store
             .upsert_conversation(&relay_storage::ConversationRow {
+                peer_deleted: false,
                 id: known.id,
                 peer_user_id: peer,
                 peer_handle: "peer".into(),

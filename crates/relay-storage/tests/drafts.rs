@@ -66,6 +66,7 @@ fn confirmed(sender: UserId, client_message_id: ClientMessageId, text: &str) -> 
 }
 fn conversation(n: u64) -> ConversationRow {
     ConversationRow {
+        peer_deleted: false,
         id: chat(n),
         peer_user_id: peer(),
         peer_handle: "bob".into(),

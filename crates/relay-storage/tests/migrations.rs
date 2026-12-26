@@ -577,3 +577,24 @@ fn a_failed_last_step_undoes_the_steps_before_it() {
         .unwrap();
     assert_eq!(drafts, 0);
 }
+
+#[test]
+fn migration_0007_and_downgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = dir.path().join("fresh.db");
+    drop(Store::open(&fresh, &KEY).unwrap());
+    assert_eq!(version(&fresh), SCHEMA_VERSION);
+    let path = dir.path().join("v6.db");
+    let sql = [
+        include_str!("fixtures/v5.sql"),
+        include_str!("../migrations/0006_contact_state.sql"),
+    ]
+    .concat();
+    fixture(&path, &sql, 6);
+    let before = core_rows(&path);
+    let store = Store::open(&path, &KEY).unwrap();
+    assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
+    drop(store);
+    assert_eq!(version(&path), SCHEMA_VERSION);
+    assert_eq!(core_rows(&path), before);
+}

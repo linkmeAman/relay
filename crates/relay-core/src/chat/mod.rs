@@ -121,6 +121,7 @@ fn pending_send(
 /// same fields (ADR-053 §2).
 fn conversation_row(summary: ConversationSummary) -> ConversationRow {
     ConversationRow {
+        peer_deleted: false,
         id: summary.id,
         peer_user_id: summary.peer.user_id,
         peer_handle: summary.peer.handle,
@@ -527,6 +528,7 @@ mod tests {
             .await
             .unwrap();
         let known = ConversationRow {
+            peer_deleted: false,
             id: conversation(),
             peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
             peer_handle: "bob".into(),

@@ -2632,6 +2632,7 @@ mod tests {
 
             account.restore(stored("again")).await.unwrap();
             let conversation = relay_storage::ConversationRow {
+                peer_deleted: false,
                 id: "00000000-0000-0000-0000-000000000010".parse().unwrap(),
                 peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
                 peer_handle: "peer".into(),
@@ -2864,6 +2865,7 @@ mod tests {
         let service = service.unwrap();
         assert_eq!(within("the old write", write).await.unwrap(), Ok(Some(())));
         let conversation = relay_storage::ConversationRow {
+            peer_deleted: false,
             id: "00000000-0000-0000-0000-000000000010".parse().unwrap(),
             peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
             peer_handle: "peer".into(),
@@ -3061,6 +3063,7 @@ mod tests {
             relay_storage::Store::open(&path, &[7; 32])
                 .unwrap()
                 .upsert_conversation(&relay_storage::ConversationRow {
+                    peer_deleted: false,
                     id: summary(10).id,
                     peer_user_id: summary(10).peer.user_id,
                     peer_handle: "peer".into(),

@@ -517,6 +517,7 @@ fn recovery_makes_up_no_start_and_the_next_summary_brings_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     let chat = relay_storage::ConversationRow {
+        peer_deleted: false,
         id: "00000000-0000-0000-0000-000000000099".parse().unwrap(),
         peer_user_id: "00000000-0000-0000-0000-000000000098".parse().unwrap(),
         peer_handle: "bob".into(),

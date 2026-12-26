@@ -48,6 +48,7 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
                 Some(earlier) => {
                     row.reported = row.reported.or(earlier.reported);
                     row.contact_state = row.contact_state.or(earlier.contact_state);
+                    row.peer_deleted |= earlier.peer_deleted;
                     row.created_at = row.created_at.or(earlier.created_at.take());
                     *earlier = row;
                 }

@@ -1067,7 +1067,13 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     .write(move |s| {
                                         let previous = s.cursor()?;
                                         let effects = s.apply_batch_with_effects(
-                                            &rows, &messages, &receipts, &contacts, new_cursor, own,
+                                            &rows,
+                                            &messages,
+                                            &receipts,
+                                            &contacts,
+                                            &[],
+                                            new_cursor,
+                                            own,
                                         )?;
                                         Ok((effects, new_cursor > previous))
                                     })
@@ -1694,7 +1700,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     ListPurpose::Repair => s.repair_receipts(&rows)?,
                     // No events: the stored event cursor stays, because it never moves back.
                     ListPurpose::ConfirmReads(_) => {
-                        s.apply_batch_with_effects(&rows, &[], &[], &[], EventSeq(0), own)?
+                        s.apply_batch_with_effects(&rows, &[], &[], &[], &[], EventSeq(0), own)?
                             .affected_conversations
                     }
                 };
@@ -1842,6 +1848,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         Some(earlier) => {
                             row.reported = row.reported.or(earlier.reported);
                             row.contact_state = row.contact_state.or(earlier.contact_state);
+                            row.peer_deleted |= earlier.peer_deleted;
                             row.created_at = row.created_at.or(earlier.created_at.take());
                             *earlier = row;
                         }
@@ -1877,8 +1884,15 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
     }
 }
 
-type StoredDetails =
-    HashMap<ConversationId, (String, Option<String>, Option<relay_storage::ContactState>)>;
+type StoredDetails = HashMap<
+    ConversationId,
+    (
+        String,
+        Option<String>,
+        Option<relay_storage::ContactState>,
+        bool,
+    ),
+>;
 
 /// The peer's name, the start, and the contact state of each stored chat: what only a
 /// summary can change, to notice that a chat list brought something new.
@@ -1888,7 +1902,12 @@ fn stored_details(
     let rows = store.conversations()?;
     Ok(rows
         .into_iter()
-        .map(|c| (c.id, (c.peer_handle, c.created_at, c.contact_state)))
+        .map(|c| {
+            (
+                c.id,
+                (c.peer_handle, c.created_at, c.contact_state, c.peer_deleted),
+            )
+        })
         .collect())
 }
 
@@ -1969,6 +1988,7 @@ impl ListLoad {
                 row.reported = row.reported.or(earlier.reported);
                 row.created_at = row.created_at.or(earlier.created_at.take());
                 row.contact_state = row.contact_state.or(earlier.contact_state);
+                row.peer_deleted |= earlier.peer_deleted;
                 *earlier = row;
             } else {
                 self.rows.push(row);
@@ -2817,6 +2837,7 @@ mod tests {
             let store = relay_storage::Store::open(path, &[3; 32]).unwrap();
             store
                 .upsert_conversation(&relay_storage::ConversationRow {
+                    peer_deleted: false,
                     id: conv,
                     peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
                     peer_handle: "peer".into(),
@@ -2888,7 +2909,7 @@ mod tests {
             let current = super::still_current(account.clone(), session, CancellationToken::new());
             let result = store
                 .run_if(current, move |s| {
-                    s.apply_batch_with_effects(&[], &batch, &[], &[id], EventSeq(3), own)
+                    s.apply_batch_with_effects(&[], &batch, &[], &[id], &[], EventSeq(3), own)
                 })
                 .await;
             if fail {
@@ -2926,7 +2947,9 @@ mod tests {
             let session = account.session_stamp().await.unwrap();
             let (own, device_id, session_id, id) = test_ids();
             store
-                .run(move |s| s.apply_batch_with_effects(&[], &[], &[], &[id], EventSeq(1), own))
+                .run(move |s| {
+                    s.apply_batch_with_effects(&[], &[], &[], &[id], &[], EventSeq(1), own)
+                })
                 .await
                 .unwrap();
             let mut row = store
@@ -3885,6 +3908,7 @@ mod tests {
         store
             .run(move |s| {
                 s.upsert_conversation(&ConversationRow {
+                    peer_deleted: false,
                     id: conv,
                     peer_user_id: peer,
                     peer_handle: "peer".into(),

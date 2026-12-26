@@ -45,6 +45,7 @@ fn all(value: u64) -> Report {
 }
 fn row(last_sequence: u64, (read, delivered, peer_read): Report) -> ConversationRow {
     ConversationRow {
+        peer_deleted: false,
         id: chat(),
         peer_user_id: uuid(0xb).parse().unwrap(),
         peer_handle: "bob".into(),
@@ -189,7 +190,7 @@ fn batch_stores_reported_cursors_with_the_same_rules() {
     let mut store = new_store(&dir);
     let mut apply = |conversation, cursor| {
         store
-            .apply_batch_with_effects(&[conversation], &[], &[], &[], EventSeq(cursor), own())
+            .apply_batch_with_effects(&[conversation], &[], &[], &[], &[], EventSeq(cursor), own())
             .unwrap();
         confirmed(&store)
     };
@@ -218,13 +219,21 @@ fn failed_batch_rolls_back_cursors_with_the_event_cursor() {
     };
     assert!(
         store
-            .apply_batch_with_effects(&[row(12, all(12))], &[orphan], &[], &[], EventSeq(9), own())
+            .apply_batch_with_effects(
+                &[row(12, all(12))],
+                &[orphan],
+                &[],
+                &[],
+                &[],
+                EventSeq(9),
+                own()
+            )
             .is_err()
     );
     assert_eq!(confirmed(&store), (6, 8, 5));
     assert_eq!(store.cursor().unwrap(), EventSeq(0));
     store
-        .apply_batch_with_effects(&[row(12, all(12))], &[], &[], &[], EventSeq(9), own())
+        .apply_batch_with_effects(&[row(12, all(12))], &[], &[], &[], &[], EventSeq(9), own())
         .unwrap();
     assert_eq!(confirmed(&store), (12, 12, 12));
     assert_eq!(store.cursor().unwrap(), EventSeq(9));
@@ -268,7 +277,7 @@ fn batch_receipt_events_attribute_monotonically_and_persist_across_reopen() {
         },
     ];
     let effects = store
-        .apply_batch_with_effects(&[], &[], &receipts, &[], EventSeq(14), own())
+        .apply_batch_with_effects(&[], &[], &receipts, &[], &[], EventSeq(14), own())
         .unwrap();
     assert_eq!(effects.affected_conversations, vec![chat()]);
     assert_eq!(confirmed(&store), (8, 7, 5));
@@ -281,6 +290,7 @@ fn batch_receipt_events_attribute_monotonically_and_persist_across_reopen() {
             &[],
             &[],
             &[receipt(Some(own()), ReceiptKind::Read, Some(15))],
+            &[],
             &[],
             EventSeq(15),
             own(),
@@ -336,7 +346,7 @@ fn forced_failure_mid_batch_rolls_back_messages_receipts_and_cursor_on_reopen() 
     ];
     assert!(
         store
-            .apply_batch_with_effects(&[new_conv], &[msg], &receipts, &[], EventSeq(9), own())
+            .apply_batch_with_effects(&[new_conv], &[msg], &receipts, &[], &[], EventSeq(9), own())
             .is_err()
     );
     assert_eq!(confirmed(&store), (2, 3, 1));
@@ -398,7 +408,7 @@ fn out_of_range_sequence_ignored_for_unattributable_receipts_but_errors_when_app
         receipt(Some(own()), ReceiptKind::Delivered, Some(u64::MAX)),
     ];
     let effects = store
-        .apply_batch_with_effects(&[], &[], &ignored, &[], EventSeq(20), own())
+        .apply_batch_with_effects(&[], &[], &ignored, &[], &[], EventSeq(20), own())
         .unwrap();
     assert!(effects.affected_conversations.is_empty());
     assert_eq!(store.cursor().unwrap(), EventSeq(20));
@@ -414,7 +424,7 @@ fn out_of_range_sequence_ignored_for_unattributable_receipts_but_errors_when_app
     ] {
         assert!(
             store
-                .apply_batch_with_effects(&[], &[], &[applicable], &[], EventSeq(21), own())
+                .apply_batch_with_effects(&[], &[], &[applicable], &[], &[], EventSeq(21), own())
                 .is_err()
         );
         assert_eq!(store.cursor().unwrap(), EventSeq(20));
