@@ -197,7 +197,8 @@ class FakeEngineBridge implements EngineBridge {
   Stream<EngineSessionEvent> sessionStream() {
     calls.add('sessionStream');
     _readingState = false;
-    _streamController = StreamController<EngineSessionEvent>.broadcast(
+    // One listener, like the bridge: only then does cancel() hand on its error.
+    _streamController = StreamController<EngineSessionEvent>(
       onCancel: () {
         sessionCancellations += 1;
         return onSessionCancel?.call();
@@ -1464,9 +1465,7 @@ void main() {
   });
 
   group('non-blocking shutdown (points 6, 7, 8)', () {
-    testWidgets('event loop timer fires while shutdown is held open', (
-      tester,
-    ) async {
+    test('event loop timer fires while shutdown is held open', () async {
       final bridge = FakeEngineBridge();
       final service = EngineService(
         bridge: bridge,
@@ -1474,29 +1473,25 @@ void main() {
         platform: 'android',
       );
       addTearDown(service.dispose);
-
-      var started = false;
-      unawaited(service.ensureStarted().then((_) => started = true));
-      await tester.pump();
-      expect(started, isTrue);
+      await service.ensureStarted();
 
       final gate = bridge.shutdownGate = Completer<void>();
+      final entered = bridge.shutdownEntered = Completer<void>();
       var switched = false;
-      unawaited(
-        service.ensureStarted('http://second').then((_) => switched = true),
-      );
-      await tester.pump();
-      expect(bridge.calls, contains('shutdown'));
+      final switching = service
+          .ensureStarted('http://second')
+          .then((_) => switched = true);
+      await entered.future;
 
-      var timerFired = false;
-      Timer(const Duration(milliseconds: 25), () => timerFired = true);
-      await tester.pump(const Duration(milliseconds: 25));
-      expect(timerFired, isTrue);
+      // A real timer: it can only fire when nothing blocks the event loop.
+      final timerFired = Completer<void>();
+      Timer(const Duration(milliseconds: 1), timerFired.complete);
+      await timerFired.future;
       expect(switched, isFalse);
 
       bridge.shutdownGate = null;
       gate.complete();
-      await tester.pump();
+      await switching;
       expect(switched, isTrue);
       expect(service.currentServerUrl, 'http://second');
     });
