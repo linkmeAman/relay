@@ -142,6 +142,7 @@ fn message(n: u8) -> MessageSummary {
 }
 fn row(c: &ConversationSummary) -> ConversationRow {
     ConversationRow {
+        peer_deleted: false,
         id: c.id,
         peer_user_id: c.peer.user_id,
         peer_handle: c.peer.handle.clone(),
@@ -1113,6 +1114,7 @@ async fn reset_keeps_contact_state_pending_sends_and_draft() {
                 &[],
                 &[],
                 &[a.id],
+                &[],
                 EventSeq(100),
                 support::stored("").user_id,
             )

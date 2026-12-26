@@ -132,6 +132,7 @@ async fn app(dir: &Path) -> (App, Service) {
 /// Lets the signed-in user know both chats.
 async fn add_chats(service: &Service) {
     let known = |id| ConversationRow {
+        peer_deleted: false,
         id,
         peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
         peer_handle: "bob".into(),

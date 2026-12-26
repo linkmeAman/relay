@@ -812,6 +812,7 @@ mod tests {
     fn summary_mapping_covers_every_kind_and_state() {
         let overview = ConversationOverview {
             conversation: relay_core::ConversationRow {
+                peer_deleted: false,
                 id: ID.parse().unwrap(),
                 peer_user_id: OTHER.parse().unwrap(),
                 peer_handle: "bob".into(),

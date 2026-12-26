@@ -25,6 +25,7 @@ fn store(dir: &tempfile::TempDir) -> Store {
     let store = Store::open(dir.path().join("store.db"), &[31; 32]).unwrap();
     store
         .upsert_conversation(&ConversationRow {
+            peer_deleted: false,
             id: conversation_id(),
             peer_user_id: peer(),
             peer_handle: "bob".into(),
@@ -255,6 +256,7 @@ fn unread_count_is_capped_at_999() {
 
 fn row(n: u64, last_sequence: u64) -> ConversationRow {
     ConversationRow {
+        peer_deleted: false,
         id: id(n).parse().unwrap(),
         peer_user_id: peer(),
         peer_handle: format!("peer{n}"),

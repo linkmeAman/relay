@@ -255,6 +255,7 @@ async fn history_service_with_account(
     let summary = conversation();
     store
         .upsert_conversation(&relay_storage::ConversationRow {
+            peer_deleted: false,
             id: summary.id,
             peer_user_id: summary.peer.user_id,
             peer_handle: summary.peer.handle,
@@ -812,6 +813,7 @@ async fn a_backfilled_page_comes_with_the_receipt_cursors() {
     relay_storage::Store::open(&path, &[3; 32])
         .unwrap()
         .upsert_conversation(&relay_storage::ConversationRow {
+            peer_deleted: false,
             id: conversation().id,
             peer_user_id: conversation().peer.user_id,
             peer_handle: "bob".into(),
@@ -847,6 +849,7 @@ async fn first_read_of_a_chat_from_a_reset_wakes_the_sender_once() {
     let id = conversation().id;
     let snapshot = relay_storage::Snapshot {
         conversations: vec![relay_storage::ConversationRow {
+            peer_deleted: false,
             id,
             peer_user_id: "00000000-0000-0000-0000-0000000000bb".parse().unwrap(),
             peer_handle: "bob".into(),
@@ -927,6 +930,7 @@ async fn a_refresh_that_only_brings_a_start_is_announced_once() {
     relay_storage::Store::open(&path, &[3; 32])
         .unwrap()
         .upsert_conversation(&relay_storage::ConversationRow {
+            peer_deleted: false,
             id: known.id,
             peer_user_id: known.peer.user_id,
             peer_handle: known.peer.handle,

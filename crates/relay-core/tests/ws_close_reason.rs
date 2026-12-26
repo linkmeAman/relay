@@ -349,6 +349,7 @@ async fn setup_env_with(initial_refresh: RefreshResponse, epoch_clock: bool) -> 
     relay_storage::Store::open(&path, &[3; 32])
         .unwrap()
         .upsert_conversation(&relay_storage::ConversationRow {
+            peer_deleted: false,
             id: conversation(),
             peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
             peer_handle: "peer".into(),

@@ -71,13 +71,14 @@ fn open_error(error: rusqlite::Error) -> StorageError {
 }
 
 /// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_read_state.sql"),
     include_str!("../migrations/0003_receipt_cursors.sql"),
     include_str!("../migrations/0004_drafts.sql"),
     include_str!("../migrations/0005_conversation_created_at.sql"),
     include_str!("../migrations/0006_contact_state.sql"),
+    include_str!("../migrations/0007_deleted_authors.sql"),
 ];
 
 /// The newest `user_version` this build can open (CE-024).
@@ -129,6 +130,8 @@ pub struct ConversationRow {
     /// Cursors the server reported with this summary; empty on rows read back from the
     /// store, where [`Store::receipt_cursors`] returns the confirmed values.
     pub reported: ReportedCursors,
+    /// Whether the peer is known to be deleted.
+    pub peer_deleted: bool,
     /// Contact state reported by the server, if available.
     pub contact_state: Option<ContactState>,
 }
@@ -201,6 +204,14 @@ pub struct ReceiptEvent {
     pub kind: ReceiptKind,
     /// Sequence number covered by the receipt, when supplied on the event.
     pub sequence_number: Option<SequenceNumber>,
+}
+/// A whole author's history is deleted in this conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeletedAuthor {
+    /// Conversation containing the author's messages.
+    pub conversation_id: ConversationId,
+    /// Deleted author's immutable user ID.
+    pub actor_id: UserId,
 }
 /// Committed direct-conversation peer identity and cursors (`ADR-053`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,24 +507,29 @@ impl Store {
         Ok(Self { conn })
     }
     /// Inserts or updates one conversation row. Returns whether that moved a peer cursor
-    /// or changed the contact state of a chat that was already stored; a new one has no
-    /// messages or open view here that could show it.
+    /// or changed the contact state of a stored chat, or recorded a deleted peer.
     pub fn upsert_conversation(&self, c: &ConversationRow) -> Result<bool, StorageError> {
-        let observe = |(committed, contact): (CommittedConversation, Option<ContactState>)| {
-            (
-                committed.cursors.peer_delivered_sequence,
-                committed.cursors.peer_read_sequence,
-                contact,
-            )
-        };
-        let before = committed_with_contact_tx(&self.conn, c.id)?.map(observe);
-        upsert_conversation(&self.conn, c, true)?;
-        let after = committed_with_contact_tx(&self.conn, c.id)?.map(observe);
-        Ok(before.is_some() && after != before)
+        let tx = self.conn.unchecked_transaction()?;
+        let observe =
+            |(committed, contact, deleted): (CommittedConversation, Option<ContactState>, bool)| {
+                (
+                    committed.cursors.peer_delivered_sequence,
+                    committed.cursors.peer_read_sequence,
+                    contact,
+                    deleted,
+                )
+            };
+        let before = committed_with_contact_tx(&tx, c.id)?.map(observe);
+        upsert_conversation(&tx, c, true)?;
+        let after = committed_with_contact_tx(&tx, c.id)?.map(observe);
+        let changed = (before.is_some() && before != after)
+            || (c.peer_deleted && before.as_ref().is_none_or(|(_, _, _, deleted)| !deleted));
+        tx.commit()?;
+        Ok(changed)
     }
     /// All conversation rows, newest activity first.
     pub fn conversations(&self) -> Result<Vec<ConversationRow>, StorageError> {
-        let mut s = self.conn.prepare("SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at, blocked_by_me, ended_by_me, can_block FROM conversations ORDER BY last_activity DESC, id")?;
+        let mut s = self.conn.prepare("SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at, blocked_by_me, ended_by_me, can_block, EXISTS(SELECT 1 FROM deleted_authors a WHERE a.conversation_id = conversations.id AND a.actor_id = conversations.peer_user_id) FROM conversations ORDER BY last_activity DESC, id")?;
         let rows = s.query_map([], decode_conversation_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -577,7 +593,8 @@ impl Store {
         let mut s = self.conn.prepare(
             "SELECT c.id, c.peer_user_id, c.peer_handle, c.last_sequence, c.last_activity, c.last_read_sequence, \
              p.body, p.status, m.id, m.body, m.sender_id, m.parked, \
-             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence, c.created_at, d.body, c.blocked_by_me, c.ended_by_me, c.can_block \
+             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence, c.created_at, d.body, c.blocked_by_me, c.ended_by_me, c.can_block, \
+             EXISTS(SELECT 1 FROM deleted_authors a WHERE a.conversation_id = c.id AND a.actor_id = c.peer_user_id) \
              FROM conversations c \
              LEFT JOIN pending_sends p ON p.rowid = (SELECT rowid FROM pending_sends WHERE conversation_id = c.id ORDER BY rowid DESC LIMIT 1) \
              LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages WHERE conversation_id = c.id ORDER BY sequence_number DESC LIMIT 1) \
@@ -604,6 +621,7 @@ impl Store {
                     created_at: r.get(15)?,
                     reported: ReportedCursors::default(),
                     contact_state: decode_contact(r, 17)?,
+                    peer_deleted: r.get(20)?,
                 };
                 let pending: Option<Vec<u8>> = r.get(6)?;
                 let confirmed: Option<String> = r.get(8)?;
@@ -750,11 +768,23 @@ impl Store {
         &mut self,
         summaries: &[ConversationRow],
     ) -> Result<Vec<ConversationId>, StorageError> {
-        if summaries.is_empty() || !summaries.iter().all(|c| c.reported.complete()) {
-            return Ok(Vec::new());
-        }
+        let complete = !summaries.is_empty() && summaries.iter().all(|c| c.reported.complete());
         let tx = self.conn.transaction()?;
         let mut changed = Vec::new();
+        if !complete {
+            for summary in summaries.iter().filter(|c| c.peer_deleted) {
+                let before = committed_with_contact_tx(&tx, summary.id)?;
+                upsert_conversation(&tx, summary, true)?;
+                if (before.as_ref().is_none_or(|(_, _, deleted)| !deleted)
+                    || committed_with_contact_tx(&tx, summary.id)? != before)
+                    && !changed.contains(&summary.id)
+                {
+                    changed.push(summary.id);
+                }
+            }
+            tx.commit()?;
+            return Ok(changed);
+        }
         for summary in summaries {
             let before = committed_with_contact_tx(&tx, summary.id)?;
             upsert_conversation(&tx, summary, true)?;
@@ -926,19 +956,21 @@ impl Store {
         new_cursor: EventSeq,
         self_user_id: UserId,
     ) -> Result<(), StorageError> {
-        self.apply_batch_with_effects(&[], batch, &[], &[], new_cursor, self_user_id)?;
+        self.apply_batch_with_effects(&[], batch, &[], &[], &[], new_cursor, self_user_id)?;
         Ok(())
     }
     /// Atomically applies conversations, messages, receipt effects, contact-change marks,
     /// and `event_cursor`, returning committed conversation states and affected chats
     /// (including stored chats whose receipt cursors or contact state changed)
     /// (`CE-029`, `ADR-053`, `ADR-063`).
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_batch_with_effects(
         &mut self,
         conversations: &[ConversationRow],
         batch: &[ConfirmedMessage],
         receipts: &[ReceiptEvent],
         contact_changed: &[ConversationId],
+        deleted_authors: &[DeletedAuthor],
         new_cursor: EventSeq,
         self_user_id: UserId,
     ) -> Result<BatchEffects, StorageError> {
@@ -960,9 +992,22 @@ impl Store {
             track_ref(conversation.id);
             let prev = committed_with_contact_tx(&tx, conversation.id)?;
             upsert_conversation(&tx, conversation, true)?;
-            if prev.is_some() && committed_with_contact_tx(&tx, conversation.id)? != prev {
+            if (prev.is_some() && committed_with_contact_tx(&tx, conversation.id)? != prev)
+                || (conversation.peer_deleted
+                    && prev.as_ref().is_none_or(|(_, _, deleted)| !deleted))
+            {
                 track_affected(conversation.id);
             }
+        }
+        for deleted in deleted_authors {
+            if deleted.actor_id == self_user_id
+                || deleted.actor_id.to_string() == "00000000-0000-0000-0000-000000000000"
+            {
+                return Err(StorageError::Database);
+            }
+            track_ref(deleted.conversation_id);
+            park_author(&tx, *deleted)?;
+            track_affected(deleted.conversation_id);
         }
         for message in batch {
             track_ref(message.conversation_id);
@@ -1060,6 +1105,7 @@ impl Store {
             || after_row.last_sequence != before_row.last_sequence
             || after_row.last_activity != before_row.last_activity
             || after_row.contact_state != before_row.contact_state
+            || after_row.peer_deleted != before_row.peer_deleted
             || after_committed.last_read_sequence != before_committed.last_read_sequence;
         let peer_cursors_moved = (
             after_committed.cursors.peer_delivered_sequence,
@@ -1088,6 +1134,15 @@ impl Store {
     ) -> Result<(), StorageError> {
         let cursor = encode_sequence(head.0)?;
         let tx = self.conn.transaction()?;
+        for conversation in snapshot.conversations.iter().filter(|c| c.peer_deleted) {
+            park_author(
+                &tx,
+                DeletedAuthor {
+                    conversation_id: conversation.id,
+                    actor_id: conversation.peer_user_id,
+                },
+            )?;
+        }
         // The local read cursor is state the server can't resend (ADR-032 §1), and it may
         // leave out the confirmed cursors (ADR-053 §2).
         let mut known: HashMap<String, StoredCursors> = {
@@ -1210,6 +1265,15 @@ fn upsert_conversation(
     c: &ConversationRow,
     raise_on_stop_change: bool,
 ) -> Result<(), StorageError> {
+    if c.peer_deleted {
+        park_author(
+            conn,
+            DeletedAuthor {
+                conversation_id: c.id,
+                actor_id: c.peer_user_id,
+            },
+        )?;
+    }
     conn.execute(
         "INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity, last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence, created_at, blocked_by_me, ended_by_me, can_block) \
          VALUES (?1, ?2, ?3, ?4, ?5, coalesce(min(?6, ?4), 0), coalesce(min(?6, ?4), 0), coalesce(min(?7, ?4), 0), coalesce(min(?8, ?4), 0), ?9, ?10, ?11, ?12) \
@@ -1329,6 +1393,7 @@ fn decode_conversation_row(r: &Row<'_>) -> rusqlite::Result<ConversationRow> {
         created_at: r.get(5)?,
         reported: ReportedCursors::default(),
         contact_state: decode_contact(r, 6)?,
+        peer_deleted: r.get(9)?,
     })
 }
 fn conversation_row_tx(
@@ -1337,7 +1402,7 @@ fn conversation_row_tx(
 ) -> Result<Option<ConversationRow>, StorageError> {
     Ok(conn
         .query_row(
-            "SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at, blocked_by_me, ended_by_me, can_block \
+            "SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at, blocked_by_me, ended_by_me, can_block, EXISTS(SELECT 1 FROM deleted_authors a WHERE a.conversation_id = conversations.id AND a.actor_id = conversations.peer_user_id) \
              FROM conversations WHERE id = ?1",
             [id.to_string()],
             decode_conversation_row,
@@ -1347,12 +1412,12 @@ fn conversation_row_tx(
 fn committed_with_contact_tx(
     conn: &Connection,
     id: ConversationId,
-) -> Result<Option<(CommittedConversation, Option<ContactState>)>, StorageError> {
+) -> Result<Option<(CommittedConversation, Option<ContactState>, bool)>, StorageError> {
     let Some(committed) = committed_conversation_tx(conn, id)? else {
         return Ok(None);
     };
-    let contact = conversation_row_tx(conn, id)?.and_then(|r| r.contact_state);
-    Ok(Some((committed, contact)))
+    let row = conversation_row_tx(conn, id)?.ok_or(StorageError::Database)?;
+    Ok(Some((committed, row.contact_state, row.peer_deleted)))
 }
 fn decode_committed_conversation(r: &Row<'_>) -> rusqlite::Result<CommittedConversation> {
     Ok(CommittedConversation {
@@ -1439,6 +1504,41 @@ fn apply_receipt(
         Ok(changed)
     }
 }
+fn park_author(conn: &Connection, deleted: DeletedAuthor) -> Result<(), StorageError> {
+    let chat = deleted.conversation_id.to_string();
+    let actor = deleted.actor_id.to_string();
+    let peer: Option<String> = conn
+        .query_row(
+            "SELECT peer_user_id FROM conversations WHERE id = ?1",
+            [&chat],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if actor == "00000000-0000-0000-0000-000000000000" || peer.is_some_and(|peer| peer != actor) {
+        return Err(StorageError::Database);
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO deleted_authors (conversation_id, actor_id) VALUES (?1, ?2)",
+        params![chat, actor],
+    )?;
+    conn.execute(
+        "UPDATE messages SET body = X'', parked = 1 WHERE conversation_id = ?1 AND sender_id = ?2",
+        params![chat, actor],
+    )?;
+    Ok(())
+}
+
 fn insert_message(conn: &Connection, m: &ConfirmedMessage) -> Result<usize, StorageError> {
-    Ok(conn.execute("INSERT INTO messages (id, conversation_id, sender_id, client_message_id, sequence_number, body, created_at, parked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING", params![m.id.to_string(), m.conversation_id.to_string(), m.sender_id.to_string(), m.client_message_id.to_string(), encode_sequence(m.sequence_number.0)?, m.body, m.created_at, m.parked])?)
+    let marked: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM deleted_authors WHERE conversation_id = ?1 AND actor_id = ?2)",
+        params![m.conversation_id.to_string(), m.sender_id.to_string()],
+        |r| r.get(0),
+    )?;
+    let parked = m.parked || marked;
+    let body = if parked { &[][..] } else { &m.body[..] };
+    let inserted = conn.execute("INSERT INTO messages (id, conversation_id, sender_id, client_message_id, sequence_number, body, created_at, parked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING", params![m.id.to_string(), m.conversation_id.to_string(), m.sender_id.to_string(), m.client_message_id.to_string(), encode_sequence(m.sequence_number.0)?, body, m.created_at, parked])?;
+    if parked && inserted == 0 {
+        conn.execute("UPDATE messages SET body = X'', parked = 1 WHERE id = ?1 AND conversation_id = ?2 AND sender_id = ?3", params![m.id.to_string(), m.conversation_id.to_string(), m.sender_id.to_string()])?;
+    }
+    Ok(inserted)
 }

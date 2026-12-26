@@ -275,6 +275,7 @@ fn seed(path: &Path, chats: &[u8], repaired: bool) {
     for n in chats {
         store
             .upsert_conversation(&ConversationRow {
+                peer_deleted: false,
                 id: chat(*n),
                 peer_user_id: peer(),
                 peer_handle: format!("peer{n}"),
@@ -1874,7 +1875,7 @@ async fn fifty_due_contacts_are_fetched_one_at_a_time_with_message_traffic() {
     let mut store = Store::open(&path, &KEY).unwrap();
     let ids: Vec<_> = chats.iter().map(|n| chat(*n)).collect();
     store
-        .apply_batch_with_effects(&[], &[], &[], &ids, EventSeq(6), own())
+        .apply_batch_with_effects(&[], &[], &[], &ids, &[], EventSeq(6), own())
         .unwrap();
     drop(store);
     let api = Api::default();
@@ -1925,7 +1926,7 @@ async fn failed_contact_does_not_starve_later_ids_or_spin() {
     seed(&path, &[1, 2], true);
     let mut store = Store::open(&path, &KEY).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[chat(1), chat(2)], EventSeq(6), own())
+        .apply_batch_with_effects(&[], &[], &[], &[chat(1), chat(2)], &[], EventSeq(6), own())
         .unwrap();
     drop(store);
     let api = Api::default();
@@ -2107,7 +2108,7 @@ async fn unreadable_and_rate_limited_contact_errors_defer_the_whole_pass() {
         seed(&path, &[1, 2], true);
         let mut store = Store::open(&path, &KEY).unwrap();
         store
-            .apply_batch_with_effects(&[], &[], &[], &[chat(1), chat(2)], EventSeq(6), own())
+            .apply_batch_with_effects(&[], &[], &[], &[chat(1), chat(2)], &[], EventSeq(6), own())
             .unwrap();
         drop(store);
         let api = Api::default();
@@ -2255,7 +2256,7 @@ async fn rejected_contact_token_waits_for_session_refresh() {
     seed(&path, &[1], true);
     let mut store = Store::open(&path, &KEY).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[chat(1)], EventSeq(6), own())
+        .apply_batch_with_effects(&[], &[], &[], &[chat(1)], &[], EventSeq(6), own())
         .unwrap();
     drop(store);
     let api = Api::default();
@@ -2296,7 +2297,7 @@ async fn renewal_while_contact_request_is_in_flight_retries_old_token() {
     seed(&path, &[1], true);
     let mut store = Store::open(&path, &KEY).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[chat(1)], EventSeq(6), own())
+        .apply_batch_with_effects(&[], &[], &[], &[chat(1)], &[], EventSeq(6), own())
         .unwrap();
     drop(store);
     let api = Api::default();
@@ -2338,6 +2339,7 @@ async fn unreadable_contact_does_not_starve_later_contacts() {
             &[],
             &[],
             &[chat(1), chat(2), chat(3)],
+            &[],
             EventSeq(6),
             own(),
         )
@@ -2384,7 +2386,7 @@ async fn contact_failures_retry_without_busy_looping() {
         seed(&path, &[1], true);
         let mut store = Store::open(&path, &KEY).unwrap();
         store
-            .apply_batch_with_effects(&[], &[], &[], &[chat(1)], EventSeq(6), own())
+            .apply_batch_with_effects(&[], &[], &[], &[chat(1)], &[], EventSeq(6), own())
             .unwrap();
         drop(store);
         let api = Api::default();
@@ -2574,7 +2576,7 @@ async fn server_error_does_not_starve_later_contact() {
     seed(&path, &[1, 2], true);
     let mut store = Store::open(&path, &KEY).unwrap();
     store
-        .apply_batch_with_effects(&[], &[], &[], &[chat(1), chat(2)], EventSeq(6), own())
+        .apply_batch_with_effects(&[], &[], &[], &[chat(1), chat(2)], &[], EventSeq(6), own())
         .unwrap();
     drop(store);
     let api = Api::default();
