@@ -9,3 +9,5 @@ pub mod conversations;
 pub mod messaging;
 pub mod receipts;
 pub mod sync;
+
+pub mod taste;

@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, nickname, city, language, intent, humour_tags, introductions_enabled, paused, generation FROM taste_memberships WHERE user_id = $1 AND left_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "nickname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "nickname"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "city",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "city"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "language",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "language"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "intent",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "intent"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "humour_tags",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "humour_tags"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "introductions_enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "introductions_enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "paused",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "paused"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "generation",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "generation"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e3bb9eab1227769e063afd403add5913186c0ac2cb8fe9d9c7120d31ed43a2e1"
+}

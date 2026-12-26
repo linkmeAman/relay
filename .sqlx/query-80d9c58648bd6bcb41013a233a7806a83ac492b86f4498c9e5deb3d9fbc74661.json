@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.answer, m.left_at IS NOT NULL AS \"closed!\" FROM taste_adult_answers a JOIN taste_memberships m ON m.user_id = a.user_id WHERE m.id = $1 /* refusal race result */",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "answer",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_adult_answers",
+            "name": "answer"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "closed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "80d9c58648bd6bcb41013a233a7806a83ac492b86f4498c9e5deb3d9fbc74661"
+}

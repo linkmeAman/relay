@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_memberships (id, user_id, nickname, city, language, intent, humour_tags, consent_version, consented_at, introductions_enabled, paused, generation, joined_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), $9, false, 0, GREATEST(now(), COALESCE((SELECT max(joined_at) + interval '1 microsecond' FROM taste_memberships WHERE user_id = $2), now())))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "TextArray",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2bf6bda8a92aaa75700b928faaf9910bea0fa570f5e028359bcb3ff09785ed7d"
+}
