@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "LOCK TABLE taste_cards IN SHARE ROW EXCLUSIVE MODE /* first import */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "9e37b15b69ccd81f75c86ca2d303032460acfaaa16f7172be90a25610dc3d4ec"
+}

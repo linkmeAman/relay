@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_pictures (hash, media_type, bytes)\n             VALUES ($1, $2, $3)\n             ON CONFLICT (hash) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "be41802ec81fef33c71b7351f5f7a93fbade5bb537a037e46031fee0282caf9f"
+}

@@ -1,0 +1,93 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, position, language, description, picture_hash, rights_record, (withdrawn_at IS NOT NULL) AS \"withdrawn!\"\n             FROM taste_cards\n             ORDER BY id\n             FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_cards",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "position",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "taste_cards",
+            "name": "position"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "language",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_cards",
+            "name": "language"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_cards",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "picture_hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "taste_cards",
+            "name": "picture_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "rights_record",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_cards",
+            "name": "rights_record"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "withdrawn!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "28e25f7c2ef84004b4ebf6f3a3be6d85ea12be49c51fee496df054cd1dda05da"
+}

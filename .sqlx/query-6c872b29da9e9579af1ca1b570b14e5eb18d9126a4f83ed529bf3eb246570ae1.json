@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_cards (id, position, language, description, picture_hash, rights_record, withdrawn_at)\n         VALUES ($1, $2, 'de', 'untouched', $3, 'CC0', NULL) /* untouched position */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6c872b29da9e9579af1ca1b570b14e5eb18d9126a4f83ed529bf3eb246570ae1"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_cards (id, position, language, description, picture_hash, rights_record, withdrawn_at)\n         VALUES ($1, 1, 'en', 'legacy card', $2, 'CC0', NULL) /* 0013 upgrade */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "84eb3b8a7e0a28f83dbe69e9a20d187b33bca66cb4dc48189d6cb027fe7f33d1"
+}

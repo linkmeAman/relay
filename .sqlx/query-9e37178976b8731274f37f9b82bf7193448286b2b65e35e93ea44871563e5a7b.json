@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM pg_lock_status() WHERE locktype = 'advisory' AND NOT granted) AS \"waiting!\" /* import barrier */",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "waiting!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9e37178976b8731274f37f9b82bf7193448286b2b65e35e93ea44871563e5a7b"
+}
