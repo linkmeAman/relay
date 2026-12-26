@@ -516,14 +516,14 @@ fn conversation_batch_rolls_back_with_cursor_and_messages() {
     bad.conversation_id = conversation_id("missing");
     assert!(
         store
-            .apply_batch_with_effects(&[conversation()], &[bad], &[], EventSeq(1), self_id())
+            .apply_batch_with_effects(&[conversation()], &[bad], &[], &[], EventSeq(1), self_id())
             .is_err()
     );
     assert!(store.conversations().unwrap().is_empty());
     assert_eq!(store.cursor().unwrap(), EventSeq(0));
     for _ in 0..2 {
         store
-            .apply_batch_with_effects(&[conversation()], &[], &[], EventSeq(1), self_id())
+            .apply_batch_with_effects(&[conversation()], &[], &[], &[], EventSeq(1), self_id())
             .unwrap();
         assert_eq!(store.conversations().unwrap(), vec![conversation()]);
         assert_eq!(store.cursor().unwrap(), EventSeq(1));

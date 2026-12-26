@@ -1,4 +1,4 @@
--- Historical client schema user_version 5 (0001_init.sql to 0003_receipt_cursors.sql as released in v0.2.0), with data (CE-026, REL-029).
+-- Historical client schema user_version 5 (0001_init.sql to 0005_conversation_created_at.sql as released in v0.3.0), with data (CE-026, REL-029).
 CREATE TABLE conversations (id TEXT PRIMARY KEY, peer_user_id TEXT NOT NULL, peer_handle TEXT NOT NULL, last_sequence INTEGER NOT NULL, last_activity TEXT NOT NULL);
 CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id), sender_id TEXT NOT NULL, client_message_id TEXT NOT NULL, sequence_number INTEGER NOT NULL, body BLOB NOT NULL, created_at TEXT NOT NULL, parked INTEGER NOT NULL, UNIQUE(conversation_id, sequence_number), UNIQUE(sender_id, client_message_id));
 CREATE TABLE pending_sends (client_message_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, body BLOB NOT NULL, created_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'failed')));
@@ -28,3 +28,4 @@ INSERT INTO settings VALUES ('read_intent:00000000-0000-0000-0000-00000000000c',
 CREATE TABLE drafts (conversation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, body BLOB NOT NULL, send_id TEXT NOT NULL);
 INSERT INTO drafts VALUES ('00000000-0000-0000-0000-00000000000c', '00000000-0000-0000-0000-00000000000d', X'6869', '00000000-0000-0000-0000-000000000401');
 ALTER TABLE conversations ADD COLUMN created_at TEXT;
+UPDATE conversations SET created_at = '2026-05-03T08:00:00Z' WHERE id = '00000000-0000-0000-0000-00000000000c';

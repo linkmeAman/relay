@@ -640,7 +640,7 @@ fn blocked_hides_draft_until_unblocked_and_keeps_failed_state_and_debug_redacted
     chat.contact_state = Some(blocked);
     store.upsert_conversation(&chat).unwrap();
     let overview = seen(&store);
-    assert_eq!(overview.contact_state, Some(blocked));
+    assert_eq!(overview.conversation.contact_state, Some(blocked));
     assert_eq!(overview.draft_preview, None);
     assert!(format!("{overview:?}").contains("blocked_by_me"));
     assert!(!format!("{overview:?}").contains("private"));
@@ -667,4 +667,33 @@ fn blocked_hides_draft_until_unblocked_and_keeps_failed_state_and_debug_redacted
     store.upsert_conversation(&chat).unwrap();
     assert_eq!(seen(&store).state, PreviewState::Failed);
     assert_eq!(draft_line(&store), None);
+}
+
+#[test]
+fn ended_by_me_alone_still_shows_unsent_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    save_draft(&store, conversation_id(), "unsent draft");
+    let mut chat = store.conversations().unwrap().remove(0);
+    chat.contact_state = Some(relay_storage::ContactState {
+        blocked_by_me: false,
+        ended_by_me: true,
+        can_block: false,
+    });
+    store.upsert_conversation(&chat).unwrap();
+    assert_eq!(draft_line(&store).as_deref(), Some("unsent draft"));
+    chat.contact_state = Some(relay_storage::ContactState {
+        blocked_by_me: true,
+        ended_by_me: true,
+        can_block: false,
+    });
+    store.upsert_conversation(&chat).unwrap();
+    assert_eq!(draft_line(&store), None);
+    chat.contact_state = Some(relay_storage::ContactState {
+        blocked_by_me: false,
+        ended_by_me: true,
+        can_block: false,
+    });
+    store.upsert_conversation(&chat).unwrap();
+    assert_eq!(draft_line(&store).as_deref(), Some("unsent draft"));
 }

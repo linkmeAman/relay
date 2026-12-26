@@ -1061,7 +1061,12 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     .write(move |s| {
                                         let previous = s.cursor()?;
                                         let effects = s.apply_batch_with_effects(
-                                            &rows, &messages, &receipts, new_cursor, own,
+                                            &rows,
+                                            &messages,
+                                            &receipts,
+                                            &[],
+                                            new_cursor,
+                                            own,
                                         )?;
                                         Ok((effects, new_cursor > previous))
                                     })
@@ -1614,7 +1619,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     ListPurpose::Repair => s.repair_receipts(&rows)?,
                     // No events: the stored event cursor stays, because it never moves back.
                     ListPurpose::ConfirmReads(_) => {
-                        s.apply_batch_with_effects(&rows, &[], &[], EventSeq(0), own)?
+                        s.apply_batch_with_effects(&rows, &[], &[], &[], EventSeq(0), own)?
                             .affected_conversations
                     }
                 };
