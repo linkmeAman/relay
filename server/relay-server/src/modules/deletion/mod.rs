@@ -1,10 +1,12 @@
 //! One-chat cleanup for deleted authors (ADR-062).
+mod account;
 mod error;
 mod model;
 mod ports;
 mod service;
 mod worker;
 
+pub use account::{AccountDeletionService, DeletionOutcome};
 pub use error::CleanupError;
 pub use model::Remaining;
 pub use ports::{DeletionJobs, RemainingPushAttempts, RemovalMatching, RemovalPushAttempts};

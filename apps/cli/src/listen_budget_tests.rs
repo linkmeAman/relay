@@ -77,7 +77,11 @@ fn recv_payload(conn: &mut WsConn, kind: &str) -> Value {
 fn play(mut conn: WsConn, steps: Vec<Step>) {
     for step in steps {
         match step {
-            Hello(cursor) => assert_eq!(recv_payload(&mut conn, "sync.hello")["cursor"], cursor),
+            Hello(cursor) => {
+                let hello = recv_payload(&mut conn, "sync.hello");
+                assert_eq!(hello["cursor"], cursor);
+                assert_eq!(hello["whole_author_parked"], true);
+            }
             Send(value) => conn.send_json(&value),
             Ack(cursor) => assert_eq!(recv_payload(&mut conn, "sync.ack")["cursor"], cursor),
         }

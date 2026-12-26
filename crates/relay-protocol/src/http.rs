@@ -31,6 +31,8 @@ pub mod paths {
     pub const PASSWORD_RESET_CONFIRM: &str = "/v1/auth/password-reset/confirm";
     /// Own identity of the bearer.
     pub const ME: &str = "/v1/me";
+    /// Deletes the bearer's account after its password was entered again (ADR-062, ADR-070).
+    pub const ACCOUNT_DELETION: &str = "/v1/me/deletion";
     /// Active devices of the bearer.
     pub const DEVICES: &str = "/v1/devices";
     /// Device prefix; revoking is `DELETE {prefix}{id}`.
@@ -255,6 +257,38 @@ impl fmt::Debug for PasswordResetConfirm {
             .field("new_password", &REDACTED)
             .finish()
     }
+}
+
+/// Request body for `POST /v1/me/deletion` (ADR-062); it always concerns the bearer's account.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountDeletionRequest {
+    /// Current password, entered again as the confirmation.
+    pub password: String,
+}
+
+impl fmt::Debug for AccountDeletionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountDeletionRequest")
+            .field("password", &REDACTED)
+            .finish()
+    }
+}
+
+/// Outcome in the answer to `POST /v1/me/deletion`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountDeletionStatus {
+    /// `200`: the account is deleted; cleaning up goes on in the background.
+    Deleted,
+    /// `202`: the server could not confirm the outcome; the account may be deleted.
+    InProgress,
+}
+
+/// Response body for `POST /v1/me/deletion`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountDeletionResponse {
+    /// Outcome of the request.
+    pub status: AccountDeletionStatus,
 }
 
 /// Response body for `GET /v1/me` (ADR-031), read with the bearer's own identity.
@@ -578,6 +612,8 @@ pub enum HttpErrorCode {
     RateLimited,
     /// Memes is unavailable to this account.
     MatchingUnavailable,
+    /// This server does not offer account deletion.
+    DeletionUnavailable,
     /// The change was made for an older state; read the state again.
     Stale,
     /// An unexpected server failure; details stay in server logs.
@@ -600,6 +636,7 @@ impl HttpErrorCode {
             Self::DeviceLimit => "device_limit",
             Self::RateLimited => "rate_limited",
             Self::MatchingUnavailable => "matching_unavailable",
+            Self::DeletionUnavailable => "deletion_unavailable",
             Self::Stale => "stale",
             Self::Internal => "internal",
         }
@@ -620,6 +657,7 @@ impl HttpErrorCode {
             "device_limit" => Some(Self::DeviceLimit),
             "rate_limited" => Some(Self::RateLimited),
             "matching_unavailable" => Some(Self::MatchingUnavailable),
+            "deletion_unavailable" => Some(Self::DeletionUnavailable),
             "stale" => Some(Self::Stale),
             "internal" => Some(Self::Internal),
             _ => None,
@@ -707,6 +745,15 @@ mod tests {
         round_trip::<PasswordResetConfirm>(include_str!(
             "../../../docs/protocol/fixtures/http/password_reset_confirm.json"
         ));
+        round_trip::<AccountDeletionRequest>(include_str!(
+            "../../../docs/protocol/fixtures/http/account_deletion_request.json"
+        ));
+        round_trip::<AccountDeletionResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/account_deletion_deleted.json"
+        ));
+        round_trip::<AccountDeletionResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/account_deletion_in_progress.json"
+        ));
         round_trip::<DeviceListResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/device_list_response.json"
         ));
@@ -763,6 +810,15 @@ mod tests {
         let _: PasswordResetConfirm = parse_with_extra_field(include_str!(
             "../../../docs/protocol/fixtures/http/password_reset_confirm.json"
         ));
+        let _: AccountDeletionRequest = parse_with_extra_field(include_str!(
+            "../../../docs/protocol/fixtures/http/account_deletion_request.json"
+        ));
+        let _: AccountDeletionResponse = parse_with_extra_field(include_str!(
+            "../../../docs/protocol/fixtures/http/account_deletion_deleted.json"
+        ));
+        let _: AccountDeletionResponse = parse_with_extra_field(include_str!(
+            "../../../docs/protocol/fixtures/http/account_deletion_in_progress.json"
+        ));
         let mut devices_val: Value = serde_json::from_str(include_str!(
             "../../../docs/protocol/fixtures/http/device_list_response.json"
         ))
@@ -798,6 +854,7 @@ mod tests {
             (HttpErrorCode::DeviceLimit, "device_limit"),
             (HttpErrorCode::RateLimited, "rate_limited"),
             (HttpErrorCode::MatchingUnavailable, "matching_unavailable"),
+            (HttpErrorCode::DeletionUnavailable, "deletion_unavailable"),
             (HttpErrorCode::Stale, "stale"),
             (HttpErrorCode::Internal, "internal"),
         ];
@@ -821,6 +878,12 @@ mod tests {
 
     #[test]
     fn debug_redacts_passwords_tokens_and_emails() {
+        let deletion: AccountDeletionRequest = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/http/account_deletion_request.json"
+        ))
+        .unwrap();
+        assert!(!format!("{deletion:?}").contains("correct-horse-battery-staple"));
+
         let reg: RegisterRequest = serde_json::from_str(include_str!(
             "../../../docs/protocol/fixtures/http/register_request.json"
         ))

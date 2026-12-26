@@ -169,9 +169,7 @@ These routes require a bearer token and enforce a 32 KB request body limit. Unkn
 
 The optional `whole_author_parked` field is `true` when this app build clears
 all stored messages of a deleted author. A missing or null field means no, as
-does `false`. Before account deletion is switched on, the server will require
-apps without this capability to update before syncing. The current server
-parses the field without enforcing it.
+does `false`. "Deleting the own account" below says when the server requires it.
 
 ## Safety polling (`ADR-057`, `BE-027`)
 
@@ -376,6 +374,24 @@ Deploy readers to every serving server before enabling a writer. Before the firs
 event, stop older clients from syncing and require them to update: they can
 advance their cursor without clearing saved text. Once an event is stored, do
 not roll back to a server that cannot read it.
+
+## Deleting the own account (ADR-062, ADR-070)
+
+`POST /v1/me/deletion` with a bearer token and `{ "password": "…" }` deletes the account of the caller. The password is the current one, entered again. The request names no account.
+
+| Status | Body | Meaning for the app |
+|---|---|---|
+| `200` | `{ "status": "deleted" }` | The account is deleted. Remove the local data and sign out. Cleaning up on the server goes on. |
+| `202` | `{ "status": "in_progress" }` | The server could not confirm the outcome. Say so, and don't send the request again by itself. |
+| `401` | `invalid_credentials` | The password was wrong; nothing was deleted. |
+| `401` | `unauthorized` | The sign-in is not valid any more. This is no proof that the account is deleted. |
+| `403` | `deletion_unavailable` | This server does not offer deletion; nothing was deleted. |
+| `404` | none | The server is older than this route; the same as `deletion_unavailable`. |
+| `429` | `rate_limited` | Too many tries, with `Retry-After`. |
+
+A lost answer is ambiguous in the same way as `202`. Answers carry `Cache-Control: no-store`. The app never saves or logs the password (`SEC-001`).
+
+Once a server has offered deletion, it closes the connection of an app whose `sync.hello` does not carry `whole_author_parked: true`, with the `unsupported_version` error and `4003` ("update required"), before it sends any event.
 
 ## Contact state and changes (ADR-063)
 

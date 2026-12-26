@@ -1373,7 +1373,9 @@ mod tests {
     }
 }
 
+mod account_deletion_routes;
 mod contact_stops_routes;
+pub use account_deletion_routes::{AccountDeletionApi, router as account_deletion_router};
 mod conversation_routes;
 mod taste_meeting_routes;
 mod taste_picture_routes;

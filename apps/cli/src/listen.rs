@@ -276,7 +276,8 @@ async fn listen_with_schedule(
         let step = if sender
             .send_sync_hello(SyncHello {
                 cursor,
-                whole_author_parked: None,
+                // The CLI persists only session and cursor, never message text.
+                whole_author_parked: Some(true),
             })
             .await
             .is_err()

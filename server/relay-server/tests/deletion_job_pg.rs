@@ -33,11 +33,13 @@ use uuid::Uuid;
 #[derive(Default)]
 struct TestMetrics {
     failed: AtomicU64,
+    open: AtomicU64,
     updated: Notify,
 }
 
 impl DeletionMetrics for TestMetrics {
     fn set_open(&self, count: u64, _: u64) {
+        self.open.store(count, Ordering::Relaxed);
         if count == 0 {
             self.updated.notify_one();
         }
@@ -493,6 +495,37 @@ async fn expired_worker_cannot_finish_after_lease_is_taken() {
             .await
             .unwrap();
     assert!(finished);
+}
+
+#[tokio::test]
+async fn a_pass_that_cannot_claim_is_counted_and_still_reports_open_jobs() {
+    let (_container, pool) = setup().await;
+    let a = user(&pool).await;
+    job(&pool, a).await;
+    for statement in [
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$",
+        "CREATE TRIGGER refuse BEFORE UPDATE ON deletion_jobs FOR EACH ROW EXECUTE FUNCTION refuse()",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let metrics = Arc::new(TestMetrics::default());
+    let worker = make_worker(
+        pool.clone(),
+        PgRemovalMatching::new(pool.clone()),
+        metrics.clone(),
+    );
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(worker.run(cancel.clone()));
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while metrics.failed.load(Ordering::Relaxed) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a failed pass must be counted");
+    assert_eq!(metrics.open.load(Ordering::Relaxed), 1);
+    cancel.cancel();
+    task.await.unwrap();
 }
 
 #[tokio::test]

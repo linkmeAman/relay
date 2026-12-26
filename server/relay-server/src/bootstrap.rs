@@ -26,6 +26,7 @@ use crate::{
     },
     modules::{
         auth::{AuthService, EmailCodePruner, PasswordHasherPool, TokenKeyring},
+        deletion::DeletionJobs,
         receipts::ReceiptsService,
     },
     observability::{self, ServerMetrics},
@@ -142,9 +143,20 @@ pub async fn migrate() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Once deletion has created a job, all syncing clients must understand parked history.
+pub async fn deletion_gate_at_start(
+    jobs: &postgres::deletion_jobs::PgDeletionJobs,
+    enabled: bool,
+) -> Result<bool, crate::modules::uow::StorageError> {
+    Ok(enabled || jobs.any().await?)
+}
+
 pub async fn run() -> anyhow::Result<()> {
     // Lossy on purpose: a value that is not UTF-8 stays set and is refused as malformed.
     let matching = MatchingAccess::from_env(|name| {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    })?;
+    let deletion_enabled = crate::config::deletion_enabled(|name| {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     })?;
     let config = Config::from_env(|name| std::env::var(name).ok())?;
@@ -155,6 +167,14 @@ pub async fn run() -> anyhow::Result<()> {
     let keys = TokenKeyring::from_file(&auth_config.token_keys_file)?;
     crate::telemetry::init_tracing();
     let pool = postgres::connect_pool(&db_config).await?;
+    let deletion_gate = deletion_gate_at_start(
+        &postgres::deletion_jobs::PgDeletionJobs(pool.clone()),
+        deletion_enabled,
+    )
+    .await?;
+    if deletion_enabled {
+        tracing::info!("account deletion enabled on owner-only server");
+    }
     let registry = ConnectionRegistry::default();
     let ports = PgAuthPorts::new(pool.clone(), email, RegistryKicker::new(registry.clone()));
     let auth = AuthService::new(
@@ -169,6 +189,15 @@ pub async fn run() -> anyhow::Result<()> {
     if contact_stops_enabled {
         tracing::info!("contact stops enabled");
     }
+    let deletion_wake = Arc::new(tokio::sync::Notify::new());
+    let deletion = Arc::new(crate::modules::deletion::AccountDeletionService {
+        auth: auth.clone(),
+        uow: postgres::PgUnitOfWork::new(pool.clone()),
+        users: postgres::users::PgUserRepository::new(pool.clone()),
+        jobs: postgres::deletion_jobs::PgDeletionJobs(pool.clone()),
+        kicker: RegistryKicker::new(registry.clone()),
+        wake: deletion_wake.clone(),
+    });
     let metrics = Arc::new(ServerMetrics::new());
     let mut state = AppState::new(auth.clone());
     state.metrics = Arc::clone(&metrics);
@@ -263,7 +292,9 @@ pub async fn run() -> anyhow::Result<()> {
         ),
     );
     background_tasks.spawn(taste_pruner.run(background_token.clone()));
-    background_tasks.spawn(deletion_worker(&pool, &metrics).run(background_token.clone()));
+    background_tasks.spawn(
+        deletion_worker(&pool, &metrics).run_with_wake(background_token.clone(), deletion_wake),
+    );
     if let Some((metrics_addr, metrics_listener)) = metrics_listener {
         tracing::info!(metrics_addr = %metrics_addr, "metrics listener starting");
         spawn_metrics_server(
@@ -281,9 +312,15 @@ pub async fn run() -> anyhow::Result<()> {
         registry,
         ws_drain_token,
     )
+    .with_deletion_gate(deletion_gate)
     .with_close_metrics(Arc::new(metrics.ws_close()))
     .with_safety_poll_metrics(Arc::new(metrics.safety_polls()));
     let mut app = http::router_with_chat_unchecked(state.clone(), conversations, ws_state.clone())
+        .merge(http::account_deletion_router(
+            state.clone(),
+            deletion,
+            deletion_enabled,
+        ))
         .merge(http::contact_stops_router(
             state.clone(),
             Arc::clone(&contact_stops),
