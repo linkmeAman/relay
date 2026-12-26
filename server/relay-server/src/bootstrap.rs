@@ -135,7 +135,13 @@ pub async fn run() -> anyhow::Result<()> {
         auth_config.public_base_url,
     );
     let auth = Arc::new(auth);
-    let state = AppState::new(auth.clone());
+    let contact_stops_enabled =
+        crate::config::contact_stops_enabled(|name| std::env::var(name).ok())?;
+    if contact_stops_enabled {
+        tracing::info!("contact stops enabled");
+    }
+    let mut state = AppState::new(auth.clone());
+    state.contact_stops_enabled = contact_stops_enabled;
     let uow = postgres::PgUnitOfWork::new(pool.clone());
     let conversations = Arc::new(crate::modules::conversations::ConversationHttpService::new(
         crate::modules::conversations::ConversationsService::new(
@@ -149,6 +155,15 @@ pub async fn run() -> anyhow::Result<()> {
         crate::modules::sync::SyncService::new(uow.clone(), postgres::sync::PgSyncRepository),
         postgres::outbox::PgOutboxWriter,
         postgres::messaging::PgMessageRepository,
+    ));
+    let contact_stops = Arc::new(crate::modules::conversations::ContactStopsService::new(
+        uow.clone(),
+        postgres::conversations::PgConversationRepository,
+        crate::modules::users::UserService::new(postgres::users::PgUserRepository::new(
+            pool.clone(),
+        )),
+        crate::modules::sync::SyncService::new(uow.clone(), postgres::sync::PgSyncRepository),
+        postgres::outbox::PgOutboxWriter,
     ));
     let messaging = Arc::new(crate::modules::messaging::MessagingService::new(
         postgres::ports::PgMessagingPorts::new(pool.clone()),
@@ -209,7 +224,8 @@ pub async fn run() -> anyhow::Result<()> {
     .with_safety_poll_metrics(Arc::new(metrics.safety_polls()));
     let serve_result = serve_with_ordered_drain(
         listener,
-        http::router_with_chat(state, conversations, ws_state.clone())
+        http::router_with_chat(state.clone(), conversations, ws_state.clone())
+            .merge(http::contact_stops_router(state, contact_stops))
             .merge(http::readiness_router_with_state(readiness.clone())),
         readiness,
         accept_token,

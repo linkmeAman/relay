@@ -61,11 +61,19 @@ fn chats(pool: &PgPool) -> impl ConversationApi {
 }
 fn stops(
     pool: &PgPool,
-) -> ContactStopsService<PgUnitOfWork, PgConversationRepository, PgUserRepository> {
+) -> ContactStopsService<
+    PgUnitOfWork,
+    PgConversationRepository,
+    PgUserRepository,
+    PgSyncRepository,
+    PgOutboxWriter,
+> {
     ContactStopsService::new(
         PgUnitOfWork::new(pool.clone()),
         PgConversationRepository,
         UserService::new(PgUserRepository::new(pool.clone())),
+        SyncService::new(PgUnitOfWork::new(pool.clone()), PgSyncRepository),
+        PgOutboxWriter,
     )
 }
 async fn wait(pool: &PgPool, sql: &'static str) {

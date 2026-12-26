@@ -199,6 +199,8 @@ either bound; a new invocation is the explicit retry. No wire format changes.
 
 ## Contact state and changes (ADR-063)
 
+`PUT /v1/contacts/{user_id}/block` creates a block when enabled; `DELETE /v1/contacts/{user_id}/block` removes only the caller’s block. Both require authentication and an empty body and return an empty `204` after commit, including repeats. Self and malformed IDs return `400 invalid_request`. PUT returns `404 not_found` when disabled or when the target is unknown, deleted, or unverified. DELETE returns `204` for any other ID, even when no block exists. Together these routes admit 30 requests per caller per rolling minute; excess requests receive `429 rate_limited` with `Retry-After`.
+
 `GET /v1/conversations/{id}` returns `{ "conversation": <summary> }` to a member; unknown conversations and non-members both receive `404 not_found`. Authentication and malformed IDs follow the history route.
 
 A capable server includes `contact_state` in each direct conversation summary. `blocked_by_me` and `ended_by_me` describe only the caller's stops; `can_block` says whether new blocks are available. When the object is absent, the server is older: show no controls and never overwrite stored state.

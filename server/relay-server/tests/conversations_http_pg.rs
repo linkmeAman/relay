@@ -891,6 +891,11 @@ async fn contact_state_is_scoped_to_the_caller_and_chat() {
         PgUnitOfWork::new(pool.clone()),
         PgConversationRepository,
         UserService::new(PgUserRepository::new(pool.clone())),
+        relay_server::modules::sync::SyncService::new(
+            PgUnitOfWork::new(pool.clone()),
+            postgres::sync::PgSyncRepository,
+        ),
+        postgres::outbox::PgOutboxWriter,
     );
     let (_, ab) = request(
         address,
