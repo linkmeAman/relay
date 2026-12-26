@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use relay_domain::{ConversationId, DeviceId};
+use relay_domain::{ConversationId, DeviceId, UserId};
 use relay_protocol::http::{paths, *};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url};
 use serde::{Serialize, de::DeserializeOwned};
@@ -35,6 +35,9 @@ pub enum Error {
     /// No HTTP response: DNS, TLS, timeout or connection failure.
     #[error("could not contact the server; check the server URL and connection")]
     Transport,
+    /// The server refused the operation without exposing its reason.
+    #[error("the server refused the operation")]
+    Forbidden,
     /// A response did not match the expected wire shape.
     #[error("the server returned an invalid response")]
     Decode,
@@ -258,6 +261,31 @@ impl ApiClient {
         Ok(payload.conversation)
     }
 
+    /// Set or remove the caller's block on a person.
+    pub async fn set_blocked(&self, access: &str, id: UserId, blocked: bool) -> Result<(), Error> {
+        let path = format!("/v1/contacts/{id}/block");
+        let method = if blocked { Method::PUT } else { Method::DELETE };
+        let response = Self::send(self.request(method, &path)?.bearer_auth(access)).await?;
+        if response.status() != StatusCode::NO_CONTENT {
+            return Err(Error::Decode);
+        }
+        Ok(())
+    }
+
+    /// Read one page of the caller's blocked people.
+    pub async fn blocked_people(
+        &self,
+        access: &str,
+        cursor: Option<&str>,
+    ) -> Result<BlockedPeopleResponse, Error> {
+        let request = self.get_with_query(
+            access,
+            paths::BLOCKED_CONTACTS,
+            &[("cursor", cursor.map(Cow::Borrowed))],
+        )?;
+        Self::json(request).await
+    }
+
     fn get_with_query(
         &self,
         access: &str,
@@ -309,6 +337,9 @@ impl ApiClient {
             return Ok(response);
         }
         let body: ErrorBody = response.json().await.map_err(|_| Error::Decode)?;
+        if body.code == "forbidden" {
+            return Err(Error::Forbidden);
+        }
         let code = body.error_code().ok_or(Error::Decode)?;
         Err(ApiError {
             status: status.as_u16(),

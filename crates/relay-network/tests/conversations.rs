@@ -459,3 +459,95 @@ async fn chat_endpoints_map_http_errors_and_redact_bodies() {
 
     thread.join().unwrap();
 }
+
+#[tokio::test]
+async fn contact_calls_are_empty_idempotent_and_paginated() {
+    use relay_domain::UserId;
+    let user: UserId = "019b0000-0000-7000-8000-000000000101".parse().unwrap();
+    let path = format!("/v1/contacts/{user}/block");
+    let first = r#"{"people":[{"user_id":"019b0000-0000-7000-8000-000000000101","handle":"private_handle"}],"next_cursor":"a+b"}"#;
+    let second = r#"{"people":[],"next_cursor":null}"#;
+    let (url, thread) = server(vec![
+        exchange("PUT", &path, Value::Null, Some("secret-access"), 204, ""),
+        exchange("PUT", &path, Value::Null, Some("secret-access"), 204, ""),
+        exchange("DELETE", &path, Value::Null, Some("secret-access"), 204, ""),
+        exchange(
+            "GET",
+            "/v1/contacts/blocked",
+            Value::Null,
+            Some("secret-access"),
+            200,
+            first,
+        ),
+        exchange(
+            "GET",
+            "/v1/contacts/blocked?cursor=a%2Bb",
+            Value::Null,
+            Some("secret-access"),
+            200,
+            second,
+        ),
+    ]);
+    let api = ApiClient::new(url).unwrap();
+    api.set_blocked("secret-access", user, true).await.unwrap();
+    api.set_blocked("secret-access", user, true).await.unwrap();
+    api.set_blocked("secret-access", user, false).await.unwrap();
+    let page = api.blocked_people("secret-access", None).await.unwrap();
+    assert_eq!(page.people.len(), 1);
+    let next = api
+        .blocked_people("secret-access", page.next_cursor.as_deref())
+        .await
+        .unwrap();
+    assert!(next.people.is_empty());
+    assert_eq!(next.next_cursor, None);
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn contact_errors_are_catalogued_and_redacted() {
+    let user = "019b0000-0000-7000-8000-000000000101".parse().unwrap();
+    let path = format!("/v1/contacts/{user}/block");
+    let (url, thread) = server(vec![
+        exchange(
+            "PUT",
+            &path,
+            Value::Null,
+            Some("secret-access"),
+            404,
+            r#"{"code":"not_found","message":"private detail"}"#,
+        ),
+        exchange(
+            "PUT",
+            &path,
+            Value::Null,
+            Some("secret-access"),
+            429,
+            r#"{"code":"rate_limited","message":"private detail"}"#,
+        ),
+        exchange(
+            "PUT",
+            &path,
+            Value::Null,
+            Some("secret-access"),
+            403,
+            r#"{"code":"forbidden","message":"private detail"}"#,
+        ),
+    ]);
+    let api = ApiClient::new(url).unwrap();
+    for expected in ["not_found", "rate_limited", "forbidden"] {
+        let error = api
+            .set_blocked("secret-access", user, true)
+            .await
+            .unwrap_err();
+        let debug = format!("{error:?}");
+        assert!(!debug.contains("private detail"));
+        assert!(!debug.contains("secret-access"));
+        let code = match error {
+            Error::Api(e) => Some(e.code.as_str()),
+            Error::Forbidden => Some("forbidden"),
+            _ => None,
+        };
+        assert_eq!(code, Some(expected));
+    }
+    thread.join().unwrap();
+}

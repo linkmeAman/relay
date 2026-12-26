@@ -12,6 +12,7 @@ impl From<Error> for CoreError {
         match error {
             Error::Api(error) => Self::Api(error.code),
             Error::Transport => Self::Network,
+            Error::Forbidden => Self::Forbidden,
             _ => Self::Internal,
         }
     }

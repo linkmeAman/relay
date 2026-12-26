@@ -1,5 +1,7 @@
 //! Local-first chat use cases.
 mod contact_fetch;
+/// Contact stop calls and their transport port.
+pub mod contacts;
 /// Unsent text: one owner per chat opens, saves and sends it.
 pub mod drafts;
 pub(crate) mod local_drafts;

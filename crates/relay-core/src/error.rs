@@ -7,6 +7,9 @@ pub enum CoreError {
     /// The server answered with a catalogued error status.
     #[error("the server rejected the request")]
     Api(HttpErrorCode),
+    /// The server refused the operation.
+    #[error("the server refused the operation")]
+    Forbidden,
     /// No HTTP response: DNS, TLS, timeout or connection failure.
     #[error("could not contact the server; check the server URL and connection")]
     Network,
@@ -48,6 +51,7 @@ impl CoreError {
         match self {
             Self::Api(code) => code.as_str(),
             Self::Network => "network",
+            Self::Forbidden => "forbidden",
             Self::NotSignedIn => "not_signed_in",
             Self::ChatNotConfigured => "chat_not_configured",
             Self::InvalidInput | Self::InvalidState => "invalid_input",

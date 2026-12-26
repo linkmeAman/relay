@@ -28,6 +28,12 @@ Future<void>  chatConfigure({required String dataDir , required List<int> dbKey 
 /// session, cursor and pending sends.
 Future<void>  chatReconnect() => RustLib.instance.api.crateApiChatChatReconnect();
 
+/// Change a person's block and refresh its conversation when supplied.
+Future<void>  chatSetBlocked({required String userId , String? conversationId , required bool blocked }) => RustLib.instance.api.crateApiChatChatSetBlocked(userId: userId, conversationId: conversationId, blocked: blocked);
+
+/// Read one page of blocked people.
+Future<BlockedPeoplePage>  chatBlockedPeople({String? cursor }) => RustLib.instance.api.crateApiChatChatBlockedPeople(cursor: cursor);
+
 /// Read the storage open/recovery outcome for the active signed-in chat store (CE-025).
 Future<ChatOpenOutcome>  chatOpenOutcome() => RustLib.instance.api.crateApiChatChatOpenOutcome();
 
@@ -63,7 +69,61 @@ Future<void>  chatRetry({required String conversationId , required String client
 /// `invalid_input` and stay unchanged; local only (ADR-032 §3, UID-020).
 Future<void>  chatDiscard({required String conversationId , required String clientMessageId }) => RustLib.instance.api.crateApiChatChatDiscard(conversationId: conversationId, clientMessageId: clientMessageId);
 
-            /// A bounded invalidation event; resync_all means reload all chat data. A
+            /// One page of blocked people.
+class BlockedPeoplePage  {
+                /// People on this page.
+final List<BlockedPersonRow> people;
+/// Opaque cursor for the next page.
+final String? nextCursor;
+
+                const BlockedPeoplePage({required this.people ,this.nextCursor ,});
+
+
+
+
+
+        @override
+        int get hashCode => people.hashCode^nextCursor.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is BlockedPeoplePage &&
+                runtimeType == other.runtimeType
+                && people == other.people&& nextCursor == other.nextCursor;
+
+            }
+
+/// A blocked person.
+class BlockedPersonRow  {
+                /// Account UUID.
+final String userId;
+/// Verified handle.
+final String handle;
+
+                const BlockedPersonRow({required this.userId ,required this.handle ,});
+
+
+
+
+
+        @override
+        int get hashCode => userId.hashCode^handle.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is BlockedPersonRow &&
+                runtimeType == other.runtimeType
+                && userId == other.userId&& handle == other.handle;
+
+            }
+
+/// A bounded invalidation event; resync_all means reload all chat data. A
 /// `pending` event names its conversation; without one it means every
 /// conversation (ADR-032 §3).
 class ChatChangeEvent  {
@@ -89,6 +149,35 @@ final String? conversationId;
             other is ChatChangeEvent &&
                 runtimeType == other.runtimeType
                 && kind == other.kind&& conversationId == other.conversationId;
+
+            }
+
+/// Caller-visible stop state for a conversation.
+class ChatContactState  {
+                /// Whether the caller blocked the peer.
+final bool blockedByMe;
+/// Whether the caller ended contact.
+final bool endedByMe;
+/// Whether blocking is available.
+final bool canBlock;
+
+                const ChatContactState({required this.blockedByMe ,required this.endedByMe ,required this.canBlock ,});
+
+
+
+
+
+        @override
+        int get hashCode => blockedByMe.hashCode^endedByMe.hashCode^canBlock.hashCode;
+
+
+
+        @override
+        bool operator ==(Object other) =>
+            identical(this, other) ||
+            other is ChatContactState &&
+                runtimeType == other.runtimeType
+                && blockedByMe == other.blockedByMe&& endedByMe == other.endedByMe&& canBlock == other.canBlock;
 
             }
 
@@ -166,6 +255,8 @@ class ChatSummary  {
 final String id;
 /// The other participant's user UUID.
 final String peerUserId;
+/// Caller-visible contact state, absent for older servers.
+final ChatContactState? contactState;
 /// The other participant's verified handle.
 final String peerHandle;
 /// Server sequence number of the newest confirmed message.
@@ -193,14 +284,14 @@ final BigInt peerReadSequence;
 /// when the row shows it in place of `last_message_preview` (ADR-061).
 final String? draftPreview;
 
-                const ChatSummary({required this.id ,required this.peerUserId ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,this.createdAt ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,this.draftPreview ,});
+                const ChatSummary({required this.id ,required this.peerUserId ,this.contactState ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,this.createdAt ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,this.draftPreview ,});
 
 
 
 
 
         @override
-        int get hashCode => id.hashCode^peerUserId.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode^createdAt.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode^draftPreview.hashCode;
+        int get hashCode => id.hashCode^peerUserId.hashCode^contactState.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode^createdAt.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode^draftPreview.hashCode;
 
 
 
@@ -209,7 +300,7 @@ final String? draftPreview;
             identical(this, other) ||
             other is ChatSummary &&
                 runtimeType == other.runtimeType
-                && id == other.id&& peerUserId == other.peerUserId&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& createdAt == other.createdAt&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence&& draftPreview == other.draftPreview;
+                && id == other.id&& peerUserId == other.peerUserId&& contactState == other.contactState&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& createdAt == other.createdAt&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence&& draftPreview == other.draftPreview;
 
             }
 
