@@ -79,10 +79,10 @@ Deploy head-emitting servers before enabling client snapshot recovery.
 
   ```sql
   SELECT count(*) FROM user_events WHERE conversation_id IS NULL
-     OR event_type NOT IN ('message.new','message.delivered','message.read','conversation.created','contact.changed');
+     OR event_type NOT IN ('message.new','message.delivered','message.read','message.parked','conversation.created','contact.changed');
   ```
 
-  This type list applies to servers from the contact-state release onward. An older server resets on a stored `contact.changed`. Do not write this event while such a server can serve. Once a stop can exist or such an event is stored, do not roll back to a server before this release (ADR-063, Rollout).
+  This type list applies to servers with the parked-event reader. Older servers reset on a stored `message.parked`; servers before the contact-state release also reset on `contact.changed`. Do not write either event while a server unable to read it can serve. Once a stop can exist or a `contact.changed` event is stored, do not roll back to a server before the contact-state release (ADR-063, Rollout). Once a `message.parked` event is stored, roll back only to a server that reads it (ADR-062).
 
 ## `unsupported_version` error from a newer server (`PRO-016`, `TST-012`)
 
@@ -143,7 +143,8 @@ either bound; a new invocation is the explicit retry. No wire format changes.
 
 - **`Event.actor_id`** is an optional field on WebSocket `event` frames
   (envelope version `1`). On receipt events (`message.delivered`,
-  `message.read`) it names the acting user; other events omit it. The fixtures
+  `message.read`) it names the acting user; on a whole-author `message.parked`
+  event it names the deleted author. The fixtures
   `fixtures/ws/event_message_delivered.json` and
   `fixtures/ws/event_message_read.json` show the schema. The server populates
   this field when writing `message.delivered` and `message.read` events.
@@ -196,6 +197,20 @@ either bound; a new invocation is the explicit retry. No wire format changes.
   `None` is omitted on serialization, so existing wire bytes stay identical. See
   [receipt-writers-rollout.md](../runbooks/receipt-writers-rollout.md) for
   deployment prerequisites.
+
+## Whole-author parked events (ADR-062)
+
+`fixtures/ws/event_message_parked.json` shows a whole-author notice: a
+`message.parked` event with a conversation ID, the deleted author's `actor_id`,
+and the conversation's last `sequence_number` at cleanup, but no `message_id`.
+The sequence marks the boundary for applying the notice and prevents an older
+history response from restoring text; `event_seq` is the separate sync cursor.
+An event with a `message_id` keeps its single-message meaning.
+
+Deploy readers to every serving server before enabling a writer. Before the first
+event, stop older clients from syncing and require them to update: they can
+advance their cursor without clearing saved text. Once an event is stored, do
+not roll back to a server that cannot read it.
 
 ## Contact state and changes (ADR-063)
 

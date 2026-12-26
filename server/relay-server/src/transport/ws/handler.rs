@@ -383,6 +383,7 @@ where
                     SyncEventType::MessageNew => WireEventType::MessageNew,
                     SyncEventType::MessageDelivered => WireEventType::MessageDelivered,
                     SyncEventType::MessageRead => WireEventType::MessageRead,
+                    SyncEventType::MessageParked => WireEventType::MessageParked,
                     SyncEventType::ConversationCreated => WireEventType::ConversationCreated,
                     SyncEventType::ContactChanged => WireEventType::ContactChanged,
                 },
@@ -1823,6 +1824,41 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(h.out_rx.try_recv().is_err());
 
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn parked_event_websocket_fixture() {
+        let mut h = Harness::start();
+        h.sync.push_event(UserEvent {
+            user_id: h.identity.user_id,
+            event_seq: EventSeq(1),
+            event_type: SyncEventType::MessageParked,
+            conversation_id: ConversationId(
+                Uuid::parse_str("019b0000-0000-7000-8000-000000000003").unwrap(),
+            ),
+            message_id: None,
+            sequence_number: Some(SequenceNumber(42)),
+            actor_id: Some(UserId(
+                Uuid::parse_str("019b0000-0000-7000-8000-000000000010").unwrap(),
+            )),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        });
+        h.send_json(json!({
+            "version": 1,
+            "type": "sync.hello",
+            "request_id": Uuid::now_v7(),
+            "payload": {"cursor": 0}
+        }))
+        .await;
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../../docs/protocol/fixtures/ws/event_message_parked.json"
+        ))
+        .unwrap();
+        assert_eq!(h.recv_json().await, fixture);
+        let caught_up = h.recv_json().await;
+        assert_eq!(caught_up["type"], "sync.caught_up");
+        assert_eq!(caught_up["payload"]["head"], 1);
         h.shutdown().await;
     }
 
