@@ -391,7 +391,7 @@ not roll back to a server that cannot read it.
 
 A lost answer is ambiguous in the same way as `202`. Answers carry `Cache-Control: no-store`. The app never saves or logs the password (`SEC-001`).
 
-Once a server has offered deletion, it closes the connection of an app whose `sync.hello` does not carry `whole_author_parked: true`, with the `unsupported_version` error and `4003` ("update required"), before it sends any event.
+While a server offers deletion, it closes the connection of an app whose `sync.hello` does not carry `whole_author_parked: true`, with the `unsupported_version` error and `4003` ("update required"), before it sends any event. From the first deletion on, this stays so even if deletion is switched off.
 
 ## Contact state and changes (ADR-063)
 
