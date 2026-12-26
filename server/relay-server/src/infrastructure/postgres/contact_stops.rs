@@ -4,7 +4,10 @@ use crate::{
         PgTx, conversations::PgConversationRepository, failure::storage_error,
     },
     modules::{
-        conversations::{ContactStop, ContactStopReason, ContactStopRepository, ReceiptPositions},
+        conversations::{
+            BlockedPeopleReader, BlockedPerson, BlockedPersonCursor, ContactStop,
+            ContactStopReason, ContactStopRepository, ReceiptPositions,
+        },
         uow::{EligibilityBarrier, StorageError},
     },
 };
@@ -202,6 +205,55 @@ impl ContactStopRepository<PgTx> for PgConversationRepository {
         .await
         .map_err(storage_error("conversations.remove_stop"))?;
         Ok(res.rows_affected() == 1)
+    }
+}
+
+impl BlockedPeopleReader<PgTx> for PgConversationRepository {
+    async fn blocked_people_page(
+        &self,
+        tx: &mut PgTx,
+        from_user: UserId,
+        limit: usize,
+        cursor: Option<BlockedPersonCursor>,
+    ) -> Result<Vec<BlockedPerson>, StorageError> {
+        if !(1..=101).contains(&limit) {
+            return Err(StorageError);
+        }
+        let created_at = cursor.map(|key| key.created_at);
+        let cursor_user = cursor.map(|key| key.user_id.0);
+        let limit = i64::try_from(limit).map_err(|_| StorageError)?;
+        let rows = sqlx::query!(
+            r#"
+            SELECT s.to_user, u.handle, s.created_at
+            FROM contact_stops s
+            JOIN users u ON u.id = s.to_user
+            WHERE s.from_user = $1
+              AND s.reason = 'block'
+              AND u.deleted_at IS NULL
+              AND (
+                  $3::timestamptz IS NULL
+                  OR s.created_at < $3
+                  OR (s.created_at = $3 AND s.to_user >= $4::uuid)
+              )
+            ORDER BY s.created_at DESC, s.to_user ASC
+            LIMIT $2
+            "#,
+            from_user.0,
+            limit,
+            created_at,
+            cursor_user,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.blocked_people_page"))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| BlockedPerson {
+                user_id: UserId(row.to_user),
+                handle: row.handle,
+                created_at: row.created_at,
+            })
+            .collect())
     }
 }
 

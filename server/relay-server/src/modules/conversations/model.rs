@@ -1,5 +1,7 @@
 use super::ConversationsError;
 use relay_domain::{ConversationId, UserId};
+// `sqlx::types::Uuid` re-exports `uuid::Uuid`; it is not a DB type (SOL-031).
+use sqlx::types::Uuid;
 use time::OffsetDateTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +48,88 @@ pub struct ConversationSummary {
     pub created_at: OffsetDateTime,
 }
 
+fn encode_cursor(prefix: &str, at: OffsetDateTime, id: Uuid) -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    URL_SAFE_NO_PAD.encode(format!("{prefix}{}:{}", at.unix_timestamp_nanos(), id))
+}
+
+fn decode_cursor(value: &str, prefix: &str) -> Result<(OffsetDateTime, Uuid), ConversationsError> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let invalid = ConversationsError::InvalidRequest;
+    if value.len() > 128 {
+        return Err(invalid);
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| invalid)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid)?;
+    let rest = text.strip_prefix(prefix).ok_or(invalid)?;
+    let (at, id) = rest.split_once(':').ok_or(invalid)?;
+    let at = OffsetDateTime::from_unix_timestamp_nanos(at.parse().map_err(|_| invalid)?)
+        .map_err(|_| invalid)?;
+    if at < OffsetDateTime::UNIX_EPOCH {
+        return Err(invalid);
+    }
+    Ok((at, id.parse().map_err(|_| invalid)?))
+}
+
+/// Inclusive key of the first unreturned row (ADR-027 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversationCursor {
+    pub activity_at: OffsetDateTime,
+    pub conversation_id: ConversationId,
+}
+impl ConversationCursor {
+    pub fn encode(self) -> String {
+        encode_cursor("", self.activity_at, self.conversation_id.0)
+    }
+    pub fn decode(value: &str) -> Result<Self, ConversationsError> {
+        let (activity_at, conversation_id) = decode_cursor(value, "")?;
+        Ok(Self {
+            activity_at,
+            conversation_id: ConversationId(conversation_id),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationPage {
+    pub conversations: Vec<ConversationSummary>,
+    pub next_cursor: Option<ConversationCursor>,
+}
+
+/// Inclusive key of the first unreturned blocked person (`ADR-063`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockedPersonCursor {
+    pub created_at: OffsetDateTime,
+    pub user_id: UserId,
+}
+impl BlockedPersonCursor {
+    const PREFIX: &str = "blocked:";
+
+    pub fn encode(self) -> String {
+        encode_cursor(Self::PREFIX, self.created_at, self.user_id.0)
+    }
+    pub fn decode(value: &str) -> Result<Self, ConversationsError> {
+        let (created_at, user_id) = decode_cursor(value, Self::PREFIX)?;
+        Ok(Self {
+            created_at,
+            user_id: UserId(user_id),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedPerson {
+    pub user_id: UserId,
+    pub handle: String,
+    pub created_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedPeoplePage {
+    pub people: Vec<BlockedPerson>,
+    pub next_cursor: Option<BlockedPersonCursor>,
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -65,44 +149,64 @@ mod tests {
         );
         assert!(DirectKey::new(a, a).is_err());
     }
-}
 
-/// Inclusive key of the first unreturned row (ADR-027 §3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ConversationCursor {
-    pub activity_at: OffsetDateTime,
-    pub conversation_id: ConversationId,
-}
-impl ConversationCursor {
-    pub fn encode(self) -> String {
+    #[test]
+    fn cursors_round_trip_and_reject_cross_endpoint_or_oversize() {
+        use super::{BlockedPersonCursor, ConversationCursor};
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        URL_SAFE_NO_PAD.encode(format!(
-            "{}:{}",
-            self.activity_at.unix_timestamp_nanos(),
-            self.conversation_id
-        ))
-    }
-    pub fn decode(value: &str) -> Result<Self, ConversationsError> {
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        let invalid = ConversationsError::InvalidRequest;
-        if value.len() > 128 {
-            return Err(invalid);
+        use time::OffsetDateTime;
+
+        let conv = ConversationCursor {
+            activity_at: OffsetDateTime::UNIX_EPOCH,
+            conversation_id: relay_domain::ConversationId(Uuid::from_u128(1)),
+        };
+        // Literal cursor produced by ConversationCursor::encode on origin/main.
+        const LEGACY_CONVERSATION_CURSOR: &str =
+            "MDowMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDE";
+        let blocked = BlockedPersonCursor {
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            user_id: UserId(Uuid::from_u128(2)),
+        };
+        assert_eq!(conv.encode(), LEGACY_CONVERSATION_CURSOR);
+        assert_eq!(
+            ConversationCursor::decode(LEGACY_CONVERSATION_CURSOR).unwrap(),
+            conv
+        );
+        assert_eq!(ConversationCursor::decode(&conv.encode()).unwrap(), conv);
+        assert_eq!(
+            BlockedPersonCursor::decode(&blocked.encode()).unwrap(),
+            blocked
+        );
+        for pre_epoch in [
+            "-377705116800000000000:019b0000-0000-7000-8000-000000000001",
+            "-1:00000000-0000-0000-0000-000000000001",
+        ] {
+            assert_eq!(
+                ConversationCursor::decode(&URL_SAFE_NO_PAD.encode(pre_epoch)),
+                Err(super::ConversationsError::InvalidRequest)
+            );
+            assert_eq!(
+                BlockedPersonCursor::decode(
+                    &URL_SAFE_NO_PAD.encode(format!("blocked:{pre_epoch}"))
+                ),
+                Err(super::ConversationsError::InvalidRequest)
+            );
         }
-        let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| invalid)?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| invalid)?;
-        let (at, id) = text.split_once(':').ok_or(invalid)?;
-        Ok(Self {
-            activity_at: OffsetDateTime::from_unix_timestamp_nanos(
-                at.parse().map_err(|_| invalid)?,
-            )
-            .map_err(|_| invalid)?,
-            conversation_id: ConversationId(id.parse().map_err(|_| invalid)?),
-        })
+        assert_eq!(
+            BlockedPersonCursor::decode(&conv.encode()),
+            Err(super::ConversationsError::InvalidRequest)
+        );
+        assert_eq!(
+            ConversationCursor::decode(&blocked.encode()),
+            Err(super::ConversationsError::InvalidRequest)
+        );
+        assert_eq!(
+            BlockedPersonCursor::decode(&"a".repeat(129)),
+            Err(super::ConversationsError::InvalidRequest)
+        );
+        assert_eq!(
+            BlockedPersonCursor::decode(&URL_SAFE_NO_PAD.encode([0xff, 0xfe])),
+            Err(super::ConversationsError::InvalidRequest)
+        );
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConversationPage {
-    pub conversations: Vec<ConversationSummary>,
-    pub next_cursor: Option<ConversationCursor>,
 }
