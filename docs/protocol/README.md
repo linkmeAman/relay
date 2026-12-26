@@ -10,7 +10,118 @@ must carry the `compat` label and document its impact on deployed clients
 
 ## Memes availability (ADR-065, ADR-069)
 
-`GET /v1/matching/status` requires a bearer token and returns `{ "available": true }` only when the switch is on and the account is listed. Otherwise it returns `{ "available": false }`, without a reason. Unknown fields are ignored. Status is limited to 60 requests per minute per account. The gate covers `/v1/matching` and every path beneath `/v1/matching/`, including unimplemented paths. Other than `GET /v1/matching/status`, they require authentication and return `403 matching_unavailable` when the switch is off or the account is unlisted. No taste-data routes exist yet; future leaving, taste-data deletion and reporting routes must be explicitly classified by method and route template to require the switch but not list membership.
+`GET /v1/matching/status` requires a bearer token and returns `{ "available": true }` only when the switch is on and the account is listed. Otherwise it returns `{ "available": false }`, without a reason. When the switch is on and the caller has an open membership (including when `available` is `false` for an unlisted or delisted account), the response also includes `"membership_id": "<uuid>"`; otherwise `membership_id` is omitted. A storage failure on status returns an error (`500 internal`), not an absent `membership_id`. Unknown fields are ignored. Status is limited to 60 requests per minute per account. The gate covers `/v1/matching` and every path beneath `/v1/matching/`, including unimplemented paths. Other than `GET /v1/matching/status`, they require authentication and return `403 matching_unavailable` when the switch is off or the account is unlisted. `DELETE /v1/matching/membership/{id}` is a taste-data route: it requires the global switch to be on (`RELAY_MATCHING`), not list membership. `POST /v1/matching/membership` is not a taste-data route even when `adult` is `false`.
+
+Example (`GET /v1/matching/status`):
+```json
+{ "available": true, "membership_id": "019b0000-0000-7000-8000-000000000101" }
+```
+
+## Memes membership, cards and answers (ADR-064, ADR-065, ADR-069)
+
+All routes under `/v1/matching/membership*` require a bearer token (user and device come only from the token) and enforce a 32 KB request body limit. Unknown wire enum values and malformed inputs return `400 invalid_request` without repeating user input. Per-account rolling limits: reads (`GET membership`, `GET cards`, `GET answers`) 120/min; changes (`PUT profile`, `PUT paused`, `PUT introductions`, `DELETE membership`) 30/min; answers (`PUT answers`) 60/min; joining (`POST membership`) 10/hr.
+
+- `GET /v1/matching/membership` (`200`): returns the caller's open `membership` (if any), `newest` period ID (`null` if none), `refused` adult flag, and `answered` count (likes and passes in the open membership).
+  ```json
+  {
+    "membership": {
+      "id": "019b0000-0000-7000-8000-000000000101",
+      "profile": { "nickname": "alex", "city": "berlin", "language": "en", "intent": "open", "humour_tags": ["dry"] },
+      "introductions": true,
+      "paused": false,
+      "consent_version": "1",
+      "generation": 0
+    },
+    "newest": "019b0000-0000-7000-8000-000000000101",
+    "refused": false,
+    "answered": 12
+  }
+  ```
+
+- `POST /v1/matching/membership` (`200`, or `400 invalid_request` for bad profile/consent): explicit fields `after`, `adult`, `consent_version`, `introductions`, `profile` (no defaults; `profile: null` allowed only when `adult` is `false`). Returns `outcome`: `joined`, `refused`, or `stale`.
+  Request:
+  ```json
+  {
+    "after": null,
+    "adult": true,
+    "consent_version": "1",
+    "introductions": true,
+    "profile": { "nickname": "alex", "city": "berlin", "language": "en", "intent": "open", "humour_tags": ["dry"] }
+  }
+  ```
+  Response:
+  ```json
+  {
+    "outcome": "joined",
+    "membership": {
+      "id": "019b0000-0000-7000-8000-000000000101",
+      "profile": { "nickname": "alex", "city": "berlin", "language": "en", "intent": "open", "humour_tags": ["dry"] },
+      "introductions": true,
+      "paused": false,
+      "consent_version": "1",
+      "generation": 0
+    },
+    "newest": null
+  }
+  ```
+
+- `PUT /v1/matching/membership/{id}/profile` (`200` `Membership`, `409 stale` on outdated generation with differing value, `404 not_found` for foreign/closed ID):
+  Request:
+  ```json
+  { "generation": 0, "profile": { "nickname": "alex", "city": "berlin", "language": "en", "intent": "friendship", "humour_tags": ["dry", "puns"] } }
+  ```
+  Response:
+  ```json
+  { "id": "019b0000-0000-7000-8000-000000000101", "profile": { "nickname": "alex", "city": "berlin", "language": "en", "intent": "friendship", "humour_tags": ["dry", "puns"] }, "introductions": true, "paused": false, "consent_version": "1", "generation": 1 }
+  ```
+
+- `PUT /v1/matching/membership/{id}/paused` (`200` `Membership`, `409 stale`, `404 not_found`):
+  Request:
+  ```json
+  { "generation": 1, "paused": true }
+  ```
+  Response:
+  ```json
+  { "id": "019b0000-0000-7000-8000-000000000101", "profile": { "nickname": "alex", "city": "berlin", "language": "en", "intent": "friendship", "humour_tags": ["dry", "puns"] }, "introductions": true, "paused": true, "consent_version": "1", "generation": 2 }
+  ```
+
+- `PUT /v1/matching/membership/{id}/introductions` (`200` `Membership`, `409 stale`, `404 not_found`):
+  Request:
+  ```json
+  { "generation": 2, "introductions": false }
+  ```
+  Response:
+  ```json
+  { "id": "019b0000-0000-7000-8000-000000000101", "profile": { "nickname": "alex", "city": "berlin", "language": "en", "intent": "friendship", "humour_tags": ["dry", "puns"] }, "introductions": false, "paused": true, "consent_version": "1", "generation": 3 }
+  ```
+
+- `DELETE /v1/matching/membership/{id}` (`204` including repeats, `404 not_found` for foreign ID; taste-data route allowed without list membership): empty response body (`204 No Content`).
+
+- `GET /v1/matching/membership/{id}/cards?after={position}&limit={1..=50}` (`200`, `404 not_found` for foreign/closed ID, `400 invalid_request`): defaults `after=0`, `limit=50`.
+  ```json
+  {
+    "cards": [{ "id": "019b0000-0000-7000-8000-000000000201", "position": 1, "description": "cat at desk", "picture": "0000000000000000000000000000000000000000000000000000000000000001" }],
+    "next_after": null
+  }
+  ```
+
+- `GET /v1/matching/membership/{id}/answers?after={card}&limit={1..=50}` (`200`, `404 not_found`, `400 invalid_request`): defaults `after` omitted, `limit=50`.
+  ```json
+  {
+    "answers": [{ "card_id": "019b0000-0000-7000-8000-000000000201", "answer": "like", "tone": "so_me" }],
+    "next_after": null
+  }
+  ```
+
+- `PUT /v1/matching/membership/{id}/answers` (`200`, `404 not_found`, `401 unauthorized` if device revoked, `400 invalid_request`): at most 50 answers, each card once, `revision >= 1`.
+  Request:
+  ```json
+  { "answers": [{ "card_id": "019b0000-0000-7000-8000-000000000201", "answer": "like", "tone": "so_me", "revision": 1 }] }
+  ```
+  Response:
+  ```json
+  { "results": [{ "card_id": "019b0000-0000-7000-8000-000000000201", "status": "saved" }] }
+  ```
 
 ## Safety polling (`ADR-057`, `BE-027`)
 

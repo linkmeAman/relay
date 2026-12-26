@@ -8,6 +8,9 @@ use uuid::Uuid;
 /// HTTP endpoints of the REST surface (`ADR-027`).
 pub mod http;
 
+/// Wire types of the Memes area (`ADR-064` to `ADR-066`).
+pub mod taste;
+
 /// Version sent in every envelope; peers support `N` and `N-1` (`PRO-015`).
 pub const PROTOCOL_VERSION: u16 = 1;
 

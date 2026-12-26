@@ -470,10 +470,33 @@ pub struct BlockedPeopleResponse {
 }
 
 /// Response body for `GET /v1/matching/status`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchingStatusResponse {
     /// Whether matching is available to the authenticated account.
     pub available: bool,
+    /// The caller's open Memes membership, also while `available` is false, so that somebody
+    /// who was taken off the list can still leave (`ADR-069`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership_id: Option<uuid::Uuid>,
+    /// The caller's open introduction, so that it can still be reported then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introduction_id: Option<uuid::Uuid>,
+}
+
+impl fmt::Debug for MatchingStatusResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MatchingStatusResponse")
+            .field("available", &self.available)
+            .field(
+                "membership_id",
+                &self.membership_id.as_ref().map(|_| REDACTED),
+            )
+            .field(
+                "introduction_id",
+                &self.introduction_id.as_ref().map(|_| REDACTED),
+            )
+            .finish()
+    }
 }
 
 /// Message history entry returned by `GET /v1/conversations/{id}/messages` (ADR-027 §6).
@@ -555,6 +578,8 @@ pub enum HttpErrorCode {
     RateLimited,
     /// Memes is unavailable to this account.
     MatchingUnavailable,
+    /// The change was made for an older state; read the state again.
+    Stale,
     /// An unexpected server failure; details stay in server logs.
     Internal,
 }
@@ -575,6 +600,7 @@ impl HttpErrorCode {
             Self::DeviceLimit => "device_limit",
             Self::RateLimited => "rate_limited",
             Self::MatchingUnavailable => "matching_unavailable",
+            Self::Stale => "stale",
             Self::Internal => "internal",
         }
     }
@@ -594,6 +620,7 @@ impl HttpErrorCode {
             "device_limit" => Some(Self::DeviceLimit),
             "rate_limited" => Some(Self::RateLimited),
             "matching_unavailable" => Some(Self::MatchingUnavailable),
+            "stale" => Some(Self::Stale),
             "internal" => Some(Self::Internal),
             _ => None,
         }
@@ -771,6 +798,7 @@ mod tests {
             (HttpErrorCode::DeviceLimit, "device_limit"),
             (HttpErrorCode::RateLimited, "rate_limited"),
             (HttpErrorCode::MatchingUnavailable, "matching_unavailable"),
+            (HttpErrorCode::Stale, "stale"),
             (HttpErrorCode::Internal, "internal"),
         ];
         for (variant, wire) in cases {
@@ -934,6 +962,15 @@ mod tests {
             "../../../docs/protocol/fixtures/http/matching_status_response.json"
         ));
         assert!(status.available);
+        assert!(status.membership_id.is_some());
+        assert!(!format!("{status:?}").contains("019b0000"));
+        let without_id: MatchingStatusResponse =
+            serde_json::from_value(json!({"available": false})).unwrap();
+        assert_eq!(without_id.membership_id, None);
+        assert_eq!(
+            serde_json::to_value(&without_id).unwrap(),
+            json!({"available": false})
+        );
         round_trip::<BlockedPeopleResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/blocked_people_response.json"
         ));

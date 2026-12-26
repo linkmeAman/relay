@@ -80,6 +80,7 @@ pub mod receipts;
 pub mod sync;
 
 pub mod taste;
+mod taste_answers;
 
 // A small cap keeps matching work from exhausting ordinary traffic's connections.
 const MATCHING_MAX_CONNECTIONS: u32 = 3;

@@ -66,6 +66,7 @@ impl Profile {
 pub struct Membership {
     pub id: Uuid,
     pub profile: Profile,
+    pub consent_version: String,
     pub introductions: bool,
     pub paused: bool,
     pub generation: i64,
@@ -73,6 +74,20 @@ pub struct Membership {
 impl std::fmt::Debug for Membership {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Membership([redacted])")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct MembershipOverview {
+    pub membership: Option<Membership>,
+    pub newest: Option<Uuid>,
+    pub refused: bool,
+    pub answered: u32,
+}
+
+impl std::fmt::Debug for MembershipOverview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MembershipOverview([redacted])")
     }
 }
 

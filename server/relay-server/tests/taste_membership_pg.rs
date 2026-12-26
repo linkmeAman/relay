@@ -428,6 +428,21 @@ async fn membership_periods_refusals_and_generations() {
                 .unwrap()
                 .is_some()
         );
+        let overview =
+            tokio::time::timeout(Duration::from_secs(2), service.membership_overview(dave))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            overview
+                .membership
+                .as_ref()
+                .map(|m| m.consent_version.as_str()),
+            Some("1")
+        );
+        assert_eq!(overview.newest, Some(dave_member.id));
+        assert!(!overview.refused);
+        assert_eq!(overview.answered, 0);
         user_lock.rollback().await.unwrap();
         let worker = service.clone();
         let id = dave_member.id;
@@ -793,6 +808,12 @@ async fn validation_and_serialized_account_changes() {
     assert_eq!(
         service
             .join(user, None, AdultAnswer::Confirmed, "bad", true, profile())
+            .await,
+        Err(TasteError::InvalidInput)
+    );
+    assert_eq!(
+        service
+            .join(user, None, AdultAnswer::Confirmed, "1", true, profile())
             .await
             .unwrap(),
         JoinOutcome::Joined(member.clone())
@@ -816,6 +837,10 @@ async fn validation_and_serialized_account_changes() {
         Err(TasteError::NotFound)
     );
     assert_eq!(service.membership(user).await, Err(TasteError::NotFound));
+    assert_eq!(
+        service.membership_overview(user).await,
+        Err(TasteError::NotFound)
+    );
     assert_eq!(
         service.leave(user, member.id).await,
         Err(TasteError::NotFound)

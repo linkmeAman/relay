@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Table-driven per-operation authorization matrix for SEC-014, SEC-015, SEC-016 and TST-018.
 //!
 //! Every conversation-scoped HTTP route and both WebSocket operations are exercised with a
@@ -16,7 +16,7 @@ use pasetors::{
 };
 use relay_domain::{ConversationId, DeviceId, SessionId, UserId, UuidV7Generator};
 use relay_server::{
-    config::DatabaseConfig,
+    config::{DatabaseConfig, MatchingAccess},
     infrastructure::{
         outbox::InProcessWakeBus,
         postgres::{
@@ -26,6 +26,7 @@ use relay_server::{
             outbox::PgOutboxWriter,
             ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
             sync::PgSyncRepository,
+            taste::PgTasteRepository,
             users::PgUserRepository,
         },
     },
@@ -39,6 +40,7 @@ use relay_server::{
         messaging::{ContentType, MessageBody, MessagingService, SendCommand},
         receipts::ReceiptsService,
         sync::SyncService,
+        taste::{AdultAnswer, JoinOutcome, Profile as TasteProfile, TasteService},
         users::{Handle, UserService},
     },
     transport::{
@@ -665,4 +667,379 @@ async fn send_frame_expecting_error(
     )
     .await;
     recv_of_type(ws, "error").await
+}
+
+#[tokio::test]
+async fn authz_matrix_matching_routes_per_operation() {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let db_url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let db_config =
+        DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
+    let pool = postgres::connect_pool(&db_config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+    let matching_pool = postgres::connect_matching_pool(&db_config).await.unwrap();
+
+    let listed = insert_user(&pool, "taste_listed").await;
+    let unlisted = insert_user(&pool, "taste_unlisted").await;
+    let removed = insert_user(&pool, "taste_removed").await;
+    let revoked = insert_user(&pool, "taste_revoked").await;
+    let deleted = insert_user(&pool, "taste_deleted").await;
+
+    let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+    let keys = TokenKeyring::new(
+        "authz-matching".into(),
+        vec![("authz-matching".into(), pair.secret.clone())],
+    )
+    .unwrap();
+    let auth_keys = TokenKeyring::new(
+        "authz-matching".into(),
+        vec![("authz-matching".into(), pair.secret)],
+    )
+    .unwrap();
+    let (listed_token, _) = issue_token(&pool, &keys, listed).await;
+    let (unlisted_token, _) = issue_token(&pool, &keys, unlisted).await;
+    let (removed_token, _) = issue_token(&pool, &keys, removed).await;
+    let (revoked_token, revoked_device) = issue_token(&pool, &keys, revoked).await;
+    let (deleted_token, _) = issue_token(&pool, &keys, deleted).await;
+    sqlx::query("UPDATE devices SET revoked_at = now() WHERE id = $1")
+        .bind(revoked_device.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    common::delete_user(&pool, deleted).await.unwrap();
+
+    let taste = Arc::new(TasteService::new(
+        PgUnitOfWork::new(matching_pool.clone()),
+        PgTasteRepository,
+        PgConversationRepository,
+        UserService::new(PgUserRepository::new(matching_pool.clone())),
+        UuidV7Generator,
+    ));
+    let sample_profile = TasteProfile {
+        nickname: "member".into(),
+        city: "berlin".into(),
+        language: "en".into(),
+        intent: "open".into(),
+        humour_tags: vec!["dry".into()],
+    };
+    let JoinOutcome::Joined(listed_member) = taste
+        .join(
+            listed,
+            None,
+            AdultAnswer::Confirmed,
+            "1",
+            true,
+            sample_profile.clone(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected listed user to join");
+    };
+    let JoinOutcome::Joined(removed_member) = taste
+        .join(
+            removed,
+            None,
+            AdultAnswer::Confirmed,
+            "1",
+            false,
+            sample_profile,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected removed user to join");
+    };
+
+    let card_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO taste_cards (id, position, language, description, picture_hash, rights_record)
+         VALUES ($1, 1, 'en', 'card', $2, 'rights')",
+    )
+    .bind(card_id)
+    .bind(&[7_u8; 32][..])
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let registry = ConnectionRegistry::default();
+    let auth = Arc::new(AuthService::new(
+        PgAuthPorts::new(
+            pool.clone(),
+            UnusedEmail,
+            RegistryKicker::new(registry.clone()),
+        ),
+        PasswordHasherPool::new(2),
+        auth_keys,
+        "http://127.0.0.1".into(),
+    ));
+    let cancel = CancellationToken::new();
+
+    let spawn_with_matching = |enabled: bool, own: &str| {
+        let mut state = AppState::new(Arc::clone(&auth)).with_taste(taste.clone());
+        state.matching = MatchingAccess::from_env(|key| match key {
+            "RELAY_MATCHING" => Some(enabled.to_string()),
+            "RELAY_MATCHING_OWN_ACCOUNTS" => Some(own.to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        let mut app = http::router(state.clone());
+        if enabled {
+            app = app.merge(http::taste_router(state.clone(), Arc::clone(&taste)));
+        }
+        let router = http::apply_matching_gate(app, state);
+        let cancel = cancel.clone();
+        async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(http::serve(listener, router, cancel));
+            (address, task)
+        }
+    };
+
+    let (active_addr, active_task) = spawn_with_matching(true, &listed.0.to_string()).await;
+    let (off_addr, off_task) = spawn_with_matching(false, &listed.0.to_string()).await;
+
+    let profile_json = json!({
+        "nickname": "updated",
+        "city": "hamburg",
+        "language": "en",
+        "intent": "friendship",
+        "humour_tags": ["puns"]
+    });
+    let join_confirmed = json!({
+        "after": null,
+        "adult": true,
+        "consent_version": "1",
+        "introductions": true,
+        "profile": profile_json
+    })
+    .to_string();
+    let join_refused = json!({
+        "after": null,
+        "adult": false,
+        "consent_version": "1",
+        "introductions": false,
+        "profile": null
+    })
+    .to_string();
+    let put_profile_body = json!({"generation": 0, "profile": profile_json}).to_string();
+    let put_paused_body = json!({"generation": 1, "paused": true}).to_string();
+    let put_intro_body = json!({"generation": 2, "introductions": false}).to_string();
+    let put_answers_body = json!({
+        "answers": [{"card_id": card_id, "answer": "like", "tone": "so_me", "revision": 1}]
+    })
+    .to_string();
+
+    let routes_for = |id: Uuid| {
+        [
+            ("GET", "/v1/matching/status".to_owned(), String::new()),
+            ("GET", "/v1/matching/membership".to_owned(), String::new()),
+            (
+                "POST",
+                "/v1/matching/membership".to_owned(),
+                join_confirmed.clone(),
+            ),
+            (
+                "PUT",
+                format!("/v1/matching/membership/{id}/profile"),
+                put_profile_body.clone(),
+            ),
+            (
+                "PUT",
+                format!("/v1/matching/membership/{id}/paused"),
+                put_paused_body.clone(),
+            ),
+            (
+                "PUT",
+                format!("/v1/matching/membership/{id}/introductions"),
+                put_intro_body.clone(),
+            ),
+            (
+                "GET",
+                format!("/v1/matching/membership/{id}/cards"),
+                String::new(),
+            ),
+            (
+                "GET",
+                format!("/v1/matching/membership/{id}/answers"),
+                String::new(),
+            ),
+            (
+                "PUT",
+                format!("/v1/matching/membership/{id}/answers"),
+                put_answers_body.clone(),
+            ),
+            (
+                "DELETE",
+                format!("/v1/matching/membership/{id}"),
+                String::new(),
+            ),
+        ]
+    };
+
+    // 1. No token, invalid token, revoked device, deleted account -> 401 on every route.
+    for (label, token) in [
+        ("no_token", None),
+        ("invalid_token", Some("not-a-valid-token")),
+        ("revoked_device", Some(revoked_token.as_str())),
+        ("deleted_user", Some(deleted_token.as_str())),
+    ] {
+        for (method, path, body) in routes_for(listed_member.id) {
+            let (status, resp) = http_request(active_addr, token, method, &path, &body).await;
+            assert_eq!(status, 401, "{label} {method} {path}: {resp}");
+            assert_eq!(json_code(&resp), "unauthorized");
+        }
+    }
+
+    // 2. Switch off -> status returns available:false without membership_id; all other routes 403.
+    let (status, resp) = http_request(
+        off_addr,
+        Some(&listed_token),
+        "GET",
+        "/v1/matching/status",
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&resp).unwrap(),
+        json!({"available": false})
+    );
+    for (method, path, body) in routes_for(listed_member.id).into_iter().skip(1).chain([(
+        "POST",
+        "/v1/matching/membership".to_owned(),
+        join_refused.clone(),
+    )]) {
+        let (status, resp) =
+            http_request(off_addr, Some(&listed_token), method, &path, &body).await;
+        assert_eq!(status, 403, "switch_off {method} {path}: {resp}");
+        assert_eq!(json_code(&resp), "matching_unavailable");
+    }
+
+    // 3. Unlisted account -> status available:false, DELETE is a taste-data route (404 for foreign id),
+    //    every other route (including POST with adult:false) is 403 matching_unavailable.
+    let (status, resp) = http_request(
+        active_addr,
+        Some(&unlisted_token),
+        "GET",
+        "/v1/matching/status",
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&resp).unwrap(),
+        json!({"available": false})
+    );
+    let (status, resp) = http_request(
+        active_addr,
+        Some(&unlisted_token),
+        "DELETE",
+        &format!("/v1/matching/membership/{}", listed_member.id),
+        "",
+    )
+    .await;
+    assert_eq!(status, 404, "unlisted delete foreign: {resp}");
+    assert_eq!(json_code(&resp), "not_found");
+    for (method, path, body) in routes_for(listed_member.id)
+        .into_iter()
+        .filter(|(m, p, _)| *m != "DELETE" && p != "/v1/matching/status")
+        .chain([(
+            "POST",
+            "/v1/matching/membership".to_owned(),
+            join_refused.clone(),
+        )])
+    {
+        let (status, resp) =
+            http_request(active_addr, Some(&unlisted_token), method, &path, &body).await;
+        assert_eq!(status, 403, "unlisted {method} {path}: {resp}");
+        assert_eq!(json_code(&resp), "matching_unavailable");
+    }
+
+    // 4. Removed-with-data account -> status reveals open membership_id while available:false;
+    //    all non-DELETE routes (incl. POST adult:false) are 403; DELETE succeeds (204) and clears it.
+    let (status, resp) = http_request(
+        active_addr,
+        Some(&removed_token),
+        "GET",
+        "/v1/matching/status",
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&resp).unwrap(),
+        json!({"available": false, "membership_id": removed_member.id})
+    );
+    for (method, path, body) in routes_for(removed_member.id)
+        .into_iter()
+        .filter(|(m, p, _)| *m != "DELETE" && p != "/v1/matching/status")
+        .chain([("POST", "/v1/matching/membership".to_owned(), join_refused)])
+    {
+        let (status, resp) =
+            http_request(active_addr, Some(&removed_token), method, &path, &body).await;
+        assert_eq!(status, 403, "removed {method} {path}: {resp}");
+        assert_eq!(json_code(&resp), "matching_unavailable");
+    }
+    let (status, _) = http_request(
+        active_addr,
+        Some(&removed_token),
+        "DELETE",
+        &format!("/v1/matching/membership/{}", removed_member.id),
+        "",
+    )
+    .await;
+    assert_eq!(status, 204);
+    let (status, resp) = http_request(
+        active_addr,
+        Some(&removed_token),
+        "GET",
+        "/v1/matching/status",
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&resp).unwrap(),
+        json!({"available": false})
+    );
+
+    // 5. Listed account -> every route succeeds in order, and foreign IDs return 404.
+    for (method, path, body) in routes_for(removed_member.id)
+        .into_iter()
+        .filter(|(m, p, _)| !(*m == "GET" && p == "/v1/matching/status") && !(*m == "POST"))
+    {
+        let (status, resp) =
+            http_request(active_addr, Some(&listed_token), method, &path, &body).await;
+        if method == "GET" && path == "/v1/matching/membership" {
+            assert_eq!(status, 200, "listed own membership: {resp}");
+            let body: Value = serde_json::from_str(&resp).unwrap();
+            assert_eq!(body["membership"]["id"], listed_member.id.to_string());
+            assert_eq!(body["newest"], listed_member.id.to_string());
+        } else {
+            assert_eq!(status, 404, "listed foreign/closed {method} {path}: {resp}");
+            assert_eq!(json_code(&resp), "not_found");
+        }
+    }
+    for (method, path, body) in routes_for(listed_member.id) {
+        let (status, resp) =
+            http_request(active_addr, Some(&listed_token), method, &path, &body).await;
+        let expected = if method == "DELETE" { 204 } else { 200 };
+        assert_eq!(status, expected, "listed {method} {path}: {resp}");
+    }
+
+    cancel.cancel();
+    active_task.await.unwrap().unwrap();
+    off_task.await.unwrap().unwrap();
+    matching_pool.close().await;
+    pool.close().await;
 }

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_answer_revisions (membership_id, card_id, device_id, revision) VALUES ($1, $2, $3, $4) ON CONFLICT (membership_id, card_id, device_id) DO UPDATE SET revision = EXCLUDED.revision",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cc859cb97ac014513f39670e5fd8d5306018254ecb2cbc932a25f1d22a2aa08d"
+}

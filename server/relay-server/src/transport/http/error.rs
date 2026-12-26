@@ -27,6 +27,7 @@ pub enum ApiError {
     NotFound,
     HandleTaken,
     DeviceLimit,
+    Stale,
     /// Too many requests: `429` with a `Retry-After` header in whole seconds, the
     /// HTTP carrier of the WebSocket `retry_after_ms` hint.
     RateLimited {
@@ -66,6 +67,7 @@ impl ApiError {
             Self::NotFound => "not_found",
             Self::HandleTaken => "handle_taken",
             Self::DeviceLimit => "device_limit",
+            Self::Stale => "stale",
             Self::RateLimited { .. } => "rate_limited",
             Self::Internal => "internal",
         }
@@ -81,7 +83,7 @@ impl ApiError {
             }
             Self::EmailNotVerified | Self::MatchingUnavailable => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::HandleTaken | Self::DeviceLimit => StatusCode::CONFLICT,
+            Self::HandleTaken | Self::DeviceLimit | Self::Stale => StatusCode::CONFLICT,
             Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -101,6 +103,7 @@ impl ApiError {
             Self::NotFound => "not found",
             Self::HandleTaken => "handle taken",
             Self::DeviceLimit => "device limit",
+            Self::Stale => "stale",
             Self::RateLimited { .. } => "too many requests",
             Self::Internal => "internal error",
         }
@@ -217,6 +220,7 @@ mod tests {
             StatusCode::CONFLICT,
             "device limit",
         ),
+        (ApiError::Stale, "stale", StatusCode::CONFLICT, "stale"),
         (
             ApiError::RateLimited {
                 retry_after_secs: 90,

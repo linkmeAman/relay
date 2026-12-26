@@ -10,6 +10,8 @@ pub enum TasteError {
     NotMember,
     #[error("stale membership generation")]
     Stale,
+    #[error("device unavailable")]
+    InvalidDevice,
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
