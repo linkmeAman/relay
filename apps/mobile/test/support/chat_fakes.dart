@@ -271,6 +271,17 @@ class FakeChatRepository implements ChatRepository {
   /// When set, every draft call waits for it.
   Completer<void>? draftGate;
 
+  int _endedTickets = 0;
+
+  /// The session ends: the engine removes its unsent text before it reports the
+  /// sign-out, and refuses its owners from then on.
+  void endSession() {
+    drafts.clear();
+    _endedTickets = _draftTickets;
+  }
+
+  bool _ended(BigInt ticket) => ticket <= BigInt.from(_endedTickets);
+
   String _draftId(String conversationId) =>
       '$conversationId-send-${_draftIds[conversationId] ??= 1}';
 
@@ -297,6 +308,7 @@ class FakeChatRepository implements ChatRepository {
     await draftGate?.future;
     if (failures['saveDraft'] case final failure?) throw failure;
     if (saveAnswers.isNotEmpty) return saveAnswers.removeAt(0);
+    if (_ended(ticket)) return DraftSaveResult.sessionEnded;
     final owner = _draftOwners[conversationId];
     if (owner == null) return DraftSaveResult.notOpen;
     if (owner != ticket) return DraftSaveResult.replaced;
@@ -316,14 +328,31 @@ class FakeChatRepository implements ChatRepository {
     draftCalls.add('send $sendId $text');
     await draftGate?.future;
     if (sendAnswers.isNotEmpty) return sendAnswers.removeAt(0);
+    if (_ended(ticket)) return const DraftSendSessionEnded();
     final owner = _draftOwners[conversationId];
     if (owner == null) return const DraftSendNotOpen();
     if (owner != ticket) return const DraftSendReplaced();
     if (text.trim().isEmpty) return const DraftNotAccepted();
     sentTexts.add(text.trim());
+    final before = [...?messages[conversationId]];
+    final pending = message(
+      id: sendId,
+      clientId: sendId,
+      text: text.trim(),
+      status: ChatMessageStatus.pending,
+      // The engine stamps a pending send with the device clock.
+      at: DateTime.now(),
+    );
+    setMessages(conversationId, [pending, ...before]);
+    await sendGate?.future;
+    if (_ended(ticket)) return const DraftSendSessionEnded();
+    if (failures.containsKey('send')) {
+      setMessages(conversationId, before);
+      return DraftNotSent(sendId: sendId);
+    }
     setMessages(conversationId, [
-      message(id: sendId, text: text.trim(), at: DateTime.now()),
-      ...?messages[conversationId],
+      pending.copyWith(status: ChatMessageStatus.sent),
+      ...before,
     ]);
     drafts.remove(conversationId);
     _draftIds.update(conversationId, (id) => id + 1);
