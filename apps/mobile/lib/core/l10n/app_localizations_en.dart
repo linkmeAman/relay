@@ -204,7 +204,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deleteAccountExplanation =>
-      'Your account and sign-in are removed at once on all your devices.\n\nYour messages are hidden from the people you wrote with, who see \"Deleted user\". Messages they already have on another copy of the app can\'t be recalled.\n\nYour username and email can be used again for a new account.\n\nThis can\'t be undone.';
+      'Your account and sign-in are removed at once on all your devices. Unsent text on this phone is removed too.\n\nYour messages are hidden from the people you wrote with, who see \"Deleted user\". Messages they already have on another copy of the app can\'t be recalled.\n\nYour username and email can be used again for a new account.\n\nThis can\'t be undone.';
 
   @override
   String get deleteAccountWrongPassword => 'Wrong password.';
@@ -215,7 +215,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deleteAccountUnknown =>
-      'Relay couldn\'t confirm whether your account was deleted. If you are signed out in a moment, it was.';
+      'Relay couldn\'t confirm whether your account was deleted. You can try again.';
 
   @override
   String get settingsTitle => 'Settings';

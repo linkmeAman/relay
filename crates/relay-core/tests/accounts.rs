@@ -31,6 +31,9 @@ async fn a_sign_in_waits_for_a_running_deletion_and_stays_signed_in() {
                 .await
         })
     };
+    // One thread runs this test: the sign-in goes as far as it can before we go on.
+    tokio::task::yield_now().await;
+    assert!(!signing_in.is_finished());
     release.send(()).unwrap();
     deleting.await.unwrap().unwrap();
     signing_in.await.unwrap().unwrap();

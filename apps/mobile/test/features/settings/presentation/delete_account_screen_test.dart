@@ -45,7 +45,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-        "Relay couldn't confirm whether your account was deleted. If you are signed out in a moment, it was.",
+        "Relay couldn't confirm whether your account was deleted. You can try again.",
       ),
       findsOneWidget,
     );
