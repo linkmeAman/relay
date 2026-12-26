@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,7 +9,10 @@ import '../../core/ui/brand/relay_meme_icon.dart';
 import '../../core/ui/components/relay_nav_bar.dart';
 import '../../features/auth/application/session_controller.dart';
 import '../../features/chat/application/chat_providers.dart';
+import '../../features/taste/application/taste_access_controller.dart';
+import '../../features/taste/application/taste_deck_controller.dart';
 import 'routes.dart';
+import 'taste_routes.dart';
 
 /// Three-place navigation shell when `RELAY_TASTE` is on (ADR-067): Chats,
 /// Memes, You. Shows the bar on each place's root screen when the keyboard is
@@ -25,6 +30,35 @@ class TasteShell extends ConsumerStatefulWidget {
 class _TasteShellState extends ConsumerState<TasteShell> {
   GoRouter? _router;
   String? _routePath;
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (isTastePath(_routePath ?? widget.path)) _refreshTaste();
+      },
+    );
+  }
+
+  /// Asks what the person may do in Memes now. A page that opens for the first
+  /// time asks by itself.
+  void _refreshTaste() {
+    if (ref.read(tasteAccessProvider.exists)) {
+      unawaited(ref.read(tasteAccessProvider.notifier).refresh());
+    }
+  }
+
+  void _choose(int index) {
+    widget.shell.goBranch(
+      index,
+      initialLocation: index == widget.shell.currentIndex,
+    );
+    if (index == _tasteIndex) _refreshTaste();
+  }
+
+  static const int _tasteIndex = 1;
 
   @override
   void didChangeDependencies() {
@@ -55,6 +89,7 @@ class _TasteShellState extends ConsumerState<TasteShell> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _router?.routerDelegate.removeListener(_routeChanged);
     super.dispose();
   }
@@ -77,6 +112,9 @@ class _TasteShellState extends ConsumerState<TasteShell> {
                   0,
             ),
           );
+    // Opens the engine's Memes part with the app, not only with its screen, so
+    // that answers which waited through a restart go out (ADR-065).
+    if (identity != null) ref.listen(tasteUnsentProvider, (_, _) {});
     final path = _routePath ?? widget.path;
     final root =
         path == AppRoutes.chats ||
@@ -96,10 +134,7 @@ class _TasteShellState extends ConsumerState<TasteShell> {
             root && MediaQuery.viewInsetsOf(context).bottom == 0
             ? RelayNavBar(
                 selectedIndex: widget.shell.currentIndex,
-                onSelected: (index) => widget.shell.goBranch(
-                  index,
-                  initialLocation: index == widget.shell.currentIndex,
-                ),
+                onSelected: _choose,
                 items: [
                   RelayNavItem(
                     icon: const Icon(Icons.chat_bubble_outline_rounded),

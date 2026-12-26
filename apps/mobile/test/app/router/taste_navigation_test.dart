@@ -5,10 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/app.dart';
-import 'package:relay/app/memes_not_available_screen.dart';
 import 'package:relay/app/router/app_router.dart';
 import 'package:relay/app/router/routes.dart';
+import 'package:relay/app/router/taste_routes.dart';
 import 'package:relay/app/taste_switch.dart';
+import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/brand/relay_meme_icon.dart';
 import 'package:relay/core/ui/components/relay_avatar_button.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
@@ -24,16 +25,31 @@ import 'package:relay/features/auth/presentation/screens/welcome_screen.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/data/contacts_repository.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
+import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
 import 'package:relay/features/devices/data/devices_repository.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/features/profile/presentation/screens/you_screen.dart';
 import 'package:relay/features/settings/data/settings_repository.dart';
 import 'package:relay/features/settings/presentation/screens/settings_screen.dart';
+import 'package:relay/features/taste/application/taste_access_controller.dart';
+import 'package:relay/features/taste/application/taste_pictures.dart';
+import 'package:relay/features/taste/application/taste_unsaved.dart';
+import 'package:relay/features/taste/data/taste_repository.dart';
+import 'package:relay/features/taste/domain/taste_models.dart';
+import 'package:relay/features/taste/presentation/screens/introduction_screen.dart';
+import 'package:relay/features/taste/presentation/screens/taste_deck_screen.dart';
+import 'package:relay/features/taste/presentation/screens/taste_hub_screen.dart';
+import 'package:relay/features/taste/presentation/screens/taste_join_screen.dart';
+import 'package:relay/features/taste/presentation/screens/taste_profile_screen.dart';
+import 'package:relay/features/taste/presentation/screens/taste_settings_screen.dart';
+import 'package:relay/features/taste/presentation/screens/your_taste_screen.dart';
+import 'package:relay/features/taste/presentation/taste_routes.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../support/chat_fakes.dart';
 import '../../support/contact_fakes.dart';
 import '../../support/fakes.dart';
+import '../../support/taste_fakes.dart';
 
 class _App {
   _App({
@@ -42,12 +58,14 @@ class _App {
     FakeChatRepository? chats,
     FakeAuthRepository? auth,
     FakeSessionStore? store,
+    FakeTasteRepository? area,
   }) : auth = auth ?? FakeAuthRepository(),
        store =
            store ??
            (FakeSessionStore()
              ..serverUrl = 'http://127.0.0.1:8080'
              ..session = signedIn ? sampleSession() : null),
+       area = area ?? FakeTasteRepository(const TasteUnavailable()),
        chats = chats ?? FakeChatRepository() {
     container = ProviderContainer(
       overrides: [
@@ -59,6 +77,21 @@ class _App {
         devicesRepositoryProvider.overrideWithValue(FakeDevicesRepository()),
         profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
         settingsRepositoryProvider.overrideWithValue(FakeSettingsRepository()),
+        // As in bootstrap: another account, another area.
+        tasteAccountProvider.overrideWith(
+          (ref) => ref.watch(
+            sessionControllerProvider.select(
+              (session) =>
+                  (session.identity?.serverUrl, session.identity?.userId),
+            ),
+          ),
+        ),
+        tasteRepositoryProvider.overrideWith((ref) {
+          ref.watch(tasteAccountProvider);
+          areasRead += 1;
+          return this.area;
+        }),
+        tastePictureCheckProvider.overrideWithValue((_) async {}),
       ],
     );
   }
@@ -66,6 +99,10 @@ class _App {
   final FakeAuthRepository auth;
   final FakeSessionStore store;
   final FakeChatRepository chats;
+
+  /// The Memes area of the signed-in account.
+  FakeTasteRepository area;
+  int areasRead = 0;
   late final ProviderContainer container;
 
   GoRouter get router => container.read(appRouterProvider);
@@ -81,6 +118,21 @@ class _App {
     } else {
       await tester.pump();
     }
+  }
+
+  /// The app goes to the back and comes to the front again.
+  Future<void> background(WidgetTester tester) async {
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pumpAndSettle();
   }
 
   Future<void> go(WidgetTester tester, String location) async {
@@ -122,7 +174,7 @@ void main() {
         expect(find.byType(RelayAvatarButton), findsOneWidget);
         expect(find.textContaining('Memes'), findsNothing);
         expect(
-          () => app.router.namedLocation(AppRoutes.tasteName),
+          () => app.router.namedLocation(TasteRoutes.hubName),
           throwsA(anything),
         );
 
@@ -151,10 +203,15 @@ void main() {
           '${AppRoutes.taste}/deck',
           '${AppRoutes.taste}/join',
           '${AppRoutes.taste}/match/c-1',
+          ...tastePaths,
         ]) {
           await app.go(tester, path);
           expect(app.location, AppRoutes.chats, reason: path);
         }
+        await app.background(tester);
+        expect(app.areasRead, 0);
+        expect(app.area.calls, isEmpty);
+        expect(app.container.read(tasteAccessProvider.exists), isFalse);
       },
     );
 
@@ -229,7 +286,7 @@ void main() {
 
         await _tap(tester, 'Memes');
         expect(app.location, AppRoutes.taste);
-        expect(find.byType(MemesNotAvailableScreen), findsOneWidget);
+        expect(find.byType(TasteHubScreen), findsOneWidget);
         expect(
           find.text('Memes is not open right now. Your chats work as always.'),
           findsOneWidget,
@@ -265,30 +322,178 @@ void main() {
       },
     );
 
-    testWidgets('every deeper /memes/... address leads to /memes', (
+    testWidgets('every page has its address; the rest leads to /memes', (
       tester,
     ) async {
-      final app = _App(taste: true);
+      final app = _App(taste: true, area: FakeTasteRepository(tasteMember()));
       await app.pump(tester);
-
+      for (final (path, page) in [
+        ('/memes/cards', TasteDeckScreen),
+        ('/memes/yours', YourTasteScreen),
+        ('/memes/introduction', IntroductionScreen),
+        ('/memes/settings', TasteSettingsScreen),
+        ('/memes/settings/profile', TasteProfileScreen),
+      ]) {
+        await app.go(tester, path);
+        expect(app.location, path);
+        expect(find.byType(page), findsOneWidget, reason: path);
+        expect(find.byType(RelayNavBar), findsNothing, reason: path);
+      }
       for (final path in [
-        '${AppRoutes.taste}/join',
-        '${AppRoutes.taste}/deck',
-        '${AppRoutes.taste}/summary',
-        '${AppRoutes.taste}/introduction',
-        '${AppRoutes.taste}/match/c-1',
-        '${AppRoutes.taste}/settings',
-        '${AppRoutes.taste}/a/b/c',
+        '/memes/deck',
+        '/memes/summary',
+        '/memes/match/c-1',
+        '/memes/cards/1',
+        '/memes/a/b/c',
       ]) {
         await app.go(tester, path);
         expect(app.location, AppRoutes.taste, reason: path);
-        expect(
-          find.byType(MemesNotAvailableScreen),
-          findsOneWidget,
-          reason: path,
-        );
+        expect(find.byType(TasteHubScreen), findsOneWidget, reason: path);
         expect(find.byType(RelayNavBar), findsOneWidget, reason: path);
       }
+
+      app.area.current = const TasteNewcomer();
+      await _tap(tester, 'Memes');
+      await app.go(tester, '/memes/join');
+      expect(find.byType(TasteJoinScreen), findsOneWidget);
+      expect(find.text('Before you start'), findsOneWidget);
+    });
+
+    testWidgets('while the area is closed every page says so and loads '
+        'nothing', (tester) async {
+      final app = _App(taste: true);
+      await app.pump(tester);
+      // The app follows the unsent answers from the start; nothing else is asked.
+      expect(app.area.unsent.hasListener, isTrue);
+      expect(app.area.calls, isEmpty, reason: 'nobody opened Memes yet');
+      for (final path in tastePaths) {
+        await app.go(tester, path);
+        expect(app.location, AppRoutes.taste, reason: path);
+        expect(find.textContaining('Memes is not open'), findsOneWidget);
+        expect(find.byType(RelayNavBar), findsOneWidget, reason: path);
+      }
+      expect(app.area.calls.toSet(), {'access'});
+    });
+
+    testWidgets('a member on a page when the area closes gets the first one '
+        'with the bar, and a hidden page takes nobody away', (tester) async {
+      for (final hidden in [false, true]) {
+        final area = FakeTasteRepository(tasteMember());
+        final app = _App(taste: true, area: area);
+        await app.pump(tester);
+        await app.go(tester, '/memes/settings');
+        expect(find.byType(RelayNavBar), findsNothing);
+        if (hidden) await app.go(tester, AppRoutes.chats);
+        area.current = const TasteUnavailable();
+        await app.container.read(tasteAccessProvider.notifier).refresh();
+        await tester.pumpAndSettle();
+        if (hidden) {
+          expect(app.location, AppRoutes.chats);
+          await _tap(tester, 'Memes');
+        }
+        expect(app.location, AppRoutes.taste);
+        expect(find.textContaining('Memes is not open'), findsOneWidget);
+        expect(find.byType(RelayNavBar), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('Memes asks again when it is chosen, and when the app comes '
+        'back while it is visible', (tester) async {
+      final app = _App(taste: true);
+      await app.pump(tester);
+      await app.background(tester);
+      expect(app.area.calls, isEmpty);
+
+      await _tap(tester, 'Memes');
+      expect(app.area.calls, ['access'], reason: 'the first visit asks once');
+      app.area.current = const TasteNewcomer();
+      await app.background(tester);
+      expect(app.area.calls, hasLength(2));
+      expect(find.text('See how it works'), findsOneWidget);
+
+      await _tap(tester, 'Chats');
+      await app.background(tester);
+      expect(app.area.calls, hasLength(2), reason: 'not visible');
+      app.area.current = const TasteUnavailable();
+      await _tap(tester, 'Memes');
+      expect(app.area.calls, hasLength(3));
+      expect(find.textContaining('Memes is not open'), findsOneWidget);
+      await _tap(tester, 'Memes');
+      expect(app.area.calls, hasLength(4));
+
+      app.router.push('/conversations/c-1').ignore();
+      await tester.pumpAndSettle();
+      await app.background(tester);
+      expect(app.area.calls, hasLength(4), reason: 'a chat covers it');
+    });
+
+    testWidgets('a match found on the way back opens the ordinary chat', (
+      tester,
+    ) async {
+      final app = _App(taste: true, area: FakeTasteRepository(tasteMember()));
+      await app.pump(tester);
+      await _tap(tester, 'Memes');
+      expect(find.text('You both said yes'), findsNothing);
+      app.area.introductionState = (
+        introduction: tasteIntroduction(
+          reply: IntroductionReply.interested,
+          conversationId: 'c-1',
+        ),
+        reason: null,
+      );
+      await _tap(tester, 'Chats');
+      await _tap(tester, 'Memes');
+      expect(find.text('You both said yes'), findsOneWidget);
+      await _tap(tester, 'Open the chat');
+      expect(find.byType(ConversationScreen), findsOneWidget);
+      expect(
+        app.router.routerDelegate.currentConfiguration.last.matchedLocation,
+        '/conversations/c-1',
+      );
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(TasteHubScreen), findsOneWidget);
+    });
+
+    testWidgets('a leave of the old account says nothing to the new one', (
+      tester,
+    ) async {
+      final old = FakeTasteRepository(tasteMember());
+      final app = _App(taste: true, area: old);
+      await app.pump(tester);
+      await app.go(tester, '/memes/settings');
+      final gate = old.gates['leave'] = Completer<void>();
+      old.failures['leave'] = const RelayFailure(RelayErrorCode.network);
+      await _tap(tester, 'Leave and delete my Memes data');
+      await _tap(tester, 'Leave and delete');
+      // Such as a tap on a notification: nothing of Memes is on the screen.
+      await app.go(tester, '/conversations/c-1');
+      expect(find.byType(TasteHubScreen, skipOffstage: false), findsNothing);
+
+      app.area = FakeTasteRepository(const TasteNewcomer());
+      final session = app.container.read(sessionControllerProvider.notifier);
+      await session.logout();
+      app.auth.loginResult = const StoredSession(
+        userId: 'user-2',
+        deviceId: 'device-2',
+        sessionId: 'session-2',
+        refreshToken: 'new-refresh',
+        serverUrl: 'http://127.0.0.1:8080',
+      );
+      await session.login(
+        serverUrl: 'http://127.0.0.1:8080',
+        handle: 'other',
+        password: 'password',
+      );
+      await tester.pumpAndSettle();
+      await app.go(tester, AppRoutes.taste);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.taste);
+      expect(find.text('See how it works'), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(app.area.called('leave'), isEmpty);
     });
 
     testWidgets('deeper /memes/... deep link survives session restore', (
@@ -296,18 +501,24 @@ void main() {
     ) async {
       final gate = Completer<void>();
       final auth = FakeAuthRepository()..restoreGate = gate;
-      final app = _App(taste: true, auth: auth);
+      final app = _App(
+        taste: true,
+        auth: auth,
+        area: FakeTasteRepository(tasteMember()),
+      );
       await app.pump(tester, settle: false);
 
-      app.router.go('${AppRoutes.taste}/deck');
+      app.router.go('${AppRoutes.taste}/cards');
       await tester.pump();
       expect(app.location, AppRoutes.boot);
+      expect(app.areasRead, 0);
 
       gate.complete();
       await tester.pumpAndSettle();
-      expect(app.location, AppRoutes.taste);
-      expect(find.byType(MemesNotAvailableScreen), findsOneWidget);
-      expect(find.byType(RelayNavBar), findsOneWidget);
+      expect(app.location, '${AppRoutes.taste}/cards');
+      expect(find.byType(TasteDeckScreen), findsOneWidget);
+      expect(find.text('Card 1 of 5'), findsOneWidget);
+      expect(find.byType(RelayNavBar), findsNothing);
     });
 
     testWidgets('preserves scroll state per branch across tab switches', (
@@ -510,6 +721,19 @@ void main() {
               lessThanOrEqualTo(tester.getRect(find.byType(RelayNavBar)).top),
             );
 
+            // A member's page scrolls behind the bar and clear of it.
+            app.area.current = tasteMember();
+            await _tap(tester, 'Memes');
+            await tester.drag(
+              find.byType(ListView).last,
+              const Offset(0, -3000),
+            );
+            await tester.pumpAndSettle();
+            expect(
+              tester.getRect(find.text('Memes settings')).bottom,
+              lessThanOrEqualTo(tester.getRect(find.byType(RelayNavBar)).top),
+            );
+
             await app.go(tester, AppRoutes.you);
             await tester.drag(
               find.byType(SingleChildScrollView).last,
@@ -630,6 +854,23 @@ void main() {
         ),
         AppRoutes.taste,
       );
+      for (final path in tastePaths) {
+        String? redirect(SessionStatus status, {bool update = false}) =>
+            appRedirect(
+              status: status,
+              updateRequired: update,
+              uri: Uri.parse(path),
+              taste: true,
+            );
+        expect(redirect(SessionStatus.signedIn), isNull);
+        expect(redirect(SessionStatus.unknown), AppRoutes.boot);
+        expect(redirect(SessionStatus.restoreFailed), AppRoutes.restore);
+        expect(redirect(SessionStatus.signedOut), AppRoutes.welcome);
+        expect(
+          redirect(SessionStatus.signedIn, update: true),
+          AppRoutes.updateRequired,
+        );
+      }
     });
   });
 }

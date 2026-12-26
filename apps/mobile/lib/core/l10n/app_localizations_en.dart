@@ -940,4 +940,458 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get errorStale =>
       'This was changed in the meantime, maybe on another phone. Here is how it is now.';
+
+  @override
+  String get tasteLoading => 'Loading Memes';
+
+  @override
+  String get tasteUnavailableData =>
+      'Your Memes data is still stored. You can delete it here.';
+
+  @override
+  String get tasteUnavailableIntroduction =>
+      'You still have an open introduction. You can report that person here.';
+
+  @override
+  String get tasteRefused =>
+      'This area is not available to you. Everything else in Relay stays the same.';
+
+  @override
+  String get tasteHeadline => 'Find people who laugh at the same things';
+
+  @override
+  String get tasteSubtitle => 'Swipe on jokes and things, never on people';
+
+  @override
+  String get tasteJoinStart => 'See how it works';
+
+  @override
+  String get tasteJoinTitle => 'Join Memes';
+
+  @override
+  String get tasteContinue => 'Continue';
+
+  @override
+  String get tasteConsentTitle => 'Before you start';
+
+  @override
+  String get tasteConsentIntro =>
+      'Memes is for adults (18+). You sort memes, and Relay uses your answers to find people who laugh at the same things.';
+
+  @override
+  String get tasteConsentStoredTitle => 'What is stored:';
+
+  @override
+  String get tasteConsentStoredBody =>
+      'the nickname, city, language and intent you enter, up to three humour tags, and your answer to each meme. Your messages are never read for this.';
+
+  @override
+  String get tasteConsentAgeTitle => 'Your age:';
+
+  @override
+  String get tasteConsentAgeBody =>
+      'you enter your birth date on this phone. It is not sent or stored. Only \"18 or older: yes or no\" and the date of that answer are.';
+
+  @override
+  String get tasteConsentSeesTitle => 'Who sees it:';
+
+  @override
+  String get tasteConsentSeesBody =>
+      'nobody sees your answers one by one. Someone you are introduced to sees your nickname and up to three memes you both liked. Your username is shown only if you both say yes.';
+
+  @override
+  String get tasteConsentTrialTitle => 'This is a test:';
+
+  @override
+  String get tasteConsentTrialBody =>
+      'some introductions are made at random, to check whether matching by taste really works. You are not told which ones.';
+
+  @override
+  String get tasteConsentLeaveTitle => 'Pause or leave at any time:';
+
+  @override
+  String get tasteConsentLeaveBody =>
+      'leaving hides you at once and deletes your Memes data. If someone has an open introduction to you, they keep the card with your nickname and shared memes until it closes, at most six days. Backups are overwritten after 35 days. Your normal chats stay.';
+
+  @override
+  String get tasteConsentAgree =>
+      'I have read this and agree that Relay stores and uses my answers for Memes.';
+
+  @override
+  String get tasteConsentIntroductions => 'Introduce me to other people.';
+
+  @override
+  String get tasteConsentIntroductionsHelp =>
+      'You can sort memes without this, and change it at any time.';
+
+  @override
+  String get tasteConsentMissing => 'Tick this box to go on.';
+
+  @override
+  String get tasteBirthTitle => 'When were you born?';
+
+  @override
+  String get tasteBirthLabel => 'Birth date';
+
+  @override
+  String get tasteBirthHelp =>
+      'Day, month, year. The date stays on this phone.';
+
+  @override
+  String get tasteBirthInvalid => 'Enter a real date, for example 24 03 1990.';
+
+  @override
+  String get tasteBirthConfirmTitle => 'Is this date right?';
+
+  @override
+  String get tasteBirthConfirmBody =>
+      'Check the birth date you entered. You can\'t change your answer later.';
+
+  @override
+  String get tasteBirthConfirm => 'It is right';
+
+  @override
+  String get tasteBirthChange => 'Change it';
+
+  @override
+  String get tasteAboutTitle => 'About you';
+
+  @override
+  String get tasteNickname => 'Nickname';
+
+  @override
+  String get tasteNicknameHelp => 'Only for Memes. Not your username.';
+
+  @override
+  String get tasteCity => 'City';
+
+  @override
+  String get tasteFieldRequired => 'Fill this in to go on.';
+
+  @override
+  String tasteFieldTooLong(int max) {
+    return 'Use at most $max characters.';
+  }
+
+  @override
+  String get tasteLookingFor => 'What are you looking for?';
+
+  @override
+  String get tasteIntentCasual => 'Casual talk';
+
+  @override
+  String get tasteIntentFriendship => 'Friendship';
+
+  @override
+  String get tasteIntentOpen => 'Open to anything';
+
+  @override
+  String get tasteHumour => 'Your humour, up to three';
+
+  @override
+  String get tasteTagDry => 'Dry';
+
+  @override
+  String get tasteTagAbsurd => 'Absurd';
+
+  @override
+  String get tasteTagWholesome => 'Wholesome';
+
+  @override
+  String get tasteTagDark => 'Dark';
+
+  @override
+  String get tasteTagPuns => 'Puns';
+
+  @override
+  String get tasteTagSarcastic => 'Sarcastic';
+
+  @override
+  String get tasteTagNiche => 'Niche';
+
+  @override
+  String get tasteJoinAction => 'Join';
+
+  @override
+  String get tasteDeckOpen => 'Swipe on cards';
+
+  @override
+  String tasteCardsLeft(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count cards left',
+      one: '1 card left',
+      zero: 'No cards left',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String tasteProgress(int answered, int needed) {
+    return '$answered of $needed answers until we can look for somebody';
+  }
+
+  @override
+  String tasteProgressShort(int answered, int needed) {
+    return '$answered of $needed';
+  }
+
+  @override
+  String get tasteYours => 'Your taste';
+
+  @override
+  String get tasteIntroduction => 'Introduction';
+
+  @override
+  String get tasteSettings => 'Memes settings';
+
+  @override
+  String get tastePausedNote => 'You are paused. Nobody is introduced to you.';
+
+  @override
+  String get tasteLike => 'I like it';
+
+  @override
+  String get tasteNotForMe => 'Not for me';
+
+  @override
+  String get tasteSkip => 'Skip';
+
+  @override
+  String get tasteUndo => 'Undo';
+
+  @override
+  String get tasteHint => 'Drag the card, or use the buttons.';
+
+  @override
+  String get tasteWhyLiked => 'You liked it. Add a word?';
+
+  @override
+  String get tasteWhyLikedShort => 'You liked it:';
+
+  @override
+  String get tasteToneSoMe => 'So me';
+
+  @override
+  String get tasteToneDark => 'Dark but funny';
+
+  @override
+  String get tasteToneSending => 'Sending this to a friend';
+
+  @override
+  String get tasteNotedPass => 'Not for you. Noted.';
+
+  @override
+  String get tasteNotedSkip => 'Skipped. That is not an answer.';
+
+  @override
+  String get tasteTakenBack => 'Taken back. Answer this card again.';
+
+  @override
+  String get tasteLastCard => 'That was the last card.';
+
+  @override
+  String get tasteShowSkipped => 'Show skipped memes again';
+
+  @override
+  String get tasteUnsaved => 'Your last answers are not saved yet.';
+
+  @override
+  String get tasteSendAgain => 'Not saved yet. Try again';
+
+  @override
+  String get tasteNoCards => 'There are no cards yet.';
+
+  @override
+  String get tasteSeeYours => 'See your taste';
+
+  @override
+  String tastePosition(int position, int total) {
+    return 'Card $position of $total';
+  }
+
+  @override
+  String tastePositionShort(int position, int total) {
+    return '$position of $total';
+  }
+
+  @override
+  String tasteReadPicture(String description) {
+    return 'Picture: $description';
+  }
+
+  @override
+  String get tastePictureError =>
+      'This picture did not load. Try again, or skip it.';
+
+  @override
+  String get tastePictureRetry => 'Load the picture again';
+
+  @override
+  String tasteLiked(int liked, int total) {
+    return 'You liked $liked of $total';
+  }
+
+  @override
+  String tasteRest(int passed, int skipped) {
+    return '$passed not for you, $skipped skipped';
+  }
+
+  @override
+  String get tasteOnlyCounts =>
+      'These are only counts, and only you see them. Relay does not guess who you are.';
+
+  @override
+  String get tasteWords => 'Your words';
+
+  @override
+  String get tasteLikedCards => 'Cards you liked';
+
+  @override
+  String get tasteTakeBack => 'Take back';
+
+  @override
+  String get tasteNoAnswers =>
+      'Nothing to count yet. Swipe on a few cards first.';
+
+  @override
+  String get tasteBothLike => 'You both like';
+
+  @override
+  String tasteClosesAt(String date, String time) {
+    return 'Open until $date, $time';
+  }
+
+  @override
+  String get tasteInterested => 'Interested';
+
+  @override
+  String get tasteNotNow => 'Not now';
+
+  @override
+  String get tasteOnlyIfBoth => 'They only find out if you both say yes.';
+
+  @override
+  String get tasteInterestedDone =>
+      'Saved: interested. You can change it until this closes.';
+
+  @override
+  String get tasteNotNowDone =>
+      'Saved: not now. You can change it until this closes.';
+
+  @override
+  String get tasteWaitingTitle => 'Nobody right now';
+
+  @override
+  String get tasteWaitingBody =>
+      'We would rather show nobody than the wrong person. We look again in the next round.';
+
+  @override
+  String get tasteSwitchedOffTitle => 'Introductions are off';
+
+  @override
+  String get tasteSwitchedOffBody =>
+      'You can switch them on in the Memes settings.';
+
+  @override
+  String get tastePausedTitle => 'You are paused';
+
+  @override
+  String get tastePausedBody =>
+      'Nobody is introduced to you until you resume in the Memes settings.';
+
+  @override
+  String get tasteNotEnoughTitle => 'A few more cards first';
+
+  @override
+  String tasteNotEnoughBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Answer $count more cards, then we look for somebody.',
+      one: 'Answer 1 more card, then we look for somebody.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get tasteMatchTitle => 'You both said yes';
+
+  @override
+  String tasteMatchBody(String nickname) {
+    return 'There is a chat with $nickname now. In it you see each other\'s username.';
+  }
+
+  @override
+  String get tasteOpenChat => 'Open the chat';
+
+  @override
+  String get tasteReport => 'Report';
+
+  @override
+  String get tasteReportTitle => 'What is wrong?';
+
+  @override
+  String get tasteReportConfirm => 'Report and block?';
+
+  @override
+  String get tasteReportBody =>
+      'We look at your report. It also blocks this person: you can\'t write to each other or be introduced again. They are not told.';
+
+  @override
+  String get tasteReportAction => 'Report and block';
+
+  @override
+  String get tasteReportDone => 'Reported and blocked.';
+
+  @override
+  String get tasteReasonSpam => 'Spam';
+
+  @override
+  String get tasteReasonHarassment => 'Harassment';
+
+  @override
+  String get tasteReasonUnderage => 'Seems under age';
+
+  @override
+  String get tasteReasonSexual => 'Sexual content';
+
+  @override
+  String get tasteReasonThreat => 'Threat';
+
+  @override
+  String get tasteReasonOther => 'Something else';
+
+  @override
+  String get tasteProfileEdit => 'Your profile';
+
+  @override
+  String get tasteProfileSaved => 'Profile saved.';
+
+  @override
+  String get tastePause => 'Pause';
+
+  @override
+  String get tastePauseSubtitle =>
+      'Nobody is introduced to you. Your data stays.';
+
+  @override
+  String get tasteResume => 'Resume';
+
+  @override
+  String get tasteLeave => 'Leave and delete my Memes data';
+
+  @override
+  String get tasteLeaveTitle => 'Leave and delete?';
+
+  @override
+  String get tasteLeaveBody =>
+      'You are hidden at once, and your profile and answers are then deleted. This can\'t be undone. If someone has an open introduction to you, they keep its card until it closes, at most six days. Backups are overwritten after 35 days. Your chats and blocks stay.';
+
+  @override
+  String get tasteLeaveConfirm => 'Leave and delete';
+
+  @override
+  String get tasteLeft => 'You left Memes. Your data is being deleted.';
 }
