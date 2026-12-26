@@ -11,6 +11,7 @@ import 'package:relay/core/ui/components/relay_badge.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/core/ui/components/relay_chat_row.dart';
 import 'package:relay/core/ui/components/relay_fab.dart';
+import 'package:relay/core/ui/components/relay_status_icon.dart';
 import 'package:relay/features/chat/application/chat_providers.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
@@ -217,6 +218,73 @@ void main() {
     expect(find.text('You: never left'), findsNothing);
     expect(find.text('Message removed'), findsOneWidget);
     expect(find.text('No messages yet'), findsOneWidget);
+  });
+
+  testWidgets('a draft shows its word and text, without a tick, until it is '
+      'gone (ADR-061)', (tester) async {
+    final chats = [
+      conversation(id: 'c-2', peerHandle: 'bob', preview: 'Hi'),
+      conversation(
+        preview: 'on my way',
+        kind: PreviewKind.self,
+        state: PreviewState.pending,
+      ),
+    ];
+    final repository = FakeChatRepository()
+      ..conversations = chats
+      ..drafts['c-1'] = 'see you';
+    await pumpChats(tester, repository);
+    List<(String, String?)> rows() => [
+      for (final row in tester.widgetList<RelayChatRow>(
+        find.byType(RelayChatRow),
+      ))
+        (row.title, row.time),
+    ];
+    final before = rows();
+    expect(before.map((row) => row.$1), ['@bob', '@alice']);
+
+    expect(find.text('Draft:'), findsOneWidget);
+    expect(find.text('see you'), findsOneWidget);
+    expect(find.text('You: on my way'), findsNothing);
+    expect(find.byType(RelayStatusIcon), findsNothing);
+
+    // Sent, emptied or signed out: the engine names no draft any more.
+    repository
+      ..drafts.clear()
+      ..setConversations(chats);
+    await tester.pumpAndSettle();
+    expect(find.text('Draft:'), findsNothing);
+    expect(find.text('You: on my way'), findsOneWidget);
+    expect(find.byIcon(Icons.schedule_rounded), findsOneWidget);
+    expect(rows(), before);
+  });
+
+  testWidgets('a draft is read out once, in one sentence', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final today = DateTime.now();
+    final time = DateFormat.jm('en').format(today);
+    final repository = FakeChatRepository()
+      ..conversations = [
+        conversation(at: today),
+        // Unread goes first, so the engine names no draft here.
+        conversation(id: 'c-2', peerHandle: 'bob', unread: 2, at: today),
+      ]
+      ..drafts.addAll({'c-1': 'see you', 'c-2': 'never shown'});
+    await pumpChats(tester, repository);
+
+    expect(
+      find.bySemanticsLabel('@alice, $time, Draft: see you'),
+      findsOneWidget,
+    );
+    expect(
+      find.bySemanticsLabel('@bob, 2 unread messages, $time, See you at 12'),
+      findsOneWidget,
+    );
+    expect(
+      find.bySemanticsLabel(RegExp('Draft|see you|never')),
+      findsOneWidget,
+    );
+    semantics.dispose();
   });
 
   // Ported: "the connecting banner waits two seconds offline"; offline now

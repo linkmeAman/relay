@@ -1,4 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/draft_models.dart';
 
 import '../../../support/chat_fakes.dart';
@@ -170,5 +174,135 @@ void main() {
     // Only the text without the blanks around it counts.
     expect(await send('c-1-send-1', ' ${'é' * 4096} '), isA<DraftSent>());
     expect(await save(' ' * 65537), DraftSaveResult.saved);
+  });
+
+  group('the chat list', () {
+    late List<List<ConversationSummary>> lists;
+
+    /// How often the list was read again since the last look.
+    Future<int> news() async {
+      await pumpEventQueue();
+      final count = lists.length;
+      lists.clear();
+      return count;
+    }
+
+    Future<ConversationSummary> row() async {
+      final row = (await fake.watchConversations().first).single;
+      final single = await fake.conversation('c-1');
+      expect(single?.draftPreview, row.draftPreview);
+      return row;
+    }
+
+    Future<DraftSaveResult> leave(String text) =>
+        fake.saveDraft('c-1', ticket: box.ticket, text: text, leaving: true);
+
+    setUp(() async {
+      lists = [];
+      final reading = fake.watchConversations().listen(lists.add);
+      addTearDown(reading.cancel);
+      expect(await news(), 1);
+    });
+
+    test('shows a draft, but "not sent" and unread messages first', () async {
+      expect((await row()).draftPreview, isNull);
+      await save('one\n  two');
+      expect((await row()).draftPreview, 'one two');
+      expect((await row()).lastMessagePreview, 'See you at 12');
+      await save('👍' * 81);
+      expect((await row()).draftPreview, '${'👍' * 80}…');
+      fake.conversations = [conversation(unread: 1)];
+      expect((await row()).draftPreview, isNull);
+      fake.conversations = [conversation(state: PreviewState.failed)];
+      expect((await row()).draftPreview, isNull);
+      fake.conversations = [conversation(state: PreviewState.pending)];
+      expect((await row()).draftPreview, isNotNull);
+      fake.endSession();
+      expect((await row()).draftPreview, isNull);
+    });
+
+    test('hears of a draft when the chat is left, not of a refusal', () async {
+      await save('one');
+      expect(await news(), 0);
+      await leave('one');
+      expect(await news(), 1);
+      await leave('');
+      expect(await news(), 1);
+      for (final (answer, count) in [
+        (DraftSaveResult.tooLong, 1),
+        (DraftSaveResult.sendUnanswered, 1),
+        (DraftSaveResult.notOpen, 0),
+        (DraftSaveResult.replaced, 0),
+        (DraftSaveResult.sessionEnded, 0),
+      ]) {
+        fake.saveAnswers.add(answer);
+        expect(await leave('one'), answer);
+        expect(await news(), count, reason: '$answer');
+      }
+      fake.failures['saveDraft'] = const RelayFailure(RelayErrorCode.storage);
+      await expectLater(leave('one'), throwsA(isA<RelayFailure>()));
+      expect(await news(), 1);
+    });
+
+    test('hears of a send once, when it is stored', () async {
+      await save('one');
+      final gate = fake.sendGate = Completer<void>();
+      final sending = send('c-1-send-1', 'one');
+      expect(await news(), 0);
+      expect((await row()).draftPreview, 'one');
+      gate.complete();
+      await sending;
+      expect(await news(), 1);
+      expect((await row()).draftPreview, isNull);
+      expect((await row()).lastMessagePreview, 'one');
+      expect((await row()).previewKind, PreviewKind.self);
+
+      await save('two');
+      fake.sendAnswers.add(const DraftSendUnknown());
+      await send('c-1-send-2', 'two');
+      expect(await news(), 0);
+      expect((await row()).draftPreview, 'two');
+    });
+
+    test('hears when a message that was not sent is deleted or sent', () async {
+      await save('one');
+      for (final act in [fake.discard, fake.retry]) {
+        fake
+          ..conversations = [
+            conversation(kind: PreviewKind.self, state: PreviewState.failed),
+          ]
+          ..messages = {
+            'c-1': [message(status: ChatMessageStatus.failed)],
+          };
+        await act('c-1', 'm-1-client');
+        expect(await news(), 1);
+        expect((await row()).previewState, isNot(PreviewState.failed));
+        expect((await row()).draftPreview, 'one');
+      }
+    });
+
+    test('hears of reading only when the position moves', () async {
+      await save('one');
+      fake
+        ..conversations = [conversation(unread: 2, lastSequence: 3)]
+        ..messages = {
+          'c-1': [
+            message(id: 'm-3', mine: false, sequence: 3),
+            message(id: 'm-2', sequence: 2),
+            message(mine: false, sequence: 1),
+          ],
+        };
+      await fake.markRead('c-1', 1);
+      expect(await news(), 1);
+      expect((await row()).unreadCount, 1);
+      expect((await row()).draftPreview, isNull);
+      await fake.markRead('c-1', 9);
+      expect(await news(), 1);
+      expect((await row()).lastReadSequence, 3);
+      expect((await row()).unreadCount, 0);
+      expect((await row()).draftPreview, 'one');
+      await fake.markRead('c-1', 3);
+      expect(await news(), 0);
+    });
   });
 }

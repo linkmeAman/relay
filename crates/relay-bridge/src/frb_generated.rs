@@ -1559,6 +1559,7 @@ impl SseDecode for crate::api::chat::ChatSummary {
         let mut var_lastReadSequence = <u64>::sse_decode(deserializer);
         let mut var_peerDeliveredSequence = <u64>::sse_decode(deserializer);
         let mut var_peerReadSequence = <u64>::sse_decode(deserializer);
+        let mut var_draftPreview = <Option<String>>::sse_decode(deserializer);
         return crate::api::chat::ChatSummary {
             id: var_id,
             peer_user_id: var_peerUserId,
@@ -1573,6 +1574,7 @@ impl SseDecode for crate::api::chat::ChatSummary {
             last_read_sequence: var_lastReadSequence,
             peer_delivered_sequence: var_peerDeliveredSequence,
             peer_read_sequence: var_peerReadSequence,
+            draft_preview: var_draftPreview,
         };
     }
 }
@@ -2126,6 +2128,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::chat::ChatSummary {
             self.last_read_sequence.into_into_dart().into_dart(),
             self.peer_delivered_sequence.into_into_dart().into_dart(),
             self.peer_read_sequence.into_into_dart().into_dart(),
+            self.draft_preview.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2545,6 +2548,7 @@ impl SseEncode for crate::api::chat::ChatSummary {
         <u64>::sse_encode(self.last_read_sequence, serializer);
         <u64>::sse_encode(self.peer_delivered_sequence, serializer);
         <u64>::sse_encode(self.peer_read_sequence, serializer);
+        <Option<String>>::sse_encode(self.draft_preview, serializer);
     }
 }
 

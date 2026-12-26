@@ -7,11 +7,13 @@ mod recovery;
 pub use drafts::*;
 pub use recovery::*;
 
-use relay_domain::{ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
+use relay_domain::{
+    ClientMessageId, ConversationId, EventSeq, MessageId, SequenceNumber, SessionId, UserId,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, types::Type};
 use std::{
     collections::{HashMap, HashSet},
-    fmt::Write,
+    fmt::{self, Write},
     path::Path,
     str::FromStr,
     sync::{
@@ -232,7 +234,8 @@ pub enum PreviewState {
     Sent,
 }
 /// A conversation as the chat list shows it: preview, read cursor and unread count.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Debug` leaves both texts out (`SEC-001`).
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConversationOverview {
     /// The underlying conversation row.
     pub conversation: ConversationRow,
@@ -250,6 +253,22 @@ pub struct ConversationOverview {
     pub state: PreviewState,
     /// Peer messages after the read cursor, capped at [`UNREAD_CAP`].
     pub unread_count: u32,
+    /// Unsent text, cut like `preview`, when the row shows it in place of `preview`: nothing
+    /// is unread and the newest item is not a failed send. Otherwise `None` (ADR-061).
+    pub draft_preview: Option<String>,
+}
+impl fmt::Debug for ConversationOverview {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConversationOverview")
+            .field("conversation", &self.conversation)
+            .field("last_read_sequence", &self.last_read_sequence)
+            .field("peer_delivered_sequence", &self.peer_delivered_sequence)
+            .field("peer_read_sequence", &self.peer_read_sequence)
+            .field("kind", &self.kind)
+            .field("state", &self.state)
+            .field("unread_count", &self.unread_count)
+            .finish_non_exhaustive()
+    }
 }
 /// Unread counts stop here (ADR-032 §2).
 pub const UNREAD_CAP: u32 = 999;
@@ -257,9 +276,11 @@ pub const UNREAD_CAP: u32 = 999;
 pub const PREVIEW_SCALARS: usize = 80;
 
 /// Collapse whitespace runs to one space and cut to [`PREVIEW_SCALARS`] plus `…`.
+/// Every word has at least one scalar, so no more words than that are read.
 pub fn preview_text(body: &[u8]) -> String {
     let collapsed = String::from_utf8_lossy(body)
         .split_whitespace()
+        .take(PREVIEW_SCALARS + 1)
         .collect::<Vec<_>>()
         .join(" ");
     match collapsed.char_indices().nth(PREVIEW_SCALARS) {
@@ -492,37 +513,53 @@ impl Store {
             .optional()?)
     }
     /// Chat-list rows, newest activity first; `own` is the signed-in user (ADR-032 §2).
-    pub fn overviews(&self, own: UserId) -> Result<Vec<ConversationOverview>, StorageError> {
-        self.overview_query(own, None)
+    /// Only drafts of `session` are shown, and none once it has ended (ADR-061).
+    pub fn overviews(
+        &self,
+        own: UserId,
+        session: Option<SessionId>,
+    ) -> Result<Vec<ConversationOverview>, StorageError> {
+        self.overview_query(own, session, None)
     }
-    /// One chat-list row by id, from local storage only (ADR-032 §3).
+    /// One chat-list row by id, from local storage only (ADR-032 §3). See
+    /// [`Store::overviews`] for `session`.
     pub fn overview(
         &self,
         own: UserId,
+        session: Option<SessionId>,
         id: ConversationId,
     ) -> Result<Option<ConversationOverview>, StorageError> {
-        Ok(self.overview_query(own, Some(id))?.pop())
+        Ok(self.overview_query(own, session, Some(id))?.pop())
     }
     fn overview_query(
         &self,
         own: UserId,
+        session: Option<SessionId>,
         id: Option<ConversationId>,
     ) -> Result<Vec<ConversationOverview>, StorageError> {
         // The newest pending send wins over the newest confirmed message; pending
-        // rows are ordered by their internal insertion key (ADR-032 §4).
+        // rows are ordered by their internal insertion key (ADR-032 §4). Without a session
+        // no draft matches, and none while the session is marked as ended (ADR-061).
         let mut s = self.conn.prepare(
             "SELECT c.id, c.peer_user_id, c.peer_handle, c.last_sequence, c.last_activity, c.last_read_sequence, \
              p.body, p.status, m.id, m.body, m.sender_id, m.parked, \
-             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence, c.created_at \
+             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence, c.created_at, d.body \
              FROM conversations c \
              LEFT JOIN pending_sends p ON p.rowid = (SELECT rowid FROM pending_sends WHERE conversation_id = c.id ORDER BY rowid DESC LIMIT 1) \
              LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages WHERE conversation_id = c.id ORDER BY sequence_number DESC LIMIT 1) \
+             LEFT JOIN drafts d ON d.conversation_id = c.id AND d.session_id = ?4 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?5 AND value = ?4) \
              WHERE ?2 IS NULL OR c.id = ?2 \
              ORDER BY c.last_activity DESC, c.id",
         )?;
         let own_text = own.to_string();
         let rows = s.query_map(
-            params![own_text, id.map(|id| id.to_string()), UNREAD_CAP],
+            params![
+                own_text,
+                id.map(|id| id.to_string()),
+                UNREAD_CAP,
+                session.map(|id| id.to_string()),
+                drafts::ENDED_SESSION_KEY
+            ],
             |r| {
                 let conversation = ConversationRow {
                     id: decode_id(r, 0)?,
@@ -558,6 +595,13 @@ impl Store {
                 } else {
                     (None, PreviewKind::None, PreviewState::None)
                 };
+                let unread_count = r.get(12)?;
+                // The one place that chooses the line of a row (ADR-061, "Chat list").
+                let draft: Option<Vec<u8>> = if state == PreviewState::Failed || unread_count > 0 {
+                    None
+                } else {
+                    r.get(16)?
+                };
                 Ok(ConversationOverview {
                     conversation,
                     last_read_sequence: SequenceNumber(decode_sequence(r, 5)?),
@@ -566,7 +610,8 @@ impl Store {
                     preview,
                     kind,
                     state,
-                    unread_count: r.get(12)?,
+                    unread_count,
+                    draft_preview: draft.as_deref().map(preview_text),
                 })
             },
         )?;

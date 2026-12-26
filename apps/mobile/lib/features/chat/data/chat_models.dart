@@ -32,6 +32,7 @@ class ConversationSummary {
     this.unreadCount = 0,
     this.lastSequence = 0,
     this.lastReadSequence = 0,
+    this.draftPreview,
   });
 
   final String id;
@@ -58,6 +59,10 @@ class ConversationSummary {
   /// Local read cursor; a chat captures it on open to place the "New
   /// messages" divider (ADR-032 §2).
   final int lastReadSequence;
+
+  /// Unsent text, cut like [lastMessagePreview]. The engine names it only when
+  /// the row shows it in place of [lastMessagePreview] (ADR-061).
+  final String? draftPreview;
 }
 
 /// Delivery state of a message, matching the receipt model (UID-019, UID-020).

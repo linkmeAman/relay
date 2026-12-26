@@ -18,6 +18,7 @@
   - `previewState` (`none | pending | failed | sent`)
   - `unreadCount` (now real)
   - `startedAt` (UTC, or null while this phone has not learned it): when the server created the chat, from `ChatSummary.created_at`. Missing text, text that is no time and a time without a zone all count as unknown. It is never filled with another time, such as now or the last activity.
+  - `draftPreview` (ADR-061): the unsent text of this chat, cut like `lastMessagePreview`, or null. The engine gives it only when the row shows it, so the app never compares it with anything.
   - `lastReadSequence` (int, from the ADR-032 summary). Map it in `bridge_chat_repository.dart` and add it to the test fakes and builders.
 - **`MessageItem` gains `sequence`** (nullable for pending messages). Pending timestamps parse correctly once P0 is in.
 - **Pending events (ADR-032):** a `pending` change for conversation X refreshes the chat list **and** X's message stream. A `pending` change with no id refreshes all of them. Today's code ignores pending events for the list and requires an id for messages; fix both, with stream tests.
@@ -57,6 +58,9 @@
   | `parked` | italic `messageRemoved` "Message removed" |
   | `none` | `chatRowNoMessages` "No messages yet" |
   | failed | `chatRowNotSent` "Not sent" with an error icon (replaces the preview) |
+  | draft | `uiDraft` "Draft:" and the unsent text, no status icon (replaces the preview) |
+
+- **Which line (ADR-061), first match wins:** the newest item is a failed send → "Not sent"; anything unread → the preview; unsent text → "Draft:"; otherwise the preview. The engine decides this in one place (`relay-storage`, the chat overview) and compares no times. The order and the time of the rows do not change. The list reads again when a chat with unsent text is left, after a send and after reading, not because of saves while typing.
 
 - **Time:** `relayTimestampLabel(lastActivityAt)`.
 - **Semantics:** `chatRowSemantics` (ICU):
@@ -75,7 +79,7 @@
 - **Back:** Android back exits the app; this is the root.
 - **Tests:**
   - All four states.
-  - Preview kinds, including failed and parked.
+  - Preview kinds, including failed, parked and draft.
   - Unread styling plus the badge and its semantics.
   - The connection banner threshold and `connection_failed` mapping, label, 48 dp retry button semantics and `chatReconnect` action.
   - The avatar opens You.

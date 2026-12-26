@@ -256,6 +256,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get uiNotSent => 'Not sent';
 
   @override
+  String get uiDraft => 'Draft:';
+
+  @override
+  String uiPreviewDraft(String preview) {
+    return 'Draft: $preview';
+  }
+
+  @override
   String get uiToday => 'Today';
 
   @override

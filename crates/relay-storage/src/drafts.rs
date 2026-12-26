@@ -11,7 +11,7 @@ pub const DRAFT_MAX_BYTES: usize = 65_536;
 
 /// Settings key of the session whose sign-out has begun. One value is enough: an older
 /// session can't be restored any more once a newer one has signed out.
-const ENDED_SESSION_KEY: &str = "signed_out_session";
+pub(crate) const ENDED_SESSION_KEY: &str = "signed_out_session";
 
 /// Text that was typed but not sent. `Debug` leaves the text out (`SEC-001`).
 #[derive(Clone, PartialEq, Eq)]

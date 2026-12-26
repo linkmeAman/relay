@@ -42,6 +42,9 @@ pub struct ChatSummary {
     pub peer_delivered_sequence: u64,
     /// Peer read confirmed by the server, or zero.
     pub peer_read_sequence: u64,
+    /// Unsent text on this device, cut like `last_message_preview`. The core names it only
+    /// when the row shows it in place of `last_message_preview` (ADR-061).
+    pub draft_preview: Option<String>,
 }
 
 impl From<ConversationOverview> for ChatSummary {
@@ -73,6 +76,7 @@ impl From<ConversationOverview> for ChatSummary {
             last_read_sequence: overview.last_read_sequence.0,
             peer_delivered_sequence: overview.peer_delivered_sequence.0,
             peer_read_sequence: overview.peer_read_sequence.0,
+            draft_preview: overview.draft_preview,
         }
     }
 }
@@ -755,6 +759,7 @@ mod tests {
             kind: PreviewKind::Own,
             state: PreviewState::Pending,
             unread_count: 3,
+            draft_preview: Some("draft".into()),
         };
         let dto: ChatSummary = overview.clone().into();
         assert_eq!((dto.id.as_str(), dto.peer_user_id.as_str()), (ID, OTHER));
@@ -764,6 +769,7 @@ mod tests {
             (6, 5)
         );
         assert_eq!(dto.last_message_preview.as_deref(), Some("hi"));
+        assert_eq!(dto.draft_preview.as_deref(), Some("draft"));
         assert_eq!(dto.last_activity, "2026-12-09T00:00:00Z");
         assert_eq!(dto.created_at.as_deref(), Some("2026-05-03T08:00:00Z"));
         let mut undated = overview.clone();

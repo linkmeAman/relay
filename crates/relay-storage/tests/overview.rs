@@ -1,10 +1,12 @@
 #![allow(clippy::unwrap_used)]
-//! Chat-list summary rows: preview, kind, state and unread count (ADR-032 §2, §3).
+//! Chat-list summary rows: preview, kind, state and unread count (ADR-032 §2, §3), and the
+//! unsent text that a row shows instead of its preview (ADR-061, "Chat list").
 
-use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
+use relay_domain::{ConversationId, EventSeq, SequenceNumber, SessionId, UserId};
 use relay_storage::{
-    ConfirmedMessage, ConversationRow, PREVIEW_SCALARS, PendingSend, PendingStatus, PreviewKind,
-    PreviewState, ReportedCursors, Snapshot, Store, UNREAD_CAP, preview_text,
+    ConfirmedMessage, ConversationOverview, ConversationRow, DRAFT_MAX_BYTES, Draft, DraftSaved,
+    PREVIEW_SCALARS, PendingSend, PendingStatus, PreviewKind, PreviewState, ReportedCursors,
+    Snapshot, Store, UNREAD_CAP, preview_text,
 };
 
 fn id(n: u64) -> String {
@@ -79,17 +81,22 @@ fn preview_collapses_whitespace_and_truncates_to_80_scalars() {
 fn empty_conversation_has_no_preview() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir);
-    let row = store.overview(own(), conversation_id()).unwrap().unwrap();
+    let row = store
+        .overview(own(), None, conversation_id())
+        .unwrap()
+        .unwrap();
     assert_eq!(row.preview, None);
     assert_eq!(row.kind, PreviewKind::None);
     assert_eq!(row.state, PreviewState::None);
     assert_eq!(row.unread_count, 0);
     assert_eq!(row.last_read_sequence, SequenceNumber(0));
     assert_eq!(
-        store.overview(own(), id(0xdead).parse().unwrap()).unwrap(),
+        store
+            .overview(own(), None, id(0xdead).parse().unwrap())
+            .unwrap(),
         None
     );
-    assert_eq!(store.overviews(own()).unwrap(), vec![row]);
+    assert_eq!(store.overviews(own(), None).unwrap(), vec![row]);
 }
 
 #[test]
@@ -99,7 +106,10 @@ fn newest_confirmed_message_sets_kind_and_parked_hides_the_body() {
     store
         .upsert_confirmed(&confirmed(1, peer(), "from bob"), own())
         .unwrap();
-    let row = store.overview(own(), conversation_id()).unwrap().unwrap();
+    let row = store
+        .overview(own(), None, conversation_id())
+        .unwrap()
+        .unwrap();
     assert_eq!(row.preview.as_deref(), Some("from bob"));
     assert_eq!(
         (row.kind, row.state),
@@ -108,7 +118,10 @@ fn newest_confirmed_message_sets_kind_and_parked_hides_the_body() {
     store
         .upsert_confirmed(&confirmed(2, own(), "from me"), own())
         .unwrap();
-    let row = store.overview(own(), conversation_id()).unwrap().unwrap();
+    let row = store
+        .overview(own(), None, conversation_id())
+        .unwrap()
+        .unwrap();
     assert_eq!(row.preview.as_deref(), Some("from me"));
     assert_eq!(
         (row.kind, row.state),
@@ -117,7 +130,10 @@ fn newest_confirmed_message_sets_kind_and_parked_hides_the_body() {
     let mut parked = confirmed(3, peer(), "");
     parked.parked = true;
     store.upsert_confirmed(&parked, own()).unwrap();
-    let row = store.overview(own(), conversation_id()).unwrap().unwrap();
+    let row = store
+        .overview(own(), None, conversation_id())
+        .unwrap()
+        .unwrap();
     assert_eq!(row.preview, None);
     assert_eq!(
         (row.kind, row.state),
@@ -137,7 +153,10 @@ fn newest_pending_send_wins_over_confirmed_and_failed_is_reported() {
     store
         .upsert_confirmed(&confirmed(2, peer(), "later bob"), own())
         .unwrap();
-    let row = store.overview(own(), conversation_id()).unwrap().unwrap();
+    let row = store
+        .overview(own(), None, conversation_id())
+        .unwrap()
+        .unwrap();
     assert_eq!(row.preview.as_deref(), Some("newer pending"));
     assert_eq!(
         (row.kind, row.state),
@@ -146,7 +165,10 @@ fn newest_pending_send_wins_over_confirmed_and_failed_is_reported() {
     store
         .mark_failed(pending(2, "").client_message_id, "forbidden")
         .unwrap();
-    let row = store.overview(own(), conversation_id()).unwrap().unwrap();
+    let row = store
+        .overview(own(), None, conversation_id())
+        .unwrap()
+        .unwrap();
     assert_eq!(row.preview.as_deref(), Some("newer pending"));
     assert_eq!(
         (row.kind, row.state),
@@ -165,7 +187,10 @@ fn unread_counts_peer_messages_after_the_cursor_and_mark_read_only_moves_forward
             .unwrap();
     }
     let unread = |store: &Store| {
-        let row = store.overview(own(), conversation_id()).unwrap().unwrap();
+        let row = store
+            .overview(own(), None, conversation_id())
+            .unwrap()
+            .unwrap();
         (row.unread_count, row.last_read_sequence.0)
     };
     assert_eq!(unread(&store), (3, 0));
@@ -210,14 +235,20 @@ fn unread_count_is_capped_at_999() {
     store
         .apply_batch(&batch, relay_domain::EventSeq(1), own())
         .unwrap();
-    let row = store.overview(own(), conversation_id()).unwrap().unwrap();
+    let row = store
+        .overview(own(), None, conversation_id())
+        .unwrap()
+        .unwrap();
     assert_eq!(row.unread_count, UNREAD_CAP);
     assert!(
         store
             .mark_read(conversation_id(), SequenceNumber(10))
             .unwrap()
     );
-    let row = store.overview(own(), conversation_id()).unwrap().unwrap();
+    let row = store
+        .overview(own(), None, conversation_id())
+        .unwrap()
+        .unwrap();
     assert_eq!(row.unread_count, UNREAD_CAP - 5);
 }
 
@@ -257,7 +288,7 @@ fn reset_snapshot_and_replay_keep_read_cursors() {
     );
     let cursor = |store: &Store, n: u64| {
         let row = store
-            .overview(own(), id(n).parse().unwrap())
+            .overview(own(), None, id(n).parse().unwrap())
             .unwrap()
             .unwrap();
         (row.unread_count, row.last_read_sequence.0)
@@ -309,7 +340,7 @@ fn every_read_of_a_chat_has_its_start() {
             .collect::<Vec<_>>(),
         expected
     );
-    let mut list = store.overviews(own()).unwrap();
+    let mut list = store.overviews(own(), None).unwrap();
     list.sort_by_key(|o| o.conversation.id != conversation_id());
     assert_eq!(
         list.iter()
@@ -319,7 +350,7 @@ fn every_read_of_a_chat_has_its_start() {
     );
     for overview in list {
         let single = store
-            .overview(own(), overview.conversation.id)
+            .overview(own(), None, overview.conversation.id)
             .unwrap()
             .unwrap();
         // Every other column is still read from its own place.
@@ -329,4 +360,266 @@ fn every_read_of_a_chat_has_its_start() {
             assert_eq!((single.unread_count, single.kind), (1, PreviewKind::Peer));
         }
     }
+}
+
+// --- Unsent text ----------------------------------------------------------------------
+
+fn session(n: u64) -> SessionId {
+    id(0x500 + n).parse().unwrap()
+}
+/// Keeps `text` as the unsent text of session 1 in this chat.
+fn save_draft(store: &Store, conversation_id: ConversationId, text: &str) {
+    let draft = Draft {
+        conversation_id,
+        session_id: session(1),
+        body: text.as_bytes().to_vec(),
+        send_id: id(0x4000).parse().unwrap(),
+    };
+    assert_eq!(store.save_draft(&draft).unwrap(), DraftSaved::Stored);
+}
+/// The chat as session 1 sees it.
+fn seen(store: &Store) -> ConversationOverview {
+    store
+        .overview(own(), Some(session(1)), conversation_id())
+        .unwrap()
+        .unwrap()
+}
+fn draft_line(store: &Store) -> Option<String> {
+    seen(store).draft_preview
+}
+
+/// The newest item of a chat.
+#[derive(Clone, Copy, Debug)]
+enum Newest {
+    Nothing,
+    Own,
+    Peer,
+    Removed,
+    Waiting,
+    Failed,
+    /// A failed send with a waiting one after it.
+    WaitingAfterFailed,
+    /// A failed send that a later message of the peer does not hide (ADR-032 §2).
+    FailedThenPeer,
+}
+
+/// A chat with that newest item; everything of the peer is read or, with `unread`, nothing.
+fn chat_with(store: &mut Store, newest: Newest, unread: bool) {
+    let mut removed = confirmed(3, peer(), "");
+    removed.parked = true;
+    let peer_message = confirmed(3, peer(), "newest of peer");
+    let own_message = confirmed(3, own(), "newest of mine");
+    let confirmed_item = match newest {
+        Newest::Nothing => None,
+        Newest::Peer | Newest::FailedThenPeer => Some(peer_message),
+        Newest::Removed => Some(removed),
+        _ => Some(own_message),
+    };
+    if let Some(item) = confirmed_item {
+        for message in [
+            confirmed(1, peer(), "one"),
+            confirmed(2, peer(), "two"),
+            item,
+        ] {
+            store.upsert_confirmed(&message, own()).unwrap();
+        }
+    }
+    let fail = |n| {
+        store.enqueue(&pending(n, "failed")).unwrap();
+        let id = pending(n, "").client_message_id;
+        store.mark_failed(id, "forbidden").unwrap();
+    };
+    match newest {
+        Newest::Failed | Newest::FailedThenPeer => fail(1),
+        Newest::WaitingAfterFailed => {
+            fail(1);
+            store.enqueue(&pending(2, "waiting")).unwrap();
+        }
+        Newest::Waiting => store.enqueue(&pending(1, "waiting")).unwrap(),
+        _ => {}
+    }
+    if !unread {
+        store
+            .mark_read(conversation_id(), SequenceNumber(9))
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_draft_is_shown_unless_something_is_unread_or_the_newest_send_failed() {
+    for (newest, shown_when_read) in [
+        (Newest::Nothing, true),
+        (Newest::Own, true),
+        (Newest::Peer, true),
+        (Newest::Removed, true),
+        (Newest::Waiting, true),
+        (Newest::WaitingAfterFailed, true),
+        (Newest::Failed, false),
+        (Newest::FailedThenPeer, false),
+    ] {
+        for unread in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = store(&dir);
+            chat_with(&mut store, newest, unread);
+            let without = seen(&store);
+            // A chat without a message has nothing unread.
+            let unread = unread && !matches!(newest, Newest::Nothing);
+            assert_eq!(without.unread_count > 0, unread, "{newest:?}");
+            assert_eq!(without.draft_preview, None, "{newest:?}");
+
+            save_draft(&store, conversation_id(), "not sent yet");
+            let shown = (shown_when_read && !unread).then(|| "not sent yet".to_owned());
+            let with = seen(&store);
+            assert_eq!(with.draft_preview, shown, "{newest:?}, unread: {unread}");
+            // Everything else is what the list read before there was a draft.
+            let rest = ConversationOverview {
+                draft_preview: None,
+                ..with
+            };
+            assert_eq!(rest, without, "{newest:?}, unread: {unread}");
+
+            // Read at last: from then on the draft shows.
+            store
+                .mark_read(conversation_id(), SequenceNumber(9))
+                .unwrap();
+            assert_eq!(draft_line(&store).is_some(), shown_when_read, "{newest:?}");
+        }
+    }
+}
+
+#[test]
+fn no_clock_decides_whether_a_draft_is_shown() {
+    for time in ["2026-12-01T00:00:00Z", "2026-12-01T01:00:00Z"] {
+        for waiting in ["2026-11-30T23:00:00.000Z", "2026-12-01T02:00:00.000Z"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = store(&dir);
+            let mut message = confirmed(1, peer(), "from bob");
+            message.created_at = time.into();
+            store.upsert_confirmed(&message, own()).unwrap();
+            let mut send = pending(1, "waiting");
+            send.created_at = waiting.into();
+            store.enqueue(&send).unwrap();
+            save_draft(&store, conversation_id(), "text");
+            assert_eq!(draft_line(&store), None);
+            assert_eq!(seen(&store).unread_count, 1);
+            store
+                .mark_read(conversation_id(), SequenceNumber(1))
+                .unwrap();
+            assert_eq!(draft_line(&store).as_deref(), Some("text"));
+        }
+    }
+}
+
+#[test]
+fn a_draft_is_cut_like_a_message_from_its_whole_text() {
+    let cut = |c: &str| format!("{}…", c.repeat(PREVIEW_SCALARS));
+    let long = "é".repeat(DRAFT_MAX_BYTES / 2);
+    let emoji = format!("{}👋🏽!", "a".repeat(PREVIEW_SCALARS - 1));
+    let late = format!("{}the text", " ".repeat(DRAFT_MAX_BYTES - 8));
+    for (typed, expected) in [
+        (format!("{}hello", " ".repeat(3000)), "hello".to_owned()),
+        (late, "the text".into()),
+        ("\n\n one\n\ttwo\r\nthree \n".into(), "one two three".into()),
+        ("x".repeat(80), "x".repeat(80)),
+        ("x".repeat(81), cut("x")),
+        // One long word, and as many words as fit.
+        ("x".repeat(200), cut("x")),
+        (
+            "x ".repeat(200),
+            format!("{}…", "x ".repeat(PREVIEW_SCALARS / 2)),
+        ),
+        (long, cut("é")),
+        // Cut between the two scalars of one emoji, as in a message: still valid text.
+        (emoji, format!("{}👋…", "a".repeat(PREVIEW_SCALARS - 1))),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        save_draft(&store, conversation_id(), &typed);
+        assert_eq!(draft_line(&store), Some(expected));
+        assert_eq!(draft_line(&store), Some(preview_text(typed.as_bytes())));
+    }
+}
+
+#[test]
+fn only_the_draft_of_the_given_session_is_shown_and_none_after_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    save_draft(&store, conversation_id(), "text");
+    let line = |store: &Store, session| {
+        let list = store.overviews(own(), session).unwrap();
+        let single = store.overview(own(), session, conversation_id()).unwrap();
+        assert_eq!(list, [single.unwrap()]);
+        list[0].draft_preview.clone()
+    };
+    assert_eq!(line(&store, Some(session(1))).as_deref(), Some("text"));
+    assert_eq!(line(&store, Some(session(2))), None);
+    assert_eq!(line(&store, None), None);
+    assert!(store.end_session(session(1), || true).unwrap());
+    assert_eq!(line(&store, Some(session(1))), None);
+}
+
+/// A draft that a sign-out could not delete any more. Its mark is enough to hide it.
+#[test]
+fn a_draft_beside_the_mark_of_its_session_is_not_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    save_draft(&store, conversation_id(), "text");
+    assert!(store.end_session(session(1), || true).unwrap());
+    let conn = rusqlite::Connection::open(dir.path().join("store.db")).unwrap();
+    conn.pragma_update(None, "key", format!("x'{}'", "1f".repeat(32)))
+        .unwrap();
+    let left = conn.execute(
+        "INSERT INTO drafts (conversation_id, session_id, body, send_id) VALUES (?1, ?2, x'41', ?3)",
+        [
+            conversation_id().to_string(),
+            session(1).to_string(),
+            id(0x4000),
+        ],
+    );
+    assert_eq!(left.unwrap(), 1);
+    assert_eq!(draft_line(&store), None);
+}
+
+#[test]
+fn each_chat_shows_its_own_draft_and_keeps_its_place_and_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    for (n, time) in [(1, "2026-12-03"), (2, "2026-12-02"), (3, "2026-11-30")] {
+        let mut chat = row(n, 0);
+        chat.last_activity = format!("{time}T00:00:00Z");
+        store.upsert_conversation(&chat).unwrap();
+    }
+    let list = || store.overviews(own(), Some(session(1))).unwrap();
+    let place = |row: &ConversationOverview| row.conversation.clone();
+    let before: Vec<_> = list().iter().map(place).collect();
+    save_draft(&store, id(3).parse().unwrap(), "in the last chat");
+    save_draft(&store, id(1).parse().unwrap(), "in the first chat");
+    // A text whose chat this device doesn't know adds no row.
+    save_draft(&store, id(0xdead).parse().unwrap(), "nowhere");
+    let after = list();
+    assert_eq!(after.iter().map(place).collect::<Vec<_>>(), before);
+    let lines: Vec<_> = after.iter().map(|o| o.draft_preview.as_deref()).collect();
+    assert_eq!(
+        lines,
+        [
+            Some("in the first chat"),
+            None,
+            None,
+            Some("in the last chat")
+        ]
+    );
+}
+
+#[test]
+fn no_text_is_in_the_debug_output_of_a_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    store.enqueue(&pending(1, "zebra message")).unwrap();
+    save_draft(&store, conversation_id(), "zebra draft");
+    let row = seen(&store);
+    assert_eq!(row.preview.as_deref(), Some("zebra message"));
+    assert_eq!(row.draft_preview.as_deref(), Some("zebra draft"));
+    let shown = format!("{row:?} {row:#?}");
+    assert!(shown.contains("unread_count"), "{shown}");
+    assert!(!shown.contains("zebra"), "{shown}");
 }

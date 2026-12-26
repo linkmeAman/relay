@@ -6,6 +6,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 
 ### Added
 - Chat info: tap the picture or the name at the top of a chat to see who it is with, when the chat started, and to copy the username. The new three-dot button in a chat offers the same. For chats from before this update, the day appears once the app has reached the server.
+- The chat list shows "Draft:" and your unsent text for a chat where you typed something and did not send it. "Not sent" and unread messages are shown first. The chat keeps its place in the list.
 
 ### Changed
 - This version changes how chats are saved on the phone. An older version of the app can't open them afterwards.

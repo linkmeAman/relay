@@ -10,6 +10,7 @@ import 'package:relay/app/bootstrap.dart';
 import 'package:relay/bridge/generated/api.dart' as bridge;
 import 'package:relay/bridge/generated/api/account.dart' as bridge_account;
 import 'package:relay/bridge/generated/api/chat.dart' as bridge_chat;
+import 'package:relay/bridge/generated/api/draft.dart' as bridge_draft;
 import 'package:relay/bridge/generated/frb_generated.dart';
 import 'package:relay/core/ui/components/relay_avatar_button.dart';
 import 'package:relay/core/ui/components/relay_chat_row.dart';
@@ -67,11 +68,12 @@ class _Engine extends FakeRustLibApi {
       );
     };
     onLogin = ({required handle, required password}) async {
-      user = 'user-2';
-      return const bridge_account.StoredSession(
-        userId: 'user-2',
-        deviceId: 'device-user-2',
-        sessionId: 'session-user-2',
+      final next = user = handle == 'anna' ? 'user-1' : 'user-2';
+      _sessionId = 'session-$next-again';
+      return bridge_account.StoredSession(
+        userId: next,
+        deviceId: 'device-$next',
+        sessionId: _sessionId,
         refreshToken: 'refresh-token-456',
       );
     };
@@ -81,8 +83,26 @@ class _Engine extends FakeRustLibApi {
       if (user != null && sessionId != _sessionId) {
         throw const bridge.BridgeError(code: 'not_signed_in', message: '');
       }
+      drafts.remove(_sessionId);
       user = null;
     };
+    onDraftOpen = ({required conversationId}) async => bridge_draft.OpenedDraft(
+      ticket: BigInt.one,
+      text: drafts[_sessionId] ?? '',
+      sendId: 's-1',
+    );
+    onDraftSave =
+        ({
+          required conversationId,
+          required ticket,
+          required text,
+          required leaving,
+        }) async {
+          if (user == null) return bridge_draft.DraftSaveResult.sessionEnded;
+          drafts[_sessionId] = text;
+          if (leaving) changeConversations();
+          return bridge_draft.DraftSaveResult.saved;
+        };
     onMe = () async => _me;
     onMeCached = () async => _me;
     onListDevices = () async {
@@ -141,6 +161,9 @@ class _Engine extends FakeRustLibApi {
   _Gate? logoutGate;
   _Gate? chatGate;
 
+  /// When set, the list waits for it, whoever is signed in.
+  _Gate? listGate;
+
   Future<void> _late(_Gate? gate) async {
     if (user == 'user-1') await gate?.pass();
   }
@@ -155,7 +178,10 @@ class _Engine extends FakeRustLibApi {
   }
 
   String? user = 'user-1';
-  String get _sessionId => user == 'user-1' ? 'session-1' : 'session-$user';
+  String _sessionId = 'session-1';
+
+  /// The unsent text of c-1, by the session that wrote it.
+  final drafts = <String, String>{};
 
   /// What the chat partner of user-1 is called.
   String alice = 'alice';
@@ -212,6 +238,7 @@ class _Engine extends FakeRustLibApi {
     lastReadSequence: BigInt.zero,
     peerDeliveredSequence: BigInt.zero,
     peerReadSequence: BigInt.zero,
+    draftPreview: user == null ? null : drafts[_sessionId],
   );
 
   @override
@@ -224,8 +251,12 @@ class _Engine extends FakeRustLibApi {
   }
 
   @override
-  Future<List<bridge_chat.ChatSummary>> crateApiChatChatConversations() async =>
-      _isBroken ? throw _corrupt : [_chat];
+  Future<List<bridge_chat.ChatSummary>> crateApiChatChatConversations() async {
+    if (_isBroken) throw _corrupt;
+    final chats = [_chat];
+    await listGate?.pass();
+    return chats;
+  }
 
   @override
   Future<bridge_chat.ChatSummary?> crateApiChatChatConversation({
@@ -418,10 +449,10 @@ class _World {
     expect(tester.takeException(), isNull);
   }
 
-  /// user-2 fills in the sign-in screen and sends it.
-  Future<void> submitNext() async {
+  /// user-2, or whoever [handle] is, fills in the sign-in screen and sends it.
+  Future<void> submitNext([String handle = 'bob']) async {
     await _tap(tester, find.text('I already have an account'));
-    await tester.enterText(find.byType(TextField).first, 'bob');
+    await tester.enterText(find.byType(TextField).first, handle);
     await tester.enterText(find.byType(TextField).last, 'password123');
     await tester.tap(find.text('Sign in').last);
   }
@@ -758,4 +789,72 @@ void main() {
     await world.expectNextUntouched();
     expect(engine.chatReads, before);
   });
+
+  // The list below reads the unsent text of the first session again at the
+  // moment of the sign-out, and gets it when the next one is already there.
+  for (final (name, handle, peer) in [
+    ('the same account', 'anna', 'alice'),
+    ('another account', 'bob', 'carol'),
+  ]) {
+    testWidgets('unsent text in the chat list ends with the session: $name '
+        'signs in (ADR-061)', (tester) async {
+      final world = _World(tester);
+      final engine = world.engine;
+      await world.start();
+      await _tap(tester, find.text('@alice'));
+      await tester.enterText(find.byType(TextField), 'Unsent words');
+      await tester.pump();
+      await _tap(tester, find.byTooltip('Back'));
+      expect(find.text('Draft:'), findsOneWidget);
+      expect(find.text('Unsent words'), findsOneWidget);
+
+      final late = engine.listGate = _Gate();
+      engine.changeConversations();
+      await tester.pumpAndSettle();
+      expect(late.entered, isTrue);
+      engine.listGate = null;
+      final signedOut = world.container
+          .read(sessionControllerProvider.notifier)
+          .logout();
+      await world.expectNothingLeft();
+      await signedOut;
+      expect(engine.drafts, isEmpty);
+
+      void expectNoDraft() {
+        expect(find.text('Draft:'), findsNothing);
+        expect(find.textContaining('Unsent words'), findsNothing);
+      }
+
+      expectNoDraft();
+      final next = engine.listGate = _Gate();
+      await world.submitNext(handle);
+      for (var frame = 0; frame < 60; frame += 1) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expectNoDraft();
+      }
+      // Nothing of the first session fills the wait for the new list.
+      expect(find.byType(ChatsScreen), findsOneWidget);
+      expect(next.entered, isTrue);
+      expect(find.byType(RelayChatRow), findsNothing);
+      engine.listGate = null;
+      next.open();
+      await tester.pumpAndSettle();
+      expect(find.text('@$peer'), findsOneWidget);
+      late.open();
+      for (var turn = 0; turn < 3; turn += 1) {
+        await world.letRealWorkRun();
+        await tester.pump(const Duration(milliseconds: 16));
+        expectNoDraft();
+      }
+      engine.changeConversations();
+      await tester.pumpAndSettle();
+      expectNoDraft();
+      await _tap(tester, find.text('@$peer'));
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
 }

@@ -2,7 +2,7 @@
 
 use super::{owner::new_send_id, *};
 use crate::{
-    AccountService, CoreError, EngineRuntime, NetworkAccountApi, NetworkChatApi,
+    AccountService, CoreError, EngineRuntime, NetworkAccountApi, NetworkChatApi, StoredSession,
     chat::{
         local_drafts::tests::{
             App, KEY, conversation, engine, engine_config, engine_store, gated, is_waiting, killed,
@@ -14,8 +14,8 @@ use crate::{
 };
 use relay_domain::{EventSeq, SequenceNumber};
 use relay_storage::{
-    ConfirmedMessage, ConversationRow, Draft, DraftSaved, PendingSend, PendingStatus,
-    ReportedCursors, Snapshot, Store,
+    ConfirmedMessage, ConversationOverview, ConversationRow, Draft, DraftSaved, PendingSend,
+    PendingStatus, ReportedCursors, Snapshot, Store,
 };
 use std::{path::Path, sync::Arc};
 use tokio::sync::{broadcast, mpsc};
@@ -125,6 +125,12 @@ impl<B: AccountApi> Side<B> {
 async fn app(dir: &Path) -> (App, Service) {
     let app = App::offline(dir, &stored("first")).await;
     let service = app.open().await;
+    add_chats(&service).await;
+    (app, service)
+}
+
+/// Lets the signed-in user know both chats.
+async fn add_chats(service: &Service) {
     let known = |id| ConversationRow {
         id,
         peer_user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
@@ -142,7 +148,6 @@ async fn app(dir: &Path) -> (App, Service) {
         Ok(())
     });
     added.await.unwrap();
-    (app, service)
 }
 
 /// The stored draft of the first chat: its text and its id.
@@ -1064,6 +1069,173 @@ fn only_the_save_on_leaving_and_a_send_are_announced() {
         assert_eq!(leave("late".into()).await, refused);
         drop(new);
         assert_eq!(changes.try_recv(), none);
+    });
+}
+
+/// The disk hangs right before the write: nobody hears of a send that may still fail.
+#[test]
+fn a_successful_send_is_announced_only_after_its_commit() {
+    limited(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (_app, service) = app(dir.path()).await;
+        let side = Side::open(&service).await;
+        assert_eq!(side.save("text").await, SAVED);
+        let mut changes = service.subscribe_changes();
+        let none = Err(broadcast::error::TryRecvError::Empty);
+        let (mut entered, release) = hang(&service);
+        let send = tokio::spawn(side.sending(side.send_id, "text"));
+        within("the send", entered.recv()).await.unwrap();
+        assert_eq!(changes.try_recv(), none);
+        release.send(()).unwrap();
+        let change = within("the change", changes.recv()).await;
+        let queued_here = ChatChange::PendingChanged(Some(conversation()));
+        assert_eq!(change, Ok(queued_here));
+        assert_eq!(queued(&service).await, [("text".into(), side.send_id)]);
+        assert_eq!(draft(&service).await, None);
+        let sent = within("the send", send).await.unwrap();
+        assert!(matches!(
+            sent,
+            Ok(DraftSendOutcome::Sent {
+                draft_kept: false,
+                ..
+            })
+        ));
+        assert_eq!(changes.try_recv(), none);
+    });
+}
+
+// --- The chat list ----------------------------------------------------------------------
+
+/// The unsent text that the list shows for the first chat.
+async fn draft_line<B: AccountApi>(service: &Service<B>) -> Option<String> {
+    let list = within("the list", service.overviews()).await.unwrap();
+    let here = |row: &&ConversationOverview| row.conversation.id == conversation();
+    let row = list.iter().find(here).unwrap();
+    let single = within("the row", service.overview(conversation())).await;
+    assert_eq!(single.unwrap().as_ref(), Some(row));
+    row.draft_preview.clone()
+}
+
+#[test]
+fn the_list_follows_leaving_reading_emptying_and_sending() {
+    limited(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (_app, service) = app(dir.path()).await;
+        let places = async || {
+            let list = within("the list", service.overviews()).await.unwrap();
+            let place = |row: ConversationOverview| row.conversation.id;
+            list.into_iter().map(place).collect::<Vec<_>>()
+        };
+        let before = places().await;
+        let side = Side::open(&service).await;
+        let mut changes = service.subscribe_changes();
+        let none = Err(broadcast::error::TryRecvError::Empty);
+        let leave = async |ticket, text: &str| {
+            let saved = service.save_draft(conversation(), ticket, text.into(), true);
+            assert_eq!(within("the last save", saved).await, SAVED);
+        };
+        assert_eq!(side.save("last wo").await, SAVED);
+        leave(side.ticket, "last words").await;
+        assert_eq!(changes.try_recv(), Ok(ChatChange::ConversationsChanged));
+        assert_eq!(draft_line(&service).await.as_deref(), Some("last words"));
+
+        // A new message goes first until it is read.
+        let news = ConfirmedMessage {
+            id: "00000000-0000-0000-0001-000000000001".parse().unwrap(),
+            conversation_id: conversation(),
+            sender_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+            client_message_id: "00000000-0000-0000-0002-000000000001".parse().unwrap(),
+            sequence_number: SequenceNumber(1),
+            body: b"news".to_vec(),
+            created_at: "2026-12-26T00:00:00Z".into(),
+            parked: false,
+        };
+        let own = stored("").user_id;
+        let arrived = service
+            .store
+            .run(move |s| s.apply_batch(&[news], EventSeq(1), own).map(|_| ()));
+        arrived.await.unwrap();
+        assert_eq!(draft_line(&service).await, None);
+        let read = service.mark_read(conversation(), SequenceNumber(1));
+        within("the reading", read).await.unwrap();
+        assert_eq!(changes.try_recv(), Ok(ChatChange::ConversationsChanged));
+        assert_eq!(draft_line(&service).await.as_deref(), Some("last words"));
+
+        leave(side.ticket, " ").await;
+        assert_eq!(changes.try_recv(), Ok(ChatChange::ConversationsChanged));
+        assert_eq!(draft_line(&service).await, None);
+
+        leave(side.ticket, "text").await;
+        assert_eq!(changes.try_recv(), Ok(ChatChange::ConversationsChanged));
+        assert_eq!(draft_line(&service).await.as_deref(), Some("text"));
+        side.sent(side.send_id, "text").await;
+        let queued = ChatChange::PendingChanged(Some(conversation()));
+        assert_eq!(changes.try_recv(), Ok(queued));
+        assert_eq!(draft_line(&service).await, None);
+        let row = service.overview(conversation()).await.unwrap().unwrap();
+        assert_eq!(row.preview.as_deref(), Some("text"));
+        assert_eq!(changes.try_recv(), none);
+        assert_eq!(places().await, before);
+    });
+}
+
+/// A read of the list waits behind a hanging save while the user signs out. Even when the
+/// sign-out can't delete the drafts, the list doesn't show them any more.
+#[test]
+fn the_list_shows_no_draft_of_a_signed_out_session() {
+    limited(async {
+        for step_fails in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            drop(app(dir.path()).await);
+            let app = App::start_hooked(
+                dir.path(),
+                Some(Arc::new(move |_| {
+                    if step_fails {
+                        Err(StorageError::Database)
+                    } else {
+                        Ok(())
+                    }
+                })),
+            );
+            app.account.restore(stored("first")).await.unwrap();
+            let service = app.open().await;
+            let side = Side::open(&service).await;
+            assert_eq!(side.save("text").await, SAVED);
+            assert_eq!(draft_line(&service).await.as_deref(), Some("text"));
+            let (mut entered, release) = hang(&service);
+            let save = tokio::spawn(side.saving("text"));
+            within("the save", entered.recv()).await.unwrap();
+            let mut list = Box::pin(service.overviews());
+            assert!(is_waiting(list.as_mut()));
+            within("the sign-out", app.account.logout()).await.unwrap();
+            release.send(()).unwrap();
+            let list = within("the list", list).await.unwrap();
+            assert!(!list.is_empty());
+            assert!(list.iter().all(|row| row.draft_preview.is_none()));
+            // The mark stops the save if there is one.
+            let expected = if step_fails {
+                SAVED
+            } else {
+                refused_save(DraftRefused::SessionEnded)
+            };
+            assert_eq!(within("the save", save).await.unwrap(), expected);
+            assert_eq!(draft(&service).await.is_some(), step_fails);
+            assert_eq!(draft_line(&service).await, None);
+            // Nor does the next session on this phone.
+            app.account.restore(next_session()).await.unwrap();
+            assert_eq!(draft_line(&app.open().await).await, None);
+            // Nor another user who is in the same chat.
+            within("the sign-out", app.account.logout()).await.unwrap();
+            let other = StoredSession {
+                user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
+                session_id: "00000000-0000-0000-0000-000000000005".parse().unwrap(),
+                ..stored("other")
+            };
+            app.account.restore(other).await.unwrap();
+            let service = app.open().await;
+            add_chats(&service).await;
+            assert_eq!(draft_line(&service).await, None);
+        }
     });
 }
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
@@ -82,7 +83,12 @@ class FakeChatRepository implements ChatRepository {
   ConnectionPhase phase = ConnectionPhase.live;
   bool unimplemented = false;
 
-  final _conversations = StreamController<void>.broadcast();
+  /// What the engine announces: [_ofChats] when a chat changed, [_ofPending]
+  /// when only a message on its way out did. The list hears both, a single chat
+  /// only the first.
+  final _conversations = StreamController<bool>.broadcast();
+  static const _ofChats = true;
+  static const _ofPending = false;
   final _messages = StreamController<String>.broadcast();
   final _connection = StreamController<void>.broadcast();
   final _myHandle = StreamController<void>.broadcast();
@@ -95,11 +101,109 @@ class FakeChatRepository implements ChatRepository {
   final Map<int, Completer<void>> markReadGates = {};
   final List<String> sentTexts = [];
 
+  /// How often the chat list was read.
+  int listReads = 0;
+
+  List<ConversationSummary> _list() {
+    listReads += 1;
+    return conversations.map(_row).toList();
+  }
+
+  static String _cut(String text) {
+    final line = text.trim().split(RegExp(r'\s+')).join(' ');
+    return line.runes.length > 80
+        ? '${String.fromCharCodes(line.runes.take(80))}…'
+        : line;
+  }
+
+  /// [chat] as the engine hands it out: with its draft, unless its newest
+  /// message was not sent or it has unread ones (ADR-061). [conversations]
+  /// never name a draft, [drafts] do.
+  ConversationSummary _row(ConversationSummary chat) {
+    final draft = drafts[chat.id];
+    final hidden =
+        chat.previewState == PreviewState.failed || chat.unreadCount > 0;
+    return _with(chat, draft: draft == null || hidden ? null : _cut(draft));
+  }
+
+  static ConversationSummary _with(
+    ConversationSummary chat, {
+    int? unread,
+    int? lastRead,
+    String? draft,
+  }) => ConversationSummary(
+    id: chat.id,
+    peerHandle: chat.peerHandle,
+    lastActivityAt: chat.lastActivityAt,
+    startedAt: chat.startedAt,
+    lastMessagePreview: chat.lastMessagePreview,
+    previewKind: chat.previewKind,
+    previewState: chat.previewState,
+    unreadCount: unread ?? chat.unreadCount,
+    lastSequence: chat.lastSequence,
+    lastReadSequence: lastRead ?? chat.lastReadSequence,
+    draftPreview: draft,
+  );
+
+  static ConversationSummary _withNewest(
+    ConversationSummary chat,
+    ChatMessage? newest,
+  ) => ConversationSummary(
+    id: chat.id,
+    peerHandle: chat.peerHandle,
+    lastActivityAt: chat.lastActivityAt,
+    startedAt: chat.startedAt,
+    lastMessagePreview: switch (newest) {
+      ChatMessage(parked: false, :final text?) => _cut(text),
+      _ => null,
+    },
+    previewKind: switch (newest) {
+      null => PreviewKind.none,
+      ChatMessage(parked: true) => PreviewKind.parked,
+      ChatMessage(senderIsMe: true) => PreviewKind.self,
+      _ => PreviewKind.peer,
+    },
+    previewState: switch (newest?.status) {
+      null => PreviewState.none,
+      ChatMessageStatus.pending => PreviewState.pending,
+      ChatMessageStatus.failed => PreviewState.failed,
+      _ => PreviewState.sent,
+    },
+    unreadCount: chat.unreadCount,
+    lastSequence: chat.lastSequence,
+    lastReadSequence: chat.lastReadSequence,
+  );
+
+  void _change(
+    String conversationId,
+    ConversationSummary Function(ConversationSummary chat) change,
+  ) => conversations = [
+    for (final chat in conversations)
+      chat.id == conversationId ? change(chat) : chat,
+  ];
+
+  /// An own message was stored, sent or deleted: the row takes the newest one,
+  /// first of all one that is not sent yet, and the list hears of it.
+  void _ownMessagesChanged(String conversationId) {
+    final list = messages[conversationId] ?? const [];
+    final newest =
+        list
+            .where(
+              (item) =>
+                  item.status == ChatMessageStatus.pending ||
+                  item.status == ChatMessageStatus.failed,
+            )
+            .firstOrNull ??
+        list.firstOrNull;
+    _change(conversationId, (chat) => _withNewest(chat, newest));
+    _conversations.add(_ofPending);
+  }
+
   @override
   Stream<List<ConversationSummary>> watchConversations() async* {
     _throwIfUnimplemented();
-    yield conversations;
-    yield* _conversations.stream.map((_) => conversations);
+    yield _list();
+    yield* _conversations.stream.map((_) => _list());
   }
 
   /// A history failure per conversation, reported next to its messages.
@@ -193,7 +297,7 @@ class FakeChatRepository implements ChatRepository {
   @override
   Future<ConversationSummary?> conversation(String conversationId) async {
     for (final summary in conversations) {
-      if (summary.id == conversationId) return summary;
+      if (summary.id == conversationId) return _row(summary);
     }
     return null;
   }
@@ -201,13 +305,15 @@ class FakeChatRepository implements ChatRepository {
   @override
   Stream<ConversationSummary?> watchConversation(String conversationId) async* {
     yield await conversation(conversationId);
-    yield* _conversations.stream.asyncMap((_) => conversation(conversationId));
+    yield* _conversations.stream
+        .where((change) => change == _ofChats)
+        .asyncMap((_) => conversation(conversationId));
   }
 
   /// Replaces the stored conversations, as an engine change would.
   void setConversations(List<ConversationSummary> value) {
     conversations = value;
-    _conversations.add(null);
+    _conversations.add(_ofChats);
   }
 
   @override
@@ -215,6 +321,20 @@ class FakeChatRepository implements ChatRepository {
     markedRead.add((conversationId: conversationId, upTo: upToSequence));
     final gate = markReadGates[upToSequence];
     if (gate != null) await gate.future;
+    final chat = conversations
+        .where((chat) => chat.id == conversationId)
+        .firstOrNull;
+    if (chat == null) return;
+    final position = min(upToSequence, chat.lastSequence);
+    if (position <= chat.lastReadSequence) return;
+    final unread = (messages[conversationId] ?? const <ChatMessage>[])
+        .where((item) => !item.senderIsMe && (item.sequence ?? 0) > position)
+        .length;
+    _change(
+      conversationId,
+      (chat) => _with(chat, unread: unread, lastRead: position),
+    );
+    _conversations.add(_ofChats);
   }
 
   @override
@@ -339,6 +459,22 @@ class FakeChatRepository implements ChatRepository {
   }) async {
     draftCalls.add('${leaving ? 'leave' : 'save'} $text');
     await draftGate?.future;
+    DraftSaveResult? result;
+    try {
+      return result = _save(conversationId, ticket, text);
+    } finally {
+      // Only a refusal tells the list nothing: this box is not the one that
+      // was left.
+      if (leaving &&
+          result != DraftSaveResult.notOpen &&
+          result != DraftSaveResult.replaced &&
+          result != DraftSaveResult.sessionEnded) {
+        _conversations.add(_ofChats);
+      }
+    }
+  }
+
+  DraftSaveResult _save(String conversationId, BigInt ticket, String text) {
     if (failures['saveDraft'] case final failure?) throw failure;
     if (saveAnswers.isNotEmpty) {
       final answer = saveAnswers.removeAt(0);
@@ -396,6 +532,7 @@ class FakeChatRepository implements ChatRepository {
             ),
           );
           if (!draftKept) drafts.remove(conversationId);
+          _conversations.add(_ofPending);
         case DraftNotSent(sendId: final id):
           _unanswered.remove(conversationId);
           _draftIds[conversationId] = id;
@@ -453,6 +590,7 @@ class FakeChatRepository implements ChatRepository {
       if (sameMessage) drafts.remove(conversationId);
       next = _newDraftId(conversationId);
     }
+    if (sameMessage) _ownMessagesChanged(conversationId);
     return sameMessage
         ? DraftSent(
             nextSendId: next,
@@ -472,6 +610,7 @@ class FakeChatRepository implements ChatRepository {
         )
         .toList();
     _messages.add(conversationId);
+    _ownMessagesChanged(conversationId);
   }
 
   @override
@@ -486,6 +625,7 @@ class FakeChatRepository implements ChatRepository {
     discarded.add(clientMessageId);
     messages[conversationId] = [...list]..removeAt(index);
     _messages.add(conversationId);
+    _ownMessagesChanged(conversationId);
   }
 
   /// Replaces a conversation's messages, as an engine change would.

@@ -72,7 +72,7 @@ fn confirmed(store: &Store) -> (u64, u64, u64) {
     )
 }
 fn local_read(store: &Store) -> u64 {
-    let overview = store.overview(own(), chat()).unwrap().unwrap();
+    let overview = store.overview(own(), None, chat()).unwrap().unwrap();
     overview.last_read_sequence.0
 }
 /// A chat at sequence 10, read locally up to `read`, with confirmed cursors 6, 8 and 5.
@@ -155,7 +155,7 @@ fn upsert_of_a_known_chat_never_moves_a_confirmed_cursor_backwards() {
             (expected.1, expected.2) != (8, 5),
             "{last_sequence} {report:?}"
         );
-        let overview = store.overview(own(), chat()).unwrap().unwrap();
+        let overview = store.overview(own(), None, chat()).unwrap().unwrap();
         assert_eq!(
             (
                 overview.peer_delivered_sequence.0,

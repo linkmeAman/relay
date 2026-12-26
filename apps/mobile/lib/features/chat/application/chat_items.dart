@@ -20,6 +20,7 @@ class ConversationItem {
     this.previewState = ChatPreviewState.none,
     this.unreadCount = 0,
     this.lastReadSequence = 0,
+    this.draftPreview,
   });
 
   factory ConversationItem.fromData(ConversationSummary summary) {
@@ -43,6 +44,7 @@ class ConversationItem {
       },
       unreadCount: summary.unreadCount,
       lastReadSequence: summary.lastReadSequence,
+      draftPreview: summary.draftPreview,
     );
   }
 
@@ -61,6 +63,10 @@ class ConversationItem {
   /// "New messages" divider (ADR-032 §2).
   final int lastReadSequence;
 
+  /// Unsent text that the row shows in place of [lastMessagePreview]; null when
+  /// it doesn't. The engine has decided that already (ADR-061).
+  final String? draftPreview;
+
   @override
   bool operator ==(Object other) =>
       other is ConversationItem &&
@@ -72,7 +78,8 @@ class ConversationItem {
       other.previewKind == previewKind &&
       other.previewState == previewState &&
       other.unreadCount == unreadCount &&
-      other.lastReadSequence == lastReadSequence;
+      other.lastReadSequence == lastReadSequence &&
+      other.draftPreview == draftPreview;
 
   @override
   int get hashCode => Object.hash(
@@ -85,6 +92,7 @@ class ConversationItem {
     previewState,
     unreadCount,
     lastReadSequence,
+    draftPreview,
   );
 }
 
