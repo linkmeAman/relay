@@ -672,6 +672,25 @@ fn blocked_hides_draft_until_unblocked_and_keeps_failed_state_and_debug_redacted
 }
 
 #[test]
+fn deleted_peer_hides_but_keeps_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    save_draft(&store, conversation_id(), "private draft");
+    let mut chat = store.conversations().unwrap().remove(0);
+    chat.peer_deleted = true;
+    store.upsert_conversation(&chat).unwrap();
+    assert_eq!(draft_line(&store), None);
+    assert_eq!(
+        store
+            .draft(conversation_id(), session(1))
+            .unwrap()
+            .unwrap()
+            .body,
+        b"private draft"
+    );
+}
+
+#[test]
 fn ended_by_me_alone_still_shows_unsent_text() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir);

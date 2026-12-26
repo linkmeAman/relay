@@ -2936,3 +2936,219 @@ async fn open_and_refresh_wake_contact_fetch_after_raising_a_mark() {
         app.stop().await;
     }
 }
+
+#[tokio::test]
+async fn event_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    for (seq, message_id, actor_id) in [
+        (6, Some(message(1).id), Some(peer())),
+        (7, None, None),
+        (8, None, Some(own())),
+    ] {
+        app.frame(ServerFrame::Event(Event {
+            event_seq: EventSeq(seq),
+            event_type: EventType::MessageParked,
+            conversation_id: chat(1),
+            message_id,
+            sequence_number: None,
+            actor_id,
+        }))
+        .await;
+        app.expect_sent([Sent::Ack(seq)]).await;
+        assert!(!app.store().conversations().unwrap()[0].peer_deleted);
+    }
+    app.event(9, EventType::MessageParked, 1, 0, peer()).await;
+    app.expect_sent([Sent::Ack(9)]).await;
+    assert!(app.store().conversations().unwrap()[0].peer_deleted);
+    let mut changed_chat = false;
+    let mut changed_list = false;
+    while let Ok(change) = app.handle.changes.try_recv() {
+        changed_chat |= change == ChatChange::MessagesChanged(chat(1));
+        changed_list |= change == ChatChange::ConversationsChanged;
+    }
+    assert!(changed_chat && changed_list);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn event_for_unknown_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[], true);
+    let api = Api::default();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.frame(ServerFrame::Event(Event {
+        event_seq: EventSeq(6),
+        event_type: EventType::MessageParked,
+        conversation_id: chat(1),
+        message_id: None,
+        sequence_number: None,
+        actor_id: Some(peer()),
+    }))
+    .await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    assert!(app.store().conversations().unwrap().is_empty());
+    app.stop().await;
+    let mut store = Store::open(&path, &KEY).unwrap();
+    let mut row = summary(1, 0, ABSENT);
+    row.peer.deleted = false;
+    drop(store);
+    api.answer([page(vec![row], None)]);
+    let service = service(&path, &api).await;
+    service.refresh_conversations().await.unwrap();
+    store = Store::open(&path, &KEY).unwrap();
+    assert!(store.conversations().unwrap()[0].peer_deleted);
+}
+
+#[tokio::test]
+async fn queued_send_rejected_after_deleted_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.chat.send(chat(1), "waiting".into()).await.unwrap();
+    let request = app.queued().to_string().parse().unwrap();
+    app.event(6, EventType::MessageParked, 1, 0, peer()).await;
+    app.caught_up(6).await;
+    app.expect_sent([Sent::Ack(6), Sent::Message("waiting".into())])
+        .await;
+    assert!(app.store().conversations().unwrap()[0].peer_deleted);
+    app.frame(ServerFrame::Error {
+        request_id: Some(request),
+        payload: ErrorFrame::new(ErrorCode::Forbidden, "Message not sent"),
+    })
+    .await;
+    support::within("the rejected send", async {
+        loop {
+            let rows = app.store().list_in_creation_order().unwrap();
+            if rows[0].status == relay_storage::PendingStatus::Failed {
+                assert_eq!(rows[0].body, b"waiting");
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn summary_and_reset_race() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    let mut deleted = summary(1, 12, all(0));
+    deleted.peer.deleted = true;
+    api.answer([
+        page(vec![deleted.clone()], None),
+        page(vec![summary(1, 12, all(0))], None),
+    ]);
+    let service = service(&path, &api).await;
+    service.refresh_conversations().await.unwrap();
+    service.refresh_conversations().await.unwrap();
+    assert!(Store::open(&path, &KEY).unwrap().conversations().unwrap()[0].peer_deleted);
+    api.answer([
+        page(vec![deleted], Some("next")),
+        page(vec![summary(1, 12, all(0))], None),
+    ]);
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.reset(8).await;
+    app.expect_sent([Sent::Hello(8)]).await;
+    assert!(app.store().conversations().unwrap()[0].peer_deleted);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn later_open_and_multi_device() {
+    let dir = tempfile::tempdir().unwrap();
+    for device in 0..2 {
+        let path = dir.path().join(format!("device{device}.db"));
+        seed(&path, &[1], true);
+        let api = Api::default();
+        let mut app = App::start(&path, &api).await;
+        app.expect_sent([Sent::Hello(5)]).await;
+        app.event(6, EventType::MessageParked, 1, 0, peer()).await;
+        app.caught_up(6).await;
+        app.expect_sent([Sent::Ack(6)]).await;
+        app.stop().await;
+        assert!(Store::open(&path, &KEY).unwrap().conversations().unwrap()[0].peer_deleted);
+    }
+    let path = dir.path().join("new.db");
+    seed(&path, &[], true);
+    let api = Api::default();
+    let mut deleted = summary(1, 0, ABSENT);
+    deleted.peer.deleted = true;
+    api.answer([page(vec![deleted], None)]);
+    service(&path, &api)
+        .await
+        .refresh_conversations()
+        .await
+        .unwrap();
+    assert!(Store::open(&path, &KEY).unwrap().conversations().unwrap()[0].peer_deleted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn park_event_commits_before_ack() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    let bad = summary(2, u64::MAX, ABSENT);
+    api.answer([
+        page(vec![bad], None),
+        page(vec![summary(2, 0, ABSENT)], None),
+    ]);
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.event(6, EventType::MessageParked, 1, 0, peer()).await;
+    app.event(7, EventType::ConversationCreated, 2, 0, peer())
+        .await;
+    app.caught_up(7).await;
+    support::within("failed batch disconnect", async {
+        loop {
+            if matches!(
+                *app.handle.state.borrow_and_update(),
+                SyncState::Offline { .. }
+            ) {
+                break;
+            }
+            app.handle.state.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(app.sent.try_recv().is_err());
+    assert_eq!(app.store().cursor().unwrap(), EventSeq(5));
+    assert!(!app.store().conversations().unwrap()[0].peer_deleted);
+    app.connection = 1;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.event(6, EventType::MessageParked, 1, 0, peer()).await;
+    app.event(7, EventType::ConversationCreated, 2, 0, peer())
+        .await;
+    app.caught_up(7).await;
+    app.expect_sent([Sent::Ack(7)]).await;
+    assert_eq!(app.store().cursor().unwrap(), EventSeq(7));
+    assert!(
+        app.store()
+            .conversations()
+            .unwrap()
+            .iter()
+            .find(|c| c.id == chat(1))
+            .unwrap()
+            .peer_deleted
+    );
+    app.stop().await;
+}
