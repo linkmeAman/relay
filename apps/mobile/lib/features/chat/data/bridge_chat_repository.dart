@@ -1152,6 +1152,7 @@ class BridgeChatRepository implements ChatRepository {
       unreadCount: dto.unreadCount,
       lastSequence: dto.lastSequence.toInt(),
       lastReadSequence: dto.lastReadSequence.toInt(),
+      draftPreview: dto.draftPreview,
     );
   }
 

@@ -189,15 +189,18 @@ final BigInt lastReadSequence;
 final BigInt peerDeliveredSequence;
 /// Peer read confirmed by the server, or zero.
 final BigInt peerReadSequence;
+/// Unsent text on this device, cut like `last_message_preview`. The core names it only
+/// when the row shows it in place of `last_message_preview` (ADR-061).
+final String? draftPreview;
 
-                const ChatSummary({required this.id ,required this.peerUserId ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,this.createdAt ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,});
+                const ChatSummary({required this.id ,required this.peerUserId ,required this.peerHandle ,required this.lastSequence ,required this.lastActivity ,this.createdAt ,this.lastMessagePreview ,required this.lastMessageKind ,required this.lastMessageState ,required this.unreadCount ,required this.lastReadSequence ,required this.peerDeliveredSequence ,required this.peerReadSequence ,this.draftPreview ,});
 
 
 
 
 
         @override
-        int get hashCode => id.hashCode^peerUserId.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode^createdAt.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode;
+        int get hashCode => id.hashCode^peerUserId.hashCode^peerHandle.hashCode^lastSequence.hashCode^lastActivity.hashCode^createdAt.hashCode^lastMessagePreview.hashCode^lastMessageKind.hashCode^lastMessageState.hashCode^unreadCount.hashCode^lastReadSequence.hashCode^peerDeliveredSequence.hashCode^peerReadSequence.hashCode^draftPreview.hashCode;
 
 
 
@@ -206,7 +209,7 @@ final BigInt peerReadSequence;
             identical(this, other) ||
             other is ChatSummary &&
                 runtimeType == other.runtimeType
-                && id == other.id&& peerUserId == other.peerUserId&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& createdAt == other.createdAt&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence;
+                && id == other.id&& peerUserId == other.peerUserId&& peerHandle == other.peerHandle&& lastSequence == other.lastSequence&& lastActivity == other.lastActivity&& createdAt == other.createdAt&& lastMessagePreview == other.lastMessagePreview&& lastMessageKind == other.lastMessageKind&& lastMessageState == other.lastMessageState&& unreadCount == other.unreadCount&& lastReadSequence == other.lastReadSequence&& peerDeliveredSequence == other.peerDeliveredSequence&& peerReadSequence == other.peerReadSequence&& draftPreview == other.draftPreview;
 
             }
 

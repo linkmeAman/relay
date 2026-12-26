@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/bridge/generated/api.dart' as bridge;
 import 'package:relay/bridge/generated/api/chat.dart' as bridge_chat;
+import 'package:relay/bridge/generated/api/draft.dart' as bridge_draft;
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/chat/data/bridge_chat_repository.dart';
 import 'package:relay/features/chat/data/chat_bridge_api.dart';
@@ -27,6 +28,7 @@ bridge_chat.ChatSummary summary({
   String state = 'none',
   int unreadCount = 0,
   int lastReadSequence = 0,
+  String? draft,
 }) {
   return bridge_chat.ChatSummary(
     id: id,
@@ -42,6 +44,7 @@ bridge_chat.ChatSummary summary({
     lastReadSequence: BigInt.from(lastReadSequence),
     peerDeliveredSequence: BigInt.zero,
     peerReadSequence: BigInt.zero,
+    draftPreview: draft,
   );
 }
 
@@ -89,6 +92,20 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   /// Drafts have a test file of their own.
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+
+  /// What the engine does with a save, set per test.
+  void Function(String text, {required bool leaving})? onSaveDraft;
+
+  @override
+  Future<bridge_draft.DraftSaveResult> saveDraft({
+    required String conversationId,
+    required BigInt ticket,
+    required String text,
+    required bool leaving,
+  }) async {
+    onSaveDraft?.call(text, leaving: leaving);
+    return bridge_draft.DraftSaveResult.saved;
+  }
 
   final StreamController<bridge_chat.ChatChangeEvent> _changes =
       StreamController<bridge_chat.ChatChangeEvent>.broadcast();
@@ -1770,6 +1787,35 @@ void main() {
       expect(lists.last.single.previewState, PreviewState.pending);
       expect(timelines.last.single.status, ChatMessageStatus.pending);
     });
+  });
+
+  test('the list shows a draft after leaving and never reads because of a save '
+      'while typing', () async {
+    final lists = <List<ConversationSummary>>[];
+    final listening = repository.watchConversations().listen(lists.add);
+    await pumpEventQueue();
+    final before = lists.length;
+    api.onSaveDraft = (text, {required leaving}) {
+      api.summaries = [summary(preview: 'hi', draft: text)];
+      if (leaving) api.emitChange('conversations');
+    };
+    Future<void> save(String text, {bool leaving = false}) => repository
+        .saveDraft('c-1', ticket: BigInt.one, text: text, leaving: leaving);
+
+    for (var second = 0; second < 10; second += 1) {
+      await save('text $second');
+      await pumpEventQueue();
+    }
+    expect(lists, hasLength(before));
+
+    await save('the last text', leaving: true);
+    await pumpEventQueue();
+    expect(lists, hasLength(before + 1));
+    final chat = lists.last.single;
+    expect(chat.draftPreview, 'the last text');
+    expect(chat.lastMessagePreview, 'hi');
+    expect('$chat', isNot(contains('the last text')));
+    await listening.cancel();
   });
 
   test('discard removes a failed send and rejects the rest', () async {

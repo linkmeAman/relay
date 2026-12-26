@@ -1196,7 +1196,7 @@ pendingLost: dco_decode_u_64(arr[2]),); }
 
 @protected ChatSummary dco_decode_chat_summary(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
-                if (arr.length != 13) throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+                if (arr.length != 14) throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
                 return ChatSummary(id: dco_decode_String(arr[0]),
 peerUserId: dco_decode_String(arr[1]),
 peerHandle: dco_decode_String(arr[2]),
@@ -1209,7 +1209,8 @@ lastMessageState: dco_decode_String(arr[8]),
 unreadCount: dco_decode_u_32(arr[9]),
 lastReadSequence: dco_decode_u_64(arr[10]),
 peerDeliveredSequence: dco_decode_u_64(arr[11]),
-peerReadSequence: dco_decode_u_64(arr[12]),); }
+peerReadSequence: dco_decode_u_64(arr[12]),
+draftPreview: dco_decode_opt_String(arr[13]),); }
 
 @protected ChatSyncState dco_decode_chat_sync_state(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
@@ -1425,7 +1426,8 @@ var var_unreadCount = sse_decode_u_32(deserializer);
 var var_lastReadSequence = sse_decode_u_64(deserializer);
 var var_peerDeliveredSequence = sse_decode_u_64(deserializer);
 var var_peerReadSequence = sse_decode_u_64(deserializer);
-return ChatSummary(id: var_id, peerUserId: var_peerUserId, peerHandle: var_peerHandle, lastSequence: var_lastSequence, lastActivity: var_lastActivity, createdAt: var_createdAt, lastMessagePreview: var_lastMessagePreview, lastMessageKind: var_lastMessageKind, lastMessageState: var_lastMessageState, unreadCount: var_unreadCount, lastReadSequence: var_lastReadSequence, peerDeliveredSequence: var_peerDeliveredSequence, peerReadSequence: var_peerReadSequence); }
+var var_draftPreview = sse_decode_opt_String(deserializer);
+return ChatSummary(id: var_id, peerUserId: var_peerUserId, peerHandle: var_peerHandle, lastSequence: var_lastSequence, lastActivity: var_lastActivity, createdAt: var_createdAt, lastMessagePreview: var_lastMessagePreview, lastMessageKind: var_lastMessageKind, lastMessageState: var_lastMessageState, unreadCount: var_unreadCount, lastReadSequence: var_lastReadSequence, peerDeliveredSequence: var_peerDeliveredSequence, peerReadSequence: var_peerReadSequence, draftPreview: var_draftPreview); }
 
 @protected ChatSyncState sse_decode_chat_sync_state(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_state = sse_decode_String(deserializer);
@@ -1692,6 +1694,7 @@ sse_encode_u_32(self.unreadCount, serializer);
 sse_encode_u_64(self.lastReadSequence, serializer);
 sse_encode_u_64(self.peerDeliveredSequence, serializer);
 sse_encode_u_64(self.peerReadSequence, serializer);
+sse_encode_opt_String(self.draftPreview, serializer);
  }
 
 @protected void sse_encode_chat_sync_state(ChatSyncState self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
