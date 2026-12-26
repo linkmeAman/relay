@@ -1583,6 +1583,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unblocked @{handle}.'**
   String blockedPeopleUnblocked(String handle);
+
+  /// Tab label and position.
+  ///
+  /// In en, this message translates to:
+  /// **'{label}, tab {position} of {total}'**
+  String navigationTab(String label, int position, int total);
+
+  /// Chats tab unread count.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{Chats} =1{Chats, 1 unread message} other{Chats, {count} unread messages}}'**
+  String navigationUnread(int count);
+
+  /// Chats navigation label.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats'**
+  String get navigationChats;
+
+  /// Title of the Memes area.
+  ///
+  /// In en, this message translates to:
+  /// **'Memes'**
+  String get tasteTitle;
+
+  /// Shown on Memes when the area is not open yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Memes is not open right now. Your chats work as always.'**
+  String get tasteUnavailable;
 }
 
 class _AppLocalizationsDelegate

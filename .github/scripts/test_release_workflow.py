@@ -56,6 +56,11 @@ class ReleaseWorkflowTest(unittest.TestCase):
             self.assertNotEqual(first, output.read_text())
             self.assertNotEqual(subprocess.run(['bash', '-e', '-c', script], env=env | {'KIND': 'unknown'}).returncode, 0)
 
+    def test_release_workflow_keeps_taste_disabled(self):
+        workflow = (ROOT / '.github/workflows/release-android.yml').read_text()
+        self.assertNotIn('RELAY_TASTE', workflow)
+        self.assertNotIn('.taste', workflow)
+
 
 if __name__ == '__main__':
     unittest.main()

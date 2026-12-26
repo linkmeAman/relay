@@ -10,6 +10,13 @@ abstract final class RelaySize {
   /// Unread badge minimum height and width.
   static const double badge = 20;
 
+  /// Floating navigation minimum height and settings icon tile size.
+  static const double navigationBar = 64;
+
+  /// Inner navigation item minimum height.
+  static const double navigationItem = 52;
+  static const double settingsIconTile = 34;
+
   /// FAB height.
   static const double fab = 56;
 

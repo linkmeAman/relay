@@ -7,6 +7,9 @@ abstract final class RelayHaptics {
   /// A message was sent.
   static Future<void> sent() => HapticFeedback.lightImpact();
 
+  /// A bottom navigation destination was selected.
+  static Future<void> navigation() => HapticFeedback.lightImpact();
+
   /// A code was verified, an account created or a password reset.
   static Future<void> success() => HapticFeedback.mediumImpact();
 

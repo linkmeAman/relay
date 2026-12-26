@@ -1,7 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../tokens/relay_radius.dart';
 import '../tokens/relay_size.dart';
 import '../tokens/relay_spacing.dart';
+
+/// Color choices for a settings row icon tile.
+enum RelaySettingsTone { brand, accent }
 
 /// A non-chat row, e.g. in the You hub or settings (`design/11` §4): at least
 /// 56 dp (72 with a subtitle), a 24 dp leading icon in `onSurfaceVariant`
@@ -17,6 +21,7 @@ class RelaySettingsRow extends StatelessWidget {
     this.onTap,
     this.destructive = false,
     this.chevron = false,
+    this.tone,
   });
 
   final String title;
@@ -26,6 +31,7 @@ class RelaySettingsRow extends StatelessWidget {
   final VoidCallback? onTap;
   final bool destructive;
   final bool chevron;
+  final RelaySettingsTone? tone;
 
   @override
   Widget build(BuildContext context) {
@@ -60,11 +66,38 @@ class RelaySettingsRow extends StatelessWidget {
             child: Row(
               children: [
                 if (icon != null) ...[
-                  Icon(
-                    icon,
-                    size: RelaySize.icon,
-                    color: destructive ? scheme.error : scheme.onSurfaceVariant,
-                  ),
+                  if (tone == null)
+                    Icon(
+                      icon,
+                      size: RelaySize.icon,
+                      color: destructive
+                          ? scheme.error
+                          : scheme.onSurfaceVariant,
+                    )
+                  else
+                    Container(
+                      width: RelaySize.settingsIconTile,
+                      height: RelaySize.settingsIconTile,
+                      decoration: BoxDecoration(
+                        color: destructive
+                            ? scheme.error
+                            : tone == RelaySettingsTone.brand
+                            ? scheme.primary
+                            : scheme.secondary,
+                        borderRadius: BorderRadius.circular(
+                          RelayRadius.settingsIcon,
+                        ),
+                      ),
+                      child: Icon(
+                        icon,
+                        size: RelaySize.iconDense,
+                        color: destructive
+                            ? scheme.onError
+                            : tone == RelaySettingsTone.brand
+                            ? scheme.onPrimary
+                            : scheme.onSecondary,
+                      ),
+                    ),
                   const SizedBox(width: RelaySpacing.lg),
                 ],
                 Expanded(

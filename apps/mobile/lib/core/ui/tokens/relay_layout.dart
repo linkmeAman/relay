@@ -1,6 +1,11 @@
 /// Size limits shared by screens (`design/10` §4; spacing lives in
 /// `relay_spacing.dart`).
 abstract final class RelayLayout {
+  /// Floating navigation becomes docked beyond these viewport limits.
+  static const double navDockWidth = 340;
+  static const double navDockHeight = 640;
+  static const double navDockTextScale = 1.3;
+
   /// Widest auth and You-hub content column.
   static const double formWidth = 440;
 

@@ -903,4 +903,31 @@ class AppLocalizationsEn extends AppLocalizations {
   String blockedPeopleUnblocked(String handle) {
     return 'Unblocked @$handle.';
   }
+
+  @override
+  String navigationTab(String label, int position, int total) {
+    return '$label, tab $position of $total';
+  }
+
+  @override
+  String navigationUnread(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Chats, $count unread messages',
+      one: 'Chats, 1 unread message',
+      zero: 'Chats',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get navigationChats => 'Chats';
+
+  @override
+  String get tasteTitle => 'Memes';
+
+  @override
+  String get tasteUnavailable =>
+      'Memes is not open right now. Your chats work as always.';
 }

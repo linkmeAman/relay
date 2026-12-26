@@ -1,4 +1,6 @@
+import java.util.Base64
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
@@ -12,6 +14,16 @@ val signingProperties = Properties().apply {
         signingPropertiesFile.reader().use { load(it) }
     }
 }
+
+// Memes on means another app (ADR-069): its own ID and name follow from the Dart define, in every
+// build type, so a build with Memes can never carry the identity of Relay.
+val memes = (project.findProperty("dart-defines") as? String).orEmpty()
+    .split(',')
+    .filter { it.isNotBlank() }
+    .map { String(Base64.getDecoder().decode(it.trim()), Charsets.UTF_8) }
+    .filter { it.substringBefore('=') == "RELAY_TASTE" }
+    .also { if (it.size > 1) throw GradleException("RELAY_TASTE is defined more than once") }
+    .any { it == "RELAY_TASTE=true" }
 
 android {
     namespace = "dev.relay.app"
@@ -35,6 +47,8 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        if (memes) applicationIdSuffix = ".taste"
+        manifestPlaceholders["appLabel"] = if (memes) "Relay Taste" else "Relay"
     }
 
     signingConfigs {

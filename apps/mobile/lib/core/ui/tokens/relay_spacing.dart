@@ -10,6 +10,12 @@ abstract final class RelaySpacing {
   static const double xl = 24;
   static const double xxl = 32;
 
+  /// Floating navigation internal inset.
+  static const double navigationInset = 6;
+
+  /// Floating navigation item horizontal inset.
+  static const double navigationItemInset = 2;
+
   /// The fixed scale, smallest first.
   static const List<double> scale = [xs, sm, md, lg, xl, xxl];
 
