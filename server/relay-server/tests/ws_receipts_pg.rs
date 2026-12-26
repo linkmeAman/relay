@@ -1180,11 +1180,7 @@ async fn direct_sql_revocation_and_deletion_close_live_sockets_4002_and_refuse_u
                     .await
                     .unwrap();
             } else {
-                sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-                    .bind(target_user.0)
-                    .execute(&pool)
-                    .await
-                    .unwrap();
+                common::delete_user(&pool, target_user).await.unwrap();
             }
 
             if is_ack {
@@ -1205,11 +1201,7 @@ async fn direct_sql_revocation_and_deletion_close_live_sockets_4002_and_refuse_u
 
             if case == "deleted_user" {
                 // Restore active user before the second socket (`is_ack = false`) runs.
-                sqlx::query("UPDATE users SET deleted_at = NULL WHERE id = $1")
-                    .bind(target_user.0)
-                    .execute(&pool)
-                    .await
-                    .unwrap();
+                common::undelete_user(&pool, target_user).await.unwrap();
             }
         }
     }

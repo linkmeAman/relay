@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
 use std::{
     sync::{
         Arc, Mutex,
@@ -2178,11 +2180,7 @@ async fn read_covers_own_and_parked_messages_and_a_deleted_peer() {
     let outbox_before = max_outbox_id(&pool).await;
     send_n(&pool, bob, dev_b, conv, 1).await;
     assert_eq!(wake_heads_since(&pool, alice, outbox_before).await.len(), 1);
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(alice.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, alice).await.unwrap();
     let outbox_before = max_outbox_id(&pool).await;
     assert_eq!(
         svc.mark_read(bob, dev_b, conv, SequenceNumber(3)).await,
@@ -2329,11 +2327,7 @@ async fn read_rejects_non_members_and_inactive_callers_without_writing() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(gone.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, gone).await.unwrap();
     let svc = receipts_service(pool.clone());
     let unknown_conv = ConversationId(Uuid::now_v7());
     let unknown_dev = DeviceId(Uuid::now_v7());
@@ -2415,11 +2409,26 @@ async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the
     )
     .await;
 
-    let revoke = "UPDATE devices SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL";
-    let delete = "UPDATE users SET deleted_at = now() WHERE id = $1";
-    for (withdraw, cause, after_check, denied_at) in [
-        (revoke, InactiveCause::DeviceRevoked, 1, 2),
-        (delete, InactiveCause::UserDeleted, 3, 4),
+    async fn withdraw(pool: &PgPool, user: UserId, cause: InactiveCause, what: &str) {
+        let revoke =
+            "UPDATE devices SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL";
+        match cause {
+            InactiveCause::DeviceRevoked => {
+                within_deadline(what, sqlx::query(revoke).bind(user.0).execute(pool))
+                    .await
+                    .unwrap();
+            }
+            InactiveCause::UserDeleted => {
+                within_deadline(what, common::delete_user(pool, user))
+                    .await
+                    .unwrap();
+            }
+            other => unreachable!("no withdrawal is written for {other:?}"),
+        }
+    }
+    for (cause, after_check, denied_at) in [
+        (InactiveCause::DeviceRevoked, 1, 2),
+        (InactiveCause::UserDeleted, 3, 4),
     ] {
         // After the check: the withdrawal commits while the read is still open. That it can do so
         // shows that the check holds no row lock; the read is ordered first and completes.
@@ -2433,12 +2442,7 @@ async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the
                     .await
             });
             wait_for_wait_event_count(&pool, "advisory", 1).await;
-            within_deadline(
-                "withdrawal during an open read",
-                sqlx::query(withdraw).bind(bob.0).execute(&pool),
-            )
-            .await
-            .unwrap();
+            withdraw(&pool, bob, cause, "withdrawal during an open read").await;
             barrier.commit().await.unwrap();
             within_deadline("read", read).await.unwrap()
         })
@@ -2446,11 +2450,7 @@ async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the
         assert_eq!(read, advanced(after_check));
 
         // Before the check: the withdrawal commits while the read still waits for its member row.
-        sqlx::query("UPDATE users SET deleted_at = NULL WHERE id = $1")
-            .bind(bob.0)
-            .execute(&pool)
-            .await
-            .unwrap();
+        common::undelete_user(&pool, bob).await.unwrap();
         let dev_b = insert_device(&pool, bob).await;
         let tasks = Contenders::new();
         let (read, before) = contend(&tasks, async {
@@ -2461,12 +2461,7 @@ async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the
                     .await
             });
             wait_for_row_waiters(&pool, "conversation_members", 1).await;
-            within_deadline(
-                "withdrawal while the read waits",
-                sqlx::query(withdraw).bind(bob.0).execute(&pool),
-            )
-            .await
-            .unwrap();
+            withdraw(&pool, bob, cause, "withdrawal while the read waits").await;
             let before = durable_state(&pool).await;
             member_row.commit().await.unwrap();
             (within_deadline("read", read).await.unwrap(), before)
@@ -2870,11 +2865,7 @@ async fn ack_refusal_names_its_cause_for_every_cursor_and_writes_nothing() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(gone.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, gone).await.unwrap();
     let svc = receipts_service(pool.clone());
 
     let before = durable_state(&pool).await;
@@ -3029,7 +3020,6 @@ async fn ack_and_user_deletion_are_ordered_by_the_check_and_not_by_a_lock() {
     let conv = create_direct_chat(&pool, alice, bob).await;
     send_n(&pool, alice, dev_a, conv, 2).await;
     let svc = receipts_service(pool.clone());
-    let delete = "UPDATE users SET deleted_at = now() WHERE id = $1";
 
     // The deletion commits while the ack still waits for its device row: refused.
     let outbox_before = max_outbox_id(&pool).await;
@@ -3046,7 +3036,7 @@ async fn ack_and_user_deletion_are_ordered_by_the_check_and_not_by_a_lock() {
         wait_for_row_waiters(&pool, "devices", 1).await;
         within_deadline(
             "deletion while the ack waits",
-            sqlx::query(delete).bind(bob.0).execute(&pool),
+            common::delete_user(&pool, bob),
         )
         .await
         .unwrap();
@@ -3065,11 +3055,7 @@ async fn ack_and_user_deletion_are_ordered_by_the_check_and_not_by_a_lock() {
 
     // The deletion commits while a checked ack is still open. That it can do so shows that the
     // ack holds no lock on the user row; the ack is ordered first and completes.
-    sqlx::query("UPDATE users SET deleted_at = NULL WHERE id = $1")
-        .bind(bob.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::undelete_user(&pool, bob).await.unwrap();
     pause_after(
         &pool,
         "pause_ack_before_delete",
@@ -3087,7 +3073,7 @@ async fn ack_and_user_deletion_are_ordered_by_the_check_and_not_by_a_lock() {
         wait_for_wait_event_count(&pool, "advisory", 1).await;
         within_deadline(
             "deletion during an open ack",
-            sqlx::query(delete).bind(bob.0).execute(&pool),
+            common::delete_user(&pool, bob),
         )
         .await
         .unwrap();

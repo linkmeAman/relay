@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! ADR-027 persistence checks; captain runs these with PostgreSQL and refreshed SQLx metadata.
+
+mod common;
+
 use relay_domain::{ConversationId, DeviceId, SequenceNumber, UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
@@ -78,11 +81,7 @@ async fn create_reverse_open_history_and_activity_cursor_pages() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(deleted.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, deleted).await.unwrap();
     let svc = service(&pool);
     for handle in ["nobody", "unverified", "deleted"] {
         assert_eq!(
@@ -458,11 +457,7 @@ async fn full_http_checks(
                 .execute(pool)
                 .await
                 .unwrap();
-            sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-                .bind(alice.0)
-                .execute(pool)
-                .await
-                .unwrap();
+            common::delete_user(pool, alice).await.unwrap();
         }
         let token = match case {
             "missing" => None,
@@ -830,11 +825,7 @@ async fn summary_receipt_cursors_on_open_and_list() {
     assert_summary_cursors(&outsider_list["conversations"][0], 11, 12, 10);
 
     // 4. Deleted peer: list retains the chat and reports stored cursors; open_direct returns 404.
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(carol.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, carol).await.unwrap();
 
     let (status, after_delete_list) =
         request(address, Some(&alice_tok), "GET", "/v1/conversations", "").await;

@@ -3,6 +3,8 @@
 //! (`ADR-063`, `BE-006`). Every wait is a barrier observed in `pg_locks` / `pg_stat_activity`,
 //! never a sleep.
 
+mod common;
+
 use pasetors::{
     keys::{AsymmetricKeyPair, Generate},
     version4::V4,
@@ -723,11 +725,7 @@ async fn account_deletion_against_send_in_both_orders() {
         let baseline = world.effects(chat, sender, peer).await;
 
         let mut del_tx = world.pool.begin().await.unwrap();
-        sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-            .bind(target.0.0)
-            .execute(&mut *del_tx)
-            .await
-            .unwrap();
+        common::delete_user(&mut *del_tx, target.0).await.unwrap();
         let late_send = spawn!(world, w =>
             w.send_with_key(sender, chat, ClientMessageId(Uuid::now_v7()), "after-del")
         );
@@ -750,11 +748,7 @@ async fn account_deletion_against_send_in_both_orders() {
         world.until(PAUSED, 785).await;
         let pool = world.pool.clone();
         let deletion = tokio::spawn(async move {
-            sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-                .bind(target2.0.0)
-                .execute(&pool)
-                .await
-                .unwrap();
+            common::delete_user(&pool, target2.0).await.unwrap();
         });
         world.until(WAITS_FOR_ROW, "users").await;
         pause.commit().await.unwrap();

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
 use std::{
     io,
     net::SocketAddr,
@@ -1022,12 +1024,9 @@ async fn register_duplicate_email_verified_and_deleted_leaves_no_rows_or_mail_pg
     )
     .await
     .unwrap();
-    sqlx::query(
-        "UPDATE users SET deleted_at = now() WHERE lower(email) = 'deleted.dup@example.com'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    common::delete_user_by_email(&pool, "deleted.dup@example.com")
+        .await
+        .unwrap();
 
     let (address, drain, server) = start(auth.clone()).await;
     let users_before = rows(&pool, "users").await;
@@ -1398,8 +1397,7 @@ async fn verify_email_states_and_concurrent_winner_pg() {
         .0,
         204
     );
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE lower(email) = 'v.deleted@example.com'")
-        .execute(&pool)
+    common::delete_user_by_email(&pool, "v.deleted@example.com")
         .await
         .unwrap();
 
@@ -1576,9 +1574,7 @@ async fn confirmation_rechecks_snapshot_after_user_lock_pg() {
                             .unwrap();
                     }
                     _ => {
-                        sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-                            .bind(user_id)
-                            .execute(&mut *blocker)
+                        common::delete_user(&mut *blocker, UserId(user_id))
                             .await
                             .unwrap();
                     }
