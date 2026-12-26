@@ -248,6 +248,30 @@
   "@messageStatusFailed": {
     "description": "Screen-reader status of a message that failed permanently."
   },
+  "settingsAccountSection": "Account",
+  "@settingsAccountSection": {
+    "description": "Settings section for account controls."
+  },
+  "deleteAccountTitle": "Delete account",
+  "@deleteAccountTitle": {
+    "description": "Account deletion screen and action title."
+  },
+  "deleteAccountExplanation": "Your account and sign-in are removed at once on all your devices.\n\nYour messages are hidden from the people you wrote with, who see \"Deleted user\". Messages they already have on another copy of the app can't be recalled.\n\nYour username and email can be used again for a new account.\n\nThis can't be undone.",
+  "@deleteAccountExplanation": {
+    "description": "Consequences of deleting an account."
+  },
+  "deleteAccountWrongPassword": "Wrong password.",
+  "@deleteAccountWrongPassword": {
+    "description": "Password field error after a refused deletion."
+  },
+  "deleteAccountUnavailable": "This server doesn't offer account deletion.",
+  "@deleteAccountUnavailable": {
+    "description": "Deletion is disabled on this server."
+  },
+  "deleteAccountUnknown": "Relay couldn't confirm whether your account was deleted. If you are signed out in a moment, it was.",
+  "@deleteAccountUnknown": {
+    "description": "Deletion outcome could not be confirmed."
+  },
   "settingsTitle": "Settings",
   "@settingsTitle": {
     "description": "Title of the settings tab."
@@ -689,6 +713,10 @@
   "licensesTitle": "Open-source licenses",
   "@licensesTitle": {
     "description": "Title of the licenses screen and its row in Settings (design/15 §3)."
+  },
+  "accountDeleted": "Your account was deleted.",
+  "@accountDeleted": {
+    "description": "Confirmation shown after account deletion."
   },
   "welcomeTitle": "Pass it on.",
   "@welcomeTitle": {

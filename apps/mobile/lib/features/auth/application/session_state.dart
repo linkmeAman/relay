@@ -16,6 +16,7 @@ class SessionState {
     this.serverConfigured = false,
     this.credentialsUnsaved = false,
     this.credentialsNotCleared = false,
+    this.accountDeleted = false,
   });
 
   final SessionStatus status;
@@ -24,6 +25,7 @@ class SessionState {
   final SessionIdentity? identity;
   final bool busy;
   final RelayFailure? failure;
+  final bool accountDeleted;
 
   /// False when the engine has no usable server, so Welcome must ask for one
   /// before sign-up or sign-in (`ADR-033` §2).
@@ -51,6 +53,7 @@ class SessionState {
     bool? serverConfigured,
     bool? credentialsUnsaved,
     bool? credentialsNotCleared,
+    bool? accountDeleted,
   }) {
     return SessionState(
       status: status ?? this.status,
@@ -61,6 +64,7 @@ class SessionState {
       credentialsUnsaved: credentialsUnsaved ?? this.credentialsUnsaved,
       credentialsNotCleared:
           credentialsNotCleared ?? this.credentialsNotCleared,
+      accountDeleted: accountDeleted ?? this.accountDeleted,
     );
   }
 }

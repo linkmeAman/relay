@@ -86,6 +86,11 @@ class _Engine extends FakeRustLibApi {
       drafts.remove(_sessionId);
       user = null;
     };
+    onDeleteAccount = ({required password}) async {
+      drafts.remove(_sessionId);
+      user = null;
+      return bridge_account.AccountDeletionResult.deleted;
+    };
     onDraftOpen = ({required conversationId}) async => bridge_draft.OpenedDraft(
       ticket: BigInt.one,
       text: drafts[_sessionId] ?? '',
@@ -882,6 +887,27 @@ void main() {
 
   // The list below reads the unsent text of the first session again at the
   // moment of the sign-out, and gets it when the next one is already there.
+  testWidgets('account deletion clears the session and unsent text', (
+    tester,
+  ) async {
+    final world = _World(tester);
+    await world.start();
+    await _tap(tester, find.text('@alice'));
+    await tester.enterText(find.byType(TextField), 'Unsent words');
+    await tester.pump();
+    await _tap(tester, find.byTooltip('Back'));
+    expect(find.text('Unsent words'), findsOneWidget);
+    final deletion = world.container
+        .read(sessionControllerProvider.notifier)
+        .deleteAccount('password');
+    await world.expectNothingLeft();
+    expect(await deletion, isTrue);
+    expect(world.store.session, isNull);
+    expect(world.engine.drafts, isEmpty);
+    expect(find.textContaining('Unsent words'), findsNothing);
+    expect(find.text('Your account was deleted.'), findsOneWidget);
+  });
+
   for (final (name, handle, peer) in [
     ('the same account', 'anna', 'alice'),
     ('another account', 'bob', 'carol'),

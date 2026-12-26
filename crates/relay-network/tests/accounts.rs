@@ -11,6 +11,113 @@ const LOGIN: &str = include_str!("../../../docs/protocol/fixtures/http/login_res
 const REFRESH: &str = include_str!("../../../docs/protocol/fixtures/http/refresh_response.json");
 const ID: &str = "019b0000-0000-7000-8000-000000000020";
 
+#[tokio::test]
+async fn deletion_preserves_the_contract_and_error_codes() {
+    let body = AccountDeletionRequest {
+        password: "private-password".into(),
+    };
+    let replies = [
+        (200, r#"{"status":"deleted"}"#),
+        (202, r#"{"status":"in_progress"}"#),
+        (401, r#"{"code":"invalid_credentials","message":"wrong"}"#),
+        (401, r#"{"code":"unauthorized","message":"unauthorized"}"#),
+        (
+            403,
+            r#"{"code":"deletion_unavailable","message":"unavailable"}"#,
+        ),
+        (429, r#"{"code":"rate_limited","message":"limited"}"#),
+    ];
+    let (url, thread) = server(
+        replies
+            .into_iter()
+            .map(|(status, response)| {
+                exchange(
+                    "POST",
+                    "/v1/me/deletion",
+                    json!(body),
+                    Some("test-access"),
+                    status,
+                    response,
+                )
+            })
+            .collect(),
+    );
+    let client = ApiClient::new(url).unwrap();
+    assert_eq!(
+        client.delete_account("test-access", &body).await.unwrap(),
+        AccountDeletionStatus::Deleted
+    );
+    assert_eq!(
+        client.delete_account("test-access", &body).await.unwrap(),
+        AccountDeletionStatus::InProgress
+    );
+    for code in [
+        HttpErrorCode::InvalidCredentials,
+        HttpErrorCode::Unauthorized,
+        HttpErrorCode::DeletionUnavailable,
+        HttpErrorCode::RateLimited,
+    ] {
+        assert!(
+            matches!(client.delete_account("test-access", &body).await, Err(Error::Api(error)) if error.code == code)
+        );
+    }
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn deletion_lost_answer_is_not_retried() {
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::time::Duration;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let thread = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut request = [0; 4096];
+        assert!(socket.read(&mut request).unwrap() > 0);
+        drop(socket);
+        listener
+    });
+    let client = ApiClient::new(url).unwrap();
+    let result = client
+        .delete_account(
+            "test-access",
+            &AccountDeletionRequest {
+                password: "private-password".into(),
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(Error::Transport)));
+    let listener = thread.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn deletion_connection_failure_is_distinct() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let client = ApiClient::new(url).unwrap();
+    assert!(matches!(
+        client
+            .delete_account(
+                "test-access",
+                &AccountDeletionRequest {
+                    password: "private-password".into(),
+                }
+            )
+            .await,
+        Err(Error::Connect)
+    ));
+}
+
 fn exchange(
     method: &'static str,
     path: &str,

@@ -43,6 +43,8 @@ pub struct Fake(Arc<Mutex<State>>);
 
 #[derive(Default)]
 struct State {
+    deletion: Option<Result<AccountDeletionStatus, CoreError>>,
+    deletion_gate: Option<RefreshGate>,
     calls: Vec<String>,
     devices: VecDeque<CoreError>,
     verify_errors: VecDeque<CoreError>,
@@ -69,6 +71,15 @@ struct RefreshGate {
 }
 
 impl Fake {
+    pub fn gate_deletion(&self) -> (mpsc::UnboundedReceiver<String>, oneshot::Sender<()>) {
+        let (accepted, accepted_rx) = mpsc::unbounded_channel();
+        let (release_tx, release) = oneshot::channel();
+        self.0.lock().unwrap().deletion_gate = Some(RefreshGate { accepted, release });
+        (accepted_rx, release_tx)
+    }
+    pub fn deletion_result(&self, result: Result<AccountDeletionStatus, CoreError>) {
+        self.0.lock().unwrap().deletion = Some(result);
+    }
     pub fn calls(&self) -> Vec<String> {
         self.0.lock().unwrap().calls.clone()
     }
@@ -137,6 +148,24 @@ impl Fake {
 }
 
 impl AccountApi for Fake {
+    async fn delete_account(
+        &self,
+        access: String,
+        _: AccountDeletionRequest,
+    ) -> Result<AccountDeletionStatus, CoreError> {
+        self.record("delete_account");
+        let gate = self.0.lock().unwrap().deletion_gate.take();
+        if let Some(gate) = gate {
+            let _ = gate.accepted.send(access);
+            let _ = gate.release.await;
+        }
+        self.0
+            .lock()
+            .unwrap()
+            .deletion
+            .take()
+            .unwrap_or(Ok(AccountDeletionStatus::Deleted))
+    }
     async fn register(&self, body: RegisterRequest) -> Result<(), CoreError> {
         assert_eq!(body.handle, "alice");
         assert_eq!(body.email, "a@example.org");

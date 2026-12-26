@@ -197,6 +197,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get messageStatusFailed => 'Not sent';
 
   @override
+  String get settingsAccountSection => 'Account';
+
+  @override
+  String get deleteAccountTitle => 'Delete account';
+
+  @override
+  String get deleteAccountExplanation =>
+      'Your account and sign-in are removed at once on all your devices.\n\nYour messages are hidden from the people you wrote with, who see \"Deleted user\". Messages they already have on another copy of the app can\'t be recalled.\n\nYour username and email can be used again for a new account.\n\nThis can\'t be undone.';
+
+  @override
+  String get deleteAccountWrongPassword => 'Wrong password.';
+
+  @override
+  String get deleteAccountUnavailable =>
+      'This server doesn\'t offer account deletion.';
+
+  @override
+  String get deleteAccountUnknown =>
+      'Relay couldn\'t confirm whether your account was deleted. If you are signed out in a moment, it was.';
+
+  @override
   String get settingsTitle => 'Settings';
 
   @override
@@ -515,6 +536,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get licensesTitle => 'Open-source licenses';
+
+  @override
+  String get accountDeleted => 'Your account was deleted.';
 
   @override
   String get welcomeTitle => 'Pass it on.';

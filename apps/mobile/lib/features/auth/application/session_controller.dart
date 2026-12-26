@@ -38,6 +38,12 @@ class SessionController extends Notifier<SessionState> {
   final Set<Timer> _clearTimers = {};
 
   bool _clearOwed = false;
+
+  /// A deletion request is awaiting its answer.
+  bool _deletingAccount = false;
+
+  /// The engine signed out while deletion was pending.
+  bool _deletionSignedOut = false;
   int _clearGeneration = 0;
 
   /// The run of the newest [logout] that is not over. An older one that ends
@@ -119,6 +125,10 @@ class SessionController extends Notifier<SessionState> {
     final engine = ref.watch(engineServiceProvider);
     if (engine != null) {
       final sub = engine.signedOutStream.listen((revision) {
+        if (revision == engine.sessionRevision && _deletingAccount) {
+          _deletionSignedOut = true;
+          return;
+        }
         if (revision == engine.sessionRevision &&
             !_loggingOut &&
             state.status == SessionStatus.signedIn) {
@@ -601,6 +611,37 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
+  /// Confirm deletion while deferring a concurrent engine sign-out until its answer.
+  Future<bool> deleteAccount(String password) async {
+    final identity = state.identity;
+    _deletingAccount = true;
+    _deletionSignedOut = false;
+    try {
+      final deleted = await ref
+          .read(authRepositoryProvider)
+          .deleteAccount(password);
+      if (deleted && ref.mounted && state.identity == identity) {
+        await logout(accountDeleted: true);
+      }
+      return deleted;
+    } finally {
+      _deletingAccount = false;
+      if (_deletionSignedOut &&
+          ref.mounted &&
+          state.identity == identity &&
+          state.status == SessionStatus.signedIn) {
+        _restoreRun += 1;
+        state = SessionState(
+          status: SessionStatus.signedOut,
+          failure: const RelayFailure(RelayErrorCode.unauthorized),
+          serverConfigured: state.serverConfigured,
+          credentialsNotCleared: _notClearedCredentials,
+        );
+      }
+      _deletionSignedOut = false;
+    }
+  }
+
   /// Revokes this device on the server, then always ends the session on this
   /// device: secure storage is cleared and the app leaves the signed-in UI
   /// even when the revoke fails. The engine signs itself out before it
@@ -608,7 +649,8 @@ class SessionController extends Notifier<SessionState> {
   /// asked again without the server address: only its own sign-out removes the
   /// drafts (ADR-061). If that fails too, it is restarted so its in-memory
   /// credentials and sync driver are gone (ADR-017, CE-043, UIA-033).
-  Future<void> logout() async {
+  /// [accountDeleted] shows the deletion confirmation after sign-out.
+  Future<void> logout({bool accountDeleted = false}) async {
     final run = ++_restoreRun;
     _logoutRun = run;
     _signOutRun = run;
@@ -692,6 +734,7 @@ class SessionController extends Notifier<SessionState> {
       // the engine is asked for the server too.
       state = SessionState(
         status: SessionStatus.signedOut,
+        accountDeleted: accountDeleted,
         serverConfigured:
             state.serverConfigured || (engine?.serverConfigured ?? false),
         credentialsNotCleared: state.credentialsNotCleared,
@@ -710,6 +753,7 @@ class SessionController extends Notifier<SessionState> {
       if (!ref.mounted || run != _restoreRun) return;
       state = SessionState(
         status: SessionStatus.signedOut,
+        accountDeleted: accountDeleted,
         serverConfigured: state.serverConfigured,
         credentialsNotCleared: credentialsNotCleared,
       );

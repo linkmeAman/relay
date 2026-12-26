@@ -427,6 +427,42 @@ abstract class AppLocalizations {
   /// **'Not sent'**
   String get messageStatusFailed;
 
+  /// Settings section for account controls.
+  ///
+  /// In en, this message translates to:
+  /// **'Account'**
+  String get settingsAccountSection;
+
+  /// Account deletion screen and action title.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete account'**
+  String get deleteAccountTitle;
+
+  /// Consequences of deleting an account.
+  ///
+  /// In en, this message translates to:
+  /// **'Your account and sign-in are removed at once on all your devices.\n\nYour messages are hidden from the people you wrote with, who see \"Deleted user\". Messages they already have on another copy of the app can\'t be recalled.\n\nYour username and email can be used again for a new account.\n\nThis can\'t be undone.'**
+  String get deleteAccountExplanation;
+
+  /// Password field error after a refused deletion.
+  ///
+  /// In en, this message translates to:
+  /// **'Wrong password.'**
+  String get deleteAccountWrongPassword;
+
+  /// Deletion is disabled on this server.
+  ///
+  /// In en, this message translates to:
+  /// **'This server doesn\'t offer account deletion.'**
+  String get deleteAccountUnavailable;
+
+  /// Deletion outcome could not be confirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay couldn\'t confirm whether your account was deleted. If you are signed out in a moment, it was.'**
+  String get deleteAccountUnknown;
+
   /// Title of the settings tab.
   ///
   /// In en, this message translates to:
@@ -947,6 +983,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open-source licenses'**
   String get licensesTitle;
+
+  /// Confirmation shown after account deletion.
+  ///
+  /// In en, this message translates to:
+  /// **'Your account was deleted.'**
+  String get accountDeleted;
 
   /// Welcome screen title (design/13 §2).
   ///

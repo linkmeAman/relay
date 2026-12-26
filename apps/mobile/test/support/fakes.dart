@@ -62,6 +62,19 @@ class FakeSessionStore implements SessionStore {
 }
 
 class FakeAuthRepository implements AuthRepository {
+  bool deletionResult = true;
+  Completer<void>? deletionGate;
+  int deletionCalls = 0;
+
+  @override
+  Future<bool> deleteAccount(String password) async {
+    deletionCalls += 1;
+    if (deletionGate != null) await deletionGate!.future;
+    final failure = _failure('deleteAccount');
+    if (failure != null) throw failure;
+    return deletionResult;
+  }
+
   final Map<String, RelayFailure> failures = {};
   StoredSession loginResult = sampleSession();
   StoredSession? restoreResult;

@@ -65,6 +65,9 @@ abstract class AuthRepository {
   /// when it holds none. Credential-free (UID-044).
   Future<SessionIdentity?> signedInIdentity();
 
+  /// True when the server confirmed deletion; false when its outcome is unknown.
+  Future<bool> deleteAccount(String password);
+
   /// Revokes this device's session on the server. The engine holds the
   /// credentials, so none pass through here (UID-044). It is refused with
   /// `not_signed_in`, and does nothing, when the engine holds another session

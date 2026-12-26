@@ -38,6 +38,9 @@ pub enum Error {
     /// No HTTP response: DNS, TLS, timeout or connection failure.
     #[error("could not contact the server; check the server URL and connection")]
     Transport,
+    /// Account deletion could not connect to the server.
+    #[error("could not contact the server; check the server URL and connection")]
+    Connect,
     /// The server refused the operation without exposing its reason.
     #[error("the server refused the operation")]
     Forbidden,
@@ -160,6 +163,35 @@ impl ApiClient {
         )
         .await?;
         Ok(())
+    }
+
+    /// Request deletion once; only a failed connection establishes that nothing was sent.
+    pub async fn delete_account(
+        &self,
+        access: &str,
+        body: &AccountDeletionRequest,
+    ) -> Result<AccountDeletionStatus, Error> {
+        let response = self
+            .request(Method::POST, paths::ACCOUNT_DELETION)?
+            .bearer_auth(access)
+            .json(body)
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_connect() {
+                    Error::Connect
+                } else {
+                    Error::Transport
+                }
+            })?;
+        let response = Self::check_response(response).await?;
+        let status = response.status();
+        let body: AccountDeletionResponse = response.json().await.map_err(|_| Error::Decode)?;
+        match (status, body.status) {
+            (StatusCode::OK, AccountDeletionStatus::Deleted)
+            | (StatusCode::ACCEPTED, AccountDeletionStatus::InProgress) => Ok(body.status),
+            _ => Err(Error::Decode),
+        }
     }
 
     /// Request a password-reset email without revealing whether an account exists.
@@ -349,6 +381,10 @@ impl ApiClient {
 
     async fn send(request: RequestBuilder) -> Result<Response, Error> {
         let response = request.send().await.map_err(|_| Error::Transport)?;
+        Self::check_response(response).await
+    }
+
+    async fn check_response(response: Response) -> Result<Response, Error> {
         let status = response.status();
         if status.is_success() {
             return Ok(response);
