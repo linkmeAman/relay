@@ -197,7 +197,63 @@
 > Note: These checks use lexical/structural heuristics rather than full Rust compiler AST resolution.
 
 ### (a) ARC-022 — PostgreSQL table ownership (`infrastructure/postgres/*.rs`)
-- None.
+- `server/relay-server/src/infrastructure/postgres/contact_stops.rs:164: table `contact_stops` belongs to `conversations`, written in `contact_stops.rs``
+- `server/relay-server/src/infrastructure/postgres/contact_stops.rs:199: table `contact_stops` belongs to `conversations`, written in `contact_stops.rs``
+- `server/relay-server/src/infrastructure/postgres/contact_stops.rs:272: table `contact_stops` belongs to `conversations`, written in `contact_stops.rs``
+- `server/relay-server/src/infrastructure/postgres/deletion_jobs.rs:25: write to unmapped table `deletion_jobs` in `deletion_jobs.rs``
+- `server/relay-server/src/infrastructure/postgres/deletion_jobs.rs:30: write to unmapped table `deletion_jobs` in `deletion_jobs.rs``
+- `server/relay-server/src/infrastructure/postgres/deletion_jobs.rs:35: write to unmapped table `deletion_jobs` in `deletion_jobs.rs``
+- `server/relay-server/src/infrastructure/postgres/deletion_jobs.rs:44: write to unmapped table `deletion_jobs` in `deletion_jobs.rs``
+- `server/relay-server/src/infrastructure/postgres/deletion_jobs.rs:48: write to unmapped table `deletion_jobs` in `deletion_jobs.rs``
+- `server/relay-server/src/infrastructure/postgres/push_attempts.rs:28: table `push_attempts` belongs to `outbox`, written in `push_attempts.rs``
+- `server/relay-server/src/infrastructure/postgres/taste.rs:135: write to unmapped table `taste_adult_answers` in `taste.rs``
+- `server/relay-server/src/infrastructure/postgres/taste.rs:147: write to unmapped table `taste_memberships` in `taste.rs``
+- `server/relay-server/src/infrastructure/postgres/taste.rs:164: write to unmapped table `taste_memberships` in `taste.rs``
+- `server/relay-server/src/infrastructure/postgres/taste.rs:169: write to unmapped table `taste_memberships` in `taste.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_answers.rs:81: write to unmapped table `taste_answers` in `taste_answers.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_answers.rs:83: write to unmapped table `taste_answer_revisions` in `taste_answers.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_introductions.rs:147: write to unmapped table `taste_introduction_sides` in `taste_introductions.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_introductions.rs:159: write to unmapped table `taste_matches` in `taste_introductions.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_pictures.rs:87: write to unmapped table `taste_pictures` in `taste_pictures.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_pictures.rs:107: write to unmapped table `taste_cards` in `taste_pictures.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_pictures.rs:119: write to unmapped table `taste_cards` in `taste_pictures.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:27: write to unmapped table `taste_matches` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:45: write to unmapped table `taste_introductions` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:55: write to unmapped table `taste_round_snapshot` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:64: write to unmapped table `taste_waits` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:73: write to unmapped table `taste_answer_revisions` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:82: write to unmapped table `taste_answers` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:90: write to unmapped table `taste_memberships` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:95: write to unmapped table `taste_adult_answers` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:212: write to unmapped table `taste_answers` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:218: write to unmapped table `taste_answer_revisions` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:226: write to unmapped table `taste_round_snapshot` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:233: write to unmapped table `taste_waits` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:239: write to unmapped table `taste_memberships` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:268: write to unmapped table `taste_introductions` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:275: write to unmapped table `taste_introduction_scores` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:283: write to unmapped table `taste_introduction_sides` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:298: write to unmapped table `taste_memberships` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:304: write to unmapped table `taste_adult_answers` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:406: write to unmapped table `taste_introduction_scores` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:414: write to unmapped table `taste_introduction_likes` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:422: write to unmapped table `taste_introduction_sides` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_removal.rs:430: write to unmapped table `taste_introductions` in `taste_removal.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_reports.rs:65: write to unmapped table `taste_reports` in `taste_reports.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_reports.rs:106: write to unmapped table `taste_reports` in `taste_reports.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_reports.rs:124: write to unmapped table `taste_reports` in `taste_reports.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:104: write to unmapped table `taste_rounds` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:109: write to unmapped table `taste_round_snapshot` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:185: write to unmapped table `taste_rounds` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:226: write to unmapped table `taste_rounds` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:240: write to unmapped table `taste_rounds` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:337: write to unmapped table `taste_introductions` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:343: write to unmapped table `taste_introduction_sides` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:352: write to unmapped table `taste_introduction_scores` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:361: write to unmapped table `taste_introduction_likes` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:367: write to unmapped table `taste_waits` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:370: write to unmapped table `taste_rounds` in `taste_rounds.rs``
+- `server/relay-server/src/infrastructure/postgres/taste_rounds.rs:373: write to unmapped table `taste_round_snapshot` in `taste_rounds.rs``
 
 ### (b) ARC-019 — Server module layout (`server/relay-server/src/modules/*/`)
 - None.
@@ -214,4 +270,4 @@
 ## Verified redaction probes (SEC-001)
 
 - `server/relay-server/src/telemetry/redact.rs:393` (`info!` mentions `token`) — Unit test purposefully logs a token field through RedactingMakeWriter to verify concurrent JSON log lines do not interleave.
-- `server/relay-server/tests/telemetry_redaction.rs:210` (`info!` mentions `password`) — Integration test purposefully logs synthetic secret-shaped fields through RedactingMakeWriter to verify redaction.
+- `server/relay-server/tests/telemetry_redaction.rs:212` (`info!` mentions `password`) — Integration test purposefully logs synthetic secret-shaped fields through RedactingMakeWriter to verify redaction.
