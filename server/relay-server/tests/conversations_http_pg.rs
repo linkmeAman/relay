@@ -429,10 +429,12 @@ async fn full_http_checks(
             .0,
         404
     );
+    let single_path = format!("/v1/conversations/{conversation}");
     let operations = [
         ("POST", "/v1/conversations/direct", r#"{"handle":"bob"}"#),
         ("GET", "/v1/conversations", ""),
         ("GET", history_path.as_str(), ""),
+        ("GET", single_path.as_str(), ""),
     ];
     for (method, path, body) in operations {
         assert_eq!(
@@ -856,6 +858,121 @@ async fn summary_receipt_cursors_on_open_and_list() {
     assert_eq!(status, 404);
     assert_eq!(open_deleted["code"], "not_found");
 
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn contact_state_is_scoped_to_the_caller_and_chat() {
+    use relay_server::modules::conversations::{
+        ContactStopReason::{Block, Ended},
+        ContactStopsService,
+    };
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let config =
+        DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
+    let pool = postgres::connect_pool(&config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+    let a = user(&pool, "state_a").await;
+    let b = user(&pool, "state_b").await;
+    let c = user(&pool, "state_c").await;
+    let (address, tokens, cancel, server) = setup_cursor_test_server(&pool, &[a, b]).await;
+    let stops = ContactStopsService::new(
+        PgUnitOfWork::new(pool.clone()),
+        PgConversationRepository,
+        UserService::new(PgUserRepository::new(pool.clone())),
+    );
+    let (_, ab) = request(
+        address,
+        Some(&tokens[0]),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"state_b"}"#,
+    )
+    .await;
+    let (_, ac) = request(
+        address,
+        Some(&tokens[0]),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"state_c"}"#,
+    )
+    .await;
+    let ab_id = ab["conversation"]["id"].as_str().unwrap();
+    let ac_id = ac["conversation"]["id"].as_str().unwrap();
+    let empty = serde_json::json!({"blocked_by_me":false,"ended_by_me":false,"can_block":false});
+    assert_eq!(ab["conversation"]["contact_state"], empty);
+    let path = format!("/v1/conversations/{ab_id}");
+    assert_eq!(
+        request(address, Some(&tokens[0]), "GET", &path, "").await.1["conversation"]["contact_state"],
+        empty
+    );
+    let (_, initial) = request(address, Some(&tokens[0]), "GET", "/v1/conversations", "").await;
+    assert!(
+        initial["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["contact_state"] == empty)
+    );
+    for (reason, expected) in [(Block, (true, false)), (Ended, (true, true))] {
+        assert!(stops.create(a, b, reason).await.unwrap());
+        let (_, single) = request(address, Some(&tokens[0]), "GET", &path, "").await;
+        assert_eq!(
+            single["conversation"]["contact_state"],
+            serde_json::json!({"blocked_by_me":expected.0,"ended_by_me":expected.1,"can_block":false})
+        );
+    }
+    assert!(stops.remove(a, b, Block).await.unwrap());
+    let (_, ended) = request(
+        address,
+        Some(&tokens[0]),
+        "POST",
+        "/v1/conversations/direct",
+        r#"{"handle":"state_b"}"#,
+    )
+    .await;
+    assert_eq!(
+        ended["conversation"]["contact_state"],
+        serde_json::json!({"blocked_by_me":false,"ended_by_me":true,"can_block":false})
+    );
+    assert!(stops.create(b, a, Block).await.unwrap());
+    assert!(stops.create(a, c, Block).await.unwrap());
+    let (_, list) = request(address, Some(&tokens[0]), "GET", "/v1/conversations", "").await;
+    let rows = list["conversations"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().find(|r| r["id"] == ab_id).unwrap()["contact_state"],
+        serde_json::json!({"blocked_by_me":false,"ended_by_me":true,"can_block":false})
+    );
+    assert_eq!(
+        rows.iter().find(|r| r["id"] == ac_id).unwrap()["contact_state"],
+        serde_json::json!({"blocked_by_me":true,"ended_by_me":false,"can_block":false})
+    );
+    let (_, other) = request(address, Some(&tokens[1]), "GET", &path, "").await;
+    assert_eq!(
+        other["conversation"]["contact_state"],
+        serde_json::json!({"blocked_by_me":true,"ended_by_me":false,"can_block":false})
+    );
+    assert!(stops.remove(b, a, Block).await.unwrap());
+    assert_eq!(
+        request(address, Some(&tokens[1]), "GET", &path, "").await.1["conversation"]["contact_state"],
+        empty
+    );
+    assert!(stops.remove(a, b, Ended).await.unwrap());
+    assert_eq!(
+        request(address, Some(&tokens[0]), "GET", &path, "").await.1["conversation"]["contact_state"],
+        empty
+    );
     cancel.cancel();
     server.await.unwrap().unwrap();
     pool.close().await;

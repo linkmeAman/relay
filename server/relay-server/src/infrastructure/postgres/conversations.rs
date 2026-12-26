@@ -129,6 +129,8 @@ impl PgConversationRepository {
                    own.last_read_sequence,
                    peer.last_delivered_sequence AS peer_delivered_sequence,
                    peer.last_read_sequence AS peer_read_sequence,
+                   EXISTS(SELECT 1 FROM contact_stops s WHERE s.from_user = $1 AND s.to_user = peer.user_id AND s.reason = 'block') AS "blocked_by_me!",
+                   EXISTS(SELECT 1 FROM contact_stops s WHERE s.from_user = $1 AND s.to_user = peer.user_id AND s.reason = 'ended') AS "ended_by_me!",
                    c.created_at,
                    COALESCE(latest.created_at, c.created_at) AS "activity_at!"
             FROM conversations c
@@ -165,6 +167,8 @@ impl PgConversationRepository {
                 last_read_sequence: Some(row.last_read_sequence),
                 peer_delivered_sequence: Some(row.peer_delivered_sequence),
                 peer_read_sequence: Some(row.peer_read_sequence),
+                blocked_by_me: row.blocked_by_me,
+                ended_by_me: row.ended_by_me,
                 created_at: row.created_at,
                 activity_at: row.activity_at,
             })

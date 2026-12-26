@@ -197,6 +197,62 @@ impl ChatApi for HistoryChat {
 }
 
 #[tokio::test]
+async fn contact_change_for_unknown_conversation_only_advances_cursor() {
+    use relay_protocol::{Event, EventType, SyncCaughtUp};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let conversation = test_conversation(10).id;
+    let chat = GatedChat::default();
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let (tx, incoming) = mpsc::channel(4);
+    let (hello, mut sent) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let _handle = SyncDriver::spawn(
+        FakeTransport {
+            incoming: Mutex::new(Some(incoming)),
+            hello,
+        },
+        chat.clone(),
+        account,
+        store,
+        identity(),
+        Arc::new(tokio::sync::Notify::new()),
+        cancel.clone(),
+    );
+    assert_eq!(
+        support::within("hello", sent.recv()).await,
+        Some(EventSeq(0))
+    );
+    tx.send(ServerFrame::Event(Event {
+        event_seq: EventSeq(1),
+        event_type: EventType::ContactChanged,
+        conversation_id: conversation,
+        message_id: None,
+        sequence_number: None,
+        actor_id: None,
+    }))
+    .await
+    .unwrap();
+    tx.send(ServerFrame::SyncCaughtUp {
+        request_id: None,
+        payload: SyncCaughtUp { head: EventSeq(1) },
+    })
+    .await
+    .unwrap();
+    assert_eq!(support::within("ack", sent.recv()).await, Some(EventSeq(1)));
+    assert!(chat.calls().is_empty());
+    let stored = relay_storage::Store::open(path, &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(1));
+    assert!(stored.conversations().unwrap().is_empty());
+    assert!(stored.page(conversation, None, 10).unwrap().is_empty());
+    assert_eq!(stored.receipt_cursors(conversation).unwrap(), None);
+    cancel.cancel();
+}
+
+#[tokio::test]
 async fn catch_up_live_peer_and_cancel() {
     use relay_core::chat::sync_driver::ChatChange;
     use relay_domain::SequenceNumber;
@@ -280,6 +336,10 @@ async fn catch_up_live_peer_and_cancel() {
         handle.changes.recv().await.unwrap(),
         ChatChange::MessagesChanged(conversation)
     );
+    assert_eq!(
+        handle.changes.recv().await.unwrap(),
+        ChatChange::ConversationsChanged
+    );
     let stored = relay_storage::Store::open(path.clone(), &[3; 32]).unwrap();
     assert_eq!(stored.cursor().unwrap(), EventSeq(1));
     assert_eq!(
@@ -290,10 +350,10 @@ async fn catch_up_live_peer_and_cancel() {
     incoming_tx
         .send(ServerFrame::Event(Event {
             event_seq: EventSeq(2),
-            event_type: EventType::MessageNew,
+            event_type: EventType::ContactChanged,
             conversation_id: conversation,
-            message_id: Some(live_message.id),
-            sequence_number: Some(live_message.sequence_number),
+            message_id: None,
+            sequence_number: None,
             actor_id: None,
         }))
         .await
@@ -308,12 +368,38 @@ async fn catch_up_live_peer_and_cancel() {
         handle.changes.recv().await.unwrap(),
         ChatChange::ConversationsChanged
     );
+    assert!(handle.changes.try_recv().is_err());
+    let stored = relay_storage::Store::open(path.clone(), &[3; 32]).unwrap();
+    assert_eq!(stored.cursor().unwrap(), EventSeq(2));
+    assert_eq!(stored.page(conversation, None, 10).unwrap().len(), 1);
+    drop(stored);
+    incoming_tx
+        .send(ServerFrame::Event(Event {
+            event_seq: EventSeq(3),
+            event_type: EventType::MessageNew,
+            conversation_id: conversation,
+            message_id: Some(live_message.id),
+            sequence_number: Some(live_message.sequence_number),
+            actor_id: None,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), sent.recv())
+            .await
+            .unwrap(),
+        Some(EventSeq(3))
+    );
     assert_eq!(
         handle.changes.recv().await.unwrap(),
         ChatChange::MessagesChanged(conversation)
     );
+    assert_eq!(
+        handle.changes.recv().await.unwrap(),
+        ChatChange::ConversationsChanged
+    );
     let stored = relay_storage::Store::open(path, &[3; 32]).unwrap();
-    assert_eq!(stored.cursor().unwrap(), EventSeq(2));
+    assert_eq!(stored.cursor().unwrap(), EventSeq(3));
     assert_eq!(
         stored.page(conversation, None, 10).unwrap()[0].body,
         b"live"
@@ -1025,6 +1111,7 @@ impl ChatApi for EmptyConversation {
                 last_read_sequence: None,
                 peer_delivered_sequence: None,
                 peer_read_sequence: None,
+                contact_state: None,
                 created_at: "2026-12-09T00:00:00Z".into(),
             }],
             next_cursor: None,
@@ -2137,6 +2224,7 @@ fn test_conversation(n: u8) -> ConversationSummary {
         last_read_sequence: None,
         peer_delivered_sequence: None,
         peer_read_sequence: None,
+        contact_state: None,
         created_at: "2026-12-09T00:00:00Z".into(),
     }
 }

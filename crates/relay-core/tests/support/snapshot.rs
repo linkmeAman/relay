@@ -112,6 +112,7 @@ fn conversation(n: u8) -> ConversationSummary {
         last_read_sequence: None,
         peer_delivered_sequence: None,
         peer_read_sequence: None,
+        contact_state: None,
         created_at: "2026-12-09T00:00:00Z".into(),
     }
 }

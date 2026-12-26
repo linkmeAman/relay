@@ -373,6 +373,17 @@ pub struct ConversationPeer {
     pub handle: String,
 }
 
+/// The caller's contact stops and whether new blocks are available.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactState {
+    /// The caller blocked the peer.
+    pub blocked_by_me: bool,
+    /// The caller ended the introduction.
+    pub ended_by_me: bool,
+    /// New blocks are available.
+    pub can_block: bool,
+}
+
 /// Conversation summary returned by direct-open and list endpoints (ADR-027 §6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationSummary {
@@ -393,6 +404,9 @@ pub struct ConversationSummary {
     /// Peer's read cursor in a direct conversation, when reported (`ADR-053`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_read_sequence: Option<SequenceNumber>,
+    /// Caller-only contact state, absent on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_state: Option<ContactState>,
     /// Creation time, as RFC 3339.
     pub created_at: String,
 }
@@ -838,6 +852,9 @@ mod tests {
         round_trip::<DirectConversationResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/direct_conversation_response.json"
         ));
+        round_trip::<DirectConversationResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/conversation_single_response.json"
+        ));
         round_trip::<ConversationListResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/conversation_list_response.json"
         ));
@@ -885,6 +902,13 @@ mod tests {
         let parsed_with_cursors: ConversationListResponse =
             serde_json::from_value(with_extra).unwrap();
         let summary = &parsed_with_cursors.conversations[0];
+        assert_eq!(summary.contact_state, None);
+        assert!(
+            serde_json::to_value(summary)
+                .unwrap()
+                .get("contact_state")
+                .is_none()
+        );
         assert_eq!(summary.last_read_sequence, Some(SequenceNumber(40)));
         assert_eq!(summary.peer_delivered_sequence, Some(SequenceNumber(42)));
         assert_eq!(summary.peer_read_sequence, Some(SequenceNumber(39)));
@@ -893,6 +917,7 @@ mod tests {
         let legacy_list_str =
             include_str!("../../../docs/protocol/fixtures/http/conversation_list_response.json");
         let parsed_list: ConversationListResponse = serde_json::from_str(legacy_list_str).unwrap();
+        assert_eq!(parsed_list.conversations[0].contact_state, None);
         assert_eq!(parsed_list.conversations[0].last_read_sequence, None);
         assert_eq!(parsed_list.conversations[0].peer_delivered_sequence, None);
         assert_eq!(parsed_list.conversations[0].peer_read_sequence, None);
@@ -921,6 +946,7 @@ mod tests {
             include_str!("../../../docs/protocol/fixtures/http/direct_conversation_response.json");
         let parsed_direct: DirectConversationResponse =
             serde_json::from_str(legacy_direct_str).unwrap();
+        assert_eq!(parsed_direct.conversation.contact_state, None);
         assert_eq!(parsed_direct.conversation.last_read_sequence, None);
         assert_eq!(parsed_direct.conversation.peer_delivered_sequence, None);
         assert_eq!(parsed_direct.conversation.peer_read_sequence, None);

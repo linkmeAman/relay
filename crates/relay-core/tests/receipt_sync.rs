@@ -61,6 +61,7 @@ fn summary(n: u8, last_sequence: u64, (read, delivered, peer_read): Report) -> C
         last_read_sequence: read.map(SequenceNumber),
         peer_delivered_sequence: delivered.map(SequenceNumber),
         peer_read_sequence: peer_read.map(SequenceNumber),
+        contact_state: None,
         created_at: "2026-12-09T00:00:00Z".into(),
     }
 }

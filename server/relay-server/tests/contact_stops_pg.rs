@@ -485,3 +485,69 @@ async fn deleted_unknown_and_unverified_people_get_no_stop_but_can_be_unblocked(
         .unwrap();
     assert_eq!(rows, 0);
 }
+
+#[tokio::test]
+async fn acknowledgement_over_contact_change_does_not_move_delivery() {
+    use relay_server::{
+        infrastructure::postgres::sync::PgSyncRepository,
+        modules::{
+            sync::{EventType, NewUserEvent, SyncService},
+            uow::UnitOfWork,
+        },
+    };
+    let (_container, world) = World::start().await;
+    let [owner, peer] = world.people().await;
+    let chat = world.chat(owner, peer).await;
+    world.ack(owner).await;
+    let before = world.positions(chat, owner).await;
+    assert_eq!(before, (5, 2));
+    let uow = PgUnitOfWork::new(world.pool.clone());
+    let sync = SyncService::new(uow.clone(), PgSyncRepository);
+    let mut tx = uow.begin().await.unwrap();
+    let cursor = sync
+        .append(
+            &mut tx,
+            owner.0,
+            NewUserEvent {
+                event_type: EventType::ContactChanged,
+                conversation_id: Some(chat),
+                message_id: None,
+                sequence_number: None,
+                actor_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    uow.commit(tx).await.unwrap();
+    world.send(peer, chat, 1).await;
+    let message_cursor: i64 = sqlx::query_scalar(
+        "SELECT max(event_seq) FROM user_events WHERE user_id = $1 AND conversation_id = $2 AND event_type = 'message.new'",
+    )
+    .bind(owner.0.0)
+    .bind(chat.0)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert!(u64::try_from(message_cursor).unwrap() > cursor.0);
+    // An ack that uses the latest message instead of the acknowledged cursor moves too far.
+    let ack = world
+        .receipts
+        .ack_cursor(owner.0, owner.1, cursor)
+        .await
+        .unwrap();
+    assert_eq!(ack.advanced_conversations, 0);
+    assert_eq!(ack.receipts_emitted, 0);
+    assert_eq!(world.positions(chat, owner).await, before);
+    let ack = world
+        .receipts
+        .ack_cursor(
+            owner.0,
+            owner.1,
+            EventSeq(message_cursor.try_into().unwrap()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ack.advanced_conversations, 1);
+    assert_eq!(ack.receipts_emitted, 1);
+    assert_eq!(world.positions(chat, owner).await, (before.0 + 1, before.1));
+}

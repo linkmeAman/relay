@@ -1024,6 +1024,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                         sequence_number: event.sequence_number,
                                     });
                                 }
+                                EventType::ContactChanged => {}
                                 _ => {}
                             }
                         }

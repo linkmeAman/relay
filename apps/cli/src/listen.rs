@@ -837,6 +837,7 @@ fn event_type_label(event_type: EventType) -> &'static str {
         EventType::ConversationCreated => "conversation.created",
         EventType::MessageParked => "message.parked",
         EventType::MessageRestored => "message.restored",
+        EventType::ContactChanged => "contact.changed",
         _ => "unknown",
     }
 }

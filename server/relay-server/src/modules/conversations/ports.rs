@@ -71,6 +71,11 @@ pub trait ConversationApi: Send + Sync + 'static {
         limit: usize,
         cursor: Option<super::ConversationCursor>,
     ) -> impl Future<Output = Result<super::ConversationPage, super::ConversationsError>> + Send;
+    fn summary(
+        &self,
+        caller: UserId,
+        id: ConversationId,
+    ) -> impl Future<Output = Result<ConversationSummary, super::ConversationsError>> + Send;
     fn history(
         &self,
         caller: UserId,

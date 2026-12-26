@@ -357,6 +357,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
 
     // Member rows: every conversation-scoped operation succeeds for a participant.
     let history_path = format!("/v1/conversations/{}/messages", conversation.id);
+    let single_path = format!("/v1/conversations/{}", conversation.id);
     for (method, path, body, status) in [
         (
             "POST",
@@ -366,6 +367,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
         ),
         ("GET", "/v1/conversations", "", 200),
         ("GET", history_path.as_str(), "", 200),
+        ("GET", single_path.as_str(), "", 200),
         ("GET", "/v1/devices", "", 200),
     ] {
         let (actual, response) =
@@ -376,6 +378,19 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
     assert!(list.contains(&conversation.id.0.to_string()));
     let (_, history) = http_request(address, Some(&alice_token), "GET", &history_path, "").await;
     assert!(history.contains("members only"));
+
+    let (unknown_status, unknown_body) = http_request(
+        address,
+        Some(&alice_token),
+        "GET",
+        &format!("/v1/conversations/{}", Uuid::nil()),
+        "",
+    )
+    .await;
+    let (outsider_status, outsider_body) =
+        http_request(address, Some(&outsider_token), "GET", &single_path, "").await;
+    assert_eq!((unknown_status, outsider_status), (404, 404));
+    assert_eq!(unknown_body, outsider_body);
 
     // Non-member rows: membership is re-checked even for ids a hidden UI would never send.
     let (status, body) =
@@ -432,6 +447,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
         ("POST", "/v1/conversations/direct", r#"{"handle":"bob"}"#),
         ("GET", "/v1/conversations", ""),
         ("GET", history_path.as_str(), ""),
+        ("GET", single_path.as_str(), ""),
         ("GET", "/v1/devices", ""),
         ("DELETE", &format!("/v1/devices/{}", alice_spare.0), ""),
     ];
