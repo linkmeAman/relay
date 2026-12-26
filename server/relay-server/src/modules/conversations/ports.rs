@@ -126,6 +126,14 @@ pub trait ConversationReadRepository<Tx: Send>: Send + Sync {
         user_id: UserId,
     ) -> impl Future<Output = Result<Option<SequenceNumber>, StorageError>> + Send;
 
+    /// Checks the creator's stops after locking their member row.
+    fn has_receipt_stop(
+        &self,
+        tx: &mut Tx,
+        conversation_id: ConversationId,
+        user_id: UserId,
+    ) -> impl Future<Output = Result<bool, StorageError>> + Send;
+
     /// Reads the committed `last_sequence` of a conversation without a row lock, so a paused
     /// `send` never blocks it (`BE-006`).
     fn committed_head(

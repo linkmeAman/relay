@@ -161,6 +161,10 @@ impl DeliverySnapshotRepository<PgTx> for PgDeliverySnapshotRepository {
                       AND sequence_number > r.old_delivered
                       AND sequence_number <= r.covered_seq
                       AND sender_id <> $1
+                      AND NOT EXISTS (
+                          SELECT 1 FROM contact_stops s
+                          WHERE s.from_user = $1 AND s.to_user = messages.sender_id
+                      )
                     ORDER BY sequence_number DESC
                     LIMIT 1
                 ) m ON true

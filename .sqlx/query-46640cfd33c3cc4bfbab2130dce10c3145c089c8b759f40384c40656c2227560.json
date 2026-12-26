@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                SELECT 1 FROM conversation_members peer\n                JOIN contact_stops s ON s.from_user = $2 AND s.to_user = peer.user_id\n                WHERE peer.conversation_id = $1 AND peer.user_id <> $2\n            ) AS \"stopped!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stopped!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "46640cfd33c3cc4bfbab2130dce10c3145c089c8b759f40384c40656c2227560"
+}
