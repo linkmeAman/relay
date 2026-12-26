@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
 use relay_domain::{ClientMessageId, ConversationId, DeviceId, MessageId, SequenceNumber, UserId};
 use relay_server::{
     config::DatabaseConfig,
@@ -215,10 +217,6 @@ async fn history_and_retry_survive_a_missing_sender_device() {
         ..first.clone()
     };
     let accepted_second = service.send(user, device, second).await.unwrap();
-    sqlx::query("ALTER TABLE messages ALTER COLUMN sender_device_id DROP NOT NULL")
-        .execute(&pool)
-        .await
-        .unwrap();
     sqlx::query("UPDATE messages SET parked_at = now(), sender_device_id = NULL WHERE id = $1")
         .bind(accepted.message_id.0)
         .execute(&pool)
@@ -351,11 +349,7 @@ async fn history_hides_deleted_author_body_without_parking_and_pages_across_bord
             .unwrap();
     }
 
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(bob.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, bob).await.unwrap();
     let parked_count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM messages WHERE parked_at IS NOT NULL")
             .fetch_one(&pool)

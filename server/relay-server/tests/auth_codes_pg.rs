@@ -1036,7 +1036,6 @@ async fn register_duplicate_email_verified_and_deleted_leaves_no_rows_or_mail_pg
     for (h, addr) in [
         ("new_h1", "pending.dup@example.com"),
         ("new_h2", "VERIFIED.dup@example.com"),
-        ("new_h3", "deleted.dup@example.com"),
     ] {
         let body = serde_json::json!({"handle": h, "email": addr, "password": "another password"})
             .to_string();
@@ -1051,6 +1050,22 @@ async fn register_duplicate_email_verified_and_deleted_leaves_no_rows_or_mail_pg
     assert_eq!(rows(&pool, "users").await, users_before);
     assert_eq!(rows(&pool, "email_codes").await, codes_before);
     assert_eq!(sender.messages.lock().unwrap().len(), mail_before);
+
+    // ADR-062 releases the deleted account's email for a new registration.
+    let body = serde_json::json!({"handle": "new_h3", "email": "deleted.dup@example.com", "password": "another password"}).to_string();
+    assert_eq!(
+        request(address, "POST", "/v1/auth/register", None, Some(&body))
+            .await
+            .0,
+        202
+    );
+    auth.flush_email().await;
+    assert_eq!(rows(&pool, "users").await.len(), users_before.len() + 1);
+    assert_eq!(
+        rows(&pool, "email_codes").await.len(),
+        codes_before.len() + 1
+    );
+    assert_eq!(sender.messages.lock().unwrap().len(), mail_before + 1);
 
     drain.cancel();
     server.await.unwrap().unwrap();

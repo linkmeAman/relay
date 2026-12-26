@@ -2450,7 +2450,15 @@ async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the
         assert_eq!(read, advanced(after_check));
 
         // Before the check: the withdrawal commits while the read still waits for its member row.
-        common::undelete_user(&pool, bob).await.unwrap();
+        common::undelete_user(
+            &pool,
+            bob,
+            "restored_bob",
+            "restored_bob@example.com",
+            "test hash",
+        )
+        .await
+        .unwrap();
         let dev_b = insert_device(&pool, bob).await;
         let tasks = Contenders::new();
         let (read, before) = contend(&tasks, async {
@@ -3055,7 +3063,15 @@ async fn ack_and_user_deletion_are_ordered_by_the_check_and_not_by_a_lock() {
 
     // The deletion commits while a checked ack is still open. That it can do so shows that the
     // ack holds no lock on the user row; the ack is ordered first and completes.
-    common::undelete_user(&pool, bob).await.unwrap();
+    common::undelete_user(
+        &pool,
+        bob,
+        "restored_bob",
+        "restored_bob@example.com",
+        "test hash",
+    )
+    .await
+    .unwrap();
     pause_after(
         &pool,
         "pause_ack_before_delete",

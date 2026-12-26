@@ -384,20 +384,13 @@ async fn verify_password_update_public_lookup_and_lock_active() {
     );
     // Commit, so that a claim that wrongly wrote would show below.
     uow.commit(tx).await.unwrap();
-    let row: (String, String, Option<OffsetDateTime>) =
+    let row: (String, Option<String>, Option<OffsetDateTime>) =
         sqlx::query_as("SELECT handle, password_hash, email_verified_at FROM users WHERE id = $1")
             .bind(pending_id.0)
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(
-        row,
-        (
-            pending_handle.as_str().to_owned(),
-            "$argon2id$pending".to_owned(),
-            None
-        )
-    );
+    assert_eq!(row, (pending_id.0.simple().to_string(), None, None));
 
     // Verify lock_active acquires a FOR NO KEY UPDATE row lock blocking concurrent lock_active
     // until commit while allowing foreign-key KEY SHARE inserts without waiting.
@@ -536,12 +529,11 @@ async fn email_lookup_skips_deleted_user_while_live_lookups_stay_unchanged() {
     }
     uow.commit(tx).await.unwrap();
 
-    sqlx::query("UPDATE users SET deleted_at = $2 WHERE id = ANY($1)")
-        .bind(&[del_pending_id.0, del_verified_id.0][..])
-        .bind(verified_at)
-        .execute(&pool)
-        .await
-        .unwrap();
+    for id in [del_pending_id, del_verified_id] {
+        common::delete_user_at(&pool, id, verified_at)
+            .await
+            .unwrap();
+    }
 
     // Deleted accounts are skipped by email, handle, public handle, and profile lookups.
     for email in [

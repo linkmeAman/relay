@@ -964,7 +964,7 @@ async fn migration_preserves_identity_and_codes() {
             .unwrap();
 
     // Run 0006 forward.
-    postgres::MIGRATOR.run(&pool).await.unwrap();
+    migrator_through(6).run(&pool).await.unwrap();
 
     let after_users: Vec<String> =
         sqlx::query_scalar("SELECT row_to_json(t)::text FROM users t ORDER BY t.id")
@@ -2002,4 +2002,161 @@ async fn contact_stops_migration_enforces_constraints_and_upgrades_from_0009() {
     seed_v0_2_0_rows(&pool, "bob_stops_n1").await;
     assert_eq!(v0_2_0_rows(&pool).await.len(), 2 * before.len());
     pool.close().await;
+}
+
+#[tokio::test]
+async fn upgrade_0010_deleted_user() {
+    let (_container, pool) = start_postgres().await;
+    migrator_through(10).run(&pool).await.unwrap();
+    let deleted = Uuid::now_v7();
+    let live = Uuid::now_v7();
+    let device = Uuid::now_v7();
+    let conversation = Uuid::now_v7();
+    let message = Uuid::now_v7();
+    sqlx::query("INSERT INTO users (id, handle, email, password_hash, email_verified_at, deleted_at) VALUES ($1, 'old_deleted', 'deleted@example.com', 'hash', now(), now()), ($2, 'live_user', 'live@example.com', 'live_hash', now(), NULL)")
+        .bind(deleted).bind(live).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")
+        .bind(device)
+        .bind(deleted)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO conversations (id, kind, direct_key) VALUES ($1, 'direct', 'upgrade')",
+    )
+    .bind(conversation)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2), ($1, $3)",
+    )
+    .bind(conversation)
+    .bind(deleted)
+    .bind(live)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO messages (id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body) VALUES ($1, $2, 1, $3, $4, $5, 'text/plain', '\\x6869')")
+        .bind(message).bind(conversation).bind(deleted).bind(device).bind(Uuid::now_v7()).execute(&pool).await.unwrap();
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    let row: (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<time::OffsetDateTime>,
+    ) = sqlx::query_as(
+        "SELECT handle, email, password_hash, email_verified_at FROM users WHERE id = $1",
+    )
+    .bind(deleted)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, (deleted.simple().to_string(), None, None, None));
+    let live_row: (String, String, String) =
+        sqlx::query_as("SELECT handle, email, password_hash FROM users WHERE id = $1")
+            .bind(live)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        live_row,
+        (
+            "live_user".into(),
+            "live@example.com".into(),
+            "live_hash".into()
+        )
+    );
+    let history: (Uuid, Uuid, Uuid) =
+        sqlx::query_as("SELECT id, sender_id, sender_device_id FROM messages WHERE id = $1")
+            .bind(message)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(history, (message, deleted, device));
+    let members: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM conversation_members WHERE conversation_id = $1")
+            .bind(conversation)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(members, 2);
+}
+
+#[tokio::test]
+async fn credential_and_device_constraints() {
+    let (_container, pool) = start_postgres().await;
+    postgres::MIGRATOR.run(&pool).await.unwrap();
+    for (table, column) in [
+        ("users", "email"),
+        ("users", "password_hash"),
+        ("messages", "sender_device_id"),
+    ] {
+        assert_eq!(column_meta(&pool, table, column).await.1, "YES");
+    }
+    for deleted in [false, true] {
+        for has_email in [false, true] {
+            for has_hash in [false, true] {
+                let id = Uuid::now_v7();
+                let result = sqlx::query("INSERT INTO users (id, handle, email, password_hash, deleted_at) VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() ELSE NULL END)")
+                    .bind(id).bind(id.simple().to_string())
+                    .bind(has_email.then(|| format!("{id}@example.com")))
+                    .bind(has_hash.then_some("hash")).bind(deleted).execute(&pool).await;
+                if (deleted && !has_email && !has_hash) || (!deleted && has_email && has_hash) {
+                    result.unwrap();
+                } else {
+                    let err = result.unwrap_err();
+                    assert_eq!(
+                        err.as_database_error().unwrap().constraint(),
+                        Some("users_deleted_credentials_check")
+                    );
+                }
+            }
+        }
+    }
+    let user = Uuid::now_v7();
+    let device = Uuid::now_v7();
+    let conversation = Uuid::now_v7();
+    sqlx::query("INSERT INTO users (id, handle, email, password_hash) VALUES ($1, 'device_user', 'device@example.com', 'hash')").bind(user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'ios')")
+        .bind(device)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO conversations (id, kind, direct_key) VALUES ($1, 'direct', 'constraint')",
+    )
+    .bind(conversation)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (sender_device, parked, expected) in [
+        (Some(device), false, None),
+        (Some(device), true, None),
+        (None, true, None),
+        (None, false, Some("messages_parked_device_check")),
+        (
+            Some(Uuid::now_v7()),
+            true,
+            Some("messages_sender_device_id_fkey"),
+        ),
+    ] {
+        let result = sqlx::query("INSERT INTO messages (id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, parked_at) VALUES ($1, $2, $3, $4, $5, $6, 'text/plain', CASE WHEN $7 THEN now() ELSE NULL END)")
+            .bind(Uuid::now_v7()).bind(conversation).bind(i64::from(parked) + if sender_device.is_none() { 10 } else { 20 } + if sender_device == Some(device) { 0 } else { 100 })
+            .bind(user).bind(sender_device).bind(Uuid::now_v7()).bind(parked).execute(&pool).await;
+        match expected {
+            Some(name) => assert_eq!(
+                result
+                    .unwrap_err()
+                    .as_database_error()
+                    .unwrap()
+                    .constraint(),
+                Some(name)
+            ),
+            None => {
+                result.unwrap();
+            }
+        }
+    }
 }
