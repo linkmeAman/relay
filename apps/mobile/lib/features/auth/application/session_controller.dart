@@ -22,8 +22,7 @@ class SessionController extends Notifier<SessionState> {
   /// instead (`design/13` §1).
   static const Duration restoreTimeout = Duration(seconds: 10);
 
-  /// How long a sign-out waits in all for the engine to end its own session
-  /// before it stops the engine. Longer than the engine waits for its database.
+  /// How long a sign-out waits for the engine to end its own session.
   static const Duration engineSignOutLimit = Duration(seconds: 3);
 
   // Sign-out waits for an account request of up to three 10-second calls;
@@ -568,9 +567,7 @@ class SessionController extends Notifier<SessionState> {
         final generation = _clearGeneration;
         await _clearSession();
         if (generation == _clearGeneration) _clearOwed = false;
-        if (ref.mounted &&
-            run == _restoreRun &&
-            state.status == SessionStatus.signedOut) {
+        if (ref.mounted && state.status == SessionStatus.signedOut) {
           state = state.copyWith(credentialsNotCleared: false);
         }
       });
@@ -686,7 +683,6 @@ class SessionController extends Notifier<SessionState> {
         await (_engineEnding ??= _endEngineSession(
           engine,
           sessionId,
-          run,
         ).whenComplete(() => _engineEnding = null));
       }
       var credentialsNotCleared = false;
@@ -728,8 +724,8 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
-  /// Lets the engine end its own session, or stops it when that has not
-  /// happened within [engineSignOutLimit]. Never throws.
+  /// Lets the engine end its own session, or clears storage before stopping it
+  /// after [engineSignOutLimit] and up to [restoreTimeout] more. Never throws.
   ///
   /// The engine tells the server afterwards. Nobody waits for that here, but the
   /// engine takes the next sign-in only after it: at most 30 s, three requests
@@ -739,11 +735,7 @@ class SessionController extends Notifier<SessionState> {
   /// with the engine when it returns its future, and the stop ends it.
   ///
   /// [meant] is the session to end when the engine can't say which one it holds.
-  Future<void> _endEngineSession(
-    EngineService? engine,
-    String? meant,
-    int run,
-  ) async {
+  Future<void> _endEngineSession(EngineService? engine, String? meant) async {
     final answered = Completer<void>();
     void answer() {
       if (!answered.isCompleted) answered.complete();
@@ -786,7 +778,12 @@ class SessionController extends Notifier<SessionState> {
       unawaited(signedOut?.cancel());
     }
     try {
-      await _commitStorage(run, _clearSession).timeout(restoreTimeout);
+      // Clear before a stuck stop, and again later for any late engine write.
+      await _enqueueStorage(() async {
+        if (_signOutRun != null && _signOutRun == _restoreRun) {
+          await _clearSession();
+        }
+      }).timeout(restoreTimeout);
     } on Object catch (error) {
       debugPrint(
         'SessionController.logout: early clearSession failed (${error.runtimeType})',

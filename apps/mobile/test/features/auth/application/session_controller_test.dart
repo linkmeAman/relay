@@ -2495,6 +2495,32 @@ void _sessionStorageRegressions() {
 void _earlyClearTests() {
   const url = 'http://127.0.0.1:8080';
 
+  testWidgets('second sign-out still clears before the engine stops', (
+    tester,
+  ) async {
+    final store = _NoticeStore()
+      ..session = sampleSession()
+      ..serverUrl = url;
+    final engine = _ObservedEndEngine(store);
+    addTearDown(engine.dispose);
+    final auth = FakeAuthRepository()
+      ..engineIdentity = sampleSession().identity
+      ..engineSignOutGate = Completer<void>()
+      ..failures['logout'] = failure(RelayErrorCode.network);
+    final container = _container(auth, store, engine: engine);
+    final controller = container.read(sessionControllerProvider.notifier);
+    unawaited(controller.logout());
+    await tester.pump();
+    expect(auth.engineSignOutCalls, 1);
+    unawaited(controller.logout());
+    await tester.pump();
+    await tester.pump(SessionController.engineSignOutLimit);
+    expect(engine.ends, 1);
+    expect(engine.sessionAtEnd, isNull);
+    auth.engineSignOutGate!.complete();
+    await tester.pump();
+  });
+
   for (final mode in ['success', 'hang', 'fail', 'rotation', 'normal']) {
     testWidgets('sign-out $mode clears credentials around engine stop', (
       tester,
@@ -2583,6 +2609,103 @@ void _earlyClearTests() {
 void _clearNoticeTests() {
   const url = 'http://127.0.0.1:8080';
   const limit = SessionController.clearNoticeLimit;
+
+  testWidgets('late clear removes notice during a failed newer login', (
+    tester,
+  ) async {
+    final auth = FakeAuthRepository();
+    final store = _NoticeStore()
+      ..session = sampleSession()
+      ..serverUrl = url;
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+    final clear = store.clearGate = Completer<void>();
+    unawaited(controller.logout());
+    await tester.pump();
+    await tester.pump(limit);
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isTrue,
+    );
+    auth.loginGate = Completer<void>();
+    auth.failures['login'] = failure(RelayErrorCode.invalidCredentials);
+    final login = controller.login(
+      serverUrl: url,
+      handle: 'new',
+      password: 'wrong',
+    );
+    await tester.pump();
+    clear.complete();
+    await tester.pump();
+    expect(store.session, isNull);
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isFalse,
+    );
+    auth.loginGate!.complete();
+    await tester.pump();
+    expect(await login, isFalse);
+    expect(
+      container.read(sessionControllerProvider).credentialsNotCleared,
+      isFalse,
+    );
+  });
+
+  testWidgets('dispose cancels a pending clear notice timer', (tester) async {
+    final store = _NoticeStore()
+      ..session = sampleSession()
+      ..serverUrl = url;
+    final container = _container(FakeAuthRepository(), store);
+    store.clearGate = Completer<void>();
+    unawaited(container.read(sessionControllerProvider.notifier).logout());
+    await tester.pump();
+    container.dispose();
+  });
+
+  testWidgets('failed owed clear reports notice during restore failure', (
+    tester,
+  ) async {
+    final auth = FakeAuthRepository()
+      ..failures['restore'] = failure(RelayErrorCode.network);
+    final store = _NoticeStore()
+      ..session = sampleSession()
+      ..serverUrl = url;
+    final container = _container(auth, store);
+    final controller = container.read(sessionControllerProvider.notifier);
+    await controller.restore();
+    expect(
+      container.read(sessionControllerProvider).status,
+      SessionStatus.restoreFailed,
+    );
+    auth.logoutGate = Completer<void>();
+    unawaited(controller.logout());
+    await tester.pump();
+    auth.loginGate = Completer<void>();
+    final login = controller.login(
+      serverUrl: url,
+      handle: 'new',
+      password: 'password',
+    );
+    await tester.pump();
+    final clear = store.clearGate = Completer<void>();
+    var noticedWhileRestoreFailed = false;
+    container.listen(sessionControllerProvider, (previous, next) {
+      if (next.status == SessionStatus.restoreFailed &&
+          next.credentialsNotCleared) {
+        noticedWhileRestoreFailed = true;
+      }
+    });
+    final restore = controller.restore();
+    await tester.pump();
+    clear.completeError(StateError('clear failed'));
+    await tester.pump();
+    await restore;
+    expect(noticedWhileRestoreFailed, isTrue);
+    auth.logoutGate!.complete();
+    auth.loginGate!.complete();
+    await tester.pump();
+    expect(await login, isFalse);
+  });
 
   for (final fails in [false, true]) {
     testWidgets('slow sign-out clear ${fails ? 'fails' : 'succeeds'}', (
