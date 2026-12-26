@@ -10,6 +10,8 @@ pub enum Error {
     Size,
     #[error("invalid counts")]
     InvalidCount,
+    #[error("allowed relation is asymmetric")]
+    Asymmetric,
     #[error("arithmetic overflow")]
     Overflow,
 }
@@ -272,3 +274,9 @@ impl SplitMix64 {
 
 #[cfg(test)]
 mod tests;
+
+pub mod pairing;
+pub mod round;
+
+#[cfg(test)]
+mod round_tests;
