@@ -196,11 +196,16 @@ impl SyncReceiptRepository<PgTx> for PgSyncRepository {
         tx: &mut PgTx,
         user: UserId,
         count: u64,
-    ) -> Result<EventSeq, SyncError> {
+    ) -> Result<Option<EventSeq>, SyncError> {
         if count == 0 {
             return Err(SyncError::Storage(StorageError));
         }
         let delta = i64::try_from(count).map_err(|_| SyncError::Storage(StorageError))?;
+        use sqlx::Acquire;
+        let mut savepoint = tx
+            .begin()
+            .await
+            .map_err(storage_error("sync.receipt_savepoint"))?;
         let seq = sqlx::query_scalar!(
             r#"
             INSERT INTO user_event_counters (user_id, last_event_seq)
@@ -212,12 +217,29 @@ impl SyncReceiptRepository<PgTx> for PgSyncRepository {
             user.0,
             delta,
         )
-        .fetch_one(&mut **tx)
+        .fetch_one(&mut *savepoint)
         .await
         .map_err(storage_error("sync.reserve_event_seqs"))?;
 
+        let live =
+            sqlx::query_scalar!("SELECT deleted_at IS NULL FROM users WHERE id = $1", user.0)
+                .fetch_one(&mut *savepoint)
+                .await
+                .map_err(storage_error("sync.receipt_recipient"))?;
+        if !live.unwrap_or(false) {
+            savepoint
+                .rollback()
+                .await
+                .map_err(storage_error("sync.receipt_rollback"))?;
+            return Ok(None);
+        }
+        savepoint
+            .commit()
+            .await
+            .map_err(storage_error("sync.receipt_release"))?;
+
         u64::try_from(seq)
-            .map(EventSeq)
+            .map(|seq| Some(EventSeq(seq)))
             .map_err(|_| SyncError::Storage(StorageError))
     }
 }

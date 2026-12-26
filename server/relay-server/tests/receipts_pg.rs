@@ -24,13 +24,14 @@ use relay_server::{
         outbox::PgOutboxWriter,
         ports::{PgAuthPorts, PgMessagingPorts, PgReceiptsPorts},
         sync::PgSyncRepository,
+        users::PgUserRepository,
     },
     modules::{
         auth::{
             AuthService, AuthServiceError, PasswordHasherPool, SessionKicker, TokenKeyring,
             email::{EmailError, EmailSender, OutgoingEmail},
         },
-        conversations::AdvancingMember,
+        conversations::{AdvancingMember, ContactStopReason, ContactStopsService},
         devices::{InactiveCause, Platform},
         messaging::{ContentType, MessageBody, MessagingService, SendCommand},
         receipts::{
@@ -39,7 +40,7 @@ use relay_server::{
         },
         sync::{RESET_THRESHOLD, SyncService},
         uow::StorageError,
-        users::{Email, Handle, Password},
+        users::{Email, Handle, Password, UserService},
     },
 };
 use sqlx::{PgPool, migrate::Migrator};
@@ -2181,18 +2182,592 @@ async fn read_covers_own_and_parked_messages_and_a_deleted_peer() {
     send_n(&pool, bob, dev_b, conv, 1).await;
     assert_eq!(wake_heads_since(&pool, alice, outbox_before).await.len(), 1);
     common::delete_user(&pool, alice).await.unwrap();
+    let events_before = read_events_for(&pool, alice).await;
+    let counter_before: i64 =
+        sqlx::query_scalar("SELECT last_event_seq FROM user_event_counters WHERE user_id = $1")
+            .bind(alice.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let outbox_before = max_outbox_id(&pool).await;
     assert_eq!(
         svc.mark_read(bob, dev_b, conv, SequenceNumber(3)).await,
         advanced(3)
     );
+    // ADR-062: deleted recipients get no new receipt, counter increment or wake.
+    assert_eq!(read_events_for(&pool, alice).await, events_before);
+    let counter_after: i64 =
+        sqlx::query_scalar("SELECT last_event_seq FROM user_event_counters WHERE user_id = $1")
+            .bind(alice.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(counter_after, counter_before);
+    assert!(
+        wake_heads_since(&pool, alice, outbox_before)
+            .await
+            .is_empty()
+    );
     assert_eq!(
-        read_events_for(&pool, alice).await.last().unwrap(),
+        read_events_for(&pool, bob).await.last().unwrap(),
         &(conv.0, None, 3, Some(bob.0))
     );
-    assert_eq!(wake_heads_since(&pool, alice, outbox_before).await.len(), 1);
 
     pool.close().await;
+}
+
+#[tokio::test]
+async fn read_and_ack_deleted_recipient() {
+    let (_container, pool) = setup_db().await;
+    let (alice, bob) = insert_ordered_pair(&pool).await;
+    let dev_a = insert_device(&pool, alice).await;
+    let dev_b = insert_device(&pool, bob).await;
+    let conv = create_direct_chat(&pool, alice, bob).await;
+    send_n(&pool, alice, dev_a, conv, 1).await;
+    let head: i64 =
+        sqlx::query_scalar("SELECT last_event_seq FROM user_event_counters WHERE user_id = $1")
+            .bind(bob.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let before: i64 =
+        sqlx::query_scalar("SELECT last_event_seq FROM user_event_counters WHERE user_id = $1")
+            .bind(alice.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    common::delete_user(&pool, alice).await.unwrap();
+    let outbox_before = max_outbox_id(&pool).await;
+    let svc = receipts_service(pool.clone());
+    let ack = svc
+        .ack_cursor(bob, dev_b, EventSeq(head as u64))
+        .await
+        .unwrap();
+    assert_eq!(ack.receipts_emitted, 0);
+    assert_eq!(member_delivered_seq(&pool, conv, bob).await, 1);
+    assert_eq!(
+        svc.mark_read(bob, dev_b, conv, SequenceNumber(1)).await,
+        advanced(1)
+    );
+    assert!(delivered_events_for(&pool, alice).await.is_empty());
+    assert!(read_events_for(&pool, alice).await.is_empty());
+    assert_eq!(read_events_for(&pool, bob).await.len(), 1);
+    let after: i64 =
+        sqlx::query_scalar("SELECT last_event_seq FROM user_event_counters WHERE user_id = $1")
+            .bind(alice.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(before, after);
+    assert!(
+        wake_heads_since(&pool, alice, outbox_before)
+            .await
+            .is_empty()
+    );
+    assert_no_event_gaps(&pool, bob).await;
+    pool.close().await;
+}
+
+async fn race_receipt(
+    svc: Arc<ReceiptsService<PgReceiptsPorts>>,
+    ack: bool,
+    caller: UserId,
+    device: DeviceId,
+    conv: ConversationId,
+    seq: u64,
+) {
+    if ack {
+        svc.ack_cursor(caller, device, EventSeq(seq)).await.unwrap();
+    } else {
+        assert_eq!(
+            svc.mark_read(caller, device, conv, SequenceNumber(seq))
+                .await,
+            advanced(seq)
+        );
+    }
+}
+
+async fn counter_and_events(
+    pool: &PgPool,
+    user: UserId,
+) -> (Option<(i64, i64)>, Vec<(i64, String, i64)>) {
+    let counter = sqlx::query_as(
+        "SELECT last_event_seq, pruned_before_seq FROM user_event_counters WHERE user_id = $1",
+    )
+    .bind(user.0)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    (counter, event_log(pool, user).await)
+}
+
+async fn assert_no_event_gaps(pool: &PgPool, user: UserId) {
+    let seqs: Vec<i64> = sqlx::query_scalar(
+        "SELECT event_seq FROM user_events WHERE user_id = $1 ORDER BY event_seq",
+    )
+    .bind(user.0)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    for (index, seq) in seqs.iter().enumerate() {
+        assert_eq!(*seq, i64::try_from(index + 1).unwrap());
+    }
+    let head: i64 =
+        sqlx::query_scalar("SELECT last_event_seq FROM user_event_counters WHERE user_id = $1")
+            .bind(user.0)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(head, i64::try_from(seqs.len()).unwrap());
+}
+
+#[tokio::test]
+async fn receipt_vs_delete_both_orders() {
+    for ack in [false, true] {
+        let (_container, pool) = setup_db().await;
+        let (alice, bob) = insert_ordered_pair(&pool).await;
+        let dev_a = insert_device(&pool, alice).await;
+        let dev_b = insert_device(&pool, bob).await;
+        let conv = create_direct_chat(&pool, alice, bob).await;
+        send_n(&pool, alice, dev_a, conv, 2).await;
+        let svc = receipts_service(pool.clone());
+
+        // The receipt holds Alice's counter before deletion attempts to acquire it.
+        pause_after(
+            &pool,
+            "pause_receipt_delete",
+            "UPDATE",
+            "user_event_counters",
+            &format!("NEW.user_id = '{}'::uuid", alice.0),
+            91201,
+        )
+        .await;
+        let tasks = Contenders::new();
+        contend(&tasks, async {
+            let barrier = hold_advisory(&pool, 91201).await;
+            let read = tasks.spawn({
+                let svc = Arc::clone(&svc);
+                async move { race_receipt(svc, ack, bob, dev_b, conv, 1).await }
+            });
+            wait_for_wait_event_count(&pool, "advisory", 1).await;
+            let deletion = tasks.spawn({
+                let pool = pool.clone();
+                async move {
+                    let mut tx = pool.begin().await.unwrap();
+                    sqlx::query("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
+                        .bind(alice.0)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .unwrap();
+                    sqlx::query(
+                        "SELECT user_id FROM user_event_counters WHERE user_id = $1 FOR UPDATE",
+                    )
+                    .bind(alice.0)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                    common::delete_user(&mut *tx, alice).await.unwrap();
+                    tx.commit().await.unwrap();
+                }
+            });
+            wait_for_wait_event_count(&pool, "transactionid", 1).await;
+            barrier.commit().await.unwrap();
+            within_deadline("receipt", read).await.unwrap();
+            within_deadline("deletion", deletion).await.unwrap();
+        })
+        .await;
+        assert_eq!(event_log(&pool, alice).await.len(), 3);
+        pool.close().await;
+
+        let (_container, pool) = setup_db().await;
+        let (alice, bob) = insert_ordered_pair(&pool).await;
+        let dev_a = insert_device(&pool, alice).await;
+        let dev_b = insert_device(&pool, bob).await;
+        let conv = create_direct_chat(&pool, alice, bob).await;
+        send_n(&pool, alice, dev_a, conv, 2).await;
+        let svc = receipts_service(pool.clone());
+
+        // Deletion holds the counter and commits before the waiting receipt reads the tombstone.
+        let mut deletion = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(alice.0)
+            .fetch_one(&mut *deletion)
+            .await
+            .unwrap();
+        sqlx::query("SELECT user_id FROM user_event_counters WHERE user_id = $1 FOR UPDATE")
+            .bind(alice.0)
+            .fetch_one(&mut *deletion)
+            .await
+            .unwrap();
+        common::delete_user(&mut *deletion, alice).await.unwrap();
+        let before = counter_and_events(&pool, alice).await;
+        let outbox_before = max_outbox_id(&pool).await;
+        let read = tokio::spawn({
+            let svc = Arc::clone(&svc);
+            async move { race_receipt(svc, ack, bob, dev_b, conv, 2).await }
+        });
+        wait_for_wait_event_count(&pool, "transactionid", 1).await;
+        deletion.commit().await.unwrap();
+        within_deadline("receipt after deletion", read)
+            .await
+            .unwrap();
+        assert_eq!(counter_and_events(&pool, alice).await, before);
+        assert!(
+            wake_heads_since(&pool, alice, outbox_before)
+                .await
+                .is_empty()
+        );
+        assert_no_event_gaps(&pool, bob).await;
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn receipt_vs_removal_both_orders() {
+    for ack in [false, true] {
+        for absent in [false, true] {
+            let (_container, pool) = setup_db().await;
+            let (alice, bob) = insert_ordered_pair(&pool).await;
+            let dev_a = insert_device(&pool, alice).await;
+            let dev_b = insert_device(&pool, bob).await;
+            let conv = create_direct_chat(&pool, alice, bob).await;
+            send_n(&pool, alice, dev_a, conv, 1).await;
+            common::delete_user(&pool, alice).await.unwrap();
+            if absent {
+                sqlx::query("DELETE FROM user_events WHERE user_id = $1")
+                    .bind(alice.0)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("DELETE FROM user_event_counters WHERE user_id = $1")
+                    .bind(alice.0)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            // Stop at the member update, before the receipt acquires a counter.
+            pause_after(
+                &pool,
+                "pause_before_removal",
+                "UPDATE",
+                "conversation_members",
+                &format!("NEW.user_id = '{}'::uuid", bob.0),
+                91202,
+            )
+            .await;
+            let svc = receipts_service(pool.clone());
+            let tasks = Contenders::new();
+            contend(&tasks, async {
+                let barrier = hold_advisory(&pool, 91202).await;
+                let read = tasks.spawn({
+                    let svc = Arc::clone(&svc);
+                    async move { race_receipt(svc, ack, bob, dev_b, conv, 1).await }
+                });
+                wait_for_wait_event_count(&pool, "advisory", 1).await;
+                let mut removal = pool.begin().await.unwrap();
+                sqlx::query("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
+                    .bind(alice.0)
+                    .fetch_one(&mut *removal)
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "SELECT user_id FROM user_event_counters WHERE user_id = $1 FOR UPDATE",
+                )
+                .bind(alice.0)
+                .fetch_optional(&mut *removal)
+                .await
+                .unwrap();
+                sqlx::query("DELETE FROM user_events WHERE user_id = $1")
+                    .bind(alice.0)
+                    .execute(&mut *removal)
+                    .await
+                    .unwrap();
+                sqlx::query("DELETE FROM user_event_counters WHERE user_id = $1")
+                    .bind(alice.0)
+                    .execute(&mut *removal)
+                    .await
+                    .unwrap();
+                removal.commit().await.unwrap();
+                let before = max_outbox_id(&pool).await;
+                barrier.commit().await.unwrap();
+                within_deadline("receipt after removal", read)
+                    .await
+                    .unwrap();
+                assert!(event_log(&pool, alice).await.is_empty());
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM user_event_counters WHERE user_id = $1)",
+                )
+                .bind(alice.0)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert!(!exists);
+                assert!(wake_heads_since(&pool, alice, before).await.is_empty());
+            })
+            .await;
+            assert_no_event_gaps(&pool, bob).await;
+            pool.close().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn removal_waits_for_receipt_counter() {
+    for ack in [false, true] {
+        let (_container, pool) = setup_db().await;
+        let (alice, bob) = insert_ordered_pair(&pool).await;
+        let dev_a = insert_device(&pool, alice).await;
+        let dev_b = insert_device(&pool, bob).await;
+        let conv = create_direct_chat(&pool, alice, bob).await;
+        send_n(&pool, alice, dev_a, conv, 1).await;
+        common::delete_user(&pool, alice).await.unwrap();
+        pause_after(
+            &pool,
+            "pause_counter_removal",
+            "UPDATE",
+            "user_event_counters",
+            &format!("NEW.user_id = '{}'::uuid", alice.0),
+            91203,
+        )
+        .await;
+        let outbox_before = max_outbox_id(&pool).await;
+        let svc = receipts_service(pool.clone());
+        let tasks = Contenders::new();
+        contend(&tasks, async {
+            let barrier = hold_advisory(&pool, 91203).await;
+            let read = tasks.spawn({
+                let svc = Arc::clone(&svc);
+                async move { race_receipt(svc, ack, bob, dev_b, conv, 1).await }
+            });
+            wait_for_wait_event_count(&pool, "advisory", 1).await;
+            let removal = tasks.spawn({
+                let pool = pool.clone();
+                async move {
+                    let mut tx = pool.begin().await.unwrap();
+                    sqlx::query("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
+                        .bind(alice.0)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .unwrap();
+                    sqlx::query(
+                        "SELECT user_id FROM user_event_counters WHERE user_id = $1 FOR UPDATE",
+                    )
+                    .bind(alice.0)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                    sqlx::query("DELETE FROM user_events WHERE user_id = $1")
+                        .bind(alice.0)
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                    sqlx::query("DELETE FROM user_event_counters WHERE user_id = $1")
+                        .bind(alice.0)
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                    tx.commit().await.unwrap();
+                }
+            });
+            wait_for_wait_event_count(&pool, "transactionid", 1).await;
+            barrier.commit().await.unwrap();
+            within_deadline("receipt before removal", read)
+                .await
+                .unwrap();
+            within_deadline("removal", removal).await.unwrap();
+        })
+        .await;
+        assert!(read_events_for(&pool, alice).await.is_empty());
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user_event_counters WHERE user_id = $1)",
+        )
+        .bind(alice.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!exists);
+        assert!(event_log(&pool, alice).await.is_empty());
+        assert!(
+            wake_heads_since(&pool, alice, outbox_before)
+                .await
+                .is_empty()
+        );
+        assert_no_event_gaps(&pool, bob).await;
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn receipt_waits_for_deletion_creating_counter() {
+    for ack in [false, true] {
+        let (_container, pool) = setup_db().await;
+        let (alice, bob) = insert_ordered_pair(&pool).await;
+        let dev_a = insert_device(&pool, alice).await;
+        let dev_b = insert_device(&pool, bob).await;
+        let conv = create_direct_chat(&pool, alice, bob).await;
+        send_n(&pool, alice, dev_a, conv, 1).await;
+        sqlx::query("DELETE FROM user_events WHERE user_id = $1")
+            .bind(alice.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM user_event_counters WHERE user_id = $1")
+            .bind(alice.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let outbox_before = max_outbox_id(&pool).await;
+        let mut deletion = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(alice.0)
+            .fetch_one(&mut *deletion)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO user_event_counters (user_id) VALUES ($1)")
+            .bind(alice.0)
+            .execute(&mut *deletion)
+            .await
+            .unwrap();
+        common::delete_user(&mut *deletion, alice).await.unwrap();
+        let receipt = tokio::spawn({
+            let svc = receipts_service(pool.clone());
+            async move { race_receipt(svc, ack, bob, dev_b, conv, 1).await }
+        });
+        wait_for_wait_event_count(&pool, "transactionid", 1).await;
+        deletion.commit().await.unwrap();
+        within_deadline("receipt after counter creation", receipt)
+            .await
+            .unwrap();
+        assert_eq!(
+            counter_and_events(&pool, alice).await,
+            (Some((0, 0)), vec![])
+        );
+        assert!(
+            wake_heads_since(&pool, alice, outbox_before)
+                .await
+                .is_empty()
+        );
+        assert_no_event_gaps(&pool, bob).await;
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn receipt_lock_cycles() {
+    for ack in [false, true] {
+        for reverse in [false, true] {
+            for opponent in ["send", "stop", "delete", "remove"] {
+                let (_container, pool) = setup_db().await;
+                let (alice, bob) = insert_ordered_pair(&pool).await;
+                let carol = insert_user(&pool, "cycles_carol").await;
+                let (sender, caller) = if reverse { (bob, alice) } else { (alice, bob) };
+                let sender_device = insert_device(&pool, sender).await;
+                let caller_device = insert_device(&pool, caller).await;
+                let carol_device = insert_device(&pool, carol).await;
+                let chat = create_direct_chat(&pool, sender, caller).await;
+                let other_chat = create_direct_chat(&pool, carol, caller).await;
+                send_n(&pool, sender, sender_device, chat, 1).await;
+                send_n(&pool, carol, carol_device, other_chat, 1).await;
+                let head: i64 = sqlx::query_scalar(
+                    "SELECT last_event_seq FROM user_event_counters WHERE user_id = $1",
+                )
+                .bind(caller.0)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if opponent == "remove" {
+                    common::delete_user(&pool, sender).await.unwrap();
+                }
+                let outbox_before = max_outbox_id(&pool).await;
+                pause_after(
+                    &pool,
+                    "pause_cycle",
+                    "UPDATE",
+                    "user_event_counters",
+                    &format!("NEW.user_id = '{}'::uuid", sender.0),
+                    91204,
+                )
+                .await;
+                let tasks = Contenders::new();
+                contend(&tasks, async {
+                    let barrier = hold_advisory(&pool, 91204).await;
+                    let receipt = tasks.spawn({
+                        let svc = receipts_service(pool.clone());
+                        async move {
+                            if ack {
+                                svc.ack_cursor(caller, caller_device, EventSeq(head as u64)).await.unwrap();
+                            } else {
+                                assert_eq!(svc.mark_read(caller, caller_device, chat, SequenceNumber(1)).await, advanced(1));
+                            }
+                        }
+                    });
+                    wait_for_wait_event_count(&pool, "advisory", 1).await;
+                    let other = tasks.spawn({
+                        let pool = pool.clone();
+                        async move {
+                            match opponent {
+                                "send" => {
+                                    messaging_service(pool.clone()).send(sender, sender_device, send_cmd(chat)).await.unwrap();
+                                }
+                                "stop" => {
+                                    let stops = ContactStopsService::new(
+                                        PgUnitOfWork::new(pool.clone()), PgConversationRepository,
+                                        UserService::new(PgUserRepository::new(pool.clone())),
+                                        SyncService::new(PgUnitOfWork::new(pool.clone()), PgSyncRepository),
+                                        PgOutboxWriter,
+                                    );
+                                    stops.create(caller, sender, ContactStopReason::Block).await.unwrap();
+                                }
+                                _ => {
+                                    let mut tx = pool.begin().await.unwrap();
+                                    sqlx::query("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
+                                        .bind(sender.0).fetch_one(&mut *tx).await.unwrap();
+                                    sqlx::query("SELECT user_id FROM user_event_counters WHERE user_id = $1 FOR UPDATE")
+                                        .bind(sender.0).fetch_one(&mut *tx).await.unwrap();
+                                    if opponent == "delete" {
+                                        common::delete_user(&mut *tx, sender).await.unwrap();
+                                    } else {
+                                        sqlx::query("DELETE FROM user_events WHERE user_id = $1")
+                                            .bind(sender.0).execute(&mut *tx).await.unwrap();
+                                        sqlx::query("DELETE FROM user_event_counters WHERE user_id = $1")
+                                            .bind(sender.0).execute(&mut *tx).await.unwrap();
+                                    }
+                                    tx.commit().await.unwrap();
+                                }
+                            }
+                        }
+                    });
+                    if opponent == "stop" {
+                        wait_for_row_waiters(&pool, "conversation_members", 1).await;
+                    } else {
+                        wait_for_wait_event_count(&pool, "transactionid", 1).await;
+                    }
+                    barrier.commit().await.unwrap();
+                    let (receipt, other) = within_deadline("receipt and competing transaction", async {
+                        tokio::join!(receipt, other)
+                    }).await;
+                    receipt.unwrap();
+                    other.unwrap();
+                }).await;
+                assert_eq!(
+                    deadlock_count(&pool).await,
+                    0,
+                    "{opponent}, ack={ack}, reverse={reverse}"
+                );
+                if opponent == "remove" {
+                    assert_eq!(counter_and_events(&pool, sender).await, (None, vec![]));
+                    assert!(
+                        wake_heads_since(&pool, sender, outbox_before)
+                            .await
+                            .is_empty()
+                    );
+                }
+                assert_no_event_gaps(&pool, caller).await;
+                assert_no_event_gaps(&pool, carol).await;
+                pool.close().await;
+            }
+        }
+    }
 }
 
 #[tokio::test]
