@@ -76,6 +76,7 @@ mod contact_stops;
 pub mod conversations;
 pub mod messaging;
 pub mod outbox;
+pub mod push_attempts;
 pub mod receipts;
 pub mod sync;
 

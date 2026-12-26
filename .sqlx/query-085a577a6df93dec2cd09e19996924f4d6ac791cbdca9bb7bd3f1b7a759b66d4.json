@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM sessions WHERE id IN (SELECT s.id FROM sessions s JOIN devices d ON d.id = s.device_id WHERE d.user_id = $1 ORDER BY s.id LIMIT 256)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "085a577a6df93dec2cd09e19996924f4d6ac791cbdca9bb7bd3f1b7a759b66d4"
+}

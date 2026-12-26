@@ -1,4 +1,5 @@
 //! PostgreSQL message repository (ARC-022, BE-035).
+use crate::modules::messaging::{CleanupMessages, RemainingMessages, RemovalMessages};
 use crate::{
     infrastructure::postgres::{PgTx, failure::storage_error},
     modules::{
@@ -58,7 +59,7 @@ impl TryFrom<MessageRow> for StoredMessage {
 #[derive(Clone, Copy, Default)]
 pub struct PgMessageRepository;
 
-impl crate::modules::messaging::CleanupMessages<PgTx> for PgMessageRepository {
+impl CleanupMessages<PgTx> for PgMessageRepository {
     async fn park_batch(
         &self,
         tx: &mut PgTx,
@@ -133,5 +134,20 @@ impl MessageRepository<PgTx> for PgMessageRepository {
             messages,
             next_before,
         })
+    }
+}
+
+impl RemovalMessages<PgTx> for PgMessageRepository {
+    async fn devices_referenced(&self, tx: &mut PgTx, user: UserId) -> Result<bool, StorageError> {
+        let row = sqlx::query!(r#"SELECT EXISTS (SELECT 1 FROM messages m JOIN devices d ON d.id = m.sender_device_id WHERE d.user_id = $1) AS "exists!""#, user.0)
+            .fetch_one(&mut **tx).await.map_err(storage_error("messages.device_references"))?;
+        Ok(row.exists)
+    }
+}
+
+impl RemainingMessages<PgTx> for PgMessageRepository {
+    async fn remaining(&self, tx: &mut PgTx, user: UserId) -> Result<bool, StorageError> {
+        let row = sqlx::query!(r#"SELECT EXISTS (SELECT 1 FROM messages WHERE sender_id = $1 AND (parked_at IS NULL OR sender_device_id IS NOT NULL)) AS "present!""#, user.0).fetch_one(&mut **tx).await.map_err(storage_error("removal.remaining"))?;
+        Ok(row.present)
     }
 }

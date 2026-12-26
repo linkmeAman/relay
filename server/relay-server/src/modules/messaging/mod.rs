@@ -5,8 +5,10 @@ mod ports;
 
 pub use error::{InsertMessageError, MessagingError};
 pub use model::{ContentType, HistoryPage, MessageBody, NewMessage, StoredMessage};
-pub use ports::CleanupMessages;
 pub use ports::MessageRepository;
+pub use ports::{CleanupMessages, RemovalMessages};
 
 mod service;
 pub use service::{MessagingPorts, MessagingService, SendCommand, SendOutcome};
+
+pub use ports::RemainingMessages;

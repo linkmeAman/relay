@@ -36,3 +36,21 @@ pub trait MessageRepository<Tx: Send>: Send + Sync {
         limit: usize,
     ) -> impl Future<Output = Result<HistoryPage, StorageError>> + Send;
 }
+
+/// Check all references to a user's devices before deleting them.
+pub trait RemovalMessages<Tx: Send>: Send + Sync {
+    fn devices_referenced(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<bool, StorageError>> + Send;
+}
+
+/// Account-removal verification for this owner's data.
+pub trait RemainingMessages<Tx: Send>: Send + Sync {
+    fn remaining(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<bool, crate::modules::uow::StorageError>> + Send;
+}

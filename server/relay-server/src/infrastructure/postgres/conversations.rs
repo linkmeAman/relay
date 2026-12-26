@@ -1,4 +1,5 @@
 //! PostgreSQL conversation repository (ARC-022, BE-035).
+use crate::modules::conversations::{CleanupConversations, RemainingNotices};
 use crate::{
     infrastructure::postgres::{PgTx, failure::storage_error},
     modules::{
@@ -15,7 +16,7 @@ use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
 #[derive(Clone, Copy, Default)]
 pub struct PgConversationRepository;
 
-impl crate::modules::conversations::CleanupConversations<PgTx> for PgConversationRepository {
+impl CleanupConversations<PgTx> for PgConversationRepository {
     async fn cleanup_members(
         &self,
         tx: &mut PgTx,
@@ -431,5 +432,12 @@ impl ConversationReadRepository<PgTx> for PgConversationRepository {
             return Err(StorageError);
         }
         Ok(())
+    }
+}
+
+impl RemainingNotices<PgTx> for PgConversationRepository {
+    async fn remaining(&self, tx: &mut PgTx, user: UserId) -> Result<bool, StorageError> {
+        let row = sqlx::query!(r#"SELECT EXISTS (SELECT 1 FROM conversation_members own JOIN conversation_members peer ON peer.conversation_id = own.conversation_id AND peer.user_id <> $1 JOIN users u ON u.id = peer.user_id WHERE own.user_id = $1 AND u.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM user_events e WHERE e.user_id = peer.user_id AND e.conversation_id = own.conversation_id AND e.event_type = 'message.parked' AND e.actor_id = $1 AND e.message_id IS NULL)) AS "present!""#, user.0).fetch_one(&mut **tx).await.map_err(storage_error("removal.remaining"))?;
+        Ok(row.present)
     }
 }

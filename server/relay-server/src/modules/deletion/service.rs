@@ -1,12 +1,19 @@
 use relay_domain::{ConversationId, UserId};
 
-use super::CleanupError;
+use super::{CleanupError, Remaining, RemainingPushAttempts, RemovalPushAttempts};
 use crate::{
-    infrastructure::outbox::{OutboxRow, OutboxWriter, Topic, WakePayload},
+    infrastructure::outbox::{
+        OutboxRow, OutboxWriter, RemainingOutbox, RemovalOutbox, Topic, WakePayload,
+    },
     modules::{
-        conversations::{CleanupConversations, ContactStopRepository},
-        messaging::CleanupMessages,
-        sync::{CleanupEvents, EventType, NewUserEvent, SyncRepository, SyncService},
+        auth::ports::{RemainingCredentials, RemovalSessions},
+        conversations::{CleanupConversations, ContactStopRepository, RemainingNotices},
+        devices::{RemainingDevices, RemovalDevices},
+        messaging::{CleanupMessages, RemainingMessages, RemovalMessages},
+        sync::{
+            CleanupEvents, EventType, NewUserEvent, RemainingEvents, RemovalEvents, SyncRepository,
+            SyncService,
+        },
         uow::{EligibilityBarrier, StorageError, UnitOfWork},
         users::CleanupUsers,
     },
@@ -131,4 +138,94 @@ where
         self.uow.commit(tx).await?;
         Ok(chats)
     }
+}
+
+/// Remove one bounded batch in a transaction dedicated to event removal. The caller commits
+/// or rolls back. `true` means another transaction is needed; a held outbox row only delays the end.
+pub async fn remove_events_in<Tx: Send>(
+    tx: &mut Tx,
+    user: UserId,
+    limit: usize,
+    users: &impl CleanupUsers<Tx>,
+    sync: &impl RemovalEvents<Tx>,
+    outbox: &impl RemovalOutbox<Tx>,
+) -> Result<bool, CleanupError> {
+    let limit = i64::try_from(limit).map_err(|_| CleanupError::InvalidBatch)?;
+    if limit == 0 {
+        return Err(CleanupError::InvalidBatch);
+    }
+    if !users.lock_deleted(tx, user).await?.ok_or(StorageError)? {
+        return Err(CleanupError::AuthorNotDeleted);
+    }
+    sync.lock_counter(tx, user).await?;
+    let outbox_left = outbox.remove_batch(tx, user, limit).await?;
+    let events_left = sync.remove_batch(tx, user, limit).await?;
+    if !outbox_left && !events_left {
+        sync.remove_counter(tx, user).await?;
+    }
+    Ok(outbox_left || events_left)
+}
+
+/// Remove access in the caller's transaction. On error the caller must roll back.
+/// Returns true when another transaction is needed for the bounded session batch.
+#[allow(clippy::too_many_arguments)]
+pub async fn remove_access_in<Tx: Send>(
+    tx: &mut Tx,
+    user: UserId,
+    now: time::OffsetDateTime,
+    users: &impl CleanupUsers<Tx>,
+    devices: &impl RemovalDevices<Tx>,
+    sessions: &impl RemovalSessions<Tx>,
+    messages: &impl RemovalMessages<Tx>,
+    push: &impl RemovalPushAttempts<Tx>,
+) -> Result<bool, CleanupError> {
+    if !users.lock_deleted(tx, user).await?.ok_or(StorageError)? {
+        return Err(CleanupError::AuthorNotDeleted);
+    }
+    devices.lock_all(tx, user).await?;
+    sessions.lock_batch(tx, user).await?;
+    if messages.devices_referenced(tx, user).await? {
+        return Err(CleanupError::MessagesLeft);
+    }
+    if push.remove_settled(tx, user, now).await? {
+        return Err(CleanupError::PushStillRunning);
+    }
+    if sessions.remove_batch(tx, user).await? {
+        return Ok(true);
+    }
+    devices.remove_all(tx, user).await?;
+    Ok(false)
+}
+
+/// Verify remaining work in the caller's transaction. Stops and Memes are checked by their owner later.
+#[allow(clippy::too_many_arguments)]
+pub async fn nothing_left<Tx: Send>(
+    tx: &mut Tx,
+    user: UserId,
+    messages: &impl RemainingMessages<Tx>,
+    chats: &impl RemainingNotices<Tx>,
+    credentials: &impl RemainingCredentials<Tx>,
+    devices: &impl RemainingDevices<Tx>,
+    push: &impl RemainingPushAttempts<Tx>,
+    events: &impl RemainingEvents<Tx>,
+    outbox: &impl RemainingOutbox<Tx>,
+) -> Result<Remaining, StorageError> {
+    let messages = messages.remaining(tx, user).await?;
+    let chats_without_notice = chats.remaining(tx, user).await?;
+    let (sessions, email_codes_and_tokens) = credentials.remaining(tx, user).await?;
+    let devices = devices.remaining(tx, user).await?;
+    let push_attempts = push.remaining(tx, user).await?;
+    let (events, counter) = events.remaining(tx, user).await?;
+    let outbox = outbox.remaining(tx, user).await?;
+    Ok(Remaining {
+        messages,
+        chats_without_notice,
+        sessions,
+        devices,
+        push_attempts,
+        email_codes_and_tokens,
+        events,
+        counter,
+        outbox,
+    })
 }

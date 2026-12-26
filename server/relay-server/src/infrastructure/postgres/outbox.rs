@@ -1,8 +1,10 @@
 //! PostgreSQL outbox: caller-owned inserts and worker-owned locked claim transactions.
 use super::{PgTx, failure::storage_error};
 use crate::infrastructure::outbox::{
-    ClaimedRow, OutboxError, OutboxRow, OutboxStore, OutboxWriter, Topic,
+    ClaimedRow, OutboxError, OutboxRow, OutboxStore, OutboxWriter, RemainingOutbox, RemovalOutbox,
+    Topic,
 };
+use crate::modules::uow::StorageError;
 use relay_domain::UserId;
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -202,5 +204,38 @@ ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED"#,
             .await
             .map_err(storage_error("outbox_purge"))?;
         Ok(result.rows_affected())
+    }
+}
+
+impl RemovalOutbox<super::PgTx> for PgOutboxWriter {
+    async fn remove_batch(
+        &self,
+        tx: &mut super::PgTx,
+        user: relay_domain::UserId,
+        limit: i64,
+    ) -> Result<bool, StorageError> {
+        sqlx::query!("DELETE FROM outbox_events WHERE id IN (SELECT id FROM outbox_events WHERE user_id = $1 ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED)", user.0, limit)
+            .execute(&mut **tx).await.map_err(super::failure::storage_error("outbox.removal"))?;
+        let row = sqlx::query!(
+            r#"SELECT EXISTS (SELECT 1 FROM outbox_events WHERE user_id = $1) AS "exists!""#,
+            user.0
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(super::failure::storage_error("outbox.removal_remaining"))?;
+        Ok(row.exists)
+    }
+}
+
+impl RemainingOutbox<PgTx> for PgOutboxWriter {
+    async fn remaining(&self, tx: &mut PgTx, user: UserId) -> Result<bool, StorageError> {
+        let row = sqlx::query!(
+            r#"SELECT EXISTS (SELECT 1 FROM outbox_events WHERE user_id = $1) AS "present!""#,
+            user.0
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("removal.remaining"))?;
+        Ok(row.present)
     }
 }

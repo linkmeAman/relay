@@ -86,3 +86,32 @@ pub trait DeletionCounterRepository<Tx: Send>: Send + Sync {
         user: UserId,
     ) -> impl Future<Output = Result<(), SyncError>> + Send;
 }
+
+/// Event-log operations for a deleted account, under its user lock.
+pub trait RemovalEvents<Tx: Send>: Send + Sync {
+    fn lock_counter(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<(), crate::modules::uow::StorageError>> + Send;
+    fn remove_batch(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+        limit: i64,
+    ) -> impl Future<Output = Result<bool, crate::modules::uow::StorageError>> + Send;
+    fn remove_counter(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<(), crate::modules::uow::StorageError>> + Send;
+}
+
+/// Account-removal verification for this owner's data.
+pub trait RemainingEvents<Tx: Send>: Send + Sync {
+    fn remaining(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<(bool, bool), crate::modules::uow::StorageError>> + Send;
+}

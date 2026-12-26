@@ -7,7 +7,7 @@ pub use error::OutboxError;
 pub use model::{
     ClaimedRow, MAX_ATTEMPTS, OutboxRow, PUBLISHED_RETENTION, Topic, WakePayload, backoff,
 };
-pub use ports::{OutboxStore, OutboxWriter, WakeBus};
+pub use ports::{OutboxStore, OutboxWriter, RemovalOutbox, WakeBus};
 
 use relay_domain::{EventSeq, UserId};
 use std::{
@@ -149,3 +149,5 @@ mod tests {
 }
 
 pub mod publisher;
+
+pub use ports::RemainingOutbox;

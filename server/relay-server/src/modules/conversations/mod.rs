@@ -22,3 +22,5 @@ pub use ports::{
     ConversationReadRepository, ReceiptPositions,
 };
 pub use service::ConversationHttpService;
+
+pub use ports::RemainingNotices;

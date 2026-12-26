@@ -48,7 +48,9 @@ use super::{
 /// | `ack(R)` reading stops (`ADR-063`) | the `ack(R)` locks up to `conversation_members(conv ASC, R)` -> plain `SELECT` `contact_stops` in the recompute statement, never in the candidate search -> move positions, then `user_event_counters` | as `ack(R)`; never the pair lock |
 /// | `read(conv, U)` reading stops (`ADR-063`) | `conversation_members(conv, U) FOR UPDATE` -> plain `SELECT` `contact_stops` in a later statement -> move the position, then `user_event_counters` | as `read(conv, U)`; never the pair lock or the chat counter |
 /// | Future immediate deletion (`ADR-062`) | shared eligibility barrier -> `users(U) FOR NO KEY UPDATE` -> `devices(U)` in ID order -> ensure and lock `user_event_counters(U)` -> tombstone -> sessions | `ack(U)` takes devices before the counter; never take member locks after the counter |
-/// | Future removal (`ADR-062`) | `users(U) FOR NO KEY UPDATE` -> `user_event_counters(U)` -> delete events and counter | receipt counter; never take member locks after the counter |
+/// | `remove_access_in(U)` (`ADR-062`) | `users(U) FOR NO KEY UPDATE` -> devices by ID -> bounded sessions -> push attempts (`SKIP LOCKED`) | refresh and ack take device first; never wait on a push worker while holding device locks |
+/// | `nothing_left(U)` (`ADR-062`) | plain reads only | no row locks; caller verifies after cleanup has settled |
+/// | `remove_events_in(U)` (`ADR-062`) | `users(U) FOR NO KEY UPDATE` -> existing `user_event_counters(U)` -> outbox rows (`SKIP LOCKED`) -> events -> counter | receipt counter; never wait for an outbox worker while holding these locks or take member locks after the counter |
 ///
 /// `send`, `ack`, `read` and chat listing do not change eligibility and take no eligibility barrier. `open_direct`
 /// takes none on purpose, although two people with a chat are no longer introduced: a round can still save such a

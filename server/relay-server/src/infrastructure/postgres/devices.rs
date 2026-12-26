@@ -1,6 +1,6 @@
 //! PostgreSQL implementation of `DeviceRepository` (ARC-021, ARC-022, BE-035, BE-036, SEC-001).
 
-use crate::modules::devices::DeviceDeletionRepository;
+use crate::modules::devices::{DeviceDeletionRepository, RemainingDevices, RemovalDevices};
 
 use relay_domain::{DeviceId, EventSeq, UserId};
 use sqlx::PgPool;
@@ -280,5 +280,34 @@ impl DeviceDeletionRepository<PgTx> for PgDeviceRepository {
         sqlx::query!("UPDATE devices SET revoked_at = COALESCE(revoked_at, $2), push_token = NULL, push_provider = NULL WHERE user_id = $1", user.0, at)
             .execute(&mut **tx).await.map_err(storage_error("devices.revoke_deletion"))?;
         Ok(())
+    }
+}
+
+impl RemovalDevices<PgTx> for PgDeviceRepository {
+    async fn lock_all(&self, tx: &mut PgTx, user: UserId) -> Result<(), StorageError> {
+        DeviceDeletionRepository::lock_all(self, tx, user)
+            .await
+            .map_err(|_| StorageError)
+    }
+    async fn remove_all(&self, tx: &mut PgTx, user: UserId) -> Result<(), StorageError> {
+        // taste_answer_revisions follows its device through ON DELETE CASCADE.
+        sqlx::query!("DELETE FROM devices WHERE user_id = $1", user.0)
+            .execute(&mut **tx)
+            .await
+            .map_err(storage_error("devices.remove"))?;
+        Ok(())
+    }
+}
+
+impl RemainingDevices<PgTx> for PgDeviceRepository {
+    async fn remaining(&self, tx: &mut PgTx, user: UserId) -> Result<bool, StorageError> {
+        let row = sqlx::query!(
+            r#"SELECT EXISTS (SELECT 1 FROM devices WHERE user_id = $1) AS "present!""#,
+            user.0
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("removal.remaining"))?;
+        Ok(row.present)
     }
 }

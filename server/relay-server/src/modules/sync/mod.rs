@@ -7,5 +7,9 @@ mod service;
 
 pub use error::{SyncError, UnrepresentableReason};
 pub use model::{CursorBounds, EventPage, EventType, NewUserEvent, UserEvent};
-pub use ports::{CleanupEvents, DeletionCounterRepository, SyncReceiptRepository, SyncRepository};
+pub use ports::{
+    CleanupEvents, DeletionCounterRepository, RemovalEvents, SyncReceiptRepository, SyncRepository,
+};
 pub use service::{MAX_PAGE_LIMIT, RESET_THRESHOLD, SyncService};
+
+pub use ports::RemainingEvents;

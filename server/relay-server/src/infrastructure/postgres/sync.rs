@@ -1,6 +1,8 @@
 //! PostgreSQL implementation of `SyncRepository` (ARC-021, ARC-022, BE-012, BE-014, BE-035, BE-036).
 
-use crate::modules::sync::DeletionCounterRepository;
+use crate::modules::sync::{
+    CleanupEvents, DeletionCounterRepository, RemainingEvents, RemovalEvents,
+};
 
 use relay_domain::{ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 
@@ -19,7 +21,7 @@ use crate::{
 #[derive(Clone, Copy, Default)]
 pub struct PgSyncRepository;
 
-impl crate::modules::sync::CleanupEvents<PgTx> for PgSyncRepository {
+impl CleanupEvents<PgTx> for PgSyncRepository {
     async fn parked_exists(
         &self,
         tx: &mut PgTx,
@@ -29,13 +31,7 @@ impl crate::modules::sync::CleanupEvents<PgTx> for PgSyncRepository {
     ) -> Result<bool, StorageError> {
         sqlx::query!("INSERT INTO user_event_counters (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", recipient.0)
             .execute(&mut **tx).await.map_err(storage_error("sync.cleanup_counter_create"))?;
-        sqlx::query!(
-            "SELECT user_id FROM user_event_counters WHERE user_id = $1 FOR UPDATE",
-            recipient.0
-        )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(storage_error("sync.cleanup_counter_lock"))?;
+        RemovalEvents::lock_counter(self, tx, recipient).await?;
         let row = sqlx::query!(r#"SELECT EXISTS (SELECT 1 FROM user_events WHERE user_id = $1 AND conversation_id = $2 AND event_type = 'message.parked' AND actor_id = $3 AND message_id IS NULL) AS "exists!""#, recipient.0, chat.0, author.0)
             .fetch_one(&mut **tx).await.map_err(storage_error("sync.cleanup_exists"))?;
         Ok(row.exists)
@@ -274,5 +270,49 @@ impl DeletionCounterRepository<PgTx> for PgSyncRepository {
         sqlx::query!("INSERT INTO user_event_counters (user_id, last_event_seq) VALUES ($1, 0) ON CONFLICT (user_id) DO UPDATE SET last_event_seq = user_event_counters.last_event_seq", user.0)
             .execute(&mut **tx).await.map_err(storage_error("sync.lock_deletion_counter"))?;
         Ok(())
+    }
+}
+
+impl RemovalEvents<PgTx> for PgSyncRepository {
+    async fn lock_counter(&self, tx: &mut PgTx, user: UserId) -> Result<(), StorageError> {
+        sqlx::query!(
+            "SELECT user_id FROM user_event_counters WHERE user_id = $1 FOR UPDATE",
+            user.0
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage_error("sync.removal_lock"))?;
+        Ok(())
+    }
+    async fn remove_batch(
+        &self,
+        tx: &mut PgTx,
+        user: UserId,
+        limit: i64,
+    ) -> Result<bool, StorageError> {
+        sqlx::query!("DELETE FROM user_events WHERE user_id = $1 AND event_seq IN (SELECT event_seq FROM user_events WHERE user_id = $1 ORDER BY event_seq LIMIT $2)", user.0, limit)
+            .execute(&mut **tx).await.map_err(storage_error("sync.removal_events"))?;
+        let row = sqlx::query!(
+            r#"SELECT EXISTS (SELECT 1 FROM user_events WHERE user_id = $1) AS "exists!""#,
+            user.0
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("sync.removal_remaining"))?;
+        Ok(row.exists)
+    }
+    async fn remove_counter(&self, tx: &mut PgTx, user: UserId) -> Result<(), StorageError> {
+        sqlx::query!("DELETE FROM user_event_counters WHERE user_id = $1", user.0)
+            .execute(&mut **tx)
+            .await
+            .map_err(storage_error("sync.removal_counter"))?;
+        Ok(())
+    }
+}
+
+impl RemainingEvents<PgTx> for PgSyncRepository {
+    async fn remaining(&self, tx: &mut PgTx, user: UserId) -> Result<(bool, bool), StorageError> {
+        let row = sqlx::query!(r#"SELECT EXISTS (SELECT 1 FROM user_events WHERE user_id = $1) AS "events!", EXISTS (SELECT 1 FROM user_event_counters WHERE user_id = $1) AS "counter!""#, user.0).fetch_one(&mut **tx).await.map_err(storage_error("removal.remaining"))?;
+        Ok((row.events, row.counter))
     }
 }
