@@ -8,6 +8,10 @@ Changing or removing an existing fixture is a compatibility event: the PR
 must carry the `compat` label and document its impact on deployed clients
 (PRO-005).
 
+## Memes availability (ADR-065, ADR-069)
+
+`GET /v1/matching/status` requires a bearer token and returns `{ "available": true }` only when the switch is on and the account is listed. Otherwise it returns `{ "available": false }`, without a reason. Unknown fields are ignored. Status is limited to 60 requests per minute per account. The gate covers `/v1/matching` and every path beneath `/v1/matching/`, including unimplemented paths. Other than `GET /v1/matching/status`, they require authentication and return `403 matching_unavailable` when the switch is off or the account is unlisted. No taste-data routes exist yet; future leaving, taste-data deletion and reporting routes must be explicitly classified by method and route template to require the switch but not list membership.
+
 ## Safety polling (`ADR-057`, `BE-027`)
 
 Each connection starts a 15-second timer, phased by device ID. A poll position

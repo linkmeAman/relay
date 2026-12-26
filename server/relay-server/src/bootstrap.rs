@@ -229,9 +229,12 @@ pub async fn run() -> anyhow::Result<()> {
     .with_safety_poll_metrics(Arc::new(metrics.safety_polls()));
     let serve_result = serve_with_ordered_drain(
         listener,
-        http::router_with_chat(state.clone(), conversations, ws_state.clone())
-            .merge(http::contact_stops_router(state, contact_stops))
-            .merge(http::readiness_router_with_state(readiness.clone())),
+        http::apply_matching_gate(
+            http::router_with_chat_unchecked(state.clone(), conversations, ws_state.clone())
+                .merge(http::contact_stops_router(state.clone(), contact_stops))
+                .merge(http::readiness_router_with_state(readiness.clone())),
+            state,
+        ),
         readiness,
         accept_token,
         ws_state,

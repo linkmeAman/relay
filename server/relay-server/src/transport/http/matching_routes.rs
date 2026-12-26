@@ -1,0 +1,305 @@
+use axum::{
+    Json, Router,
+    extract::{FromRequestParts, MatchedPath, Request, State},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use relay_protocol::http::{MatchingStatusResponse, paths};
+
+use super::{error::ApiError, state::AppState};
+use crate::modules::auth::{AuthPorts, AuthenticatedCaller};
+
+pub(super) fn router<P: AuthPorts>() -> Router<AppState<P>> {
+    Router::new().route(paths::MATCHING_STATUS, get(status::<P>))
+}
+
+pub fn apply_gate<P: AuthPorts>(router: Router, state: AppState<P>) -> Router {
+    router.layer(middleware::from_fn_with_state(state, gate::<P>))
+}
+
+// Leaving, taste-data deletion and reporting routes must be named here (ADR-069).
+fn taste_data_route(method: &axum::http::Method, path: &str) -> bool {
+    #[cfg(test)]
+    if *method == axum::http::Method::GET && path == "/v1/matching/test-taste/{id}" {
+        return true;
+    }
+    let _ = (method, path);
+    false
+}
+
+async fn gate<P: AuthPorts>(
+    State(state): State<AppState<P>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path();
+    if path != "/v1/matching" && !path.starts_with("/v1/matching/") {
+        return next.run(request).await;
+    }
+    let (mut parts, body) = request.into_parts();
+    let caller = match AuthenticatedCaller::from_request_parts(&mut parts, &state).await {
+        Ok(caller) => caller,
+        Err(error) => return error.into_response(),
+    };
+    let matched = parts
+        .extensions
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str);
+    let is_status =
+        parts.method == axum::http::Method::GET && matched == Some(paths::MATCHING_STATUS);
+    if !is_status
+        && !(if matched.is_some_and(|path| taste_data_route(&parts.method, path)) {
+            state.matching.enabled()
+        } else {
+            state.matching.may_use_memes(caller.user_id)
+        })
+    {
+        return ApiError::MatchingUnavailable.into_response();
+    }
+    parts.extensions.insert(caller);
+    next.run(Request::from_parts(parts, body)).await
+}
+
+async fn status<P: AuthPorts>(
+    State(state): State<AppState<P>>,
+    axum::Extension(caller): axum::Extension<AuthenticatedCaller>,
+) -> Result<Json<MatchingStatusResponse>, ApiError> {
+    state.rate_limits.check_matching_status(caller.user_id)?;
+    Ok(Json(MatchingStatusResponse {
+        available: state.matching.may_use_memes(caller.user_id),
+    }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::MatchingAccess,
+        modules::{
+            auth::testing::harness,
+            devices::Platform,
+            users::{Email, Handle, Password},
+        },
+        transport::http::{rate_limit::tests::serve_as, router},
+    };
+    use std::{net::SocketAddr, sync::Arc};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_util::sync::CancellationToken;
+
+    async fn request(
+        address: SocketAddr,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+    ) -> (u16, String, String) {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let auth = token
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        stream
+            .write_all(
+                format!(
+                    "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Connection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut wire = String::new();
+        stream.read_to_string(&mut wire).await.unwrap();
+        let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+        (
+            head.split_whitespace().nth(1).unwrap().parse().unwrap(),
+            head.to_owned(),
+            body.to_owned(),
+        )
+    }
+
+    fn access(enabled: bool, own: &str, tester: &str) -> MatchingAccess {
+        MatchingAccess::from_env(|key| match key {
+            "RELAY_MATCHING" => Some(enabled.to_string()),
+            "RELAY_MATCHING_OWN_ACCOUNTS" => Some(own.to_owned()),
+            "RELAY_MATCHING_TESTERS" => Some(tester.to_owned()),
+            _ => None,
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn status_gate_and_limit_are_authenticated_and_per_account() {
+        let (auth, email, _) = harness();
+        let mut logins = Vec::new();
+        for name in ["owner", "tester", "other"] {
+            let address = format!("{name}@example.com");
+            auth.register(
+                Handle::parse(name).unwrap(),
+                Email::parse(&address).unwrap(),
+                Password::parse("valid password").unwrap(),
+            )
+            .await
+            .unwrap();
+            auth.flush_email().await;
+            let messages = email.messages().await;
+            let code = messages
+                .last()
+                .unwrap()
+                .subject
+                .split_whitespace()
+                .next()
+                .unwrap();
+            auth.verify_email(&address, code, "valid password", None)
+                .await
+                .unwrap();
+            logins.push(
+                auth.login(
+                    Handle::parse(name).unwrap(),
+                    Password::parse("valid password").unwrap(),
+                    Platform::Ios,
+                    None,
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        let owner = logins[0].user_id.to_string();
+        let tester = logins[1].user_id.to_string();
+        let mut state = AppState::new(Arc::new(auth));
+        state.matching = access(true, &owner, &tester);
+        let stop = CancellationToken::new();
+        let routes = |state| {
+            router(state)
+                .merge(Router::new().route(
+                    "/v1/matching/test-ordinary",
+                    get(|| async { "ok" }).post(|| async { "ok" }),
+                ))
+                .merge(Router::new().route(
+                    "/v1/matching/test-taste/{id}",
+                    get(|| async { "ok" }).post(|| async { "ok" }),
+                ))
+                .merge(Router::new().route("/v1/matching/later", get(|| async { "ok" })))
+        };
+        let active = serve_as(
+            apply_gate(routes(state.clone()), state.clone()),
+            [127, 0, 0, 1],
+            &stop,
+        )
+        .await;
+        state.matching = access(false, &owner, &tester);
+        let off = serve_as(
+            apply_gate(routes(state.clone()), state.clone()),
+            [127, 0, 0, 1],
+            &stop,
+        )
+        .await;
+        state.matching = access(true, "", "");
+        let removed = serve_as(
+            apply_gate(routes(state.clone()), state),
+            [127, 0, 0, 1],
+            &stop,
+        )
+        .await;
+        let token = |i: usize| Some(logins[i].access_token.as_str());
+        for (addr, index, expected) in [
+            (active, 0, true),
+            (active, 1, true),
+            (active, 2, false),
+            (off, 0, false),
+            (removed, 0, false),
+        ] {
+            let (status, _, body) =
+                request(addr, "GET", paths::MATCHING_STATUS, token(index)).await;
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+                serde_json::json!({"available": expected})
+            );
+        }
+        for path in [
+            paths::MATCHING_STATUS,
+            "/v1/matching/test-ordinary",
+            "/v1/matching/test-taste/123",
+            "/v1/matching/not-yet",
+            "/v1/matching",
+            "/v1/matching/",
+        ] {
+            assert_eq!(request(active, "GET", path, None).await.0, 401);
+            assert_eq!(request(active, "GET", path, Some("invalid")).await.0, 401);
+        }
+        for path in [
+            "/v1/matching/test-ordinary",
+            "/v1/matching/not-yet",
+            "/v1/matching",
+            "/v1/matching/",
+            "/v1/matching/later",
+        ] {
+            let (status, _, body) = request(active, "GET", path, token(2)).await;
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],
+                "matching_unavailable"
+            );
+            assert_eq!(request(off, "GET", path, token(0)).await.0, 403);
+        }
+        for path in ["/v1/matching/test-ordinary", "/v1/matching/test-taste/123"] {
+            assert_eq!(request(active, "POST", path, None).await.0, 401);
+            assert_eq!(request(active, "POST", path, token(2)).await.0, 403);
+        }
+        assert_eq!(request(active, "GET", "/unrelated", None).await.0, 404);
+        assert_eq!(
+            request(active, "GET", "/v1/matching/test-ordinary", token(0))
+                .await
+                .0,
+            200
+        );
+        assert_eq!(
+            request(active, "GET", "/v1/matching/not-yet", token(0))
+                .await
+                .0,
+            404
+        );
+        assert_eq!(
+            request(active, "GET", "/v1/matching/test-taste/123", token(2))
+                .await
+                .0,
+            200
+        );
+        assert_eq!(
+            request(removed, "GET", "/v1/matching/test-taste/123", token(0))
+                .await
+                .0,
+            200
+        );
+        assert_eq!(
+            request(off, "GET", "/v1/matching/test-taste/123", token(0))
+                .await
+                .0,
+            403
+        );
+        // The active, off and removed routers share the same per-account limiter.
+        for _ in 0..57 {
+            assert_eq!(
+                request(active, "GET", paths::MATCHING_STATUS, token(0))
+                    .await
+                    .0,
+                200
+            );
+        }
+        let (status, headers, body) =
+            request(active, "GET", paths::MATCHING_STATUS, token(0)).await;
+        assert_eq!(status, 429);
+        assert!(headers.to_ascii_lowercase().contains("retry-after:"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],
+            "rate_limited"
+        );
+        assert_eq!(
+            request(active, "GET", paths::MATCHING_STATUS, token(1))
+                .await
+                .0,
+            200
+        );
+        stop.cancel();
+    }
+}

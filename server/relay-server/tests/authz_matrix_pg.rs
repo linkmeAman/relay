@@ -440,6 +440,8 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
 
     // Revoked-device and deleted-user rows: session authorization rejects every operation.
     let operations = [
+        ("GET", "/v1/matching/status", ""),
+        ("GET", "/v1/matching/not-yet", ""),
         ("POST", "/v1/conversations/direct", r#"{"handle":"bob"}"#),
         ("GET", "/v1/conversations", ""),
         ("GET", history_path.as_str(), ""),

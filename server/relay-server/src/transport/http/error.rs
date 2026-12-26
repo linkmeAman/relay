@@ -23,6 +23,7 @@ pub enum ApiError {
     Unauthorized,
     TokenReused,
     EmailNotVerified,
+    MatchingUnavailable,
     NotFound,
     HandleTaken,
     DeviceLimit,
@@ -61,6 +62,7 @@ impl ApiError {
             Self::Unauthorized => "unauthorized",
             Self::TokenReused => "token_reused",
             Self::EmailNotVerified => "email_not_verified",
+            Self::MatchingUnavailable => "matching_unavailable",
             Self::NotFound => "not_found",
             Self::HandleTaken => "handle_taken",
             Self::DeviceLimit => "device_limit",
@@ -77,7 +79,7 @@ impl ApiError {
             Self::InvalidCredentials | Self::Unauthorized | Self::TokenReused => {
                 StatusCode::UNAUTHORIZED
             }
-            Self::EmailNotVerified => StatusCode::FORBIDDEN,
+            Self::EmailNotVerified | Self::MatchingUnavailable => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::HandleTaken | Self::DeviceLimit => StatusCode::CONFLICT,
             Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
@@ -95,6 +97,7 @@ impl ApiError {
             Self::Unauthorized => "unauthorized",
             Self::TokenReused => "token reused",
             Self::EmailNotVerified => "email not verified",
+            Self::MatchingUnavailable => "matching unavailable",
             Self::NotFound => "not found",
             Self::HandleTaken => "handle taken",
             Self::DeviceLimit => "device limit",
@@ -189,6 +192,12 @@ mod tests {
             "email_not_verified",
             StatusCode::FORBIDDEN,
             "email not verified",
+        ),
+        (
+            ApiError::MatchingUnavailable,
+            "matching_unavailable",
+            StatusCode::FORBIDDEN,
+            "matching unavailable",
         ),
         (
             ApiError::NotFound,
