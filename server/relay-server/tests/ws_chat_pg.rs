@@ -1066,11 +1066,7 @@ async fn refused_send_error_frames_are_byte_identical_across_causes() {
             .await
             .unwrap()
     );
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(dave.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, dave).await.unwrap();
 
     let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
     let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
@@ -1094,11 +1090,7 @@ async fn refused_send_error_frames_are_byte_identical_across_causes() {
     let mut alice_ws = connect_ws(&ws_url, Some(&alice_token)).await;
     let mut outsider_ws = connect_ws(&ws_url, Some(&outsider_token)).await;
     let mut eve_ws = connect_ws(&ws_url, Some(&eve_token)).await;
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(eve.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, eve).await.unwrap();
 
     enum Caller {
         Alice,

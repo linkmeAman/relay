@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
 use relay_domain::{DeviceId, SessionId, UserId};
 use relay_server::{
     config::DatabaseConfig,
@@ -417,12 +419,7 @@ async fn session_revocation_and_is_active_checks() {
     assert_eq!(dev_revoked_rotate, RotateOutcome::Invalid);
 
     // User deletion makes active session inactive and blocks rotate.
-    sqlx::query("UPDATE users SET deleted_at = $2 WHERE id = $1")
-        .bind(user_b.0)
-        .bind(t1)
-        .execute(&db.pool)
-        .await
-        .unwrap();
+    common::delete_user_at(&db.pool, user_b, t1).await.unwrap();
     assert!(!repo.is_active(sb1, t1).await.unwrap());
 
     let mut tx = uow.begin().await.unwrap();

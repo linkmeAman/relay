@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
 use std::{
     io,
     net::SocketAddr,
@@ -877,8 +879,7 @@ async fn verify_proof_policy_matrix() {
         .0,
         204
     );
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE lower(email) = 'deleted@example.com'")
-        .execute(&pool)
+    common::delete_user_by_email(&pool, "deleted@example.com")
         .await
         .unwrap();
     sqlx::query(
@@ -1302,11 +1303,7 @@ async fn revocation_and_deleted_handle_reuse() {
         .await
         .unwrap();
 
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(login_a.user_id.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, login_a.user_id).await.unwrap();
 
     // Deleted A cannot log in or appear in lookup.
     assert_eq!(
@@ -1705,11 +1702,7 @@ async fn run_world_sequence(world: &str) -> OracleTranscript {
                 .0,
                 202
             );
-            sqlx::query("UPDATE users SET deleted_at = now() WHERE lower(email) = lower($1)")
-                .bind(e_email)
-                .execute(&pool)
-                .await
-                .unwrap();
+            common::delete_user_by_email(&pool, e_email).await.unwrap();
         }
         _ => unreachable!(),
     }

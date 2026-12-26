@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Transactional contact-change notification checks (ADR-063).
+
+mod common;
+
 use relay_domain::{DeviceId, UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
@@ -350,11 +353,7 @@ async fn http_block_unblock_and_limit() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(deleted.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, deleted).await.unwrap();
     let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
     let keys = TokenKeyring::new("test".into(), vec![("test".into(), pair.secret)]).unwrap();
     let owner_token = mint_bearer(&pool, &keys, owner).await;

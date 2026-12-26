@@ -3,6 +3,8 @@
 //! Every wait is a barrier seen in `pg_locks`. PostgreSQL ends a deadlock with an error, so
 //! unwrapping each result also proves that there was none.
 
+mod common;
+
 use relay_domain::{
     ClientMessageId, ConversationId, DeviceId, EventSeq, SequenceNumber, UserId, UuidV7Generator,
 };
@@ -480,11 +482,7 @@ async fn deleted_unknown_and_unverified_people_get_no_stop_but_can_be_unblocked(
 
     // The deletion is still running when the stop starts; the stop must see its result.
     let mut deletion = world.pool.begin().await.unwrap();
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(bob.0.0)
-        .execute(&mut *deletion)
-        .await
-        .unwrap();
+    common::delete_user(&mut *deletion, bob.0).await.unwrap();
     let late = tokio::spawn(create(alice, bob.0));
     world.until(WAITS_FOR_ROW, "users").await;
     deletion.commit().await.unwrap();

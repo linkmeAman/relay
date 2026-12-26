@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! New chats and stops serialize at the pair lock (ADR-063, BE-006).
+
+mod common;
+
 use relay_domain::{ConversationId, DeviceId, UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
@@ -553,11 +556,7 @@ async fn deletion_and_creation_serialize_in_both_orders() {
             let deleted = if deleted_caller { a } else { b };
             if deletion_first {
                 let mut tx = pool.begin().await.unwrap();
-                sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-                    .bind(deleted.0)
-                    .execute(&mut *tx)
-                    .await
-                    .unwrap();
+                common::delete_user(&mut *tx, deleted).await.unwrap();
                 let p = pool.clone();
                 let open = tokio::spawn(async move {
                     chats(&p)
@@ -590,11 +589,7 @@ async fn deletion_and_creation_serialize_in_both_orders() {
                 wait(&pool, PAUSED).await;
                 let p = pool.clone();
                 let deletion = tokio::spawn(async move {
-                    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-                        .bind(deleted.0)
-                        .execute(&p)
-                        .await
-                        .unwrap()
+                    common::delete_user(&p, deleted).await.unwrap();
                 });
                 wait(&pool, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted)").await;
                 barrier.commit().await.unwrap();

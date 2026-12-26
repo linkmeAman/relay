@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
 use std::time::Duration;
 
 use relay_domain::UserId;
@@ -309,10 +311,7 @@ async fn verify_password_update_public_lookup_and_lock_active() {
         Some((deleted_id, deleted_handle.clone()))
     );
 
-    sqlx::query("UPDATE users SET deleted_at = $2 WHERE id = $1")
-        .bind(deleted_id.0)
-        .bind(verified_at)
-        .execute(&pool)
+    common::delete_user_at(&pool, deleted_id, verified_at)
         .await
         .unwrap();
 
@@ -367,10 +366,7 @@ async fn verify_password_update_public_lookup_and_lock_active() {
         CreateUserOutcome::Created
     );
     uow.commit(tx).await.unwrap();
-    sqlx::query("UPDATE users SET deleted_at = $2 WHERE id = $1")
-        .bind(pending_id.0)
-        .bind(verified_at)
-        .execute(&pool)
+    common::delete_user_at(&pool, pending_id, verified_at)
         .await
         .unwrap();
     let mut tx = uow.begin().await.unwrap();

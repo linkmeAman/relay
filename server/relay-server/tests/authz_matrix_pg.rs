@@ -282,11 +282,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(deleted_user.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, deleted_user).await.unwrap();
 
     let registry = ConnectionRegistry::default();
     let auth = Arc::new(AuthService::new(
@@ -574,22 +570,31 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
     let live_deleted_user = insert_user(&pool, "live_deleted_authz").await;
     let (live_revoked_token, live_revoked_dev) = issue_token(&pool, &keys, live_revoked_user).await;
     let (live_deleted_token, _) = issue_token(&pool, &keys, live_deleted_user).await;
-    for (op, token, sql, bind_id) in [
+    for (op, token, revoke_dev_id, delete_user_id) in [
         (
             "sync.ack",
             live_revoked_token.as_str(),
-            "UPDATE devices SET revoked_at = now() WHERE id = $1",
-            live_revoked_dev.0,
+            Some(live_revoked_dev),
+            None,
         ),
         (
             "conversation.read",
             live_deleted_token.as_str(),
-            "UPDATE users SET deleted_at = now() WHERE id = $1",
-            live_deleted_user.0,
+            None,
+            Some(live_deleted_user),
         ),
     ] {
         let mut ws = connect_ws(&ws_url, Some(token)).await.unwrap();
-        sqlx::query(sql).bind(bind_id).execute(&pool).await.unwrap();
+        if let Some(dev_id) = revoke_dev_id {
+            sqlx::query("UPDATE devices SET revoked_at = now() WHERE id = $1")
+                .bind(dev_id.0)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        if let Some(user_id) = delete_user_id {
+            common::delete_user(&pool, user_id).await.unwrap();
+        }
         let payload = if op == "sync.ack" {
             json!({ "cursor": 0 })
         } else {
