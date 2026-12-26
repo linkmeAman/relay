@@ -37,7 +37,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected String dco_decode_String(dynamic raw);
 
+@protected BlockedPeoplePage dco_decode_blocked_people_page(dynamic raw);
+
+@protected BlockedPersonRow dco_decode_blocked_person_row(dynamic raw);
+
 @protected bool dco_decode_bool(dynamic raw);
+
+@protected ChatContactState dco_decode_box_autoadd_chat_contact_state(dynamic raw);
 
 @protected ChatSummary dco_decode_box_autoadd_chat_summary(dynamic raw);
 
@@ -52,6 +58,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected BridgeError dco_decode_bridge_error(dynamic raw);
 
 @protected ChatChangeEvent dco_decode_chat_change_event(dynamic raw);
+
+@protected ChatContactState dco_decode_chat_contact_state(dynamic raw);
 
 @protected ChatMessage dco_decode_chat_message(dynamic raw);
 
@@ -75,6 +83,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected Identity dco_decode_identity(dynamic raw);
 
+@protected List<BlockedPersonRow> dco_decode_list_blocked_person_row(dynamic raw);
+
 @protected List<ChatMessage> dco_decode_list_chat_message(dynamic raw);
 
 @protected List<ChatSummary> dco_decode_list_chat_summary(dynamic raw);
@@ -92,6 +102,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected OpenedDraft dco_decode_opened_draft(dynamic raw);
 
 @protected String? dco_decode_opt_String(dynamic raw);
+
+@protected ChatContactState? dco_decode_opt_box_autoadd_chat_contact_state(dynamic raw);
 
 @protected ChatSummary? dco_decode_opt_box_autoadd_chat_summary(dynamic raw);
 
@@ -131,7 +143,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected String sse_decode_String(SseDeserializer deserializer);
 
+@protected BlockedPeoplePage sse_decode_blocked_people_page(SseDeserializer deserializer);
+
+@protected BlockedPersonRow sse_decode_blocked_person_row(SseDeserializer deserializer);
+
 @protected bool sse_decode_bool(SseDeserializer deserializer);
+
+@protected ChatContactState sse_decode_box_autoadd_chat_contact_state(SseDeserializer deserializer);
 
 @protected ChatSummary sse_decode_box_autoadd_chat_summary(SseDeserializer deserializer);
 
@@ -146,6 +164,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected BridgeError sse_decode_bridge_error(SseDeserializer deserializer);
 
 @protected ChatChangeEvent sse_decode_chat_change_event(SseDeserializer deserializer);
+
+@protected ChatContactState sse_decode_chat_contact_state(SseDeserializer deserializer);
 
 @protected ChatMessage sse_decode_chat_message(SseDeserializer deserializer);
 
@@ -169,6 +189,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected Identity sse_decode_identity(SseDeserializer deserializer);
 
+@protected List<BlockedPersonRow> sse_decode_list_blocked_person_row(SseDeserializer deserializer);
+
 @protected List<ChatMessage> sse_decode_list_chat_message(SseDeserializer deserializer);
 
 @protected List<ChatSummary> sse_decode_list_chat_summary(SseDeserializer deserializer);
@@ -186,6 +208,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected OpenedDraft sse_decode_opened_draft(SseDeserializer deserializer);
 
 @protected String? sse_decode_opt_String(SseDeserializer deserializer);
+
+@protected ChatContactState? sse_decode_opt_box_autoadd_chat_contact_state(SseDeserializer deserializer);
 
 @protected ChatSummary? sse_decode_opt_box_autoadd_chat_summary(SseDeserializer deserializer);
 
@@ -225,7 +249,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_String(String self, SseSerializer serializer);
 
+@protected void sse_encode_blocked_people_page(BlockedPeoplePage self, SseSerializer serializer);
+
+@protected void sse_encode_blocked_person_row(BlockedPersonRow self, SseSerializer serializer);
+
 @protected void sse_encode_bool(bool self, SseSerializer serializer);
+
+@protected void sse_encode_box_autoadd_chat_contact_state(ChatContactState self, SseSerializer serializer);
 
 @protected void sse_encode_box_autoadd_chat_summary(ChatSummary self, SseSerializer serializer);
 
@@ -240,6 +270,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_bridge_error(BridgeError self, SseSerializer serializer);
 
 @protected void sse_encode_chat_change_event(ChatChangeEvent self, SseSerializer serializer);
+
+@protected void sse_encode_chat_contact_state(ChatContactState self, SseSerializer serializer);
 
 @protected void sse_encode_chat_message(ChatMessage self, SseSerializer serializer);
 
@@ -263,6 +295,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected void sse_encode_identity(Identity self, SseSerializer serializer);
 
+@protected void sse_encode_list_blocked_person_row(List<BlockedPersonRow> self, SseSerializer serializer);
+
 @protected void sse_encode_list_chat_message(List<ChatMessage> self, SseSerializer serializer);
 
 @protected void sse_encode_list_chat_summary(List<ChatSummary> self, SseSerializer serializer);
@@ -280,6 +314,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_opened_draft(OpenedDraft self, SseSerializer serializer);
 
 @protected void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+@protected void sse_encode_opt_box_autoadd_chat_contact_state(ChatContactState? self, SseSerializer serializer);
 
 @protected void sse_encode_opt_box_autoadd_chat_summary(ChatSummary? self, SseSerializer serializer);
 

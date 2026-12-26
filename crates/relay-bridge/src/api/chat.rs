@@ -19,6 +19,8 @@ pub struct ChatSummary {
     pub id: String,
     /// The other participant's user UUID.
     pub peer_user_id: String,
+    /// Caller-visible contact state, absent for older servers.
+    pub contact_state: Option<ChatContactState>,
     /// The other participant's verified handle.
     pub peer_handle: String,
     /// Server sequence number of the newest confirmed message.
@@ -47,12 +49,43 @@ pub struct ChatSummary {
     pub draft_preview: Option<String>,
 }
 
+/// Caller-visible stop state for a conversation.
+pub struct ChatContactState {
+    /// Whether the caller blocked the peer.
+    pub blocked_by_me: bool,
+    /// Whether the caller ended contact.
+    pub ended_by_me: bool,
+    /// Whether blocking is available.
+    pub can_block: bool,
+}
+
+/// A blocked person.
+pub struct BlockedPersonRow {
+    /// Account UUID.
+    pub user_id: String,
+    /// Verified handle.
+    pub handle: String,
+}
+
+/// One page of blocked people.
+pub struct BlockedPeoplePage {
+    /// People on this page.
+    pub people: Vec<BlockedPersonRow>,
+    /// Opaque cursor for the next page.
+    pub next_cursor: Option<String>,
+}
+
 impl From<ConversationOverview> for ChatSummary {
     fn from(overview: ConversationOverview) -> Self {
         let row = overview.conversation;
         Self {
             id: row.id.to_string(),
             peer_user_id: row.peer_user_id.to_string(),
+            contact_state: row.contact_state.map(|state| ChatContactState {
+                blocked_by_me: state.blocked_by_me,
+                ended_by_me: state.ended_by_me,
+                can_block: state.can_block,
+            }),
             peer_handle: row.peer_handle,
             last_sequence: row.last_sequence.0,
             last_activity: row.last_activity,
@@ -389,6 +422,41 @@ where
         return Err(CoreError::NotSignedIn.into());
     }
     result
+}
+
+/// Change a person's block and refresh its conversation when supplied.
+pub async fn chat_set_blocked(
+    user_id: String,
+    conversation_id: Option<String>,
+    blocked: bool,
+) -> Result<(), BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let user = user_id.parse().map_err(|_| CoreError::InvalidInput)?;
+        let conversation = conversation_id
+            .map(|id| id.parse().map_err(|_| CoreError::InvalidInput))
+            .transpose()?;
+        Ok(chat.set_blocked(user, conversation, blocked).await?)
+    }))
+    .await
+}
+
+/// Read one page of blocked people.
+pub async fn chat_blocked_people(cursor: Option<String>) -> Result<BlockedPeoplePage, BridgeError> {
+    guard_async(with_chat(|chat, _| async move {
+        let page = chat.blocked_people(cursor).await?;
+        Ok(BlockedPeoplePage {
+            people: page
+                .people
+                .into_iter()
+                .map(|person| BlockedPersonRow {
+                    user_id: person.user_id.to_string(),
+                    handle: person.handle,
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+        })
+    }))
+    .await
 }
 
 /// Read the storage open/recovery outcome for the active signed-in chat store (CE-025).

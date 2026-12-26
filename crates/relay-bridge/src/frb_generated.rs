@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1918724544;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 880038329;
 
 // Section: executor
 
@@ -566,6 +566,42 @@ fn wire__crate__api__account__account_whoami_impl(
                 transform_result_sse::<_, crate::api::BridgeError>(
                     (move || async move {
                         let output_ok = crate::api::account::account_whoami().await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__chat__chat_blocked_people_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "chat_blocked_people",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_cursor = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::chat::chat_blocked_people(api_cursor).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -1104,6 +1140,49 @@ fn wire__crate__api__chat__chat_send_impl(
         },
     )
 }
+fn wire__crate__api__chat__chat_set_blocked_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "chat_set_blocked",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_user_id = <String>::sse_decode(&mut deserializer);
+            let api_conversation_id = <Option<String>>::sse_decode(&mut deserializer);
+            let api_blocked = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::chat::chat_set_blocked(
+                            api_user_id,
+                            api_conversation_id,
+                            api_blocked,
+                        )
+                        .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__chat__chat_state_stream_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1503,6 +1582,30 @@ impl SseDecode for String {
     }
 }
 
+impl SseDecode for crate::api::chat::BlockedPeoplePage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_people = <Vec<crate::api::chat::BlockedPersonRow>>::sse_decode(deserializer);
+        let mut var_nextCursor = <Option<String>>::sse_decode(deserializer);
+        return crate::api::chat::BlockedPeoplePage {
+            people: var_people,
+            next_cursor: var_nextCursor,
+        };
+    }
+}
+
+impl SseDecode for crate::api::chat::BlockedPersonRow {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_userId = <String>::sse_decode(deserializer);
+        let mut var_handle = <String>::sse_decode(deserializer);
+        return crate::api::chat::BlockedPersonRow {
+            user_id: var_userId,
+            handle: var_handle,
+        };
+    }
+}
+
 impl SseDecode for bool {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1530,6 +1633,20 @@ impl SseDecode for crate::api::chat::ChatChangeEvent {
         return crate::api::chat::ChatChangeEvent {
             kind: var_kind,
             conversation_id: var_conversationId,
+        };
+    }
+}
+
+impl SseDecode for crate::api::chat::ChatContactState {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_blockedByMe = <bool>::sse_decode(deserializer);
+        let mut var_endedByMe = <bool>::sse_decode(deserializer);
+        let mut var_canBlock = <bool>::sse_decode(deserializer);
+        return crate::api::chat::ChatContactState {
+            blocked_by_me: var_blockedByMe,
+            ended_by_me: var_endedByMe,
+            can_block: var_canBlock,
         };
     }
 }
@@ -1577,6 +1694,8 @@ impl SseDecode for crate::api::chat::ChatSummary {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_peerUserId = <String>::sse_decode(deserializer);
+        let mut var_contactState =
+            <Option<crate::api::chat::ChatContactState>>::sse_decode(deserializer);
         let mut var_peerHandle = <String>::sse_decode(deserializer);
         let mut var_lastSequence = <u64>::sse_decode(deserializer);
         let mut var_lastActivity = <String>::sse_decode(deserializer);
@@ -1592,6 +1711,7 @@ impl SseDecode for crate::api::chat::ChatSummary {
         return crate::api::chat::ChatSummary {
             id: var_id,
             peer_user_id: var_peerUserId,
+            contact_state: var_contactState,
             peer_handle: var_peerHandle,
             last_sequence: var_lastSequence,
             last_activity: var_lastActivity,
@@ -1723,6 +1843,20 @@ impl SseDecode for crate::api::account::Identity {
     }
 }
 
+impl SseDecode for Vec<crate::api::chat::BlockedPersonRow> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::chat::BlockedPersonRow>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::chat::ChatMessage> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1816,6 +1950,19 @@ impl SseDecode for Option<String> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<String>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::chat::ChatContactState> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::chat::ChatContactState>::sse_decode(
+                deserializer,
+            ));
         } else {
             return None;
         }
@@ -2025,30 +2172,32 @@ fn pde_ffi_dispatcher_primary_impl(
             wire__crate__api__account__account_verify_email_impl(port, ptr, rust_vec_len, data_len)
         }
         14 => wire__crate__api__account__account_whoami_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__chat__chat_changes_stream_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__chat__chat_configure_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__chat__chat_conversation_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__chat__chat_conversations_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__chat__chat_discard_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__chat__chat_mark_read_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__chat__chat_messages_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__chat__chat_open_direct_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__chat__chat_open_outcome_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__chat__chat_pending_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__chat__chat_reconnect_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__chat__chat_refresh_conversations_impl(
+        15 => wire__crate__api__chat__chat_blocked_people_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__chat__chat_changes_stream_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__chat__chat_configure_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__chat__chat_conversation_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__chat__chat_conversations_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__chat__chat_discard_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__chat__chat_mark_read_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__chat__chat_messages_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__chat__chat_open_direct_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__chat__chat_open_outcome_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__chat__chat_pending_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__chat__chat_reconnect_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__chat__chat_refresh_conversations_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        27 => wire__crate__api__chat__chat_retry_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__chat__chat_send_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__chat__chat_state_stream_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__draft__draft_open_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__draft__draft_save_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__draft__draft_send_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__account__session_stream_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__chat__chat_retry_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__chat__chat_send_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__chat__chat_set_blocked_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__chat__chat_state_stream_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__draft__draft_open_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__draft__draft_save_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__draft__draft_send_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__account__session_stream_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2061,17 +2210,59 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        33 => wire__crate__api__engine__engine_begin_shutdown_impl(ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__engine__engine_pause_impl(ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__engine__engine_resume_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__engine__engine_shutdown_status_impl(ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__engine__engine_start_impl(ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__engine__engine_begin_shutdown_impl(ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__engine__engine_pause_impl(ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__engine__engine_resume_impl(ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__engine__engine_shutdown_status_impl(ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__engine__engine_start_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
 
 // Section: rust2dart
 
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::chat::BlockedPeoplePage {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.people.into_into_dart().into_dart(),
+            self.next_cursor.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::chat::BlockedPeoplePage
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::chat::BlockedPeoplePage>
+    for crate::api::chat::BlockedPeoplePage
+{
+    fn into_into_dart(self) -> crate::api::chat::BlockedPeoplePage {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::chat::BlockedPersonRow {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.user_id.into_into_dart().into_dart(),
+            self.handle.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::chat::BlockedPersonRow
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::chat::BlockedPersonRow>
+    for crate::api::chat::BlockedPersonRow
+{
+    fn into_into_dart(self) -> crate::api::chat::BlockedPersonRow {
+        self
+    }
+}
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::BridgeError {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
@@ -2106,6 +2297,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::chat::ChatChangeEvent>
     for crate::api::chat::ChatChangeEvent
 {
     fn into_into_dart(self) -> crate::api::chat::ChatChangeEvent {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::chat::ChatContactState {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.blocked_by_me.into_into_dart().into_dart(),
+            self.ended_by_me.into_into_dart().into_dart(),
+            self.can_block.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::chat::ChatContactState
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::chat::ChatContactState>
+    for crate::api::chat::ChatContactState
+{
+    fn into_into_dart(self) -> crate::api::chat::ChatContactState {
         self
     }
 }
@@ -2161,6 +2374,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::chat::ChatSummary {
         [
             self.id.into_into_dart().into_dart(),
             self.peer_user_id.into_into_dart().into_dart(),
+            self.contact_state.into_into_dart().into_dart(),
             self.peer_handle.into_into_dart().into_dart(),
             self.last_sequence.into_into_dart().into_dart(),
             self.last_activity.into_into_dart().into_dart(),
@@ -2553,6 +2767,22 @@ impl SseEncode for String {
     }
 }
 
+impl SseEncode for crate::api::chat::BlockedPeoplePage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<crate::api::chat::BlockedPersonRow>>::sse_encode(self.people, serializer);
+        <Option<String>>::sse_encode(self.next_cursor, serializer);
+    }
+}
+
+impl SseEncode for crate::api::chat::BlockedPersonRow {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.user_id, serializer);
+        <String>::sse_encode(self.handle, serializer);
+    }
+}
+
 impl SseEncode for bool {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2573,6 +2803,15 @@ impl SseEncode for crate::api::chat::ChatChangeEvent {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.kind, serializer);
         <Option<String>>::sse_encode(self.conversation_id, serializer);
+    }
+}
+
+impl SseEncode for crate::api::chat::ChatContactState {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.blocked_by_me, serializer);
+        <bool>::sse_encode(self.ended_by_me, serializer);
+        <bool>::sse_encode(self.can_block, serializer);
     }
 }
 
@@ -2604,6 +2843,7 @@ impl SseEncode for crate::api::chat::ChatSummary {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.peer_user_id, serializer);
+        <Option<crate::api::chat::ChatContactState>>::sse_encode(self.contact_state, serializer);
         <String>::sse_encode(self.peer_handle, serializer);
         <u64>::sse_encode(self.last_sequence, serializer);
         <String>::sse_encode(self.last_activity, serializer);
@@ -2715,6 +2955,16 @@ impl SseEncode for crate::api::account::Identity {
     }
 }
 
+impl SseEncode for Vec<crate::api::chat::BlockedPersonRow> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::chat::BlockedPersonRow>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::chat::ChatMessage> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2789,6 +3039,16 @@ impl SseEncode for Option<String> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <String>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::chat::ChatContactState> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::chat::ChatContactState>::sse_encode(value, serializer);
         }
     }
 }
