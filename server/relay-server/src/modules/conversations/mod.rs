@@ -8,6 +8,7 @@ mod service;
 pub use contact_stops::ContactStopsService;
 pub use error::{ConversationsError, CreateDirectError};
 pub use model::{Conversation, ConversationKind, ConversationSummary, DirectKey};
+pub use ports::CleanupConversations;
 pub use ports::ConversationRepository;
 pub use service::ConversationsService;
 

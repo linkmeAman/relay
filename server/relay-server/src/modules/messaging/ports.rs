@@ -3,6 +3,18 @@ use crate::modules::uow::StorageError;
 use relay_domain::{ClientMessageId, ConversationId, SequenceNumber, UserId};
 use std::future::Future;
 
+/// Messaging-owned bounded parking for deletion cleanup.
+pub trait CleanupMessages<Tx: Send>: Send + Sync {
+    /// Park at most `batch` rows and return whether qualifying rows remain.
+    fn park_batch(
+        &self,
+        tx: &mut Tx,
+        author: UserId,
+        chat: ConversationId,
+        batch: usize,
+    ) -> impl Future<Output = Result<bool, StorageError>> + Send;
+}
+
 pub trait MessageRepository<Tx: Send>: Send + Sync {
     fn find_by_idempotency_key(
         &self,

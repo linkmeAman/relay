@@ -9,6 +9,18 @@ use super::{
     model::{CursorBounds, NewUserEvent, UserEvent},
 };
 
+/// Sync-owned deduplication under the recipient's locked event counter.
+pub trait CleanupEvents<Tx: Send>: Send + Sync {
+    /// Lock or create the live recipient's counter without advancing it, then test for the notice.
+    fn parked_exists(
+        &self,
+        tx: &mut Tx,
+        recipient: UserId,
+        chat: relay_domain::ConversationId,
+        author: UserId,
+    ) -> impl Future<Output = Result<bool, crate::modules::uow::StorageError>> + Send;
+}
+
 /// Persistence port for `user_event_counters` and `user_events` (ARC-022).
 pub trait SyncRepository<Tx: Send>: Send + Sync {
     /// Atomically creates or increments the user's event counter row inside `tx` and returns the new sequence.

@@ -17,6 +17,29 @@ use crate::{
 #[derive(Clone, Copy, Default)]
 pub struct PgSyncRepository;
 
+impl crate::modules::sync::CleanupEvents<PgTx> for PgSyncRepository {
+    async fn parked_exists(
+        &self,
+        tx: &mut PgTx,
+        recipient: UserId,
+        chat: ConversationId,
+        author: UserId,
+    ) -> Result<bool, StorageError> {
+        sqlx::query!("INSERT INTO user_event_counters (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", recipient.0)
+            .execute(&mut **tx).await.map_err(storage_error("sync.cleanup_counter_create"))?;
+        sqlx::query!(
+            "SELECT user_id FROM user_event_counters WHERE user_id = $1 FOR UPDATE",
+            recipient.0
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("sync.cleanup_counter_lock"))?;
+        let row = sqlx::query!(r#"SELECT EXISTS (SELECT 1 FROM user_events WHERE user_id = $1 AND conversation_id = $2 AND event_type = 'message.parked' AND actor_id = $3 AND message_id IS NULL) AS "exists!""#, recipient.0, chat.0, author.0)
+            .fetch_one(&mut **tx).await.map_err(storage_error("sync.cleanup_exists"))?;
+        Ok(row.exists)
+    }
+}
+
 impl SyncRepository<PgTx> for PgSyncRepository {
     async fn next_event_seq(&self, tx: &mut PgTx, user: UserId) -> Result<EventSeq, SyncError> {
         let seq = sqlx::query_scalar!(

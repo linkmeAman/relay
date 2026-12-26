@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE messages SET parked_at = COALESCE(parked_at, now()), sender_device_id = NULL\n            WHERE id IN (SELECT id FROM messages WHERE conversation_id = $1 AND sender_id = $2\n              AND (parked_at IS NULL OR sender_device_id IS NOT NULL) ORDER BY sequence_number LIMIT $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1200bc494dcca04e6c9514d29042ab844a0a02df8d0e6ffa3a757c8e77050659"
+}
