@@ -102,8 +102,8 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
   /// undo takes the notice away; it is read out only the first time.
   int _reached = 0;
 
-  /// The notice stays until the next answer, so that a small page has its room
-  /// again.
+  /// The notice stays until the next card is answered or skipped, so that a
+  /// small page has its room again.
   bool _notice = false;
 
   @override
@@ -128,10 +128,10 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
         before < neededAnswers &&
         after is TasteDeck &&
         after.answered >= neededAnswers;
-    if (reached || _notice && after is TasteDeck) {
+    if (reached || _notice) {
       setState(() {
         if (reached) _reached++;
-        _notice = after.answered <= neededAnswers;
+        _notice = reached;
       });
     }
     if (reached || _shortLandscape) {

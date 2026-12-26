@@ -359,6 +359,10 @@ void main() {
       expect(find.text(notice), findsOneWidget);
       expect(tester.getSemantics(find.text(notice)), isNot(live));
       expect(tester.takeAnnouncements(), isEmpty);
+
+      await tester.tap(find.byTooltip('Skip'));
+      await tester.pumpAndSettle();
+      expect(find.text(notice), findsNothing);
       expect(tester.takeException(), isNull);
       semantics.dispose();
     });
