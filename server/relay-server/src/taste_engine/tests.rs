@@ -252,6 +252,10 @@ fn arithmetic_input_limits() {
 fn expected_count_boundaries_and_rounding() {
     let count = |(likes, answers)| Counts { likes, answers };
     for (card, person, total) in [
+        ((6, 6), (0, 0), (5, 10)),
+        ((0, 6), (0, 0), (5, 10)),
+        ((3, 2), (0, 0), (5, 10)),
+        ((0, 0), (0, 0), (3, 2)),
         ((2, 5), (3, 5), (4, 8)),
         ((4, 4), (3, 3), (5, 10)),
         ((0, 4), (0, 3), (5, 10)),
@@ -282,4 +286,12 @@ fn maximum_dimensions_and_score() {
     assert_eq!(rng.shuffle(&mut vec![0; MAX_PEOPLE + 1]), Err(Error::Size));
     let s = Snapshot::new(vec![vec![Answer::Like; MAX_CARDS]; 2]).unwrap();
     assert_eq!(s.pair(0, 1, true).unwrap().score, 36_363_636);
+}
+
+#[test]
+fn shared_likes_cross_multiplication() {
+    assert_eq!(
+        snapshot(&["LLL", "LLL", ".PP", ".LL", ".LP", ".LP"]).shared_likes(0, 1),
+        Ok(vec![2, 1, 0])
+    );
 }

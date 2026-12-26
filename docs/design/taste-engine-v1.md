@@ -2,7 +2,7 @@ This specification belongs to ADR-065; the ADR wins.
 
 # Taste engine, version 1
 
-Accept at most 100,000 people and 1,000 cards in a round. Use checked arithmetic throughout and refuse the round on overflow instead of wrapping. A change that can alter a result needs a new engine version; one trial never mixes versions; thresholds change by a reviewed pull request.
+Accept at most 100,000 people and 1,000 cards in a snapshot. Use checked arithmetic throughout and refuse the round on overflow instead of wrapping. A change that can alter a result needs a new engine version; one trial never mixes versions; thresholds change by a reviewed pull request.
 
 ## Arithmetic
 
@@ -23,11 +23,13 @@ E(u,v) = u != v and allowed(u,v) and n(u,v) >= 20 and both(u,v) >= 3
 
 ## Round
 
+A round accepts at most 1,000 people.
+
 Store a system-random `u64` seed and version; seed SplitMix64. For `below(n)`, `r = 2^64 mod n`; draw until `x <= 2^64-1-r`, return `x mod n`. Shuffle the `m` eligible people by swapping `i` with `below(i+1)`, `m-1` down to 1. Remove those without eligible partners. Let `len` be the number of people left after removal. In a trial, `h = 2*floor((len+2)/4)`; the first `h` people in the shuffled list form the taste group and the rest form the random group with zero scores. Pairs form only within their group. Otherwise all are taste. Wait counts consecutive misses, initially zero; reset paired people, increment everyone else, including removals and pairs invalidated at commit.
 
 ## Pairing
 
-Run pairing and repair separately within each group. Positions follow the shuffle; `W` is score or zero. Sort eligible `i<j` by `max(wait_i,wait_j)` descending, `W` descending, then `i,j` ascending; take pairs whose members are free. Visit free `x` by wait descending, then position. Among paired `(a,b)` in both directions with `E(x,b)` and `wait_a < wait_x`, choose smallest `(wait_a, -W(x,b), b)`; pair `x,b`, freeing `a`. Repeat repair until none found: among free `x<y`, choose smallest `(0, -W(x,y), x, y, -1)` if `E(x,y)`, or `(1, W(a,b)-W(x,a)-W(y,b), x, y, a)` for paired `(a,b)` in either direction if `E(x,a)` and `E(y,b)`; respectively pair `x,y` or replace `a,b` with `x,a` and `y,b`. Priority is not a guarantee.
+Run pairing and repair separately within each group. Positions follow the shuffle; `W` is score or zero. Sort eligible `i<j` by `max(wait_i,wait_j)` descending, `W` descending, then `i,j` ascending; take pairs whose members are free. Visit free `x` by wait descending, then position. The free list is fixed when this exchange step begins; someone freed during the step is not visited. Among paired `(a,b)` in both directions with `E(x,b)` and `wait_a < wait_x`, choose smallest `(wait_a, -W(x,b), b)`; pair `x,b`, freeing `a`. Repeat repair until none found: among free `x<y`, choose smallest `(0, -W(x,y), x, y, -1)` if `E(x,y)`, or `(1, W(a,b)-W(x,a)-W(y,b), x, y, a)` for paired `(a,b)` in either direction if `E(x,a)` and `E(y,b)`; respectively pair `x,y` or replace `a,b` with `x,a` and `y,b`. Priority is not a guarantee.
 
 Choose both people’s three shared likes by lowest `(l_c*A + 10*G)/(a_c + 10)`, cross-multiplying, ties by deck position.
 

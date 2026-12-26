@@ -2,14 +2,20 @@
 
 pub const ENGINE_VERSION: u32 = 1;
 pub const MAX_PEOPLE: usize = 100_000;
+/// Larger rounds take minutes and cannot be stopped once started.
+pub const MAX_ROUND_PEOPLE: usize = 1_000;
 pub const MAX_CARDS: usize = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("invalid input size")]
     Size,
+    #[error("round exceeds the people limit")]
+    RoundTooLarge,
     #[error("invalid counts")]
     InvalidCount,
+    #[error("allowed relation is asymmetric")]
+    Asymmetric,
     #[error("arithmetic overflow")]
     Overflow,
 }
@@ -272,3 +278,9 @@ impl SplitMix64 {
 
 #[cfg(test)]
 mod tests;
+
+pub mod pairing;
+pub mod round;
+
+#[cfg(test)]
+mod round_tests;

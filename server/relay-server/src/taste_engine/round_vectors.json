@@ -1,0 +1,536 @@
+[
+  {
+    "name": "pairing",
+    "input": [
+      {
+        "case": "pair_ties_go_to_lower_index",
+        "people": 4,
+        "edges_a_b_score": [
+          [
+            0,
+            1,
+            5
+          ],
+          [
+            0,
+            2,
+            5
+          ],
+          [
+            0,
+            3,
+            5
+          ],
+          [
+            1,
+            2,
+            5
+          ],
+          [
+            1,
+            3,
+            5
+          ],
+          [
+            2,
+            3,
+            5
+          ]
+        ],
+        "wait": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "case": "pair_best_first_is_kept_though_total_is_lower",
+        "people": 4,
+        "edges_a_b_score": [
+          [
+            0,
+            1,
+            10
+          ],
+          [
+            0,
+            2,
+            9
+          ],
+          [
+            1,
+            3,
+            9
+          ],
+          [
+            2,
+            3,
+            -20
+          ],
+          [
+            0,
+            3,
+            1
+          ],
+          [
+            1,
+            2,
+            1
+          ]
+        ],
+        "wait": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "case": "pair_repair_leaves_nobody_out",
+        "people": 4,
+        "edges_a_b_score": [
+          [
+            1,
+            2,
+            10
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            2,
+            3,
+            1
+          ]
+        ],
+        "wait": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "case": "pair_waiting_person_goes_first",
+        "people": 3,
+        "edges_a_b_score": [
+          [
+            0,
+            1,
+            100
+          ],
+          [
+            0,
+            2,
+            1
+          ],
+          [
+            1,
+            2,
+            2
+          ]
+        ],
+        "wait": [
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "case": "pair_exchange_two_waiting",
+        "people": 4,
+        "edges_a_b_score": [
+          [
+            0,
+            1,
+            50
+          ],
+          [
+            0,
+            2,
+            10
+          ],
+          [
+            0,
+            3,
+            5
+          ]
+        ],
+        "wait": [
+          1,
+          0,
+          1,
+          0
+        ]
+      }
+    ],
+    "expected": [
+      {
+        "case": "pair_ties_go_to_lower_index",
+        "mate": [
+          1,
+          0,
+          3,
+          2
+        ]
+      },
+      {
+        "case": "pair_best_first_is_kept_though_total_is_lower",
+        "mate": [
+          1,
+          0,
+          3,
+          2
+        ]
+      },
+      {
+        "case": "pair_repair_leaves_nobody_out",
+        "mate": [
+          1,
+          0,
+          3,
+          2
+        ]
+      },
+      {
+        "case": "pair_waiting_person_goes_first",
+        "mate": [
+          -1,
+          2,
+          1
+        ]
+      },
+      {
+        "case": "pair_exchange_two_waiting",
+        "mate": [
+          2,
+          -1,
+          0,
+          -1
+        ]
+      }
+    ]
+  },
+  {
+    "name": "full_round_trial",
+    "input": {
+      "answers": [
+        "P.PPPPPLLLPLLPLPPLPPLLPPPP",
+        "LLLLPLPLPLLPLLLLLLPPPLPPLL",
+        "PPPPL.PPPLLPPPLPLLPPLLLPPP",
+        "PPLPPLP.PLLPPPP.PPPPPLPPP.",
+        "LLPLPLLLLPLP.PPLPLPLPLPPPP",
+        "LLLLPPLLLLLPPLLPPPLPPLPPLP",
+        "LLLLLLPLLLLLL.LPLLPPLLPPLL",
+        "LLLLLLPLPLLL.LLPP.LLPLPLLL",
+        "LLPLPLPLLLPPLPLPLLPLLLPPLP",
+        "PLP.PPPLLLPPPPLPPLPPPLLLLP",
+        "LPLLPPPPL.LPLLLLPPPPLLPPPP",
+        "PPLLPPPLPPLPLLLPPLPLPLPP.L",
+        "LLLLPLPLPLPPLLLPPLLPPLPPLP",
+        "LLPLLLPLLLLP.............."
+      ],
+      "not_allowed_pairs": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          5
+        ],
+        [
+          3,
+          9
+        ],
+        [
+          4,
+          7
+        ]
+      ],
+      "wait": [
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        1
+      ],
+      "seed": "20260101",
+      "trial": true
+    },
+    "expected": {
+      "taste": [
+        3,
+        10,
+        11,
+        0,
+        2,
+        5
+      ],
+      "random": [
+        7,
+        12,
+        8,
+        9,
+        4,
+        1,
+        6
+      ],
+      "wait_after": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      "pairs": [
+        {
+          "a": 0,
+          "b": 2,
+          "group": "taste",
+          "score": 652190459,
+          "reason_cards": [
+            20,
+            17,
+            9
+          ]
+        },
+        {
+          "a": 1,
+          "b": 4,
+          "group": "random",
+          "score": -41200608,
+          "reason_cards": [
+            15,
+            5,
+            0
+          ]
+        },
+        {
+          "a": 3,
+          "b": 11,
+          "group": "taste",
+          "score": 67891401,
+          "reason_cards": [
+            2,
+            10,
+            21
+          ]
+        },
+        {
+          "a": 5,
+          "b": 10,
+          "group": "taste",
+          "score": 844687592,
+          "reason_cards": [
+            13,
+            2,
+            8
+          ]
+        },
+        {
+          "a": 7,
+          "b": 9,
+          "group": "random",
+          "score": -425165415,
+          "reason_cards": [
+            23,
+            24,
+            1
+          ]
+        },
+        {
+          "a": 8,
+          "b": 12,
+          "group": "random",
+          "score": 758091095,
+          "reason_cards": [
+            24,
+            5,
+            12
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "full_round_all_taste",
+    "input": {
+      "answers": [
+        "P.PPPPPLLLPLLPLPPLPPLLPPPP",
+        "LLLLPLPLPLLPLLLLLLPPPLPPLL",
+        "PPPPL.PPPLLPPPLPLLPPLLLPPP",
+        "PPLPPLP.PLLPPPP.PPPPPLPPP.",
+        "LLPLPLLLLPLP.PPLPLPLPLPPPP",
+        "LLLLPPLLLLLPPLLPPPLPPLPPLP",
+        "LLLLLLPLLLLLL.LPLLPPLLPPLL",
+        "LLLLLLPLPLLL.LLPP.LLPLPLLL",
+        "LLPLPLPLLLPPLPLPLLPLLLPPLP",
+        "PLP.PPPLLLPPPPLPPLPPPLLLLP",
+        "LPLLPPPPL.LPLLLLPPPPLLPPPP",
+        "PPLLPPPLPPLPLLLPPLPLPLPP.L",
+        "LLLLPLPLPLPPLLLPPLLPPLPPLP",
+        "LLPLLLPLLLLP.............."
+      ],
+      "not_allowed_pairs": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          5
+        ],
+        [
+          3,
+          9
+        ],
+        [
+          4,
+          7
+        ]
+      ],
+      "wait": [
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        1
+      ],
+      "seed": "20260101",
+      "trial": false
+    },
+    "expected": {
+      "taste": [
+        3,
+        10,
+        11,
+        0,
+        2,
+        5,
+        7,
+        12,
+        8,
+        9,
+        4,
+        1,
+        6
+      ],
+      "random": [],
+      "wait_after": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      "pairs": [
+        {
+          "a": 0,
+          "b": 9,
+          "group": "taste",
+          "score": 1182798137,
+          "reason_cards": [
+            8,
+            17,
+            7
+          ]
+        },
+        {
+          "a": 1,
+          "b": 12,
+          "group": "taste",
+          "score": 1468440396,
+          "reason_cards": [
+            13,
+            2,
+            24
+          ]
+        },
+        {
+          "a": 2,
+          "b": 3,
+          "group": "taste",
+          "score": 624160500,
+          "reason_cards": [
+            10,
+            9,
+            21
+          ]
+        },
+        {
+          "a": 5,
+          "b": 10,
+          "group": "taste",
+          "score": 844687592,
+          "reason_cards": [
+            13,
+            2,
+            8
+          ]
+        },
+        {
+          "a": 6,
+          "b": 8,
+          "group": "taste",
+          "score": 840298368,
+          "reason_cards": [
+            16,
+            20,
+            8
+          ]
+        },
+        {
+          "a": 7,
+          "b": 11,
+          "group": "taste",
+          "score": 1050234634,
+          "reason_cards": [
+            19,
+            25,
+            13
+          ]
+        }
+      ]
+    }
+  }
+]
