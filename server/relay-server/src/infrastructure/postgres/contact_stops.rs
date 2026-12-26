@@ -4,11 +4,11 @@ use crate::{
         PgTx, conversations::PgConversationRepository, failure::storage_error,
     },
     modules::{
-        conversations::{ContactStop, ContactStopReason, ContactStopRepository},
+        conversations::{ContactStop, ContactStopReason, ContactStopRepository, ReceiptPositions},
         uow::StorageError,
     },
 };
-use relay_domain::{SequenceNumber, UserId};
+use relay_domain::{ConversationId, SequenceNumber, UserId};
 
 /// Sorted-ID advisory key tagged in the high 16 bits with a Relay namespace (`ADR-063`).
 /// The key must remain identical across all server versions running together.
@@ -49,6 +49,48 @@ impl ContactStopRepository<PgTx> for PgConversationRepository {
         .await
         .map_err(storage_error("conversations.lock_pair"))?;
         Ok(())
+    }
+
+    async fn lock_chat_counter(
+        &self,
+        tx: &mut PgTx,
+        conversation_id: ConversationId,
+    ) -> Result<(), StorageError> {
+        sqlx::query_scalar!(
+            "SELECT conversation_id FROM conversation_counters
+             WHERE conversation_id = $1 FOR NO KEY UPDATE",
+            conversation_id.0,
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.lock_chat_counter"))?;
+        Ok(())
+    }
+
+    async fn lock_receipt_positions(
+        &self,
+        tx: &mut PgTx,
+        conversation_id: ConversationId,
+        creator: UserId,
+    ) -> Result<ReceiptPositions, StorageError> {
+        let row = sqlx::query!(
+            "SELECT last_delivered_sequence, last_read_sequence FROM conversation_members
+             WHERE conversation_id = $1 AND user_id = $2 FOR UPDATE",
+            conversation_id.0,
+            creator.0,
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.lock_receipt_positions"))?;
+        let position = |seq: i64| {
+            u64::try_from(seq)
+                .map(SequenceNumber)
+                .map_err(|_| StorageError)
+        };
+        Ok(ReceiptPositions {
+            delivered: position(row.last_delivered_sequence)?,
+            read: position(row.last_read_sequence)?,
+        })
     }
 
     async fn stops_between(

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT last_delivered_sequence, last_read_sequence FROM conversation_members\n             WHERE conversation_id = $1 AND user_id = $2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "last_delivered_sequence",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "last_delivered_sequence"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "last_read_sequence",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "last_read_sequence"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "241940d3c6513333d81237130702e287b670c95f2ba1ac25fbf4a9d1e4601b9d"
+}
