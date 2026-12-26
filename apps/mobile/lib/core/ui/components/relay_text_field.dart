@@ -200,41 +200,41 @@ class _RelayTextFieldState extends State<RelayTextField> {
         error: error == null ? null : const SizedBox.shrink(),
       ),
     );
-    if (error == null) return field;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         field,
-        Padding(
-          padding: const EdgeInsets.only(
-            top: RelaySpacing.xs,
-            left: RelaySpacing.lg,
-            right: RelaySpacing.lg,
-          ),
-          child: Semantics(
-            liveRegion: true,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  Icons.error_rounded,
-                  size: RelaySize.iconStatus,
-                  color: scheme.error,
-                ),
-                const SizedBox(width: RelaySpacing.xs),
-                Expanded(
-                  child: Text(
-                    error,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.error,
+        if (error != null)
+          Padding(
+            padding: const EdgeInsets.only(
+              top: RelaySpacing.xs,
+              left: RelaySpacing.lg,
+              right: RelaySpacing.lg,
+            ),
+            child: Semantics(
+              liveRegion: true,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.error_rounded,
+                    size: RelaySize.iconStatus,
+                    color: scheme.error,
+                  ),
+                  const SizedBox(width: RelaySpacing.xs),
+                  Expanded(
+                    child: Text(
+                      error,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.error,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
       ],
     );
   }
