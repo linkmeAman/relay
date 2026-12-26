@@ -1475,6 +1475,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{Local chat storage was rebuilt. 1 unsent message couldn\'t be recovered; an encrypted backup (.corrupt) was kept on this device.} other{Local chat storage was rebuilt. {count} unsent messages couldn\'t be recovered; an encrypted backup (.corrupt) was kept on this device.}}'**
   String bannerStorageRecoveredLost(int count);
+
+  /// Action that blocks a person from chat info, chat options, or the block confirmation dialog (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'Block'**
+  String get actionBlock;
+
+  /// Action that unblocks a person from chat info, chat options, the blocked chat bar, or Blocked people (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'Unblock'**
+  String get actionUnblock;
+
+  /// Title of the confirmation dialog before blocking someone (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'Block @{handle}?'**
+  String blockConfirmTitle(String handle);
+
+  /// Body of the confirmation dialog before blocking someone (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'You and @{handle} can\'t message each other. The chat stays. They are not told.\n\nThey stop seeing new delivered and read marks from you.'**
+  String blockConfirmBody(String handle);
+
+  /// Notice shown in place of the message box when you blocked the other person (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'You blocked @{handle}'**
+  String chatBlockedBanner(String handle);
+
+  /// Line above the message box while the server has not confirmed a block or unblock yet (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for confirmation'**
+  String get contactChangePending;
+
+  /// Message when nobody knows whether a block or unblock worked, 10 seconds after its answer was lost (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t confirm. Check your connection and try again.'**
+  String get contactChangeUnconfirmed;
+
+  /// Message when the server did not block someone (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t block @{handle}. Try again.'**
+  String blockFailed(String handle);
+
+  /// Message when the server did not unblock someone (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t unblock @{handle}. Try again.'**
+  String unblockFailed(String handle);
+
+  /// Line under the message box while it has to stay in a chat with someone you blocked: the box still holds unsent text (ADR-063, ADR-061). The notice says why, for example that the text is not saved.
+  ///
+  /// In en, this message translates to:
+  /// **'You blocked @{handle}. {notice}'**
+  String composerBlockedNotice(String handle, String notice);
 }
 
 class _AppLocalizationsDelegate

@@ -116,6 +116,12 @@ class _Engine extends FakeRustLibApi {
       _ask('revoke $id');
       await _late(revokeGate);
     };
+    onChatSetBlocked =
+        ({required userId, conversationId, required blocked}) async {
+          _ask(blocked ? 'block $userId' : 'unblock $userId');
+          await _late(blockGate);
+          if (blockError case final error?) throw error;
+        };
     onChatOpenOutcome = () async {
       _finishReset();
       final broken = _isBroken;
@@ -129,6 +135,9 @@ class _Engine extends FakeRustLibApi {
       );
     };
   }
+
+  /// Thrown instead of an answer to a block.
+  bridge.BridgeError? blockError;
 
   /// How often the app asked how the local data opened.
   int outcomes = 0;
@@ -160,6 +169,7 @@ class _Engine extends FakeRustLibApi {
   _Gate? revokeGate;
   _Gate? logoutGate;
   _Gate? chatGate;
+  _Gate? blockGate;
 
   /// When set, the list waits for it, whoever is signed in.
   _Gate? listGate;
@@ -230,6 +240,11 @@ class _Engine extends FakeRustLibApi {
     id: 'c-1',
     peerUserId: 'user-9',
     peerHandle: user == 'user-1' ? alice : 'carol',
+    contactState: const bridge_chat.ChatContactState(
+      blockedByMe: false,
+      endedByMe: false,
+      canBlock: true,
+    ),
     lastSequence: BigInt.zero,
     lastActivity: '2026-12-08T10:05:00Z',
     lastMessageKind: 'none',
@@ -325,6 +340,12 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 Future<void> _openMessageOptions(WidgetTester tester) async {
   await _tap(tester, find.text('@alice'));
   await _tap(tester, find.text('Not sent · Tap for options'));
+}
+
+Future<void> _openBlock(WidgetTester tester) async {
+  await _tap(tester, find.text('@alice'));
+  await _tap(tester, find.byTooltip('More chat options'));
+  await _tap(tester, find.text('Block'));
 }
 
 Future<void> _openYou(WidgetTester tester) =>
@@ -571,6 +592,13 @@ final _questions = [
     hold: _holdChat,
   ),
   _Question(
+    'the question before blocking someone',
+    open: _openBlock,
+    title: 'Block @alice?',
+    action: 'Block',
+    hold: (world, gate) => world.engine.blockGate = gate,
+  ),
+  _Question(
     'the question before signing out a device',
     open: (tester) async {
       await _openYou(tester);
@@ -738,6 +766,67 @@ void main() {
     expect(world.engine.user, 'user-2');
     expect(world.session.status, SessionStatus.signedIn);
     expect(world.session.identity?.userId, 'user-2');
+  });
+
+  // Both accounts hold the chat c-1, so a wait that outlived the session would
+  // show in the chat of the next user, or its message on the way there.
+  group('a block that waits for its confirmation ends with the session:', () {
+    const text = 'Waiting for confirmation';
+    const lost = bridge.BridgeError(code: 'network', message: '');
+    const refused = bridge.BridgeError(code: 'not_found', message: '');
+
+    for (final (name, error, held) in [
+      ('confirmed, no summary yet', null, false),
+      ('its answer was lost', lost, false),
+      ('refused only after the sign-out', refused, true),
+      ('its answer is lost only after the sign-out', lost, true),
+    ]) {
+      for (final left in [false, true]) {
+        testWidgets('$name${left ? ', and the chat was left before' : ''}', (
+          tester,
+        ) async {
+          final world = _World(tester);
+          final gate = _Gate();
+          world.engine
+            ..blockError = error
+            ..blockGate = held ? gate : null;
+          await world.start();
+          await _openBlock(tester);
+          await tester.tap(_inOverlay('Block'));
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.text(text), findsOneWidget);
+          expect(world.engine.asked, [('user-1', 'block user-9')]);
+
+          if (left) {
+            // Nothing on screen follows the block now.
+            await tester.pageBack();
+            for (var frame = 0; frame < 10; frame += 1) {
+              await tester.pump(const Duration(milliseconds: 100));
+            }
+            expect(find.byType(ChatsScreen), findsOneWidget);
+            expect(find.text(text), findsNothing);
+          }
+
+          await world.forceSignOut();
+          await world.expectNothingLeft();
+          if (held) gate.open();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byType(SnackBar), findsNothing);
+          await world.submitNext();
+          await world.openNext();
+          expect(find.text(text), findsNothing);
+          for (var second = 0; second < 12; second += 1) {
+            await tester.pump(const Duration(seconds: 1));
+            expect(find.byType(SnackBar), findsNothing);
+          }
+          expect(find.text(text), findsNothing);
+          expect(world.engine.asked, hasLength(1));
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
   });
 
   // The engine deletes the drafts before it ends the session, so a sign-out can

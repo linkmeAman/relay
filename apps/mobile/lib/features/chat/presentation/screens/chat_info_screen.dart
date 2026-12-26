@@ -14,7 +14,9 @@ import '../../../../core/ui/components/relay_settings_row.dart';
 import '../../../../core/ui/formatting/relay_timestamp_label.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
+import '../../application/contact_action_controller.dart';
 import '../../application/conversation_controller.dart';
+import '../widgets/block_actions.dart';
 import '../widgets/copy_username.dart';
 
 /// Who a chat is with (`design/14` §3.6). It shows only what this phone holds
@@ -37,6 +39,8 @@ class ChatInfoScreen extends ConsumerWidget {
     final peer = ref.watch(chatPeerProvider(conversationId));
     final handle = peer.value;
     final start = ref.watch(chatStartProvider(conversationId));
+    final contact = ref.watch(chatContactProvider(conversationId));
+    final busy = ref.watch(contactActionProvider(conversationId));
     return RelayScaffold(
       title: l10n.chatInfoTitle,
       width: RelayContentWidth.list,
@@ -46,7 +50,12 @@ class ChatInfoScreen extends ConsumerWidget {
           ? _Identity(
               handle: handle,
               start: start,
+              contact: contact,
+              busy: busy,
               onCopy: () => copyPeerUsername(context, ref, conversationId),
+              onChangeBlocked: contact == null
+                  ? null
+                  : () => changeBlocked(context, ref, conversationId, contact),
             )
           : Center(
               child: SingleChildScrollView(
@@ -78,15 +87,22 @@ class _Identity extends StatelessWidget {
   const _Identity({
     required this.handle,
     required this.start,
+    required this.contact,
+    required this.busy,
     required this.onCopy,
+    required this.onChangeBlocked,
   });
 
   final String handle;
   final DateTime? start;
+  final ChatContact? contact;
+  final bool busy;
   final VoidCallback onCopy;
+  final VoidCallback? onChangeBlocked;
 
   @override
   Widget build(BuildContext context) {
+    final contact = this.contact;
     return Padding(
       // With the scaffold's own `lg` this is `xl` above and below.
       padding: const EdgeInsets.symmetric(vertical: RelaySpacing.sm),
@@ -124,6 +140,18 @@ class _Identity extends StatelessWidget {
               ),
             ],
           ),
+          if (contact != null && contact.canChange) ...[
+            const SizedBox(height: RelaySpacing.lg),
+            RelaySection(
+              children: [
+                ContactBlockRow(
+                  blockedByMe: contact.blockedByMe,
+                  busy: busy,
+                  onTap: onChangeBlocked,
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

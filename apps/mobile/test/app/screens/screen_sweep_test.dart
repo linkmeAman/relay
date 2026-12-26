@@ -31,6 +31,7 @@ import 'package:relay/features/settings/presentation/screens/settings_screen.dar
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../support/chat_fakes.dart';
+import '../../support/contact_fakes.dart';
 import '../../support/fakes.dart';
 
 /// Every screen the router can reach, by location, for the P8 sweeps
@@ -49,6 +50,9 @@ const Map<String, String> sweepScreens = {
   'new chat': AppRoutes.newChat,
   'conversation': '/conversations/c-1',
   'chat info': '/conversations/c-1/info',
+  'chat with a blocked person': '/conversations/c-blocked',
+  'chat info of a blocked person': '/conversations/c-blocked/info',
+  'chat info with Block': '/conversations/c-may-block/info',
   'you': AppRoutes.you,
   'devices': AppRoutes.devices,
   'settings': AppRoutes.settings,
@@ -184,6 +188,16 @@ Future<GoRouter> pumpSweepScreen(
           FakeChatRepository()
             ..conversations = [
               conversation(startedAt: DateTime.utc(2026, 9, 30)),
+              conversation(
+                id: 'c-blocked',
+                peerHandle: 'bob',
+                contact: blocked,
+              ),
+              conversation(
+                id: 'c-may-block',
+                peerHandle: 'carol',
+                contact: mayBlock,
+              ),
             ],
         ),
         profileRepositoryProvider.overrideWithValue(FakeProfileRepository()),
@@ -252,22 +266,41 @@ void main() {
   }
 
   for (final MapEntry(key: themeName, value: themeMode) in themes.entries) {
-    testWidgets('CI-114 the chat with its options open passes the sweep in '
-        '$themeName mode', (tester) async {
-      await pumpSweepScreen(tester, '/conversations/c-1', themeMode: themeMode);
-      await tester.tap(find.byTooltip('More chat options'));
-      await tester.pumpAndSettle();
-      expect(find.text('Chat options'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      for (final guideline in [
-        androidTapTargetGuideline,
-        iOSTapTargetGuideline,
-        labeledTapTargetGuideline,
-        textContrastGuideline,
-      ]) {
-        await expectLater(tester, meetsGuideline(guideline));
-      }
-    });
+    for (final (id, name, control) in [
+      ('c-1', 'the chat', null),
+      ('c-blocked', 'the chat with a blocked person', 'Unblock'),
+      ('c-may-block', 'the chat with Block', 'Block'),
+    ]) {
+      testWidgets('CI-114 $name with its options open passes the sweep in '
+          '$themeName mode', (tester) async {
+        await pumpSweepScreen(
+          tester,
+          '/conversations/$id',
+          themeMode: themeMode,
+        );
+        await tester.tap(find.byTooltip('More chat options'));
+        await tester.pumpAndSettle();
+        expect(find.text('Chat options'), findsOneWidget);
+        for (final text in ['Block', 'Unblock']) {
+          expect(
+            find.descendant(
+              of: find.byType(BottomSheet),
+              matching: find.text(text),
+            ),
+            text == control ? findsOneWidget : findsNothing,
+          );
+        }
+        expect(tester.takeException(), isNull);
+        for (final guideline in [
+          androidTapTargetGuideline,
+          iOSTapTargetGuideline,
+          labeledTapTargetGuideline,
+          textContrastGuideline,
+        ]) {
+          await expectLater(tester, meetsGuideline(guideline));
+        }
+      });
+    }
   }
 
   testWidgets('reduced motion is on for the sweep', (tester) async {

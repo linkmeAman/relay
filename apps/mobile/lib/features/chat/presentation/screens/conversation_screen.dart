@@ -37,7 +37,7 @@ import '../../application/conversation_controller.dart';
 import '../../application/timeline_builder.dart';
 import '../widgets/chat_connection_banner.dart';
 import '../widgets/chat_header.dart';
-import '../widgets/composer.dart';
+import '../widgets/composer_area.dart';
 import '../widgets/credentials_unsaved_banner.dart';
 
 /// Scroll offset under which the newest message counts as in view, so the
@@ -427,7 +427,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     );
     // A link can put another chat into this screen; the key gives each
     // chat its own field.
-    final composer = Composer(
+    final composer = ComposerArea(
       key: ValueKey(widget.conversationId),
       conversationId: widget.conversationId,
       onSent: _onSent,

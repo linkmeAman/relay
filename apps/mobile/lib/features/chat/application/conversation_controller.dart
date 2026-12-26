@@ -49,6 +49,55 @@ final chatStartProvider = Provider.autoDispose.family<DateTime?, String>((
   return _current(summary).value?.startedAt;
 });
 
+/// The person in one chat and the contact state the server confirmed (ADR-063).
+class ChatContact {
+  const ChatContact({
+    required this.userId,
+    required this.handle,
+    required this.blockedByMe,
+    required this.canBlock,
+  });
+
+  final String userId;
+  final String handle;
+  final bool blockedByMe;
+  final bool canBlock;
+
+  /// Whether there is a control: Unblock always, Block only where the server
+  /// allows it.
+  bool get canChange => blockedByMe || canBlock;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChatContact &&
+      other.userId == userId &&
+      other.handle == handle &&
+      other.blockedByMe == blockedByMe &&
+      other.canBlock == canBlock;
+
+  @override
+  int get hashCode => Object.hash(userId, handle, blockedByMe, canBlock);
+}
+
+/// Null while the chat loads, when this device doesn't hold it, and when the
+/// server is too old to tell; then there are no controls. Like the name it
+/// never comes from an old account.
+final chatContactProvider = Provider.autoDispose.family<ChatContact?, String>((
+  ref,
+  conversationId,
+) {
+  final summary = ref.watch(conversationSummaryProvider(conversationId));
+  final chat = _current(summary).value;
+  final contact = chat?.contactState;
+  if (chat == null || contact == null) return null;
+  return ChatContact(
+    userId: chat.peerUserId,
+    handle: chat.peerHandle,
+    blockedByMe: contact.blockedByMe,
+    canBlock: contact.canBlock,
+  );
+});
+
 /// What one open conversation tracks beyond its messages (`design/14` §3.2).
 class ConversationViewState {
   const ConversationViewState({
