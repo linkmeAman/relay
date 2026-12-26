@@ -7,12 +7,16 @@ use relay_domain::{UserId, UuidV7Generator};
 use relay_server::{
     config::{DatabaseConfig, MatchingAccess},
     infrastructure::postgres::{
-        self, conversations::PgConversationRepository, taste_rounds::PgRoundRepository,
+        self, conversations::PgConversationRepository, taste::PgTasteRepository,
+        taste_rounds::PgRoundRepository,
     },
     modules::{
         conversations::{ContactStop, ContactStopReason, ContactStopRepository},
-        taste::rounds::{
-            Reservation, ReserveResult, RoundError, RoundRandom, RoundRepository, RoundService,
+        taste::{
+            TasteRemovalRepository,
+            rounds::{
+                Reservation, ReserveResult, RoundError, RoundRandom, RoundRepository, RoundService,
+            },
         },
         uow::EligibilityBarrier,
     },
@@ -285,6 +289,53 @@ async fn a_crashed_round_with_an_unusable_snapshot_starts_over_with_the_same_num
         );
         world.sql("DELETE FROM taste_introductions").await;
     }
+}
+
+#[tokio::test]
+async fn deleting_a_person_clears_snapshot_references_and_the_round_finishes() {
+    let world = World::start(3, 20).await;
+    for other in [2, 3] {
+        world.sql(&between("INSERT INTO contact_stops (from_user, to_user, reason) VALUES ($me, $other, 'block')", 1, other)).await;
+    }
+    let (reservation, round) = world.reserve(1, false, 17).await;
+    assert_eq!(
+        reservation
+            .snapshot
+            .people
+            .iter()
+            .filter(|p| p.disallowed.contains(&person(1)))
+            .count(),
+        2
+    );
+    world.sql(&between("UPDATE users SET deleted_at = now(), email = NULL, password_hash = NULL WHERE id = $me", 1, 2)).await;
+    let mut tx = world.pool.begin().await.unwrap();
+    PgConversationRepository.lock_shared(&mut tx).await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(person(1))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    PgTasteRepository
+        .remove_all(&mut tx, UserId(person(1)))
+        .await
+        .unwrap();
+    assert_eq!(
+        PgTasteRepository
+            .left_over(&mut tx, UserId(person(1)))
+            .await
+            .unwrap(),
+        0
+    );
+    tx.commit().await.unwrap();
+    let references: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM taste_round_snapshot WHERE (snapshot #> '{2,disallowed}') ? $1",
+    )
+    .bind(person(1).to_string())
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(references, 0);
+    assert_eq!(world.repo.save(reservation, round).await.unwrap().pairs, 1);
 }
 
 #[tokio::test]

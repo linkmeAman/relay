@@ -915,7 +915,7 @@ async fn report_obeys_barrier_and_pair_locks_without_deadlock() {
 #[tokio::test]
 async fn report_works_when_other_person_left_memes_or_deleted_account() {
     let (_c, world) = World::start(false).await;
-    let [alice, bob, carol, dave, eve, frank] = world.people().await;
+    let [alice, bob, carol, dave, eve, frank, grace, heidi] = world.people().await;
 
     // 1. Other person deleted their Memes membership (cascade deletes their side, sets NULL).
     let (intro_ab, _, mem_b) = world.introduction(alice, bob, false).await;
@@ -940,11 +940,6 @@ async fn report_works_when_other_person_left_memes_or_deleted_account() {
 
     // 2. Other person already deleted their account: report succeeds without creating a stop.
     let (intro_cd, _, mem_d) = world.introduction(carol, dave, false).await;
-    sqlx::query("DELETE FROM taste_memberships WHERE id = $1")
-        .bind(mem_d)
-        .execute(&world.pool)
-        .await
-        .unwrap();
     common::delete_user(&world.pool, dave.0).await.unwrap();
     world
         .reports
@@ -952,6 +947,31 @@ async fn report_works_when_other_person_left_memes_or_deleted_account() {
         .await
         .unwrap();
     assert_eq!(world.stop_count(carol, dave).await, 0);
+    sqlx::query("DELETE FROM taste_memberships WHERE id = $1")
+        .bind(mem_d)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    world
+        .reports
+        .report(carol.0, intro_cd, ReportReason::Threat)
+        .await
+        .unwrap();
+
+    // A first report also succeeds after the deleted person's membership and side are gone.
+    let (intro_gh, _, mem_h) = world.introduction(grace, heidi, false).await;
+    common::delete_user(&world.pool, heidi.0).await.unwrap();
+    sqlx::query("DELETE FROM taste_memberships WHERE id = $1")
+        .bind(mem_h)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    world
+        .reports
+        .report(grace.0, intro_gh, ReportReason::Threat)
+        .await
+        .unwrap();
+    assert_eq!(world.stop_count(grace, heidi).await, 0);
 
     // 3. Concurrent account deletion in flight when report starts: waits for row lock and succeeds.
     let (intro_ef, _, _) = world.introduction(eve, frank, false).await;

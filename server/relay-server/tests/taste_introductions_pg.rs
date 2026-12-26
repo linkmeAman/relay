@@ -14,10 +14,11 @@ use relay_server::{
     modules::{
         conversations::{ContactStopRepository, ConversationsService},
         sync::SyncService,
-        taste::{Current, IntroductionService, ReplyOutcome, TasteError},
+        taste::{Current, IntroductionRepository, IntroductionService, ReplyOutcome, TasteError},
         uow::{EligibilityBarrier, UnitOfWork},
         users::UserService,
     },
+    transport::http::state::IntroductionStatusLookup,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -134,8 +135,13 @@ async fn views_hide_peer_state_and_reject_ineligible_matches() {
         assert_eq!(service.reply(people[0], introduction, Reply::Interested).await.unwrap(), ReplyOutcome { matched: false, conversation: None });
         sqlx::query!("UPDATE taste_memberships SET introductions_enabled = true WHERE id = $1", memberships[1]).execute(&pool).await.unwrap();
         sqlx::query!("UPDATE users SET deleted_at = now(), email = NULL, password_hash = NULL WHERE id = $1", people[1].0).execute(&pool).await.unwrap();
-        assert_eq!(service.current(people[0]).await.unwrap(), before_left);
-        assert_eq!(service.reply(people[0], introduction, Reply::Interested).await.unwrap(), ReplyOutcome { matched: false, conversation: None });
+        assert_eq!(service.current(people[0]).await.unwrap(), Current::Reason(NoIntroduction::NotEnoughAnswers));
+        assert_eq!(service.open_introduction_id(people[0]).await.unwrap(), None);
+        assert_eq!(service.reply(people[0], introduction, Reply::Interested).await, Err(TasteError::NotFound));
+        let mut tx = pool.begin().await.unwrap();
+        assert!(PgIntroductionRepository.peer(&mut tx, people[0], introduction).await.unwrap().is_none());
+        assert!(PgIntroductionRepository.state(&mut tx, people[0], introduction).await.unwrap().is_none());
+        tx.rollback().await.unwrap();
         sqlx::query!("UPDATE users SET deleted_at = NULL, email = 'restored@example.test', password_hash = 'hash' WHERE id = $1", people[1].0).execute(&pool).await.unwrap();
         sqlx::query!("DELETE FROM taste_introduction_sides WHERE introduction_id = $1 AND user_id = $2", introduction, people[1].0).execute(&pool).await.unwrap();
         assert_eq!(service.current(people[0]).await.unwrap(), before_left);

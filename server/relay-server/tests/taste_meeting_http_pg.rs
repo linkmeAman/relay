@@ -446,10 +446,16 @@ async fn every_caller_gets_the_right_answer_on_every_route() {
     member(&world.pool, stranger, "Stranger").await;
     let own = introduce(&world.pool, 1, [listed_member, peer_member], &[shared]).await;
     let theirs = introduce(&world.pool, 2, [removed_member, deleted_member], &[shared]).await;
-    common::delete_user(&world.pool, deleted).await.unwrap();
     let list = [listed, peer, newcomer, stranger, deleted];
     let on = world.serve(true, &list).await;
     let off = world.serve(false, &list).await;
+    let status = send(on, Some(&removed_token), "GET", STATUS, "").await;
+    assert_eq!(
+        status.json(),
+        json!({"available": false, "membership_id": removed_member.id,
+            "introduction_id": theirs})
+    );
+    common::delete_user(&world.pool, deleted).await.unwrap();
 
     let rows = async |address, token: Option<&str>, id: Uuid, expected: [(u16, &str); 4]| {
         for ((method, path, body), (status, code)) in [
@@ -519,12 +525,11 @@ async fn every_caller_gets_the_right_answer_on_every_route() {
         0
     );
 
-    // Taken off the list: status names the introduction, and it can be reported. Nothing else.
+    // After the peer deletes their account, status hides the introduction but reporting still works.
     let status = send(on, Some(&removed_token), "GET", STATUS, "").await;
     assert_eq!(
         status.json(),
-        json!({"available": false, "membership_id": removed_member.id,
-            "introduction_id": theirs})
+        json!({"available": false, "membership_id": removed_member.id})
     );
     let status = send(off, Some(&removed_token), "GET", STATUS, "").await;
     assert_eq!(status.json(), json!({"available": false}));
