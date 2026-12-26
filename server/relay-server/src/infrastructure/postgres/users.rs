@@ -234,6 +234,28 @@ impl<'t> UserRepository<Transaction<'t, Postgres>> for PgUserRepository {
         .transpose()
     }
 
+    async fn lock_active_share(
+        &self,
+        tx: &mut Transaction<'t, Postgres>,
+        user_id: UserId,
+    ) -> Result<bool, UsersError> {
+        let row = sqlx::query_scalar!(
+            r#"
+            SELECT id
+            FROM users
+            WHERE id = $1
+              AND deleted_at IS NULL
+            FOR SHARE
+            "#,
+            user_id.0,
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage_error("users.lock_active_share"))?;
+
+        Ok(row.is_some())
+    }
+
     async fn claim_and_verify(
         &self,
         tx: &mut Transaction<'t, Postgres>,

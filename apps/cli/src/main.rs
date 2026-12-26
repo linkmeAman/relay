@@ -29,6 +29,8 @@ pub(crate) enum Error {
         code: ErrorCode,
         retry_after_ms: Option<u64>,
     },
+    #[error("forbidden: Not sent.")]
+    SendForbidden,
     #[error("timed out waiting for server confirmation; try again")]
     SendTimeout,
     #[error("read confirmation unavailable; the server may need an upgrade")]
@@ -362,6 +364,7 @@ mod tests {
             friendly_ws_frame_error(ErrorCode::Forbidden, None),
             "forbidden: You are not in that chat."
         );
+        assert_eq!(Error::SendForbidden.to_string(), "forbidden: Not sent.");
         assert_eq!(
             friendly_ws_frame_error(ErrorCode::InvalidFrame, None),
             "invalid_frame: Message is empty or too long."

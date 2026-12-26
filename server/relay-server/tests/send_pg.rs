@@ -5,11 +5,15 @@ use relay_domain::{
 use relay_server::{
     config::DatabaseConfig,
     infrastructure::postgres::{
-        self, PgUnitOfWork, conversations::PgConversationRepository,
+        self, PgTx, PgUnitOfWork, conversations::PgConversationRepository,
         messaging::PgMessageRepository, outbox::PgOutboxWriter, sync::PgSyncRepository,
+        users::PgUserRepository,
     },
-    modules::messaging::{
-        ContentType, MessageBody, MessagingError, MessagingPorts, MessagingService, SendCommand,
+    modules::{
+        messaging::{
+            ContentType, MessageBody, MessagingError, MessagingPorts, MessagingService, SendCommand,
+        },
+        users::UserService,
     },
 };
 use sqlx::PgPool;
@@ -24,6 +28,7 @@ struct Ports {
     uow: PgUnitOfWork,
     messages: PgMessageRepository,
     conversations: PgConversationRepository,
+    users: UserService<PgUserRepository, PgTx>,
     sync: PgSyncRepository,
     outbox: PgOutboxWriter,
     ids: UuidV7Generator,
@@ -33,6 +38,7 @@ impl MessagingPorts for Ports {
     type Uow = PgUnitOfWork;
     type Messages = PgMessageRepository;
     type Conversations = PgConversationRepository;
+    type Users = PgUserRepository;
     type Sync = PgSyncRepository;
     type Outbox = PgOutboxWriter;
     type Ids = UuidV7Generator;
@@ -45,6 +51,9 @@ impl MessagingPorts for Ports {
     }
     fn conversations(&self) -> &Self::Conversations {
         &self.conversations
+    }
+    fn users(&self) -> &UserService<Self::Users, PgTx> {
+        &self.users
     }
     fn sync(&self) -> &Self::Sync {
         &self.sync
@@ -136,6 +145,7 @@ async fn fixture() -> Fixture {
         uow: PgUnitOfWork::new(pool.clone()),
         messages: PgMessageRepository,
         conversations: PgConversationRepository,
+        users: UserService::new(PgUserRepository::new(pool.clone())),
         sync: PgSyncRepository,
         outbox: PgOutboxWriter,
         ids: UuidV7Generator,

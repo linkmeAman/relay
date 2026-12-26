@@ -10,7 +10,7 @@ use std::{
     io::{BufRead, BufReader},
     net::TcpListener,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -128,8 +128,68 @@ fn send_error_frame_forbidden_exits_nonzero_with_friendly_message() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("You are not in that chat."));
+    assert!(stderr.contains("Not sent."));
+    assert!(!stderr.contains("You are not in that chat."));
+    assert!(!stderr.contains("secret-server-message"));
     thread.join().unwrap();
+}
+
+#[test]
+fn read_error_frame_forbidden_exits_nonzero_with_not_in_chat_message() {
+    let (listed_tx, listed_rx) = mpsc::channel();
+    let listed_rx = Arc::new(Mutex::new(listed_rx));
+    let (url, server) = start_stoppable_server(2, move |_idx, info| {
+        if !info.is_ws_upgrade {
+            let _ = listed_tx.send(());
+            return ServerAction::Http {
+                status: 200,
+                body: json!({ "conversations": [] }).to_string(),
+            };
+        }
+        let listed_rx = Arc::clone(&listed_rx);
+        ServerAction::Ws(Box::new(move |mut conn| {
+            let Some(WsMsg::Text(_)) = conn.recv() else {
+                panic!("expected sync.hello");
+            };
+            conn.send_json(&json!({
+                "version": 1,
+                "type": "sync.caught_up",
+                "payload": { "head": 0 }
+            }));
+            let Some(WsMsg::Text(raw)) = conn.recv() else {
+                panic!("expected conversation.read");
+            };
+            let frame: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(frame["type"], "conversation.read");
+            listed_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            conn.send_json(&json!({
+                "version": 1,
+                "type": "error",
+                "request_id": frame["request_id"],
+                "payload": {
+                    "code": "forbidden",
+                    "message": "secret-server-message",
+                    "retryable": false
+                }
+            }));
+            let _ = conn.recv();
+        }))
+    });
+
+    let cli = Cli::new("read-forbidden");
+    cli.configure(&url, None);
+    let output = cli.run(&["read", CONVERSATION, "5"], None);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("You are not in that chat."), "{stderr}");
+    assert!(!stderr.contains("Not sent."), "{stderr}");
+    assert!(!stderr.contains("secret-server-message"), "{stderr}");
+    server.shutdown();
 }
 
 #[test]

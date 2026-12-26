@@ -153,6 +153,14 @@ pub trait UserRepository<Tx: Send>: Send + Sync {
         user_id: UserId,
     ) -> impl Future<Output = Result<Option<LockedUser>, UsersError>> + Send;
 
+    /// Acquires a `FOR SHARE` row lock if the user exists and is not deleted.
+    /// Blocks concurrent deletion without serializing concurrent sends (`ADR-063`).
+    fn lock_active_share(
+        &self,
+        tx: &mut Tx,
+        user_id: UserId,
+    ) -> impl Future<Output = Result<bool, UsersError>> + Send;
+
     /// Atomically claims `handle`, updates `password_hash`, and sets `email_verified_at`
     /// under the verified-handle partial unique index inside a savepoint on `tx`.
     fn claim_and_verify(

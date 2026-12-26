@@ -11,9 +11,10 @@ use super::{
 use crate::{
     infrastructure::outbox::{OutboxRow, OutboxWriter, Topic, WakePayload},
     modules::{
-        conversations::ConversationRepository,
+        conversations::{ContactStopRepository, ConversationRepository},
         sync::{EventType, NewUserEvent, SyncRepository},
         uow::{StorageError, UnitOfWork},
+        users::{UserRepository, UserService},
     },
 };
 
@@ -22,7 +23,8 @@ type Tx<P> = <<P as MessagingPorts>::Uow as UnitOfWork>::Tx;
 pub trait MessagingPorts: Send + Sync {
     type Uow: UnitOfWork;
     type Messages: MessageRepository<Tx<Self>>;
-    type Conversations: ConversationRepository<Tx<Self>>;
+    type Conversations: ConversationRepository<Tx<Self>> + ContactStopRepository<Tx<Self>>;
+    type Users: UserRepository<Tx<Self>>;
     type Sync: SyncRepository<Tx<Self>>;
     type Outbox: OutboxWriter<Tx<Self>>;
     type Ids: IdGenerator + Send + Sync;
@@ -30,6 +32,7 @@ pub trait MessagingPorts: Send + Sync {
     fn uow(&self) -> &Self::Uow;
     fn messages(&self) -> &Self::Messages;
     fn conversations(&self) -> &Self::Conversations;
+    fn users(&self) -> &UserService<Self::Users, Tx<Self>>;
     fn sync(&self) -> &Self::Sync;
     fn outbox(&self) -> &Self::Outbox;
     fn ids(&self) -> &Self::Ids;
@@ -107,14 +110,60 @@ impl<P: MessagingPorts> MessagingService<P> {
             return Self::outcome(&stored, &message);
         }
         let mut tx = self.ports.uow().begin().await?;
+        let mut members = self
+            .ports
+            .conversations()
+            .members(&mut tx, message.conversation_id)
+            .await?;
+        if !members.contains(&caller) {
+            return Err(MessagingError::NotFound);
+        }
+        if members.len() != 2 {
+            return Err(StorageError.into());
+        }
+        let peer = members
+            .iter()
+            .copied()
+            .find(|&user| user != caller)
+            .ok_or(StorageError)?;
+
+        self.ports
+            .conversations()
+            .lock_pair(&mut tx, caller, peer)
+            .await?;
+        if let Some(stored) = self
+            .ports
+            .messages()
+            .find_by_idempotency_key(&mut tx, message.sender_id, message.client_message_id)
+            .await?
+        {
+            return Self::outcome(&stored, &message);
+        }
+
+        let mut people = [caller, peer];
+        people.sort_unstable_by_key(|user| user.0);
+        for person in people {
+            if !self
+                .ports
+                .users()
+                .lock_active_share(&mut tx, person)
+                .await
+                .map_err(|_| StorageError)?
+            {
+                return Err(MessagingError::NotFound);
+            }
+        }
+
         if !self
             .ports
             .conversations()
-            .is_member(&mut tx, message.conversation_id, caller)
+            .stops_between(&mut tx, caller, peer)
             .await?
+            .is_empty()
         {
             return Err(MessagingError::NotFound);
         }
+
         let sequence = self
             .ports
             .conversations()
@@ -134,11 +183,6 @@ impl<P: MessagingPorts> MessagingService<P> {
                 return Self::outcome(&winner, &message);
             }
         };
-        let mut members = self
-            .ports
-            .conversations()
-            .members(&mut tx, message.conversation_id)
-            .await?;
         members.sort_unstable_by_key(|user| user.0);
         let event = NewUserEvent {
             event_type: EventType::MessageNew,
@@ -205,9 +249,16 @@ mod tests {
 mod send_tests {
     use super::*;
     use crate::modules::{
-        conversations::{Conversation, ConversationSummary, CreateDirectError, DirectKey},
+        conversations::{
+            ContactStop, ContactStopReason, ContactStopRepository, Conversation,
+            ConversationSummary, CreateDirectError, DirectKey, ReceiptPositions,
+        },
         messaging::HistoryPage,
         sync::{SyncError, UserEvent},
+        users::{
+            ClaimHandleOutcome, CreateUserOutcome, Handle, LockedUser, NewUser, UserLookup,
+            UserRecord, UserRepository, UsersError,
+        },
     };
     use relay_domain::{EventSeq, SystemClock, UuidV7Generator};
     use std::sync::{Arc, Mutex};
@@ -220,11 +271,33 @@ mod send_tests {
         events: Vec<UserId>,
         rows: Vec<OutboxRow>,
         member: bool,
+        members_override: Option<Vec<UserId>>,
         race: Option<StoredMessage>,
+        in_tx_race: Option<StoredMessage>,
+        deleted: Vec<UserId>,
+        stops: Vec<ContactStop>,
         fail_outbox: bool,
     }
+    #[derive(Default)]
+    struct Log {
+        steps: Vec<&'static str>,
+        locked_users: Vec<UserId>,
+    }
     #[derive(Clone, Default)]
-    struct Fake(Arc<Mutex<State>>);
+    struct Fake {
+        state: Arc<Mutex<State>>,
+        log: Arc<Mutex<Log>>,
+    }
+    impl Fake {
+        fn step(&self, name: &'static str) {
+            self.log.lock().unwrap().steps.push(name);
+        }
+        fn clear_log(&self) {
+            let mut log = self.log.lock().unwrap();
+            log.steps.clear();
+            log.locked_users.clear();
+        }
+    }
     struct Tx {
         state: State,
         shared: Fake,
@@ -233,12 +306,13 @@ mod send_tests {
         type Tx = Tx;
         async fn begin(&self) -> Result<Tx, StorageError> {
             Ok(Tx {
-                state: self.0.lock().unwrap().clone(),
+                state: self.state.lock().unwrap().clone(),
                 shared: self.clone(),
             })
         }
         async fn commit(&self, tx: Tx) -> Result<(), StorageError> {
-            *tx.shared.0.lock().unwrap() = tx.state;
+            self.step("commit");
+            *tx.shared.state.lock().unwrap() = tx.state;
             Ok(())
         }
     }
@@ -249,6 +323,7 @@ mod send_tests {
             _: UserId,
             _: ClientMessageId,
         ) -> Result<Option<StoredMessage>, StorageError> {
+            self.step("find_key");
             Ok(tx.state.stored.clone())
         }
         async fn insert_message(
@@ -257,8 +332,9 @@ mod send_tests {
             m: &NewMessage,
             sequence: SequenceNumber,
         ) -> Result<StoredMessage, InsertMessageError> {
+            self.step("insert_message");
             if let Some(winner) = tx.state.race.take() {
-                self.0.lock().unwrap().stored = Some(winner);
+                self.state.lock().unwrap().stored = Some(winner);
                 return Err(InsertMessageError::DuplicateKey);
             }
             let stored = StoredMessage {
@@ -292,6 +368,7 @@ mod send_tests {
             tx: &mut Tx,
             _: ConversationId,
         ) -> Result<SequenceNumber, StorageError> {
+            self.step("next_sequence");
             tx.state.sequence += 1;
             Ok(SequenceNumber(tx.state.sequence))
         }
@@ -314,10 +391,18 @@ mod send_tests {
         }
         async fn members(
             &self,
-            _: &mut Tx,
+            tx: &mut Tx,
             _: ConversationId,
         ) -> Result<Vec<UserId>, StorageError> {
-            Ok(vec![user(2), user(1)])
+            self.step("members");
+            if let Some(members) = &tx.state.members_override {
+                return Ok(members.clone());
+            }
+            if tx.state.member {
+                Ok(vec![user(2), user(1)])
+            } else {
+                Ok(Vec::new())
+            }
         }
         async fn is_member(
             &self,
@@ -325,6 +410,7 @@ mod send_tests {
             _: ConversationId,
             _: UserId,
         ) -> Result<bool, StorageError> {
+            self.step("is_member");
             Ok(tx.state.member)
         }
         async fn list_for_user(
@@ -336,8 +422,112 @@ mod send_tests {
             unreachable!()
         }
     }
+    impl ContactStopRepository<Tx> for Fake {
+        async fn lock_pair(&self, tx: &mut Tx, _: UserId, _: UserId) -> Result<(), StorageError> {
+            self.step("lock_pair");
+            if let Some(winner) = tx.state.in_tx_race.take()
+                && tx.state.stored.is_none()
+            {
+                tx.state.stored = Some(winner);
+            }
+            Ok(())
+        }
+        async fn lock_chat_counter(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+        ) -> Result<(), StorageError> {
+            unreachable!()
+        }
+        async fn lock_receipt_positions(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+            _: UserId,
+        ) -> Result<ReceiptPositions, StorageError> {
+            unreachable!()
+        }
+        async fn stops_between(
+            &self,
+            tx: &mut Tx,
+            a: UserId,
+            b: UserId,
+        ) -> Result<Vec<ContactStop>, StorageError> {
+            self.step("stops_between");
+            Ok(tx
+                .state
+                .stops
+                .iter()
+                .copied()
+                .filter(|s| {
+                    (s.from_user == a && s.to_user == b) || (s.from_user == b && s.to_user == a)
+                })
+                .collect())
+        }
+        async fn insert_stop(&self, _: &mut Tx, _: ContactStop) -> Result<bool, StorageError> {
+            unreachable!()
+        }
+        async fn remove_stop(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: UserId,
+            _: ContactStopReason,
+        ) -> Result<bool, StorageError> {
+            unreachable!()
+        }
+    }
+    impl UserRepository<Tx> for Fake {
+        async fn create(&self, _: &mut Tx, _: NewUser) -> Result<CreateUserOutcome, UsersError> {
+            unreachable!()
+        }
+        async fn find(&self, _: UserLookup<'_>) -> Result<Option<UserRecord>, UsersError> {
+            unreachable!()
+        }
+        async fn find_public_by_handle(
+            &self,
+            _: &Handle,
+        ) -> Result<Option<(UserId, Handle)>, UsersError> {
+            unreachable!()
+        }
+        async fn lock_active(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+        ) -> Result<Option<LockedUser>, UsersError> {
+            unreachable!()
+        }
+        async fn lock_active_share(
+            &self,
+            tx: &mut Tx,
+            user_id: UserId,
+        ) -> Result<bool, UsersError> {
+            self.step("lock_active_share");
+            self.log.lock().unwrap().locked_users.push(user_id);
+            Ok(!tx.state.deleted.contains(&user_id))
+        }
+        async fn claim_and_verify(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: &Handle,
+            _: String,
+            _: OffsetDateTime,
+        ) -> Result<ClaimHandleOutcome, UsersError> {
+            unreachable!()
+        }
+        async fn update_password_hash(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: String,
+        ) -> Result<bool, UsersError> {
+            unreachable!()
+        }
+    }
     impl SyncRepository<Tx> for Fake {
         async fn next_event_seq(&self, _: &mut Tx, _: UserId) -> Result<EventSeq, SyncError> {
+            self.step("next_event_seq");
             Ok(EventSeq(1))
         }
         async fn insert_event(
@@ -347,6 +537,7 @@ mod send_tests {
             _: EventSeq,
             _: &NewUserEvent,
         ) -> Result<(), SyncError> {
+            self.step("insert_event");
             tx.state.events.push(user);
             Ok(())
         }
@@ -369,6 +560,7 @@ mod send_tests {
             tx: &mut Tx,
             rows: &[OutboxRow],
         ) -> Result<(), crate::infrastructure::outbox::OutboxError> {
+            self.step("insert_rows");
             if tx.state.fail_outbox {
                 return Err(StorageError.into());
             }
@@ -378,6 +570,7 @@ mod send_tests {
     }
     struct Ports {
         fake: Fake,
+        users: UserService<Fake, Tx>,
         ids: UuidV7Generator,
         clock: SystemClock,
     }
@@ -385,6 +578,7 @@ mod send_tests {
         type Uow = Fake;
         type Messages = Fake;
         type Conversations = Fake;
+        type Users = Fake;
         type Sync = Fake;
         type Outbox = Fake;
         type Ids = UuidV7Generator;
@@ -397,6 +591,9 @@ mod send_tests {
         }
         fn conversations(&self) -> &Fake {
             &self.fake
+        }
+        fn users(&self) -> &UserService<Fake, Tx> {
+            &self.users
         }
         fn sync(&self) -> &Fake {
             &self.fake
@@ -425,24 +622,32 @@ mod send_tests {
     fn service(fake: &Fake) -> MessagingService<Ports> {
         MessagingService::new(Ports {
             fake: fake.clone(),
+            users: UserService::new(fake.clone()),
             ids: UuidV7Generator,
             clock: SystemClock,
         })
     }
-    async fn send(fake: &Fake, cmd: SendCommand) -> Result<SendOutcome, MessagingError> {
+    async fn send_as(
+        fake: &Fake,
+        caller: UserId,
+        cmd: SendCommand,
+    ) -> Result<SendOutcome, MessagingError> {
         service(fake)
-            .send(user(1), DeviceId(Uuid::from_u128(5)), cmd)
+            .send(caller, DeviceId(Uuid::from_u128(5)), cmd)
             .await
+    }
+    async fn send(fake: &Fake, cmd: SendCommand) -> Result<SendOutcome, MessagingError> {
+        send_as(fake, user(1), cmd).await
     }
     #[tokio::test]
     async fn send_commits_ordered_events_and_duplicate_does_not_write() {
         let fake = Fake::default();
-        fake.0.lock().unwrap().member = true;
+        fake.state.lock().unwrap().member = true;
         let cmd = command();
         let first = send(&fake, cmd.clone()).await.unwrap();
         assert!(!first.duplicate);
         {
-            let state = fake.0.lock().unwrap();
+            let state = fake.state.lock().unwrap();
             assert_eq!(state.events, vec![user(1), user(2)]);
             assert_eq!(
                 state
@@ -469,16 +674,21 @@ mod send_tests {
                 vec![user(2)]
             );
         }
+        fake.clear_log();
         let duplicate = send(&fake, cmd.clone()).await.unwrap();
         assert!(duplicate.duplicate);
         assert_eq!(duplicate.message_id, first.message_id);
+        assert_eq!(fake.log.lock().unwrap().steps, vec!["find_key", "commit"]);
+
+        fake.clear_log();
         let mut changed = cmd;
         changed.body = MessageBody::new("different".into()).unwrap();
         assert_eq!(
             send(&fake, changed).await,
             Err(MessagingError::IdempotencyConflict)
         );
-        let state = fake.0.lock().unwrap();
+        assert_eq!(fake.log.lock().unwrap().steps, vec!["find_key", "commit"]);
+        let state = fake.state.lock().unwrap();
         assert_eq!(state.sequence, 1);
         assert_eq!(state.rows.len(), 3);
     }
@@ -486,8 +696,24 @@ mod send_tests {
     async fn nonmember_and_write_failure_leave_no_effects() {
         let fake = Fake::default();
         assert_eq!(send(&fake, command()).await, Err(MessagingError::NotFound));
+        assert_eq!(
+            fake.log.lock().unwrap().steps,
+            vec!["find_key", "commit", "members"]
+        );
+
+        let non_member = Fake::default();
+        non_member.state.lock().unwrap().members_override = Some(vec![user(2), user(3)]);
+        assert_eq!(
+            send(&non_member, command()).await,
+            Err(MessagingError::NotFound)
+        );
+        assert_eq!(
+            non_member.log.lock().unwrap().steps,
+            vec!["find_key", "commit", "members"]
+        );
+
         {
-            let mut state = fake.0.lock().unwrap();
+            let mut state = fake.state.lock().unwrap();
             state.member = true;
             state.fail_outbox = true;
         }
@@ -495,7 +721,7 @@ mod send_tests {
             send(&fake, command()).await,
             Err(MessagingError::Storage(StorageError))
         );
-        let state = fake.0.lock().unwrap();
+        let state = fake.state.lock().unwrap();
         assert!(state.stored.is_none());
         assert_eq!(state.sequence, 0);
         assert!(state.events.is_empty());
@@ -504,13 +730,13 @@ mod send_tests {
     #[tokio::test]
     async fn duplicate_race_rolls_back_and_compares_winner() {
         let seed = Fake::default();
-        seed.0.lock().unwrap().member = true;
+        seed.state.lock().unwrap().member = true;
         send(&seed, command()).await.unwrap();
-        let winner = seed.0.lock().unwrap().stored.clone().unwrap();
+        let winner = seed.state.lock().unwrap().stored.clone().unwrap();
         for conflict in [false, true] {
             let fake = Fake::default();
             {
-                let mut state = fake.0.lock().unwrap();
+                let mut state = fake.state.lock().unwrap();
                 state.member = true;
                 state.race = Some(winner.clone());
             }
@@ -524,7 +750,121 @@ mod send_tests {
             } else {
                 assert_eq!(result.unwrap().message_id, winner.id);
             }
-            let state = fake.0.lock().unwrap();
+            let state = fake.state.lock().unwrap();
+            assert_eq!(state.sequence, 0);
+            assert!(state.events.is_empty());
+            assert!(state.rows.is_empty());
+        }
+    }
+    #[tokio::test]
+    async fn refusal_order_locks_users_ascending_checks_stops_and_writes_nothing() {
+        // 1. In-tx idempotency hit under lock_pair wins before deleted/stop checks.
+        let seed = Fake::default();
+        seed.state.lock().unwrap().member = true;
+        send(&seed, command()).await.unwrap();
+        let winner = seed.state.lock().unwrap().stored.clone().unwrap();
+        for conflict in [false, true] {
+            let fake = Fake::default();
+            {
+                let mut state = fake.state.lock().unwrap();
+                state.member = true;
+                state.in_tx_race = Some(winner.clone());
+                state.deleted = vec![user(1), user(2)];
+                state.stops.push(ContactStop {
+                    from_user: user(1),
+                    to_user: user(2),
+                    reason: ContactStopReason::Block,
+                    frozen_delivered_sequence: None,
+                    frozen_read_sequence: None,
+                });
+            }
+            let mut cmd = command();
+            if conflict {
+                cmd.body = MessageBody::new("different".into()).unwrap();
+            }
+            let res = send(&fake, cmd).await;
+            if conflict {
+                assert_eq!(res, Err(MessagingError::IdempotencyConflict));
+            } else {
+                assert_eq!(res.unwrap().message_id, winner.id);
+            }
+            assert_eq!(
+                fake.log.lock().unwrap().steps,
+                vec!["find_key", "commit", "members", "lock_pair", "find_key",]
+            );
+            let state = fake.state.lock().unwrap();
+            assert!(state.stored.is_none());
+            assert_eq!(state.sequence, 0);
+            assert!(state.events.is_empty());
+            assert!(state.rows.is_empty());
+        }
+
+        // 2. Deleted user stops before stops_between and locks users in ascending UUID order.
+        for (caller, deleted, expected_locked) in [
+            (user(1), user(1), vec![user(1)]),
+            (user(2), user(1), vec![user(1)]),
+            (user(1), user(2), vec![user(1), user(2)]),
+            (user(2), user(2), vec![user(1), user(2)]),
+        ] {
+            let fake = Fake::default();
+            {
+                let mut state = fake.state.lock().unwrap();
+                state.member = true;
+                state.deleted = vec![deleted];
+            }
+            assert_eq!(
+                send_as(&fake, caller, command()).await,
+                Err(MessagingError::NotFound)
+            );
+            assert_eq!(fake.log.lock().unwrap().locked_users, expected_locked);
+            assert!(!fake.log.lock().unwrap().steps.contains(&"stops_between"));
+            assert!(!fake.log.lock().unwrap().steps.contains(&"next_sequence"));
+            let state = fake.state.lock().unwrap();
+            assert!(state.stored.is_none());
+            assert_eq!(state.sequence, 0);
+            assert!(state.events.is_empty());
+            assert!(state.rows.is_empty());
+        }
+
+        // 3. Any stop direction or reason refuses before sequence allocation and writes nothing.
+        for (from_user, to_user, reason) in [
+            (user(1), user(2), ContactStopReason::Block),
+            (user(2), user(1), ContactStopReason::Block),
+            (user(1), user(2), ContactStopReason::Ended),
+            (user(2), user(1), ContactStopReason::Ended),
+        ] {
+            let fake = Fake::default();
+            {
+                let mut state = fake.state.lock().unwrap();
+                state.member = true;
+                state.stops.push(ContactStop {
+                    from_user,
+                    to_user,
+                    reason,
+                    frozen_delivered_sequence: None,
+                    frozen_read_sequence: None,
+                });
+            }
+            assert_eq!(send(&fake, command()).await, Err(MessagingError::NotFound));
+            assert_eq!(
+                fake.log.lock().unwrap().steps,
+                vec![
+                    "find_key",
+                    "commit",
+                    "members",
+                    "lock_pair",
+                    "find_key",
+                    "lock_active_share",
+                    "lock_active_share",
+                    "stops_between",
+                ]
+            );
+            assert_eq!(
+                fake.log.lock().unwrap().locked_users,
+                vec![user(1), user(2)]
+            );
+            let state = fake.state.lock().unwrap();
+            assert!(state.stored.is_none());
             assert_eq!(state.sequence, 0);
             assert!(state.events.is_empty());
             assert!(state.rows.is_empty());

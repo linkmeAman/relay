@@ -1238,6 +1238,13 @@ mod service_tests {
                     email_verified: u.record.email_verified_at.is_some(),
                 }))
         }
+        async fn lock_active_share(&self, tx: &mut TxFake, id: UserId) -> Result<bool, UsersError> {
+            Ok(tx
+                .0
+                .users
+                .iter()
+                .any(|u| u.record.id == id && u.record.deleted_at.is_none()))
+        }
         async fn claim_and_verify(
             &self,
             tx: &mut TxFake,

@@ -289,6 +289,13 @@ mod tests {
                 email_verified: true,
             }))
         }
+        async fn lock_active_share(
+            &self,
+            _: &mut (),
+            _: UserId,
+        ) -> Result<bool, crate::modules::users::UsersError> {
+            Ok(true)
+        }
         async fn claim_and_verify(
             &self,
             _: &mut (),
@@ -733,6 +740,9 @@ mod http_service_tests {
                 password_hash: String::new(),
                 email_verified: true,
             }))
+        }
+        async fn lock_active_share(&self, _: &mut Tx, _: UserId) -> Result<bool, UsersError> {
+            Err(StorageError.into())
         }
         async fn claim_and_verify(
             &self,

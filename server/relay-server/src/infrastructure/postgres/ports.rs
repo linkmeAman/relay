@@ -123,6 +123,7 @@ pub struct PgMessagingPorts {
     uow: PgUnitOfWork,
     messages: PgMessageRepository,
     conversations: PgConversationRepository,
+    users: UserService<PgUserRepository, PgTx>,
     sync: PgSyncRepository,
     outbox: PgOutboxWriter,
     ids: UuidV7Generator,
@@ -132,9 +133,10 @@ pub struct PgMessagingPorts {
 impl PgMessagingPorts {
     pub fn new(pool: PgPool) -> Self {
         Self {
-            uow: PgUnitOfWork::new(pool),
+            uow: PgUnitOfWork::new(pool.clone()),
             messages: PgMessageRepository,
             conversations: PgConversationRepository,
+            users: UserService::new(PgUserRepository::new(pool)),
             sync: PgSyncRepository,
             outbox: PgOutboxWriter,
             ids: UuidV7Generator,
@@ -147,6 +149,7 @@ impl MessagingPorts for PgMessagingPorts {
     type Uow = PgUnitOfWork;
     type Messages = PgMessageRepository;
     type Conversations = PgConversationRepository;
+    type Users = PgUserRepository;
     type Sync = PgSyncRepository;
     type Outbox = PgOutboxWriter;
     type Ids = UuidV7Generator;
@@ -162,6 +165,10 @@ impl MessagingPorts for PgMessagingPorts {
 
     fn conversations(&self) -> &Self::Conversations {
         &self.conversations
+    }
+
+    fn users(&self) -> &UserService<Self::Users, PgTx> {
+        &self.users
     }
 
     fn sync(&self) -> &Self::Sync {

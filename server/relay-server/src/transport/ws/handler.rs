@@ -234,9 +234,7 @@ where
             }
             Err(err) => {
                 let (code, message) = match err {
-                    MessagingError::NotFound => {
-                        (ErrorCode::Forbidden, "not a member of conversation")
-                    }
+                    MessagingError::NotFound => (ErrorCode::Forbidden, "Message not sent"),
                     MessagingError::IdempotencyConflict => {
                         (ErrorCode::IdempotencyConflict, "idempotency conflict")
                     }
@@ -1595,10 +1593,20 @@ mod tests {
         assert_eq!(conflict["payload"]["code"], "idempotency_conflict");
         assert_eq!(conflict["payload"]["retryable"], false);
 
-        // Non-member -> forbidden; storage -> internal.
-        for (err, expected_code, expected_retryable) in [
-            (MessagingError::NotFound, "forbidden", false),
-            (MessagingError::Storage(StorageError), "internal", true),
+        // Non-member / refused send -> forbidden, neutral text; storage -> internal.
+        for (err, expected_code, expected_retryable, expected_message) in [
+            (
+                MessagingError::NotFound,
+                "forbidden",
+                false,
+                "Message not sent",
+            ),
+            (
+                MessagingError::Storage(StorageError),
+                "internal",
+                true,
+                "internal error",
+            ),
         ] {
             h.messaging.set_error(err);
             let req = Uuid::now_v7();
@@ -1619,6 +1627,7 @@ mod tests {
             assert_eq!(resp["request_id"], req.to_string());
             assert_eq!(resp["payload"]["code"], expected_code);
             assert_eq!(resp["payload"]["retryable"], expected_retryable);
+            assert_eq!(resp["payload"]["message"], expected_message);
         }
 
         // Empty body, oversize body, bad content type -> invalid_frame without calling service.

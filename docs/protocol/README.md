@@ -206,3 +206,5 @@ A capable server includes `contact_state` in each direct conversation summary. `
 The owner-only `contact.changed` event points to the conversation and carries no reason; the other person receives nothing. An app fetches the summary after receiving it. Older apps ignore the event.
 
 Servers before this release reset on a stored `contact.changed`. Do not write this event while such a server can serve. Once a stop can exist or such an event is stored, do not roll back to a server before this release (ADR-063, Rollout).
+
+Refused `message.send` requests (unknown conversation, non-member, stopped contact, or deleted user) receive an identical non-retryable `forbidden` error with text `"Message not sent"`. `conversation.read` keeps `"not a member of conversation"`.

@@ -406,7 +406,7 @@ for line, (seq, sender, body) in zip(lines, expected):
 PY
 pass "user B history shows #1..#3 oldest->newest with me/them"
 
-# Step h: non-member user C send fails with friendly "not in that chat" error.
-expect_fail_contains "non-member send rejected" "not in that chat" run_cli_as "$CFG_C" "" send "$CHAT_ID" x
+# Step h: non-member user C send fails with friendly "Not sent." error.
+expect_fail_contains "non-member send rejected" "Not sent." run_cli_as "$CFG_C" "" send "$CHAT_ID" x
 
 printf 'ALL PASS\n'
