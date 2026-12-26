@@ -751,6 +751,7 @@ mod tests {
                 last_activity: "2026-12-09T00:00:00Z".into(),
                 created_at: Some("2026-05-03T08:00:00Z".into()),
                 reported: relay_core::ReportedCursors::default(),
+                contact_state: None,
             },
             last_read_sequence: SequenceNumber(4),
             peer_delivered_sequence: SequenceNumber(6),

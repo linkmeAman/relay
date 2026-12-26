@@ -524,6 +524,7 @@ fn recovery_makes_up_no_start_and_the_next_summary_brings_it() {
         last_activity: "2026-12-09T00:00:00Z".into(),
         created_at: Some("2026-05-03T08:00:00Z".into()),
         reported: relay_storage::ReportedCursors::default(),
+        contact_state: None,
     };
     let store = Store::open(&path, &KEY).unwrap();
     store.upsert_conversation(&chat).unwrap();

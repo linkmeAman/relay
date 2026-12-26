@@ -349,6 +349,7 @@ async fn setup_env_with(initial_refresh: RefreshResponse, epoch_clock: bool) -> 
             last_activity: "2026-12-09T00:00:00Z".into(),
             created_at: None,
             reported: relay_storage::ReportedCursors::default(),
+            contact_state: None,
         })
         .unwrap();
     let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();

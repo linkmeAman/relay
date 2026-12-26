@@ -241,11 +241,14 @@ fn core_rows(path: &std::path::Path) -> Vec<String> {
 }
 
 /// [`core_rows`] of a schema before version 5 as they read after the upgrade: every chat
-/// has the new column, with no value.
-fn with_unknown_start(rows: &[String]) -> Vec<String> {
+/// gains an unknown start date, absent contact state, and initial contact fetch mark `(1, 0)`.
+fn with_added_conversation_columns(rows: &[String]) -> Vec<String> {
     rows.iter()
         .map(|row| match row.strip_prefix("conversations ") {
-            Some(_) => format!("{}, Null]", row.strip_suffix(']').unwrap()),
+            Some(_) => format!(
+                "{}, Null, Null, Null, Null, Integer(1), Integer(0)]",
+                row.strip_suffix(']').unwrap()
+            ),
             None => row.clone(),
         })
         .collect()
@@ -291,7 +294,7 @@ fn v3_upgrade_keeps_every_value() {
     assert_eq!(before.len(), 11);
     drop(Store::open(&path, &KEY).unwrap());
     assert_eq!(version(&path), SCHEMA_VERSION);
-    assert_eq!(core_rows(&path), with_unknown_start(&before));
+    assert_eq!(core_rows(&path), with_added_conversation_columns(&before));
 }
 
 #[test]
@@ -322,7 +325,7 @@ fn v3_upgrade_killed_at_any_moment_is_whole_or_absent() {
         .pragma_update(None, "journal_mode", "WAL")
         .unwrap();
     let rows = core_rows(&path);
-    let upgraded = with_unknown_start(&rows);
+    let upgraded = with_added_conversation_columns(&rows);
     let before = common::wal_len(&path);
     let store = Store::open(&path, &KEY).unwrap();
     let (mut old, mut new) = (0, 0);
@@ -357,7 +360,7 @@ fn v3_upgrade_killed_at_any_moment_is_whole_or_absent() {
 
 /// Every historical schema, with version 4 made from version 3: it was never released, so
 /// it has no fixture of its own (CE-026).
-fn historical() -> [(String, i64); 4] {
+fn historical() -> [(String, i64); 5] {
     let v3 = include_str!("fixtures/v3.sql");
     let draft = format!(
         "INSERT INTO drafts VALUES ('{BOB}', '{DAN}', X'6869', '00000000-0000-0000-0000-000000000401');"
@@ -370,6 +373,7 @@ fn historical() -> [(String, i64); 4] {
             [v3, include_str!("../migrations/0004_drafts.sql"), &draft].concat(),
             4,
         ),
+        (include_str!("fixtures/v5.sql").into(), 5),
     ]
 }
 
@@ -384,7 +388,8 @@ fn starts(path: &std::path::Path) -> Vec<Option<String>> {
         .unwrap()
 }
 
-/// The activity of a chat is known and is not its start: an upgrade must not guess.
+/// The activity of a chat is known and is not its start: an upgrade must not guess, and a
+/// known start date in v5 survives 0006.
 #[test]
 fn an_upgrade_leaves_the_start_of_every_chat_unknown_and_keeps_the_rest() {
     for (sql, from) in historical() {
@@ -392,6 +397,7 @@ fn an_upgrade_leaves_the_start_of_every_chat_unknown_and_keeps_the_rest() {
         let path = dir.path().join("store.db");
         fixture(&path, &sql, from);
         let store = Store::open(&path, &KEY).unwrap();
+        let bob_start = (from == 5).then(|| "2026-05-03T08:00:00Z".to_owned());
         let chats: Vec<_> = store
             .conversations()
             .unwrap()
@@ -401,7 +407,11 @@ fn an_upgrade_leaves_the_start_of_every_chat_unknown_and_keeps_the_rest() {
         assert_eq!(
             chats,
             [
-                (BOB.to_owned(), "2026-12-01T10:00:03Z".to_owned(), None),
+                (
+                    BOB.to_owned(),
+                    "2026-12-01T10:00:03Z".to_owned(),
+                    bob_start.clone()
+                ),
                 (DAN.to_owned(), "2026-11-01T00:00:00Z".to_owned(), None),
             ],
             "v{from}"
@@ -409,12 +419,25 @@ fn an_upgrade_leaves_the_start_of_every_chat_unknown_and_keeps_the_rest() {
         assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
         assert_eq!(store.page(BOB.parse().unwrap(), None, 10).unwrap().len(), 3);
         assert_eq!(store.cursor().unwrap().0, 9);
+        let draft = store
+            .draft(BOB.parse().unwrap(), DAN.parse().unwrap())
+            .unwrap();
+        assert_eq!(
+            draft.map(|d| d.body),
+            (from >= 4).then(|| b"hi".to_vec()),
+            "v{from}"
+        );
+        assert_eq!(
+            store.due_contact_summaries(None, 10).unwrap(),
+            vec![(BOB.parse().unwrap(), 1), (DAN.parse().unwrap(), 1)],
+            "v{from}"
+        );
         drop(store);
-        assert_eq!(starts(&path), [None, None], "v{from}");
+        assert_eq!(starts(&path), [bob_start, None], "v{from}");
         let drafts: i64 = raw(&path)
             .query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(drafts, i64::from(from == 4), "v{from}");
+        assert_eq!(drafts, i64::from(from >= 4), "v{from}");
     }
 }
 
@@ -469,7 +492,8 @@ fn a_sign_out_before_or_right_after_an_upgrade_still_counts() {
             );
             assert_eq!(store.list_in_creation_order().unwrap(), expected_pending());
             drop(store);
-            assert_eq!(starts(&path), [None, None], "{case}");
+            let bob_start = (from == 5).then(|| "2026-05-03T08:00:00Z".to_owned());
+            assert_eq!(starts(&path), [bob_start, None], "{case}");
         }
     }
 }
@@ -525,15 +549,17 @@ fn a_new_store_has_the_same_schema_as_an_upgraded_one() {
     assert_eq!(columns, 1);
 }
 
-/// The step before it has already run when the last one fails: neither may stay.
+/// The steps before it have already run when step 0006 fails: neither may stay.
 #[test]
 fn a_failed_last_step_undoes_the_steps_before_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
     fixture(&path, include_str!("fixtures/v3.sql"), 3);
-    // A column in the way makes the step to version 5 fail.
+    // A column in the way makes the final step to version 6 fail partway through.
     raw(&path)
-        .execute_batch("ALTER TABLE conversations ADD COLUMN created_at TEXT")
+        .execute_batch(
+            "ALTER TABLE conversations ADD COLUMN contact_done INTEGER NOT NULL DEFAULT 0",
+        )
         .unwrap();
     let before = core_rows(&path);
     assert!(matches!(

@@ -2632,6 +2632,7 @@ mod tests {
                 last_activity: "2026-12-09T00:00:00Z".into(),
                 created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
+                contact_state: None,
             };
             let mut new_session = relay_storage::Store::open(&path, &[7; 32]).unwrap();
             new_session.upsert_conversation(&conversation).unwrap();
@@ -2863,6 +2864,7 @@ mod tests {
             last_activity: "2026-12-09T00:00:00Z".into(),
             created_at: None,
             reported: relay_storage::ReportedCursors::default(),
+            contact_state: None,
         };
         let row = conversation.clone();
         service
@@ -3052,6 +3054,7 @@ mod tests {
                     last_activity: "2026-12-09T00:00:00Z".into(),
                     created_at: None,
                     reported: relay_storage::ReportedCursors::default(),
+                    contact_state: None,
                 })
                 .unwrap();
         }

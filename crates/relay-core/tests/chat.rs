@@ -247,6 +247,7 @@ async fn history_service_with_account(
             last_activity: summary.created_at,
             created_at: None,
             reported: relay_storage::ReportedCursors::default(),
+            contact_state: None,
         })
         .unwrap();
     for &n in sequences {
@@ -800,6 +801,7 @@ async fn a_backfilled_page_comes_with_the_receipt_cursors() {
                 peer_delivered_sequence: Some(SequenceNumber(4)),
                 peer_read_sequence: Some(SequenceNumber(3)),
             },
+            contact_state: None,
         })
         .unwrap();
     let (rows, cursors) = service
@@ -834,6 +836,7 @@ async fn first_read_of_a_chat_from_a_reset_wakes_the_sender_once() {
                 peer_delivered_sequence: Some(SequenceNumber(2)),
                 peer_read_sequence: Some(SequenceNumber(2)),
             },
+            contact_state: None,
         }],
         messages: vec![],
     };
@@ -909,6 +912,7 @@ async fn a_refresh_that_only_brings_a_start_is_announced_once() {
             last_activity: "2026-06-01T00:00:00Z".into(),
             created_at: None,
             reported: relay_storage::ReportedCursors::default(),
+            contact_state: None,
         })
         .unwrap();
     let store = StoreHandle::open(path, [3; 32]).await.unwrap();

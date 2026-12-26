@@ -139,6 +139,7 @@ async fn add_chats(service: &Service) {
         last_activity: "2026-12-26T00:00:00Z".into(),
         reported: ReportedCursors::default(),
         created_at: None,
+        contact_state: None,
     };
     let chats = [known(conversation()), known(other_chat())];
     let added = service.store.run(move |s| {

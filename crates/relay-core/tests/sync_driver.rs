@@ -99,6 +99,7 @@ async fn reset_required_preserves_pending_and_stops() {
         last_activity: "2026-12-09T00:00:00Z".into(),
         created_at: None,
         reported: relay_storage::ReportedCursors::default(),
+        contact_state: None,
     };
     relay_storage::Store::open(&path, &[3; 32])
         .unwrap()
@@ -271,6 +272,7 @@ async fn catch_up_live_peer_and_cancel() {
             last_activity: "2026-12-09T00:00:00Z".into(),
             created_at: None,
             reported: relay_storage::ReportedCursors::default(),
+            contact_state: None,
         })
         .unwrap();
     let message = MessageSummary {
@@ -471,6 +473,7 @@ async fn outbound_waits_for_catchup_and_confirms() {
             last_activity: "2026-12-09T00:00:00Z".into(),
             created_at: None,
             reported: relay_storage::ReportedCursors::default(),
+            contact_state: None,
         })
         .unwrap();
     let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
@@ -2841,6 +2844,7 @@ async fn offline_restore_never_connects_empty_and_recovers_to_flush_pending() {
                     last_activity: "2026-12-09T00:00:00Z".into(),
                     created_at: None,
                     reported: relay_storage::ReportedCursors::default(),
+                    contact_state: None,
                 })
                 .unwrap();
             let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
@@ -3007,6 +3011,7 @@ async fn offline_restore_recovery_rejection_signs_out_and_keeps_pending() {
                 last_activity: "2026-12-09T00:00:00Z".into(),
                 created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
+                contact_state: None,
             })
             .unwrap();
         let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
@@ -3470,6 +3475,7 @@ async fn receipt_batch_commits_atomically_survives_crash_before_ack_and_gap_resy
                 last_activity: "2026-12-09T00:00:00Z".into(),
                 created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
+                contact_state: None,
             })
             .unwrap();
     }
@@ -3781,6 +3787,7 @@ async fn failed_receipt_batch_stores_nothing_acks_nothing_and_announces_no_chang
                 last_activity: "2026-12-09T00:00:00Z".into(),
                 created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
+                contact_state: None,
             })
             .unwrap();
     }
@@ -4037,6 +4044,7 @@ async fn unknown_actor_refreshes_at_most_once_per_connection() {
                 last_activity: "2026-12-09T00:00:00Z".into(),
                 created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
+                contact_state: None,
             })
             .unwrap();
     }
@@ -4138,6 +4146,7 @@ async fn best_effort_refresh_does_not_hide_ended_session() {
                 last_activity: "2026-12-09T00:00:00Z".into(),
                 created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
+                contact_state: None,
             })
             .unwrap();
     }
@@ -4588,6 +4597,7 @@ async fn transient_list_error_skips_receipt_only_chat_and_commits_later_events_t
                 last_activity: "2026-12-09T00:00:00Z".into(),
                 created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
+                contact_state: None,
             })
             .unwrap();
     }
@@ -4922,6 +4932,7 @@ async fn unattributable_receipts_above_i64_max_advance_cursor_in_driver() {
                 last_activity: "2026-12-09T00:00:00Z".into(),
                 created_at: None,
                 reported: relay_storage::ReportedCursors::default(),
+                contact_state: None,
             })
             .unwrap();
     }

@@ -311,6 +311,7 @@ async fn harness() -> Harness {
             last_activity: "2026-12-22T00:00:00Z".into(),
             created_at: None,
             reported: relay_storage::ReportedCursors::default(),
+            contact_state: None,
         })
         .unwrap();
     let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
