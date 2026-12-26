@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT state, lease_owner, fence FROM taste_rounds WHERE number = $1 FOR UPDATE /* round save */",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_rounds",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "lease_owner",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "taste_rounds",
+            "name": "lease_owner"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "fence",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "taste_rounds",
+            "name": "fence"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "ac4c85c73de7cc510e814e6cd66aa5f5e841669516637dc1c70542b55a4ecc22"
+}

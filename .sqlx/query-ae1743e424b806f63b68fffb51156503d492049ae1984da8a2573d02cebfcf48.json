@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_introduction_likes (introduction_id, position, card_id) VALUES ($1, $2, $3) /* round save */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int2",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae1743e424b806f63b68fffb51156503d492049ae1984da8a2573d02cebfcf48"
+}

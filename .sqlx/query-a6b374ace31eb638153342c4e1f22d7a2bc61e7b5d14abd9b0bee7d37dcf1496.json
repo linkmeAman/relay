@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*)::bigint AS \"answers!\", count(*) FILTER (WHERE a.answer = 'like' AND b.answer = 'like' AND c.id = ANY($3))::bigint AS \"shown!\" FROM taste_cards c JOIN taste_answers a ON a.card_id = c.id AND a.membership_id = $1 AND a.answer IN ('like', 'pass') JOIN taste_answers b ON b.card_id = c.id AND b.membership_id = $2 AND b.answer IN ('like', 'pass') WHERE c.withdrawn_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "answers!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "shown!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "a6b374ace31eb638153342c4e1f22d7a2bc61e7b5d14abd9b0bee7d37dcf1496"
+}

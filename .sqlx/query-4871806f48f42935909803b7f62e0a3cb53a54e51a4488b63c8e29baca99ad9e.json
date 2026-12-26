@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT number, state, seed::text AS \"seed!\", engine_version, trial, fence, lease_until <= now() AS \"expired?\" FROM taste_rounds WHERE number = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "taste_rounds",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_rounds",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "seed!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "engine_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_rounds",
+            "name": "engine_version"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "trial",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "taste_rounds",
+            "name": "trial"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "fence",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "taste_rounds",
+            "name": "fence"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "expired?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "4871806f48f42935909803b7f62e0a3cb53a54e51a4488b63c8e29baca99ad9e"
+}
