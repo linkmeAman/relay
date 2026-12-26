@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO messages (id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (sender_id, client_message_id) DO NOTHING RETURNING id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body, created_at, parked_at",
+  "query": "SELECT id, conversation_id, sequence_number, sender_id, sender_device_id AS \"sender_device_id?\", client_message_id, content_type, body, created_at, parked_at FROM messages WHERE sender_id = $1 AND client_message_id = $2",
   "describe": {
     "columns": [
       {
@@ -49,7 +49,7 @@
       },
       {
         "ordinal": 4,
-        "name": "sender_device_id",
+        "name": "sender_device_id?",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -117,13 +117,7 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid",
-        "Int8",
-        "Uuid",
-        "Uuid",
-        "Uuid",
-        "Text",
-        "Bytea"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -139,5 +133,5 @@
       true
     ]
   },
-  "hash": "39734e8dce737a628079818c4ef9cdd65f974f1229d839bd171cc8edaeb2e64b"
+  "hash": "a7a82a1d1211d87dbcfe1ba30003dd63362e273140ad0a203e05b2f8f29fffe9"
 }

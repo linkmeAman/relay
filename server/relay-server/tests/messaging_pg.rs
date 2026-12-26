@@ -4,11 +4,15 @@ use relay_domain::{ClientMessageId, ConversationId, DeviceId, MessageId, Sequenc
 use relay_server::{
     config::DatabaseConfig,
     infrastructure::postgres::{
-        self, PgUnitOfWork, conversations::PgConversationRepository, messaging::PgMessageRepository,
+        self, PgUnitOfWork, conversations::PgConversationRepository,
+        messaging::PgMessageRepository, ports::PgMessagingPorts,
     },
     modules::{
         conversations::ConversationRepository,
-        messaging::{ContentType, InsertMessageError, MessageBody, MessageRepository, NewMessage},
+        messaging::{
+            ContentType, InsertMessageError, MessageBody, MessageRepository, MessagingService,
+            NewMessage, SendCommand,
+        },
         uow::UnitOfWork,
     },
 };
@@ -140,5 +144,123 @@ async fn messaging_idempotency_sequences_and_history() {
     assert_eq!(page3.next_before, None);
     assert!(page3.messages[0].parked_at.is_some());
     uow.commit(tx).await.unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn history_and_retry_survive_a_missing_sender_device() {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let config =
+        DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
+    let pool = postgres::connect_pool(&config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+    let user = UserId(Uuid::now_v7());
+    let device = DeviceId(Uuid::now_v7());
+    let conversation = ConversationId(Uuid::now_v7());
+    sqlx::query("INSERT INTO users (id, handle, email, password_hash) VALUES ($1, 'alice_1', 'a@example.com', 'hash')")
+        .bind(user.0).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO devices (id, user_id, platform) VALUES ($1, $2, 'android')")
+        .bind(device.0)
+        .bind(user.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO conversations (id, kind, direct_key) VALUES ($1, 'direct', 'test')")
+        .bind(conversation.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO conversation_counters (conversation_id) VALUES ($1)")
+        .bind(conversation.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2)")
+        .bind(conversation.0)
+        .bind(user.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let peer = UserId(Uuid::now_v7());
+    sqlx::query("INSERT INTO users (id, handle, email, password_hash) VALUES ($1, 'bob_1', 'b@example.com', 'hash')")
+        .bind(peer.0).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2)")
+        .bind(conversation.0)
+        .bind(peer.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let service = MessagingService::new(PgMessagingPorts::new(pool.clone()));
+    let first = SendCommand {
+        conversation_id: conversation,
+        client_message_id: ClientMessageId(Uuid::now_v7()),
+        content_type: ContentType::TextPlain,
+        body: MessageBody::new("first".into()).unwrap(),
+    };
+    let accepted = service.send(user, device, first.clone()).await.unwrap();
+    let second = SendCommand {
+        client_message_id: ClientMessageId(Uuid::now_v7()),
+        body: MessageBody::new("second".into()).unwrap(),
+        ..first.clone()
+    };
+    let accepted_second = service.send(user, device, second).await.unwrap();
+    sqlx::query("ALTER TABLE messages ALTER COLUMN sender_device_id DROP NOT NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE messages SET parked_at = now(), sender_device_id = NULL WHERE id = $1")
+        .bind(accepted.message_id.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let uow = PgUnitOfWork::new(pool.clone());
+    let mut tx = uow.begin().await.unwrap();
+    let page = PgMessageRepository
+        .history(&mut tx, conversation, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.messages.len(), 2);
+    assert_eq!(page.messages[0].id, accepted_second.message_id);
+    assert_eq!(page.messages[0].sender_device_id, Some(device));
+    assert_eq!(page.messages[1].id, accepted.message_id);
+    assert_eq!(page.messages[1].sender_device_id, None);
+    assert!(page.messages[1].parked_at.is_some());
+    uow.commit(tx).await.unwrap();
+
+    let retry = service.send(user, device, first.clone()).await.unwrap();
+    assert!(retry.duplicate);
+    assert_eq!(retry.message_id, accepted.message_id);
+    assert_eq!(retry.sequence_number, accepted.sequence_number);
+    assert_eq!(retry.created_at, accepted.created_at);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    let third = SendCommand {
+        client_message_id: ClientMessageId(Uuid::now_v7()),
+        body: MessageBody::new("third".into()).unwrap(),
+        ..first
+    };
+    let accepted_third = service.send(user, device, third).await.unwrap();
+    let stored_device: Uuid =
+        sqlx::query_scalar("SELECT sender_device_id FROM messages WHERE id = $1")
+            .bind(accepted_third.message_id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_device, device.0);
     pool.close().await;
 }

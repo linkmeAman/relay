@@ -341,7 +341,7 @@ mod send_tests {
                 id: m.id,
                 conversation_id: m.conversation_id,
                 sender_id: m.sender_id,
-                sender_device_id: m.sender_device_id,
+                sender_device_id: Some(m.sender_device_id),
                 client_message_id: m.client_message_id,
                 content_type: m.content_type,
                 body: m.body.clone(),

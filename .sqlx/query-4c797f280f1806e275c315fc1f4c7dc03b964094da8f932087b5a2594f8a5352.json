@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body, created_at, parked_at FROM messages WHERE conversation_id = $1 AND ($2::bigint IS NULL OR sequence_number < $2) ORDER BY sequence_number DESC LIMIT $3",
+  "query": "INSERT INTO messages (id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (sender_id, client_message_id) DO NOTHING RETURNING id, conversation_id, sequence_number, sender_id, sender_device_id AS \"sender_device_id?\", client_message_id, content_type, body, created_at, parked_at",
   "describe": {
     "columns": [
       {
@@ -49,7 +49,7 @@
       },
       {
         "ordinal": 4,
-        "name": "sender_device_id",
+        "name": "sender_device_id?",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -117,8 +117,13 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Uuid",
         "Int8",
-        "Int8"
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Bytea"
       ]
     },
     "nullable": [
@@ -134,5 +139,5 @@
       true
     ]
   },
-  "hash": "362d6673493275b0f96d8f1e582bd2de09afe1eb9dfdb1bf9bbc563e319374ac"
+  "hash": "4c797f280f1806e275c315fc1f4c7dc03b964094da8f932087b5a2594f8a5352"
 }
