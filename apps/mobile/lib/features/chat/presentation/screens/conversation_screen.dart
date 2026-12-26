@@ -386,6 +386,52 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       _scheduleMeasure();
     });
     final router = GoRouter.maybeOf(context);
+    // Built here, so that a keyboard that moves lays them out but doesn't build
+    // the messages again.
+    final timeline = Expanded(
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: NotificationListener<ScrollMetricsNotification>(
+              onNotification: (notification) {
+                if (notification.depth == 0) _onScrollMetrics();
+                return false;
+              },
+              child: NotificationListener<UserScrollNotification>(
+                onNotification: _onUserScroll,
+                child: Listener(
+                  onPointerDown: (_) => _onUserTakesList(),
+                  child: _Body(
+                    conversationId: widget.conversationId,
+                    scroll: _scroll,
+                    listKey: _listKey,
+                    openedAt: _openedAt,
+                    onRegisterConfirmed: _registerConfirmed,
+                    onUnregisterConfirmed: _unregisterConfirmed,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (_showJump)
+            PositionedDirectional(
+              end: RelaySpacing.lg,
+              bottom: RelaySpacing.lg,
+              child: _JumpToLatest(
+                conversationId: widget.conversationId,
+                onPressed: _jumpToLatest,
+              ),
+            ),
+        ],
+      ),
+    );
+    // A link can put another chat into this screen; the key gives each
+    // chat its own field.
+    final composer = Composer(
+      key: ValueKey(widget.conversationId),
+      conversationId: widget.conversationId,
+      onSent: _onSent,
+    );
     final scaffold = Scaffold(
       appBar: RelayAppBar(
         leading: router == null
@@ -409,48 +455,22 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
           ),
           _HistoryNotice(conversationId: widget.conversationId),
           Expanded(
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: NotificationListener<ScrollMetricsNotification>(
-                    onNotification: (notification) {
-                      if (notification.depth == 0) _onScrollMetrics();
-                      return false;
-                    },
-                    child: NotificationListener<UserScrollNotification>(
-                      onNotification: _onUserScroll,
-                      child: Listener(
-                        onPointerDown: (_) => _onUserTakesList(),
-                        child: _Body(
-                          conversationId: widget.conversationId,
-                          scroll: _scroll,
-                          listKey: _listKey,
-                          openedAt: _openedAt,
-                          onRegisterConfirmed: _registerConfirmed,
-                          onUnregisterConfirmed: _unregisterConfirmed,
-                        ),
-                      ),
+            child: LayoutBuilder(
+              builder: (context, constraints) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  timeline,
+                  // With large text over the keyboard, a long message and the
+                  // line under it can need more than there is.
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: constraints.maxHeight,
                     ),
+                    child: composer,
                   ),
-                ),
-                if (_showJump)
-                  PositionedDirectional(
-                    end: RelaySpacing.lg,
-                    bottom: RelaySpacing.lg,
-                    child: _JumpToLatest(
-                      conversationId: widget.conversationId,
-                      onPressed: _jumpToLatest,
-                    ),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
-          // A link can put another chat into this screen; the key gives each
-          // chat its own field.
-          Composer(
-            key: ValueKey(widget.conversationId),
-            conversationId: widget.conversationId,
-            onSent: _onSent,
           ),
         ],
       ),

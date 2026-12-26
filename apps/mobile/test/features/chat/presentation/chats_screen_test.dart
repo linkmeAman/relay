@@ -609,7 +609,11 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(ChatsScreen)),
     );
+    // The chat was open: its box takes text once the stored one was read.
+    final chat = container.listen(composerProvider('c-1'), (_, _) {});
+    await tester.pumpAndSettle();
     container.read(composerProvider('c-1').notifier).edit('Half a thought');
+    chat.close();
     await tester.pumpAndSettle();
 
     await tester.tap(find.text(label));

@@ -584,7 +584,7 @@
   },
   "actionTryAgain": "Try again",
   "@actionTryAgain": {
-    "description": "Message sheet row that retries a failed send (design/14 §3.2) and button that retries restoring the session (design/13 §9)."
+    "description": "Message sheet row that retries a failed send (design/14 §3.2), button under the message box (design/14 §3.3) and button that retries restoring the session (design/13 §9)."
   },
   "actionDeleteMessage": "Delete",
   "@actionDeleteMessage": {
@@ -619,6 +619,22 @@
   "composerTooLong": "That message is too long.",
   "@composerTooLong": {
     "description": "Composer error above 8,192 UTF-8 bytes (design/14 §3.3)."
+  },
+  "composerDraftUnreadable": "Your unsent text could not be loaded.",
+  "@composerDraftUnreadable": {
+    "description": "Under the closed message box when the stored unsent text can't be read; next to Try again (design/14 §3.3, ADR-061)."
+  },
+  "composerDraftNotSaved": "Not saved on this phone yet. If Relay closes now, this text is lost.",
+  "@composerDraftNotSaved": {
+    "description": "Under the message box after saving unsent text failed (design/14 §3.3, ADR-061)."
+  },
+  "composerDraftTooLong": "Too long to be kept. If Relay closes, this text is lost.",
+  "@composerDraftTooLong": {
+    "description": "Under the message box when the unsent text is over 64 KiB (design/14 §3.3, ADR-061)."
+  },
+  "composerSendUnanswered": "Relay can't tell yet whether this was sent.",
+  "@composerSendUnanswered": {
+    "description": "Under the closed message box while nobody knows the result of a send; next to Try again (design/14 §3.3, ADR-061)."
   },
   "bootLoading": "Getting things ready…",
   "@bootLoading": {

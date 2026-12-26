@@ -394,7 +394,7 @@ void main() {
   testWidgets('a failed send keeps the text and says why', (tester) async {
     final repository = FakeChatRepository()
       ..messages = {'c-1': const []}
-      ..failures['send'] = const RelayFailure(RelayErrorCode.network);
+      ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
     await pumpChat(tester, repository);
 
     await tester.enterText(composerField, 'Hello there');
@@ -403,12 +403,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.widgetWithText(TextField, 'Hello there'), findsOneWidget);
+    // Queueing a message only writes on this phone, so storage is what failed.
     expect(
       find.descendant(
         of: find.byType(SnackBar),
-        matching: find.text(
-          'Cannot reach the server. Check the address and your connection.',
-        ),
+        matching: find.text("Your local data couldn't be opened. Try again."),
       ),
       findsOneWidget,
     );

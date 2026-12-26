@@ -464,6 +464,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerTooLong => 'That message is too long.';
 
   @override
+  String get composerDraftUnreadable => 'Your unsent text could not be loaded.';
+
+  @override
+  String get composerDraftNotSaved =>
+      'Not saved on this phone yet. If Relay closes now, this text is lost.';
+
+  @override
+  String get composerDraftTooLong =>
+      'Too long to be kept. If Relay closes, this text is lost.';
+
+  @override
+  String get composerSendUnanswered =>
+      'Relay can\'t tell yet whether this was sent.';
+
+  @override
   String get bootLoading => 'Getting things ready…';
 
   @override

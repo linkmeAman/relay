@@ -1,8 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_riverpod/misc.dart' show KeepAliveLink;
 
 import '../../../core/errors/relay_failure.dart';
 import '../data/chat_models.dart';
@@ -10,6 +8,7 @@ import '../data/chat_repository.dart';
 import 'chat_items.dart';
 
 export 'chat_items.dart';
+export 'composer_controller.dart';
 
 /// Riverpod's default retry, but none for a storage failure, which then shows
 /// at once: the retries would hide it behind the loading state for about 38
@@ -252,180 +251,4 @@ class ChatActions {
   /// (UIA-029).
   Future<void> loadOlder(String conversationId) =>
       _repository.loadOlder(conversationId);
-}
-
-/// What a send, retry or delete did (`design/14` §3.3): the screen clears
-/// the field only after [SendSucceeded].
-sealed class SendResult {
-  const SendResult();
-}
-
-final class SendSucceeded extends SendResult {
-  const SendSucceeded();
-}
-
-final class SendFailed extends SendResult {
-  const SendFailed(this.failure);
-
-  final RelayFailure failure;
-}
-
-/// Nothing was sent: blank, too long, or another send is in flight.
-final class SendSkipped extends SendResult {
-  const SendSkipped();
-}
-
-/// What one conversation's composer holds (UID-035): the unsent text, while a
-/// send runs the text that was submitted, and a failure not shown yet. It holds
-/// message text, so it stays in memory only and has no `toString` that would
-/// show it (SEC-001).
-class ComposerState {
-  const ComposerState({this.text = '', this.submitted, this.failure});
-
-  /// The text in the field.
-  final String text;
-
-  /// The text being sent, or null when no send runs.
-  final String? submitted;
-
-  /// Why the last send failed, until a screen has shown it or the user went on.
-  final RelayFailure? failure;
-
-  bool get sending => submitted != null;
-
-  @override
-  bool operator ==(Object other) =>
-      other is ComposerState &&
-      other.text == text &&
-      other.submitted == submitted &&
-      other.failure == failure;
-
-  @override
-  int get hashCode => Object.hash(text, submitted, failure);
-}
-
-/// Unsent text outlives its screen but not its account: the app invalidates
-/// this family when the account changes or ends, and a reset of the local data
-/// does the same (`design/14` §3.3).
-final composerProvider = NotifierProvider.autoDispose
-    .family<ComposerController, ComposerState, String>(ComposerController.new);
-
-class ComposerController extends Notifier<ComposerState> {
-  ComposerController(this._conversationId);
-
-  /// The engine's body limit in UTF-8 bytes (`design/14` §3.3).
-  static const int maxBytes = 8192;
-
-  /// Above this the composer shows how many bytes are left.
-  static const int warnBytes = 7000;
-
-  /// UTF-8 length of [text], as the limit counts it.
-  static int byteLength(String text) => utf8.encode(text).length;
-
-  final String _conversationId;
-
-  KeepAliveLink? _kept;
-
-  /// Whether the text still starts with the submitted text itself. Once the
-  /// user has changed that part, nothing is removed after the send: the same
-  /// words typed again are new text.
-  bool _submittedIntact = false;
-
-  @override
-  ComposerState build() {
-    // A rebuild has already released the old link.
-    _kept = null;
-    return const ComposerState();
-  }
-
-  /// Takes over what the field now holds.
-  void edit(String text) {
-    if (text == state.text) return;
-    final submitted = state.submitted;
-    if (submitted != null && !text.startsWith(submitted)) {
-      _submittedIntact = false;
-    }
-    _update(ComposerState(text: text, submitted: state.submitted));
-  }
-
-  /// Sends [text] trimmed, resolving only once the engine has stored it or
-  /// refused it. Success removes the submitted text here, so it is gone even
-  /// when the screen was closed meanwhile. A failure keeps the text and waits
-  /// in [ComposerState.failure] for the chat's screen, which may be another one
-  /// than the one that sent.
-  Future<SendResult> send(String text) async {
-    final body = text.trim();
-    if (body.isEmpty || state.sending || byteLength(body) > maxBytes) {
-      return const SendSkipped();
-    }
-    // The ref of this account's build: invalidating the provider unmounts it,
-    // unlike [ref], which then already belongs to the next account.
-    final asked = ref;
-    _submittedIntact = true;
-    _update(ComposerState(text: text, submitted: text));
-    final result = await _run(
-      () => asked.read(chatRepositoryProvider).send(_conversationId, body),
-    );
-    if (!asked.mounted) return const SendSkipped();
-    final current = state.text;
-    _update(
-      ComposerState(
-        text: result is SendSucceeded && _submittedIntact
-            ? current.substring(text.length)
-            : current,
-        failure: result is SendFailed ? result.failure : null,
-      ),
-    );
-    return result;
-  }
-
-  /// Hands out the failure of the last send once, so it is never shown twice.
-  RelayFailure? takeFailure() {
-    final failure = state.failure;
-    if (failure != null) {
-      _update(ComposerState(text: state.text, submitted: state.submitted));
-    }
-    return failure;
-  }
-
-  /// Keeps this provider alive only while there is unsent text or a running
-  /// send (UIA-024). Blank text is not worth keeping.
-  void _update(ComposerState next) {
-    state = next;
-    if (next.sending || next.text.trim().isNotEmpty) {
-      _kept ??= ref.keepAlive();
-    } else {
-      _kept?.close();
-      _kept = null;
-    }
-  }
-
-  /// Queues a failed send again (UID-020).
-  Future<SendResult> retry(String clientMessageId) {
-    return _run(
-      () => ref
-          .read(chatRepositoryProvider)
-          .retry(_conversationId, clientMessageId),
-    );
-  }
-
-  /// Deletes a failed send from this device (UID-020).
-  Future<SendResult> discard(String clientMessageId) {
-    return _run(
-      () => ref
-          .read(chatRepositoryProvider)
-          .discard(_conversationId, clientMessageId),
-    );
-  }
-
-  static Future<SendResult> _run(Future<void> Function() action) async {
-    try {
-      await action();
-      return const SendSucceeded();
-    } on RelayFailure catch (failure) {
-      return SendFailed(failure);
-    } on Object {
-      return const SendFailed(RelayFailure(RelayErrorCode.internal));
-    }
-  }
 }
