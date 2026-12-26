@@ -6,7 +6,7 @@ Thin Flutter facade over relay-core (ARC-009, CE-014..CE-018). The pinned FRB 2.
 |---|---|
 | `src/lib.rs` | Public account API and generated-handler integration. |
 | `src/api/mod.rs` | BridgeError and synchronous/asynchronous panic guards with tests. |
-| `src/api/engine.rs` | Start, pause, resume, shutdown, and configuration DTO. |
+| `src/api/engine.rs` | Start, pause, resume, begin/status shutdown, and configuration DTO. |
 | `src/api/account.rs` | Account calls, bridge-safe DTO mapping, and session stream. |
 | `src/api/chat.rs` | Chat configuration, SQLite queries, send commands, and chat DTOs. |
 | `src/api/draft.rs` | Open, save and send a chat's unsent text for its one owner (ADR-061). |
@@ -19,7 +19,7 @@ Thin Flutter facade over relay-core (ARC-009, CE-014..CE-018). The pinned FRB 2.
 
 APP1 supplies only generated mobile bindings; never edit them manually. APP2 owns the Flutter Android scaffold, features, secure-storage service, build script, app tests, and mobile README. No pubspec or runnable Flutter app is delivered by APP1; the canonical codegen config is `flutter_rust_bridge.yaml` in this crate.
 
-Call `engineStart` synchronously before account operations. The lifecycle calls are synchronous so shutdown drains from the host thread rather than joining its own async task (`src/api/engine.rs:1`). Async account calls run on the core's two-worker runtime; FRB's default Tokio runtime and normal-call thread pool are never created (`src/handler.rs:1`). Native FRB JoinHandles are supervised through the core's JoinSet with abort-on-drop and completion acknowledgement (`../relay-core/src/runtime.rs:196`).
+Call `engineStart` synchronously before account operations. The lifecycle calls (`engineStart`, `enginePause`, `engineResume`, `engineBeginShutdown`, `engineShutdownStatus`) are synchronous (`src/api/engine.rs:1`): `engineBeginShutdown` starts shutdown on a dedicated OS thread and returns at once so the UI thread never blocks on cleanup, while `engineShutdownStatus` reads its state without waiting. Async account calls run on the core's two-worker runtime; FRB's default Tokio runtime and normal-call thread pool are never created (`src/handler.rs:1`). Native FRB JoinHandles are supervised through the core's JoinSet with abort-on-drop and completion acknowledgement (`../relay-core/src/runtime.rs:196`).
 
 The application service owns retries and sessions; bridge methods only delegate and map values. Caught entrypoint panics become `BridgeError { code: "internal", message: "an internal error occurred" }`; server errors retain their catalogued code and fixed safe text (`src/api/mod.rs:15`). If the OS cannot create the runtime before dispatch, the executor reports FRB's generic exception with only `internal`; it cannot construct an async typed result without a runtime. No panic or secret payload is emitted by this fallback (`src/handler.rs:93`).
 

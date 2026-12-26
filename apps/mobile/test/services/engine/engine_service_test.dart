@@ -29,6 +29,15 @@ class FakeEngineBridge implements EngineBridge {
   final List<String?> startedDeviceNames = [];
   final Set<String> invalidUrls = {};
   Completer<void>? initialReadGate;
+  Completer<void>? shutdownGate;
+  Completer<void>? shutdownEntered;
+  Completer<void>? waitForShutdownGate;
+  Completer<void>? waitForShutdownEntered;
+  Future<void> Function()? onSessionCancel;
+  RelayFailure? shutdownFailure;
+  bool failBeginShutdown = false;
+  bool stayRunningOnShutdownFailure = false;
+  EngineShutdownStatus currentShutdownStatus = EngineShutdownStatus.none;
   int sessionCancellations = 0;
   StreamController<EngineSessionEvent>? _streamController;
   EngineSessionEvent _currentState = const EngineSessionEvent.signedOut();
@@ -57,6 +66,7 @@ class FakeEngineBridge implements EngineBridge {
     }
     state = FakeEngineState.running;
     _config = config;
+    currentShutdownStatus = EngineShutdownStatus.none;
     startedUrls.add(serverUrl);
     startedPlatforms.add(platform);
     startedDeviceNames.add(deviceName);
@@ -86,20 +96,113 @@ class FakeEngineBridge implements EngineBridge {
       _transition('resume', FakeEngineState.paused, FakeEngineState.running);
 
   @override
-  void shutdown() {
+  EngineShutdownStatus shutdownStatus() => currentShutdownStatus;
+
+  @override
+  Future<void> waitForShutdown() {
+    calls.add('waitForShutdown');
+    final entered = waitForShutdownEntered;
+    if (entered != null && !entered.isCompleted) entered.complete();
+    if (currentShutdownStatus == EngineShutdownStatus.none ||
+        currentShutdownStatus == EngineShutdownStatus.done) {
+      return Future<void>.value();
+    }
+    if (currentShutdownStatus == EngineShutdownStatus.failed) {
+      return Future<void>.error(
+        shutdownFailure ?? const RelayFailure(RelayErrorCode.internal),
+      );
+    }
+    final gate = waitForShutdownGate ?? shutdownGate;
+    if (gate == null) {
+      return Future<void>.error(
+        shutdownFailure ?? const RelayFailure(RelayErrorCode.internal),
+      );
+    }
+    return gate.future.then((_) {
+      if (currentShutdownStatus == EngineShutdownStatus.running ||
+          currentShutdownStatus == EngineShutdownStatus.failed) {
+        throw shutdownFailure ?? const RelayFailure(RelayErrorCode.internal);
+      }
+    });
+  }
+
+  @override
+  Future<void> shutdown() {
     calls.add('shutdown');
-    state = FakeEngineState.stopped;
-    _config = null;
+    final entered = shutdownEntered;
+    if (entered != null && !entered.isCompleted) entered.complete();
+    if (failBeginShutdown) {
+      return Future<void>.error(
+        shutdownFailure ?? const RelayFailure(RelayErrorCode.internal),
+      );
+    }
     _streamController?.close();
     _streamController = null;
+    final gate = shutdownGate;
+    if (gate == null) {
+      state = FakeEngineState.stopped;
+      _config = null;
+      if (shutdownFailure != null) {
+        currentShutdownStatus = stayRunningOnShutdownFailure
+            ? EngineShutdownStatus.running
+            : EngineShutdownStatus.failed;
+        return Future<void>.error(shutdownFailure!);
+      }
+      currentShutdownStatus = EngineShutdownStatus.done;
+      return Future<void>.value();
+    }
+    currentShutdownStatus = EngineShutdownStatus.running;
+    return gate.future.then(
+      (_) {
+        if (shutdownFailure != null) {
+          currentShutdownStatus = stayRunningOnShutdownFailure
+              ? EngineShutdownStatus.running
+              : EngineShutdownStatus.failed;
+          if (!stayRunningOnShutdownFailure) {
+            state = FakeEngineState.stopped;
+            _config = null;
+          }
+          throw shutdownFailure!;
+        }
+        state = FakeEngineState.stopped;
+        _config = null;
+        currentShutdownStatus = EngineShutdownStatus.done;
+      },
+      onError: (Object error) {
+        currentShutdownStatus = stayRunningOnShutdownFailure
+            ? EngineShutdownStatus.running
+            : EngineShutdownStatus.failed;
+        if (!stayRunningOnShutdownFailure) {
+          state = FakeEngineState.stopped;
+          _config = null;
+        }
+        throw error;
+      },
+    );
+  }
+
+  void completePendingShutdown() {
+    state = FakeEngineState.stopped;
+    _config = null;
+    currentShutdownStatus = EngineShutdownStatus.done;
+    if (shutdownGate != null && !shutdownGate!.isCompleted) {
+      shutdownGate!.complete();
+    }
+    if (waitForShutdownGate != null && !waitForShutdownGate!.isCompleted) {
+      waitForShutdownGate!.complete();
+    }
   }
 
   @override
   Stream<EngineSessionEvent> sessionStream() {
     calls.add('sessionStream');
     _readingState = false;
-    _streamController = StreamController<EngineSessionEvent>.broadcast(
-      onCancel: () => sessionCancellations += 1,
+    // One listener, like the bridge: only then does cancel() hand on its error.
+    _streamController = StreamController<EngineSessionEvent>(
+      onCancel: () {
+        sessionCancellations += 1;
+        return onSessionCancel?.call();
+      },
     );
     final controller = _streamController!;
     final gate = initialReadGate;
@@ -121,9 +224,12 @@ class FakeEngineBridge implements EngineBridge {
 
 class _GatedSessionStore extends FakeSessionStore {
   Completer<void>? gate;
+  Completer<void>? writeEntered;
 
   @override
   Future<void> writeSession(StoredSession value) async {
+    final entered = writeEntered;
+    if (entered != null && !entered.isCompleted) entered.complete();
     final pending = gate;
     if (pending != null) await pending.future;
     await super.writeSession(value);
@@ -157,9 +263,9 @@ class _ShutdownGatedBridge extends FakeEngineBridge {
   }
 
   @override
-  void shutdown() {
+  Future<void> shutdown() {
     stopped!.complete();
-    super.shutdown();
+    return super.shutdown();
   }
 }
 
@@ -1356,5 +1462,607 @@ void main() {
       ]);
       expect(service.currentServerUrl, 'http://127.0.0.1:8080');
     });
+  });
+
+  group('non-blocking shutdown (points 6, 7, 8)', () {
+    test('event loop timer fires while shutdown is held open', () async {
+      final bridge = FakeEngineBridge();
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: FakeSessionStore()..serverUrl = 'http://first',
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+      await service.ensureStarted();
+
+      final gate = bridge.shutdownGate = Completer<void>();
+      final entered = bridge.shutdownEntered = Completer<void>();
+      var switched = false;
+      final switching = service
+          .ensureStarted('http://second')
+          .then((_) => switched = true);
+      await entered.future;
+
+      // A real timer: it can only fire when nothing blocks the event loop.
+      final timerFired = Completer<void>();
+      Timer(const Duration(milliseconds: 1), timerFired.complete);
+      await timerFired.future;
+      expect(switched, isFalse);
+
+      bridge.shutdownGate = null;
+      gate.complete();
+      await switching;
+      expect(switched, isTrue);
+      expect(service.currentServerUrl, 'http://second');
+    });
+
+    test('incomplete stop on server change never starts, resets queue, and keeps credentials', () async {
+      final bridge = FakeEngineBridge();
+      final stored = sampleSession(refreshToken: 'keep-me');
+      final store = FakeSessionStore()
+        ..serverUrl = 'http://first'
+        ..session = stored;
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+      await service.ensureStarted();
+
+      final gate = bridge.shutdownGate = Completer<void>();
+      final entered = bridge.shutdownEntered = Completer<void>();
+      bridge.stayRunningOnShutdownFailure = true;
+      bridge.shutdownFailure = const RelayFailure(RelayErrorCode.internal);
+
+      final switchFuture = service.ensureStarted('http://second');
+      await entered.future;
+      gate.complete();
+
+      await expectLater(
+        switchFuture,
+        throwsA(
+          isA<RelayFailure>().having(
+            (f) => f.code,
+            'code',
+            RelayErrorCode.internal,
+          ),
+        ),
+      );
+      expect(bridge.startedUrls, ['http://first']);
+      expect(store.session, stored);
+      expect(store.serverUrl, 'http://first');
+      expect(service.currentServerUrl, isNull);
+
+      // Once the engine finishes stopping, the queue is free and retry works.
+      bridge.shutdownGate = null;
+      bridge.shutdownFailure = null;
+      bridge.completePendingShutdown();
+      await service.ensureStarted('http://second');
+      expect(service.currentServerUrl, 'http://second');
+
+      // `_restarting` was reset: rotations on the new engine are handled.
+      final rotated = sampleSession(
+        refreshToken: 'after-retry',
+        serverUrl: 'http://second',
+      );
+      await _deliver(bridge, service, EngineSessionEvent.rotated(rotated));
+      expect(store.session?.refreshToken, 'after-retry');
+    });
+
+    testWidgets(
+      'incomplete stop after failed readiness throws original error and preserves credentials',
+      (tester) async {
+        final silent = Completer<void>();
+        final bridge = FakeEngineBridge()
+          ..initialReadGate = silent
+          ..stayRunningOnShutdownFailure = true
+          ..shutdownFailure = const RelayFailure(RelayErrorCode.internal);
+        final stored = sampleSession(refreshToken: 'keep-me');
+        final store = FakeSessionStore()
+          ..serverUrl = 'http://first'
+          ..session = stored;
+        final service = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+          readinessTimeout: const Duration(seconds: 1),
+        );
+        addTearDown(service.dispose);
+
+        Object? startError;
+        unawaited(
+          service.ensureStarted().then(
+            (_) {},
+            onError: (Object error) => startError = error,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+
+        expect(startError, isA<TimeoutException>());
+        expect(bridge.startedUrls, ['http://first']);
+        expect(store.session, stored);
+        expect(service.currentServerUrl, isNull);
+
+        // Queue is free and `_restarting` was reset for the next start.
+        bridge.initialReadGate = null;
+        bridge.shutdownFailure = null;
+        bridge.completePendingShutdown();
+        var restarted = false;
+        unawaited(service.ensureStarted().then((_) => restarted = true));
+        silent.complete();
+        await tester.pump();
+        expect(restarted, isTrue);
+        expect(service.currentServerUrl, 'http://first');
+
+        final rotated = sampleSession(refreshToken: 'new-token');
+        bridge.emit(EngineSessionEvent.rotated(rotated));
+        await tester.pump();
+        await service.flushEvents();
+        await tester.pump();
+        expect(store.session?.refreshToken, 'new-token');
+      },
+    );
+
+    test(
+      'incomplete stop in endLocalSession never restarts and frees queue',
+      () async {
+        final bridge = FakeEngineBridge()
+          ..stayRunningOnShutdownFailure = true
+          ..shutdownFailure = const RelayFailure(RelayErrorCode.internal);
+        final store = FakeSessionStore()..serverUrl = 'http://first';
+        final service = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(service.dispose);
+        await service.ensureStarted();
+
+        await expectLater(
+          service.endLocalSession(),
+          throwsA(
+            isA<RelayFailure>().having(
+              (f) => f.code,
+              'code',
+              RelayErrorCode.internal,
+            ),
+          ),
+        );
+        expect(bridge.startedUrls, ['http://first']);
+        expect(service.currentServerUrl, isNull);
+
+        bridge.shutdownFailure = null;
+        bridge.completePendingShutdown();
+        await service.ensureStarted('http://first');
+        expect(service.currentServerUrl, 'http://first');
+        expect(bridge.startedUrls, ['http://first', 'http://first']);
+      },
+    );
+
+    test('hot restart during running shutdown waits, fails if still running, and succeeds on retry', () async {
+      final bridge = FakeEngineBridge()
+        ..state = FakeEngineState.running
+        ..currentShutdownStatus = EngineShutdownStatus.running;
+      final waitGate = bridge.waitForShutdownGate = Completer<void>();
+      var waitEntered = bridge.waitForShutdownEntered = Completer<void>();
+      final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+
+      // Fresh EngineService (as after hot restart) sees running shutdown and
+      // throws the plain internal error if it is still running after limit.
+      final firstAfterRestart = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(firstAfterRestart.dispose);
+      final attempt = firstAfterRestart.ensureStarted();
+      await waitEntered.future;
+      waitGate.complete();
+      await expectLater(
+        attempt,
+        throwsA(
+          isA<RelayFailure>().having(
+            (f) => f.code,
+            'code',
+            RelayErrorCode.internal,
+          ),
+        ),
+      );
+      expect(bridge.startedUrls, isEmpty);
+
+      // Second try while running waits and starts as soon as engine finishes.
+      final secondGate = bridge.waitForShutdownGate = Completer<void>();
+      waitEntered = bridge.waitForShutdownEntered = Completer<void>();
+      final retryAttempt = firstAfterRestart.ensureStarted();
+      await waitEntered.future;
+      expect(bridge.startedUrls, isEmpty);
+      bridge.completePendingShutdown();
+      expect(secondGate.isCompleted, isTrue);
+      await retryAttempt;
+      expect(firstAfterRestart.currentServerUrl, 'http://127.0.0.1:8080');
+      expect(bridge.startedUrls, ['http://127.0.0.1:8080']);
+    });
+
+    test('pause while shutdown is held open pauses the next engine', () async {
+      final bridge = FakeEngineBridge();
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: FakeSessionStore()..serverUrl = 'http://first',
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+      await service.ensureStarted();
+
+      final gate = bridge.shutdownGate = Completer<void>();
+      final entered = bridge.shutdownEntered = Completer<void>();
+      final switching = service.ensureStarted('http://second');
+      await entered.future;
+
+      service.pause();
+      expect(bridge.refusedCalls, isEmpty);
+
+      bridge.shutdownGate = null;
+      gate.complete();
+      await switching;
+      expect(bridge.state, FakeEngineState.paused);
+      expect(bridge.startedUrls, ['http://first', 'http://second']);
+    });
+
+    test(
+      'resume while shutdown is held open leaves the next engine running',
+      () async {
+        final bridge = FakeEngineBridge();
+        final service = EngineService(
+          bridge: bridge,
+          sessionStore: FakeSessionStore()..serverUrl = 'http://first',
+          platform: 'android',
+        );
+        addTearDown(service.dispose);
+        await service.ensureStarted();
+        service.pause();
+
+        final gate = bridge.shutdownGate = Completer<void>();
+        final entered = bridge.shutdownEntered = Completer<void>();
+        final switching = service.ensureStarted('http://second');
+        await entered.future;
+
+        service.resume();
+        expect(bridge.refusedCalls, isEmpty);
+
+        bridge.shutdownGate = null;
+        gate.complete();
+        await switching;
+        expect(bridge.state, FakeEngineState.running);
+      },
+    );
+
+    test('rotated session while shutdown is held open is discarded', () async {
+      final bridge = FakeEngineBridge();
+      final store = _GatedSessionStore()..serverUrl = 'http://first';
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+      await service.ensureStarted();
+
+      final writeGate = store.gate = Completer<void>();
+      final writeEntered = store.writeEntered = Completer<void>();
+      final first = sampleSession(refreshToken: 'first-refresh');
+      final stale = sampleSession(refreshToken: 'stale-refresh');
+      bridge.emit(EngineSessionEvent.rotated(first));
+      await writeEntered.future;
+      bridge.emit(EngineSessionEvent.rotated(stale));
+      await pumpEventQueue();
+
+      final shutdownGate = bridge.shutdownGate = Completer<void>();
+      final shutdownEntered = bridge.shutdownEntered = Completer<void>();
+      final ending = service.endLocalSession();
+      await shutdownEntered.future;
+
+      bridge.emit(
+        EngineSessionEvent.rotated(
+          sampleSession(refreshToken: 'during-shutdown'),
+        ),
+      );
+      writeGate.complete();
+      await service.flushEvents();
+      expect(store.session?.refreshToken, 'first-refresh');
+
+      bridge.shutdownGate = null;
+      shutdownGate.complete();
+      await ending;
+      expect(store.session?.refreshToken, 'first-refresh');
+    });
+
+    test(
+      'second sign-out while shutdown is held open queues behind first',
+      () async {
+        final bridge = FakeEngineBridge();
+        final service = EngineService(
+          bridge: bridge,
+          sessionStore: FakeSessionStore()..serverUrl = 'http://first',
+          platform: 'android',
+        );
+        addTearDown(service.dispose);
+        await service.ensureStarted();
+
+        final gate = bridge.shutdownGate = Completer<void>();
+        final entered = bridge.shutdownEntered = Completer<void>();
+        final firstStop = service.endLocalSession();
+        await entered.future;
+        final secondStop = service.endLocalSession();
+        await pumpEventQueue();
+
+        expect(bridge.calls.where((c) => c == 'shutdown'), hasLength(1));
+
+        bridge.shutdownGate = null;
+        gate.complete();
+        await Future.wait([firstStop, secondStop]);
+        expect(bridge.calls.where((c) => c == 'shutdown'), hasLength(2));
+        expect(service.currentServerUrl, 'http://first');
+      },
+    );
+
+    test(
+      'server change while shutdown is held open queues behind stop',
+      () async {
+        final bridge = FakeEngineBridge();
+        final service = EngineService(
+          bridge: bridge,
+          sessionStore: FakeSessionStore()..serverUrl = 'http://first',
+          platform: 'android',
+        );
+        addTearDown(service.dispose);
+        await service.ensureStarted();
+
+        final gate = bridge.shutdownGate = Completer<void>();
+        final entered = bridge.shutdownEntered = Completer<void>();
+        final firstSwitch = service.ensureStarted('http://second');
+        await entered.future;
+        final secondSwitch = service.ensureStarted('http://third');
+        await pumpEventQueue();
+
+        expect(bridge.calls.where((c) => c == 'shutdown'), hasLength(1));
+        expect(bridge.startedUrls, ['http://first']);
+
+        bridge.shutdownGate = null;
+        gate.complete();
+        await Future.wait([firstSwitch, secondSwitch]);
+        expect(service.currentServerUrl, 'http://third');
+        expect(bridge.startedUrls, [
+          'http://first',
+          'http://second',
+          'http://third',
+        ]);
+      },
+    );
+
+    test('begin fails during sign-out: next ensureStarted does not attach or store credentials until begin works', () async {
+      final bridge = FakeEngineBridge();
+      final store = FakeSessionStore()..serverUrl = 'http://127.0.0.1:8080';
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+      await service.ensureStarted();
+      final oldSession = sampleSession(refreshToken: 'old-refresh');
+      await _deliver(bridge, service, EngineSessionEvent.rotated(oldSession));
+      expect(store.session, oldSession);
+
+      // Simulate clearing storage on sign-out while begin_shutdown fails.
+      await store.clearSession();
+      bridge.failBeginShutdown = true;
+      await expectLater(
+        service.endLocalSession(),
+        throwsA(
+          isA<RelayFailure>().having(
+            (f) => f.code,
+            'code',
+            RelayErrorCode.internal,
+          ),
+        ),
+      );
+      expect(bridge.state, FakeEngineState.running);
+      expect(bridge.currentShutdownStatus, EngineShutdownStatus.none);
+
+      // While begin_shutdown keeps failing, ensureStarted neither attaches
+      // nor replays/stores the old session.
+      await expectLater(
+        service.ensureStarted(),
+        throwsA(
+          isA<RelayFailure>().having(
+            (f) => f.code,
+            'code',
+            RelayErrorCode.internal,
+          ),
+        ),
+      );
+      expect(bridge.calls.where((c) => c == 'sessionStream'), hasLength(1));
+      expect(bridge.startedUrls, ['http://127.0.0.1:8080']);
+      expect(store.session, isNull);
+
+      // Once begin_shutdown succeeds, the old engine stops and the next
+      // start comes up fresh and signed out.
+      bridge.failBeginShutdown = false;
+      await service.ensureStarted();
+      await pumpEventQueue();
+      await service.flushEvents();
+      expect(service.currentServerUrl, 'http://127.0.0.1:8080');
+      expect(bridge.startedUrls, [
+        'http://127.0.0.1:8080',
+        'http://127.0.0.1:8080',
+      ]);
+      expect(bridge.calls.where((c) => c == 'sessionStream'), hasLength(2));
+      expect(store.session, isNull);
+    });
+
+    test('begin fails during server change: next ensureStarted does not attach or store credentials until begin works', () async {
+      final bridge = FakeEngineBridge();
+      final store = FakeSessionStore()..serverUrl = 'http://first';
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: store,
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+      await service.ensureStarted();
+      final oldSession = sampleSession(
+        refreshToken: 'first-refresh',
+        serverUrl: 'http://first',
+      );
+      await _deliver(bridge, service, EngineSessionEvent.rotated(oldSession));
+      await store.clearSession();
+
+      bridge.failBeginShutdown = true;
+      await expectLater(
+        service.ensureStarted('http://second'),
+        throwsA(
+          isA<RelayFailure>().having(
+            (f) => f.code,
+            'code',
+            RelayErrorCode.internal,
+          ),
+        ),
+      );
+      expect(bridge.startedUrls, ['http://first']);
+      expect(store.serverUrl, 'http://first');
+      expect(store.session, isNull);
+      expect(bridge.calls.where((c) => c == 'sessionStream'), hasLength(1));
+
+      await expectLater(
+        service.ensureStarted('http://second'),
+        throwsA(
+          isA<RelayFailure>().having(
+            (f) => f.code,
+            'code',
+            RelayErrorCode.internal,
+          ),
+        ),
+      );
+      expect(bridge.startedUrls, ['http://first']);
+      expect(store.serverUrl, 'http://first');
+      expect(store.session, isNull);
+      expect(bridge.calls.where((c) => c == 'sessionStream'), hasLength(1));
+
+      bridge.failBeginShutdown = false;
+      await service.ensureStarted('http://second');
+      await pumpEventQueue();
+      await service.flushEvents();
+      expect(service.currentServerUrl, 'http://second');
+      expect(store.serverUrl, 'http://second');
+      expect(bridge.startedUrls, ['http://first', 'http://second']);
+      expect(store.session, isNull);
+    });
+
+    test('cancellation error during held server-change shutdown is observed and still surfaces on clean stop', () async {
+      final bridge = FakeEngineBridge();
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: FakeSessionStore()..serverUrl = 'http://first',
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+      await service.ensureStarted();
+
+      final shutdownGate = bridge.shutdownGate = Completer<void>();
+      final shutdownEntered = bridge.shutdownEntered = Completer<void>();
+      final cancelGate = Completer<void>();
+      bridge.onSessionCancel = () => cancelGate.future;
+
+      final switching = service.ensureStarted('http://second');
+      await shutdownEntered.future;
+      cancelGate.completeError(StateError('cancel boom'));
+      // Yield while shutdown stays held: no unhandled async error occurs.
+      await pumpEventQueue();
+
+      bridge.shutdownGate = null;
+      shutdownGate.complete();
+      await expectLater(switching, throwsStateError);
+    });
+
+    test('cancellation error during held endLocalSession shutdown is observed without unhandled error', () async {
+      final bridge = FakeEngineBridge();
+      final service = EngineService(
+        bridge: bridge,
+        sessionStore: FakeSessionStore()..serverUrl = 'http://first',
+        platform: 'android',
+      );
+      addTearDown(service.dispose);
+      await service.ensureStarted();
+
+      final shutdownGate = bridge.shutdownGate = Completer<void>();
+      final shutdownEntered = bridge.shutdownEntered = Completer<void>();
+      final cancelGate = Completer<void>();
+      bridge.onSessionCancel = () => cancelGate.future;
+      bridge.shutdownFailure = const RelayFailure(RelayErrorCode.internal);
+
+      final ending = service.endLocalSession();
+      await shutdownEntered.future;
+      cancelGate.completeError(StateError('cancel boom'));
+      await pumpEventQueue();
+
+      bridge.shutdownGate = null;
+      shutdownGate.complete();
+      await expectLater(
+        ending,
+        throwsA(
+          isA<RelayFailure>().having(
+            (f) => f.code,
+            'code',
+            RelayErrorCode.internal,
+          ),
+        ),
+      );
+    });
+
+    testWidgets(
+      'cancellation error during held failed-readiness shutdown is observed and throws original readiness error',
+      (tester) async {
+        final silent = Completer<void>();
+        final shutdownGate = Completer<void>();
+        final shutdownEntered = Completer<void>();
+        final cancelGate = Completer<void>();
+        final bridge = FakeEngineBridge()
+          ..initialReadGate = silent
+          ..shutdownGate = shutdownGate
+          ..shutdownEntered = shutdownEntered
+          ..onSessionCancel = () => cancelGate.future;
+        final service = EngineService(
+          bridge: bridge,
+          sessionStore: FakeSessionStore()..serverUrl = 'http://first',
+          platform: 'android',
+          readinessTimeout: const Duration(seconds: 1),
+        );
+        addTearDown(service.dispose);
+
+        Object? startError;
+        unawaited(
+          service.ensureStarted().then(
+            (_) {},
+            onError: (Object error) => startError = error,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await shutdownEntered.future;
+
+        cancelGate.completeError(StateError('cancel boom'));
+        await tester.pump();
+        expect(startError, isNull);
+
+        bridge.shutdownGate = null;
+        shutdownGate.complete();
+        await tester.pump();
+        expect(startError, isA<TimeoutException>());
+        silent.complete();
+      },
+    );
   });
 }

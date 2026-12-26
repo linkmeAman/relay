@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 
-            // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`
+            // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `fmt`, `from`
 
 
             /// Initialize or reattach to the one process-wide engine.
@@ -20,8 +20,11 @@ void  enginePause() => RustLib.instance.api.crateApiEngineEnginePause();
 /// Resume from Paused.
 void  engineResume() => RustLib.instance.api.crateApiEngineEngineResume();
 
-/// Cancel and drain all native work with the engine's bounded shutdown policy.
-void  engineShutdown() => RustLib.instance.api.crateApiEngineEngineShutdown();
+/// Start cancelling and draining all native work on a dedicated OS thread.
+void  engineBeginShutdown() => RustLib.instance.api.crateApiEngineEngineBeginShutdown();
+
+/// Read the current status of `engine_begin_shutdown` without waiting.
+ShutdownStatus  engineShutdownStatus() => RustLib.instance.api.crateApiEngineEngineShutdownStatus();
 
             /// Configuration provided by the app's platform/bootstrap service.
 class EngineConfig  {
@@ -51,4 +54,18 @@ final String? deviceName;
                 && serverUrl == other.serverUrl&& platform == other.platform&& deviceName == other.deviceName;
 
             }
+
+/// Progress of an asynchronous `engine_begin_shutdown` call.
+enum ShutdownStatus {
+                    /// No shutdown has been started since the last engine start.
+none,
+/// Shutdown is running on a dedicated OS thread.
+running,
+/// Shutdown completed and the engine is `Stopped`.
+done,
+/// Shutdown failed or panicked; the engine cannot restart in-process.
+failed,
+                    ;
+                    
+                }
             

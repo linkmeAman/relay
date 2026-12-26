@@ -107,6 +107,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected SessionEventKind dco_decode_session_event_kind(dynamic raw);
 
+@protected ShutdownStatus dco_decode_shutdown_status(dynamic raw);
+
 @protected StoredSession dco_decode_stored_session(dynamic raw);
 
 @protected int dco_decode_u_32(dynamic raw);
@@ -199,6 +201,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 
 @protected SessionEventKind sse_decode_session_event_kind(SseDeserializer deserializer);
 
+@protected ShutdownStatus sse_decode_shutdown_status(SseDeserializer deserializer);
+
 @protected StoredSession sse_decode_stored_session(SseDeserializer deserializer);
 
 @protected int sse_decode_u_32(SseDeserializer deserializer);
@@ -290,6 +294,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 @protected void sse_encode_session_event(SessionEvent self, SseSerializer serializer);
 
 @protected void sse_encode_session_event_kind(SessionEventKind self, SseSerializer serializer);
+
+@protected void sse_encode_shutdown_status(ShutdownStatus self, SseSerializer serializer);
 
 @protected void sse_encode_stored_session(StoredSession self, SseSerializer serializer);
 

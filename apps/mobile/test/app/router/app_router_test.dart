@@ -223,10 +223,10 @@ class _SignedInEngineBridge extends FakeEngineBridge {
 
   /// Drops the credentials, like `EngineRuntime::shutdown`.
   @override
-  void shutdown() {
+  Future<void> shutdown() {
     _held = null;
     socketOpen = false;
-    super.shutdown();
+    return super.shutdown();
   }
 
   @override

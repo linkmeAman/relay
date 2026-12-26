@@ -1,5 +1,5 @@
-//! Lifecycle calls are synchronous so shutdown drains from the host thread,
-//! never from a task it is trying to join.
+//! Lifecycle calls are synchronous; `engine_begin_shutdown` runs shutdown on
+//! a dedicated OS thread so the UI thread never waits for cleanup.
 #![forbid(unsafe_code)]
 use super::{BridgeError, guard};
 use flutter_rust_bridge::frb;
@@ -14,6 +14,31 @@ pub struct EngineConfig {
     pub platform: String,
     /// Human-readable device name shown in the device list.
     pub device_name: Option<String>,
+}
+
+/// Progress of an asynchronous `engine_begin_shutdown` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownStatus {
+    /// No shutdown has been started since the last engine start.
+    None,
+    /// Shutdown is running on a dedicated OS thread.
+    Running,
+    /// Shutdown completed and the engine is `Stopped`.
+    Done,
+    /// Shutdown failed or panicked; the engine cannot restart in-process.
+    Failed,
+}
+
+impl From<relay_core::ShutdownStatus> for ShutdownStatus {
+    fn from(status: relay_core::ShutdownStatus) -> Self {
+        match status {
+            relay_core::ShutdownStatus::None => Self::None,
+            relay_core::ShutdownStatus::Running => Self::Running,
+            relay_core::ShutdownStatus::Done => Self::Done,
+            relay_core::ShutdownStatus::Failed => Self::Failed,
+            _ => Self::Failed,
+        }
+    }
 }
 
 /// Initialize or reattach to the one process-wide engine.
@@ -41,8 +66,14 @@ pub fn engine_resume() -> Result<(), BridgeError> {
     guard(|| Ok(EngineRuntime::global()?.resume()?))
 }
 
-/// Cancel and drain all native work with the engine's bounded shutdown policy.
+/// Start cancelling and draining all native work on a dedicated OS thread.
 #[frb(sync)]
-pub fn engine_shutdown() -> Result<(), BridgeError> {
-    guard(|| Ok(EngineRuntime::global()?.shutdown()?))
+pub fn engine_begin_shutdown() -> Result<(), BridgeError> {
+    guard(|| Ok(EngineRuntime::global()?.begin_shutdown()?))
+}
+
+/// Read the current status of `engine_begin_shutdown` without waiting.
+#[frb(sync)]
+pub fn engine_shutdown_status() -> Result<ShutdownStatus, BridgeError> {
+    guard(|| Ok(EngineRuntime::global()?.shutdown_status()?.into()))
 }

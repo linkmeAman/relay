@@ -72,7 +72,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
                   String get codegenVersion => '2.13.0';
 
                   @override
-                  int get rustContentHash => -1902937135;
+                  int get rustContentHash => 1918724544;
 
                   static const kDefaultExternalLibraryLoaderConfig = ExternalLibraryLoaderConfig(
                     stem: 'relay_bridge',
@@ -148,11 +148,13 @@ Future<DraftSaveResult> crateApiDraftDraftSave({required String conversationId ,
 
 Future<DraftSendResult> crateApiDraftDraftSend({required String conversationId , required BigInt ticket , required String sendId , required String text });
 
+void crateApiEngineEngineBeginShutdown();
+
 void crateApiEngineEnginePause();
 
 void crateApiEngineEngineResume();
 
-void crateApiEngineEngineShutdown();
+ShutdownStatus crateApiEngineEngineShutdownStatus();
 
 void crateApiEngineEngineStart({required EngineConfig config });
 
@@ -999,11 +1001,36 @@ sse_encode_String(text, serializer);
         );
         
 
-@override void crateApiEngineEnginePause()  { return handler.executeSync(SyncTask(
+@override void crateApiEngineEngineBeginShutdown()  { return handler.executeSync(SyncTask(
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
             return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
+            
+            },
+            codec: 
+        SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        )
+        ,
+            constMeta: kCrateApiEngineEngineBeginShutdownConstMeta,
+            argValues: [],
+            apiImpl: this,
+        )); }
+
+
+        TaskConstMeta get kCrateApiEngineEngineBeginShutdownConstMeta => const TaskConstMeta(
+            debugName: "engine_begin_shutdown",
+            argNames: [],
+        );
+        
+
+@override void crateApiEngineEnginePause()  { return handler.executeSync(SyncTask(
+            callFfi: () {
+              
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
             
             },
             codec: 
@@ -1028,7 +1055,7 @@ sse_encode_String(text, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
             
             },
             codec: 
@@ -1049,27 +1076,27 @@ sse_encode_String(text, serializer);
         );
         
 
-@override void crateApiEngineEngineShutdown()  { return handler.executeSync(SyncTask(
+@override ShutdownStatus crateApiEngineEngineShutdownStatus()  { return handler.executeSync(SyncTask(
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36)!;
             
             },
             codec: 
         SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_shutdown_status,
           decodeErrorData: sse_decode_bridge_error,
         )
         ,
-            constMeta: kCrateApiEngineEngineShutdownConstMeta,
+            constMeta: kCrateApiEngineEngineShutdownStatusConstMeta,
             argValues: [],
             apiImpl: this,
         )); }
 
 
-        TaskConstMeta get kCrateApiEngineEngineShutdownConstMeta => const TaskConstMeta(
-            debugName: "engine_shutdown",
+        TaskConstMeta get kCrateApiEngineEngineShutdownStatusConstMeta => const TaskConstMeta(
+            debugName: "engine_shutdown_status",
             argNames: [],
         );
         
@@ -1078,7 +1105,7 @@ sse_encode_String(text, serializer);
             callFfi: () {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_box_autoadd_engine_config(config, serializer);
-            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36)!;
+            return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37)!;
             
             },
             codec: 
@@ -1105,7 +1132,7 @@ sse_encode_String(text, serializer);
             callFfi: (port_) {
               
             final serializer = SseSerializer(generalizedFrbRustBinding);sse_encode_StreamSink_session_event_Sse(sink, serializer);
-            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37, port: port_);
+            pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38, port: port_);
             
             },
             codec: 
@@ -1323,6 +1350,9 @@ session: dco_decode_opt_box_autoadd_stored_session(arr[1]),); }
 
 @protected SessionEventKind dco_decode_session_event_kind(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 return SessionEventKind.values[raw as int]; }
+
+@protected ShutdownStatus dco_decode_shutdown_status(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
+return ShutdownStatus.values[raw as int]; }
 
 @protected StoredSession dco_decode_stored_session(dynamic raw){ // Codec=Dco (DartCObject based), see doc to use other codecs
 final arr = raw as List<dynamic>;
@@ -1587,6 +1617,10 @@ return SessionEvent(kind: var_kind, session: var_session); }
 var inner = sse_decode_i_32(deserializer);
         return SessionEventKind.values[inner]; }
 
+@protected ShutdownStatus sse_decode_shutdown_status(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+var inner = sse_decode_i_32(deserializer);
+        return ShutdownStatus.values[inner]; }
+
 @protected StoredSession sse_decode_stored_session(SseDeserializer deserializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 var var_userId = sse_decode_String(deserializer);
 var var_deviceId = sse_decode_String(deserializer);
@@ -1829,6 +1863,9 @@ sse_encode_opt_box_autoadd_stored_session(self.session, serializer);
  }
 
 @protected void sse_encode_session_event_kind(SessionEventKind self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
+sse_encode_i_32(self.index, serializer); }
+
+@protected void sse_encode_shutdown_status(ShutdownStatus self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs
 sse_encode_i_32(self.index, serializer); }
 
 @protected void sse_encode_stored_session(StoredSession self, SseSerializer serializer){ // Codec=Sse (Serialization based), see doc to use other codecs

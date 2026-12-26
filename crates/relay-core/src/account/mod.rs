@@ -676,6 +676,11 @@ impl<A: AccountApi> AccountService<A> {
         self.end_session(&mut *self.session.lock().await);
     }
 
+    #[cfg(test)]
+    pub(crate) fn lock_session_blocking(&self) -> impl Drop + '_ {
+        self.session.blocking_lock()
+    }
+
     /// Every real sign-out. The drafts go first, before anyone can see that the session
     /// ended: whoever stops the app after that and restores the same session finds none
     /// (ADR-061).
