@@ -12,7 +12,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::{AuthConfig, Config, DatabaseConfig, MetricsConfig},
+    config::{AuthConfig, Config, DatabaseConfig, MatchingAccess, MetricsConfig},
     infrastructure::{
         email::smtp::SmtpEmailSender,
         outbox::{
@@ -118,6 +118,7 @@ pub async fn migrate() -> anyhow::Result<()> {
 }
 
 pub async fn run() -> anyhow::Result<()> {
+    let matching = MatchingAccess::from_env(|name| std::env::var(name).ok())?;
     let config = Config::from_env(|name| std::env::var(name).ok())?;
     let metrics_config = MetricsConfig::from_env(|name| std::env::var(name).ok())?;
     let db_config = DatabaseConfig::from_env(|name| std::env::var(name).ok())?;
@@ -142,6 +143,7 @@ pub async fn run() -> anyhow::Result<()> {
     }
     let mut state = AppState::new(auth.clone());
     state.contact_stops_enabled = contact_stops_enabled;
+    state.matching = matching;
     let uow = postgres::PgUnitOfWork::new(pool.clone());
     let conversations = Arc::new(crate::modules::conversations::ConversationHttpService::new(
         crate::modules::conversations::ConversationsService::new(
