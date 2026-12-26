@@ -10,6 +10,8 @@ use support::{Exchange, server};
 
 const DIRECT_RES: &str =
     include_str!("../../../docs/protocol/fixtures/http/direct_conversation_response.json");
+const SINGLE_RES: &str =
+    include_str!("../../../docs/protocol/fixtures/http/conversation_single_response.json");
 const LIST_RES: &str =
     include_str!("../../../docs/protocol/fixtures/http/conversation_list_response.json");
 const MESSAGES_RES: &str =
@@ -159,6 +161,48 @@ async fn list_conversations_serializes_only_some_query_fields_without_client_bou
 }
 
 #[tokio::test]
+async fn conversation_gets_one_summary_and_preserves_contact_state() {
+    let conv_id: ConversationId = CONV_ID.parse().unwrap();
+    let expected: DirectConversationResponse = serde_json::from_str(SINGLE_RES).unwrap();
+    assert!(expected.conversation.contact_state.is_some());
+
+    let (url, thread) = server(vec![exchange(
+        "GET",
+        &format!("/v1/conversations/{CONV_ID}"),
+        Value::Null,
+        Some("secret-access"),
+        200,
+        SINGLE_RES,
+    )]);
+    let api = ApiClient::new(url).unwrap();
+
+    let res = api.conversation("secret-access", conv_id).await.unwrap();
+    assert_eq!(res, expected.conversation);
+    assert!(res.contact_state.unwrap().blocked_by_me);
+
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+async fn conversation_decodes_older_server_without_contact_state() {
+    let conv_id: ConversationId = CONV_ID.parse().unwrap();
+    let (url, thread) = server(vec![exchange(
+        "GET",
+        &format!("/v1/conversations/{CONV_ID}"),
+        Value::Null,
+        Some("secret-access"),
+        200,
+        DIRECT_RES,
+    )]);
+    let api = ApiClient::new(url).unwrap();
+
+    let res = api.conversation("secret-access", conv_id).await.unwrap();
+    assert_eq!(res.contact_state, None);
+
+    thread.join().unwrap();
+}
+
+#[tokio::test]
 async fn history_encodes_query_and_decodes_parked_message_without_body() {
     let conv_id: ConversationId = CONV_ID.parse().unwrap();
     let expected_first: ConversationMessagesResponse = serde_json::from_str(MESSAGES_RES).unwrap();
@@ -303,6 +347,30 @@ async fn chat_endpoints_map_http_errors_and_redact_bodies() {
             401,
             r#"{"code":"unauthorized","message":"secret-server-detail"}"#,
         ),
+        exchange(
+            "GET",
+            &format!("/v1/conversations/{CONV_ID}"),
+            Value::Null,
+            Some("secret-access"),
+            404,
+            r#"{"code":"not_found","message":"secret-server-detail"}"#,
+        ),
+        exchange(
+            "GET",
+            &format!("/v1/conversations/{CONV_ID}"),
+            Value::Null,
+            Some("secret-access"),
+            401,
+            r#"{"code":"unauthorized","message":"secret-server-detail"}"#,
+        ),
+        exchange(
+            "GET",
+            &format!("/v1/conversations/{CONV_ID}"),
+            Value::Null,
+            Some("secret-access"),
+            500,
+            r#"{"code":"internal","message":"secret-server-detail"}"#,
+        ),
     ]);
     let api = ApiClient::new(url.clone()).unwrap();
 
@@ -352,6 +420,42 @@ async fn chat_endpoints_map_http_errors_and_redact_bodies() {
         Error::Api(e) if e.status == 401 && e.code == HttpErrorCode::Unauthorized
     ));
     assert!(!format!("{err:?} {err}").contains("secret"));
+
+    let err = api
+        .conversation("secret-access", conv_id)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        Error::Api(e) if e.status == 404 && e.code == HttpErrorCode::NotFound
+    ));
+    let text = format!("{err:?} {err}");
+    assert!(!text.contains("secret"));
+    assert!(!text.contains(CONV_ID));
+
+    let err = api
+        .conversation("secret-access", conv_id)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        Error::Api(e) if e.status == 401 && e.code == HttpErrorCode::Unauthorized
+    ));
+    let text = format!("{err:?} {err}");
+    assert!(!text.contains("secret"));
+    assert!(!text.contains(CONV_ID));
+
+    let err = api
+        .conversation("secret-access", conv_id)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        Error::Api(e) if e.status == 500 && e.code == HttpErrorCode::Internal
+    ));
+    let text = format!("{err:?} {err}");
+    assert!(!text.contains("secret"));
+    assert!(!text.contains(CONV_ID));
 
     thread.join().unwrap();
 }

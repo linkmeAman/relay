@@ -246,6 +246,18 @@ impl ApiClient {
         Self::json(req).await
     }
 
+    /// Read one conversation summary by ID.
+    pub async fn conversation(
+        &self,
+        access: &str,
+        conversation_id: ConversationId,
+    ) -> Result<ConversationSummary, Error> {
+        let path = paths::conversation_path(conversation_id);
+        let payload: DirectConversationResponse =
+            Self::json(self.request(Method::GET, &path)?.bearer_auth(access)).await?;
+        Ok(payload.conversation)
+    }
+
     fn get_with_query(
         &self,
         access: &str,

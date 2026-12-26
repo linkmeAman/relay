@@ -82,7 +82,7 @@ Deploy head-emitting servers before enabling client snapshot recovery.
      OR event_type NOT IN ('message.new','message.delivered','message.read','conversation.created','contact.changed');
   ```
 
-  This type list applies to servers from the contact-state release onward. An older server resets on a stored `contact.changed`; do not write that event or roll back past this release while an older server can serve.
+  This type list applies to servers from the contact-state release onward. An older server resets on a stored `contact.changed`. Do not write this event while such a server can serve. Once a stop can exist or such an event is stored, do not roll back to a server before this release (ADR-063, Rollout).
 
 ## `unsupported_version` error from a newer server (`PRO-016`, `TST-012`)
 
@@ -205,4 +205,4 @@ A capable server includes `contact_state` in each direct conversation summary. `
 
 The owner-only `contact.changed` event points to the conversation and carries no reason; the other person receives nothing. An app fetches the summary after receiving it. Older apps ignore the event.
 
-Servers before this release reset on stored `contact.changed` events. Do not write them or roll back past this release while an older server can serve.
+Servers before this release reset on a stored `contact.changed`. Do not write this event while such a server can serve. Once a stop can exist or such an event is stored, do not roll back to a server before this release (ADR-063, Rollout).
