@@ -5,5 +5,6 @@ pub mod infrastructure;
 pub mod modules;
 pub mod observability;
 pub mod rate_limit;
+pub mod taste_engine;
 pub mod telemetry;
 pub mod transport;
