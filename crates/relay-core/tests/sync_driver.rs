@@ -3658,7 +3658,7 @@ async fn receipt_batch_commits_atomically_survives_crash_before_ack_and_gap_resy
             ),
             (2, 2, 1)
         );
-        let ov = reopened.overview(own, conv).unwrap().unwrap();
+        let ov = reopened.overview(own, None, conv).unwrap().unwrap();
         assert_eq!(ov.last_read_sequence.0, 2);
         assert_eq!(ov.unread_count, 0);
     }
@@ -4008,7 +4008,7 @@ async fn missing_chat_receipt_resolves_conversation_and_unknown_actor_refreshes_
         ),
         (0, 5, 4)
     );
-    let ov = stored.overview(own, conv).unwrap().unwrap();
+    let ov = stored.overview(own, None, conv).unwrap().unwrap();
     assert_eq!(ov.last_read_sequence.0, 0);
     cancel.cancel();
 }

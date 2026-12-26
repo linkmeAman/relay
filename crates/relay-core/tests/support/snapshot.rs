@@ -558,7 +558,7 @@ async fn sync_snapshot_reset_stores_reported_receipt_cursors_and_keeps_absent_on
             "reset to {head}"
         );
         let own = support::stored("").user_id;
-        let overview = store.overview(own, a.id).unwrap().unwrap();
+        let overview = store.overview(own, None, a.id).unwrap().unwrap();
         assert_eq!(overview.last_read_sequence, SequenceNumber(2));
     }
     h.script_consumed().await;
@@ -617,7 +617,7 @@ async fn sync_snapshot_reset_keeps_the_newer_entry_of_a_repeated_chat() {
         assert_eq!(store.cursor().unwrap(), EventSeq(head));
         assert_eq!(store.conversations().unwrap().len(), 3);
         let own = support::stored("").user_id;
-        let overview = store.overview(own, a.id).unwrap().unwrap();
+        let overview = store.overview(own, None, a.id).unwrap().unwrap();
         assert_eq!(overview.conversation.last_sequence, SequenceNumber(12));
         assert_eq!(overview.last_read_sequence, SequenceNumber(read), "{case}");
         let cursors = store.receipt_cursors(a.id).unwrap().unwrap();

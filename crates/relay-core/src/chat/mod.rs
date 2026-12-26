@@ -230,18 +230,21 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
     pub async fn conversations(&self) -> Result<Vec<ConversationRow>, CoreError> {
         self.store.run(|s| s.conversations()).await
     }
-    /// Chat-list rows with previews and unread counts (ADR-032 §2).
+    /// Chat-list rows with previews, unread counts and this session's unsent text (ADR-032
+    /// §2, ADR-061).
     pub async fn overviews(&self) -> Result<Vec<ConversationOverview>, CoreError> {
-        let own = self.self_user_id;
-        self.store.run(move |s| s.overviews(own)).await
+        let (own, session) = (self.self_user_id, self.shown_drafts());
+        self.store.run(move |s| s.overviews(own, session())).await
     }
     /// One chat-list row from local storage, if the conversation is known (ADR-032 §3).
     pub async fn overview(
         &self,
         id: ConversationId,
     ) -> Result<Option<ConversationOverview>, CoreError> {
-        let own = self.self_user_id;
-        self.store.run(move |s| s.overview(own, id)).await
+        let (own, session) = (self.self_user_id, self.shown_drafts());
+        self.store
+            .run(move |s| s.overview(own, session(), id))
+            .await
     }
     /// Records that the user read up to `up_to`. Only a move of the local read cursor emits
     /// `ConversationsChanged` (ADR-032). A new position that the server has not confirmed

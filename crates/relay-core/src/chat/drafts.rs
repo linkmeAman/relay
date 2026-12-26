@@ -14,7 +14,7 @@ use super::{ChatService, message_text, pending_send, ports::ChatApi, sync_driver
 use crate::{AccountApi, CoreError};
 pub(crate) use owner::Drafts;
 use owner::{Owner, State, Work};
-use relay_domain::{ClientMessageId, ConversationId};
+use relay_domain::{ClientMessageId, ConversationId, SessionId};
 use relay_protocol::limits::MAX_BODY_BYTES;
 use relay_storage::StorageError;
 use std::fmt;
@@ -211,6 +211,20 @@ impl<A: ChatApi, B: AccountApi> ChatService<A, B> {
             self.announce_queued(conversation_id);
         }
         Ok(outcome)
+    }
+
+    /// The session whose drafts the chat list may show; none once its sign-out has begun. Ask
+    /// on the store thread: a read can wait longer than the session lives.
+    pub(super) fn shown_drafts(
+        &self,
+    ) -> impl FnOnce() -> Option<SessionId> + Send + use<A, B> + 'static {
+        let account = self.account.clone();
+        let session = self.drafts.as_ref().map(|drafts| drafts.session);
+        move || {
+            session
+                .filter(|session| account.may_begin(*session))
+                .map(|session| session.identity.session_id)
+        }
     }
 
     /// Runs one command of the owner that `ticket` names, after all commands before it.
