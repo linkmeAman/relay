@@ -124,6 +124,10 @@ FakeChatRepository _tooLong() =>
 /// and one without a draft.
 FakeChatRepository _drafts() => FakeChatRepository()
   ..myHandle = 'meera'
+  ..drafts.addAll({
+    'c-2': 'I will bring the tickets, so you only have to come',
+    'c-3': 'Yes',
+  })
   ..conversations = [
     conversation(
       peerHandle: 'asha',
@@ -131,16 +135,10 @@ FakeChatRepository _drafts() => FakeChatRepository()
       unread: 2,
       at: sampleTime(11, 2),
     ),
-    conversation(
-      id: 'c-2',
-      peerHandle: 'rohan',
-      draft: 'I will bring the tickets, so you only have to come',
-      at: sampleTime(10, 20),
-    ),
+    conversation(id: 'c-2', peerHandle: 'rohan', at: sampleTime(10, 20)),
     conversation(
       id: 'c-3',
       peerHandle: 'wilhelmina_montgomery_waterhouse',
-      draft: 'Yes',
       at: sampleTime(10, 5),
     ),
     conversation(

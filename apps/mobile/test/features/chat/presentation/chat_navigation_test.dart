@@ -9,9 +9,13 @@ import 'package:relay/app/router/routes.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/components/relay_avatar_button.dart';
+import 'package:relay/core/ui/components/relay_chat_row.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
+import 'package:relay/features/chat/application/chat_providers.dart';
+import 'package:relay/features/chat/application/conversation_controller.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/draft_models.dart';
 import 'package:relay/features/chat/presentation/screens/chat_info_screen.dart';
 import 'package:relay/features/chat/presentation/screens/chats_screen.dart';
 import 'package:relay/features/chat/presentation/screens/conversation_screen.dart';
@@ -837,5 +841,208 @@ void main() {
 
       expect(_composerText(tester), isEmpty);
     });
+  });
+
+  group('unsent text in the chat list (ADR-061)', () {
+    /// The rows in their order, with the time each one shows.
+    List<(String, String?)> rows(WidgetTester tester) => [
+      for (final row in tester.widgetList<RelayChatRow>(
+        find.byType(RelayChatRow),
+      ))
+        (row.title, row.time),
+    ];
+
+    testWidgets('DT-63 leaving while the save hangs: the old line, then the '
+        'last text', (tester) async {
+      final repository = _twoChats()..drafts['c-1'] = 'Half a';
+      await _pump(tester, AppRoutes.chats, repository: repository);
+      expect(find.text('Half a'), findsOneWidget);
+
+      await _open(tester, 'alice');
+      final gate = repository.draftGate = Completer<void>();
+      await _type(tester, 'Half a thought');
+      await _leave(tester);
+      expect(repository.draftCalls.last, 'leave Half a thought');
+      expect(find.text('Draft:'), findsOneWidget);
+      expect(find.text('Half a'), findsOneWidget);
+
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Draft:'), findsOneWidget);
+      expect(find.text('Half a thought'), findsOneWidget);
+    });
+
+    testWidgets('DT-64 typing saves, but the list below the chat is not read '
+        'again before the chat is left', (tester) async {
+      final repository = _twoChats();
+      await _pump(tester, AppRoutes.chats, repository: repository);
+      await _open(tester, 'alice');
+      final reads = repository.listReads;
+      repository.draftCalls.clear();
+
+      var text = '';
+      for (var step = 0; step < 100; step += 1) {
+        text += 'a';
+        await _type(tester, text);
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pump(DraftSaveTimes.pause);
+      expect(repository.drafts['c-1'], text);
+      expect(repository.draftCalls.length, greaterThan(2));
+      expect(repository.draftCalls, everyElement(startsWith('save ')));
+      expect(find.byType(ChatsScreen, skipOffstage: false), findsOneWidget);
+      expect(repository.listReads, reads);
+
+      await _leave(tester);
+      expect(repository.listReads, reads + 1);
+      expect(find.text('${'a' * 80}…'), findsOneWidget);
+    });
+
+    testWidgets('DT-65 a draft that is sent or emptied leaves its row, which '
+        'keeps its place and time', (tester) async {
+      final repository = _twoChats()
+        ..drafts.addAll({'c-1': 'For Alice', 'c-2': 'For Bob'});
+      await _pump(tester, AppRoutes.chats, repository: repository);
+      final before = rows(tester);
+      expect(before, hasLength(2));
+      expect(find.text('Draft:'), findsNWidgets(2));
+
+      await _open(tester, 'alice');
+      await _send(tester);
+      await tester.pumpAndSettle();
+      await _leave(tester);
+      expect(find.text('Draft:'), findsOneWidget);
+      expect(find.text('You: For Alice'), findsOneWidget);
+      expect(find.text('For Bob'), findsOneWidget);
+      expect(rows(tester), before);
+
+      await _open(tester, 'bob');
+      await _type(tester, '');
+      await _leave(tester);
+      expect(find.text('Draft:'), findsNothing);
+      expect(find.text('For Bob'), findsNothing);
+      expect(find.text('No messages yet'), findsOneWidget);
+      expect(rows(tester), before);
+    });
+
+    testWidgets('DT-65 unread messages go first until they are read', (
+      tester,
+    ) async {
+      final repository = _twoChats()
+        ..conversations = [
+          conversation(preview: 'Are you there?', unread: 1, lastSequence: 1),
+        ]
+        ..messages = {
+          'c-1': [message(mine: false, text: 'Are you there?', sequence: 1)],
+        }
+        ..drafts['c-1'] = 'Yes, I';
+      await _pump(tester, AppRoutes.chats, repository: repository);
+      expect(find.text('Draft:'), findsNothing);
+      expect(find.text('Are you there?'), findsOneWidget);
+
+      await _open(tester, 'alice');
+      await tester.pump(ConversationController.markReadDebounce * 2);
+      await tester.pumpAndSettle();
+      expect(repository.markedRead, isNotEmpty);
+      await _leave(tester);
+      expect(find.text('Draft:'), findsOneWidget);
+      expect(find.text('Yes, I'), findsOneWidget);
+      expect(find.text('Are you there?'), findsNothing);
+    });
+
+    testWidgets('text typed on during a send shows once the chat is left', (
+      tester,
+    ) async {
+      final repository = _twoChats();
+      await _pump(tester, AppRoutes.chats, repository: repository);
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello');
+      await tester.pump(DraftSaveTimes.pause);
+      final gate = repository.draftGate = Completer<void>();
+      repository.sendAnswers.add(
+        const DraftSent(nextSendId: 'c-1-send-9', draftKept: true),
+      );
+      await _send(tester);
+      await _type(tester, 'Hello and more');
+      repository.draftGate = null;
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(_composerText(tester).trim(), 'and more');
+
+      await _leave(tester);
+      expect(find.text('Draft:'), findsOneWidget);
+      expect(find.text('and more'), findsOneWidget);
+    });
+
+    testWidgets('a send without an answer: the stored draft, and the message '
+        'once its repeat is answered', (tester) async {
+      final repository = _twoChats();
+      await _pump(tester, AppRoutes.chats, repository: repository);
+      await _open(tester, 'alice');
+      await _type(tester, 'Hello');
+      await tester.pump(DraftSaveTimes.pause);
+      repository.sendAnswers.add(const DraftSendUnknown());
+      await _send(tester);
+      await tester.pumpAndSettle();
+      await _leave(tester);
+      expect(find.text('Draft:'), findsOneWidget);
+      expect(find.text('Hello'), findsOneWidget);
+
+      await _open(tester, 'alice');
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(repository.sentTexts, ['Hello']);
+      await _leave(tester);
+      expect(find.text('Draft:'), findsNothing);
+      expect(find.text('You: Hello'), findsOneWidget);
+    });
+
+    for (final (name, act) in [
+      (
+        'deleted',
+        (WidgetTester tester) async {
+          await tester.tap(find.text('Delete'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Delete').last);
+        },
+      ),
+      (
+        'sent by "Try again"',
+        (WidgetTester tester) => tester.tap(find.text('Try again')),
+      ),
+    ]) {
+      testWidgets('"Not sent" goes first until that message is $name', (
+        tester,
+      ) async {
+        final repository = _twoChats()
+          ..conversations = [
+            conversation(
+              preview: 'Never left',
+              kind: PreviewKind.self,
+              state: PreviewState.failed,
+            ),
+          ]
+          ..messages = {
+            'c-1': [
+              message(text: 'Never left', status: ChatMessageStatus.failed),
+            ],
+          }
+          ..drafts['c-1'] = 'Half a thought';
+        await _pump(tester, AppRoutes.chats, repository: repository);
+        expect(find.text('Not sent'), findsOneWidget);
+        expect(find.text('Draft:'), findsNothing);
+
+        await _open(tester, 'alice');
+        await tester.tap(find.text('Not sent · Tap for options'));
+        await tester.pumpAndSettle();
+        await act(tester);
+        await tester.pumpAndSettle();
+        expect(find.text('Not sent · Tap for options'), findsNothing);
+        await _leave(tester);
+        expect(find.text('Not sent'), findsNothing);
+        expect(find.text('Draft:'), findsOneWidget);
+        expect(find.text('Half a thought'), findsOneWidget);
+      });
+    }
   });
 }
