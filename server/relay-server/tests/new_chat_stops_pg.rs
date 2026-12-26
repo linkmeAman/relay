@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! New chats and stops serialize at the pair lock (ADR-063, BE-006).
-use relay_domain::{DeviceId, UserId, UuidV7Generator};
+use relay_domain::{ConversationId, DeviceId, UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
     infrastructure::postgres::{
@@ -11,8 +11,8 @@ use relay_server::{
     modules::{
         conversations::{
             ContactStopReason::{Block, Ended},
-            ContactStopsService, ConversationApi, ConversationHttpService, ConversationsError,
-            ConversationsService,
+            ContactStopRepository, ContactStopsService, ConversationApi, ConversationHttpService,
+            ConversationRepository, ConversationsError, ConversationsService, DirectKey,
         },
         sync::SyncService,
         users::{Handle, UserService},
@@ -186,26 +186,169 @@ async fn stop_and_open_serialize_in_both_orders() {
 }
 
 #[tokio::test]
-async fn concurrent_opens_create_one_chat_and_two_events() {
+async fn second_lookup_finds_chat_before_checking_stop() {
     let (_container, pool, a, b) = setup().await;
-    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
-    let gate = barrier.clone();
+    let repo = PgConversationRepository;
+    let mut tx = pool.begin().await.unwrap();
+    repo.lock_pair(&mut tx, a, b).await.unwrap();
     let p = pool.clone();
-    let first = tokio::spawn(async move {
-        gate.wait().await;
+    let open = tokio::spawn(async move {
         chats(&p)
             .open_direct_by_handle(a, Handle::parse("person_b").unwrap())
             .await
             .unwrap()
     });
+    wait(&pool, PAIR_WAIT).await;
+    let id = ConversationId(Uuid::now_v7());
+    repo.create_direct(&mut tx, id, &DirectKey::new(a, b).unwrap(), a, b)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO contact_stops (from_user, to_user, reason) VALUES ($1, $2, 'block')")
+        .bind(b.0)
+        .bind(a.0)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (chat, created) = open.await.unwrap();
+    assert_eq!(chat.id, id);
+    assert!(!created);
+    for table in ["user_events", "user_event_counters", "outbox_events"] {
+        let count: i64 = sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+}
+
+#[tokio::test]
+async fn existing_chat_opens_without_pair_or_user_locks() {
+    let (_container, pool, a, b) = setup().await;
+    let (chat, created) = chats(&pool)
+        .open_direct_by_handle(a, Handle::parse("person_b").unwrap())
+        .await
+        .unwrap();
+    assert!(created);
+    let mut tx = pool.begin().await.unwrap();
+    PgConversationRepository
+        .lock_pair(&mut tx, a, b)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM users WHERE id = $1 OR id = $2 ORDER BY id FOR UPDATE")
+        .bind(a.0)
+        .bind(b.0)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    let (found, created) = tokio::time::timeout(
+        Duration::from_secs(5),
+        chats(&pool).open_direct_by_handle(a, Handle::parse("person_b").unwrap()),
+    )
+    .await
+    .expect("existing chat must not wait for locks")
+    .unwrap();
+    assert_eq!(found.id, chat.id);
+    assert!(!created);
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn unverified_peer_is_refused_by_direct_service_without_writes() {
+    let (_container, pool, a, b) = setup().await;
+    sqlx::query("UPDATE users SET email_verified_at = NULL WHERE id = $1")
+        .bind(b.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let service = ConversationsService::new(
+        PgUnitOfWork::new(pool.clone()),
+        PgConversationRepository,
+        UuidV7Generator,
+    );
+    let users = UserService::new(PgUserRepository::new(pool.clone()));
+    assert_eq!(
+        service.open_direct(a, b, &users).await,
+        Err(ConversationsError::NotFound)
+    );
+    for table in [
+        "conversations",
+        "conversation_members",
+        "conversation_counters",
+        "user_events",
+        "user_event_counters",
+        "outbox_events",
+    ] {
+        let count: i64 = sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+}
+
+#[tokio::test]
+async fn new_chat_locks_lower_user_first_for_either_caller() {
+    for caller_is_lower in [true, false] {
+        let (_container, pool, a, b) = setup().await;
+        let (low, high) = if a.0 < b.0 { (a, b) } else { (b, a) };
+        let (caller, handle) = if caller_is_lower == (a == low) {
+            (a, "person_b")
+        } else {
+            (b, "person_a")
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+            .bind(low.0)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let p = pool.clone();
+        let open = tokio::spawn(async move {
+            chats(&p)
+                .open_direct_by_handle(caller, Handle::parse(handle).unwrap())
+                .await
+        });
+        wait(&pool, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted)").await;
+        let mut probe = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE NOWAIT")
+            .bind(high.0)
+            .fetch_one(&mut *probe)
+            .await
+            .unwrap();
+        probe.commit().await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(open.await.unwrap().unwrap().1);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_opens_create_one_chat_and_two_events() {
+    let (_container, pool, a, b) = setup().await;
+    sqlx::raw_sql("CREATE FUNCTION pause_new_chat() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock_shared(811); RETURN NULL; END $$; CREATE TRIGGER pause_new_chat AFTER INSERT ON conversations FOR EACH STATEMENT EXECUTE FUNCTION pause_new_chat()")
+        .execute(&pool).await.unwrap();
+    let mut barrier = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(811)")
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+    let p = pool.clone();
+    let first = tokio::spawn(async move {
+        chats(&p)
+            .open_direct_by_handle(a, Handle::parse("person_b").unwrap())
+            .await
+            .unwrap()
+    });
+    wait(&pool, PAUSED).await;
     let p = pool.clone();
     let second = tokio::spawn(async move {
-        barrier.wait().await;
         chats(&p)
             .open_direct_by_handle(b, Handle::parse("person_a").unwrap())
             .await
             .unwrap()
     });
+    wait(&pool, PAIR_WAIT).await;
+    barrier.commit().await.unwrap();
     let (x, y) = (first.await.unwrap(), second.await.unwrap());
     assert_eq!(x.0.id, y.0.id);
     assert_ne!(x.1, y.1);
@@ -216,6 +359,30 @@ async fn concurrent_opens_create_one_chat_and_two_events() {
     .await
     .unwrap();
     assert_eq!(count, 2);
+    let mut members = [a.0, b.0];
+    members.sort();
+    let events: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM user_events WHERE event_type = 'conversation.created' ORDER BY user_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events, members);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM conversations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    let wakes: Vec<(Uuid, String, serde_json::Value)> =
+        sqlx::query_as("SELECT user_id, topic, payload FROM outbox_events ORDER BY user_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(wakes.len(), 3);
+    for member in members {
+        assert!(wakes.contains(&(member, "wake".into(), serde_json::json!({"event_head": 1}))));
+    }
+    assert!(wakes.contains(&(b.0, "push".into(), serde_json::json!({"event_head": 1}))));
 }
 
 async fn setup_cursor_test_server(
@@ -318,7 +485,11 @@ async fn mint_bearer(
     .unwrap()
 }
 
-async fn response(address: std::net::SocketAddr, token: &str, handle: &str) -> (u16, Vec<u8>) {
+async fn response(
+    address: std::net::SocketAddr,
+    token: &str,
+    handle: &str,
+) -> (u16, Vec<String>, Vec<u8>) {
     let body = format!("{{\"handle\":\"{handle}\"}}");
     let request = format!(
         "POST /v1/conversations/direct HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -341,7 +512,13 @@ async fn response(address: std::net::SocketAddr, token: &str, handle: &str) -> (
             .unwrap()
             .parse()
             .unwrap();
-        (status, bytes[split + 4..].to_vec())
+        let headers = std::str::from_utf8(&bytes[..split])
+            .unwrap()
+            .split("\r\n")
+            .filter(|line| !line.to_ascii_lowercase().starts_with("date:"))
+            .map(str::to_owned)
+            .collect();
+        (status, headers, bytes[split + 4..].to_vec())
     })
     .await
     .unwrap()
