@@ -184,6 +184,14 @@ impl ApiClient {
                     Error::Transport
                 }
             })?;
+        // A server from before this route answers 404 without a Relay error body.
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(ApiError {
+                status: StatusCode::NOT_FOUND.as_u16(),
+                code: HttpErrorCode::DeletionUnavailable,
+            }
+            .into());
+        }
         let response = Self::check_response(response).await?;
         let status = response.status();
         let body: AccountDeletionResponse = response.json().await.map_err(|_| Error::Decode)?;

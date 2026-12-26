@@ -79,7 +79,7 @@ class SettingsScreen extends StatelessWidget {
             title: l10n.settingsAccountSection,
             children: [
               RelaySettingsRow(
-                icon: Icons.delete_outline,
+                icon: Icons.delete_rounded,
                 title: l10n.deleteAccountTitle,
                 destructive: true,
                 chevron: true,

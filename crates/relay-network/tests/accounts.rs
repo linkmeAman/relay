@@ -26,6 +26,7 @@ async fn deletion_preserves_the_contract_and_error_codes() {
             r#"{"code":"deletion_unavailable","message":"unavailable"}"#,
         ),
         (429, r#"{"code":"rate_limited","message":"limited"}"#),
+        (404, ""),
     ];
     let (url, thread) = server(
         replies
@@ -56,6 +57,7 @@ async fn deletion_preserves_the_contract_and_error_codes() {
         HttpErrorCode::Unauthorized,
         HttpErrorCode::DeletionUnavailable,
         HttpErrorCode::RateLimited,
+        HttpErrorCode::DeletionUnavailable,
     ] {
         assert!(
             matches!(client.delete_account("test-access", &body).await, Err(Error::Api(error)) if error.code == code)

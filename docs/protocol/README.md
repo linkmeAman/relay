@@ -388,6 +388,7 @@ not roll back to a server that cannot read it.
 | `401` | `invalid_credentials` | The password was wrong; nothing was deleted. |
 | `401` | `unauthorized` | The sign-in is not valid any more. This is no proof that the account is deleted. |
 | `403` | `deletion_unavailable` | This server does not offer deletion; nothing was deleted. |
+| `404` | none | The server is older than this route; the same as `deletion_unavailable`. |
 | `429` | `rate_limited` | Too many tries, with `Retry-After`. |
 
 A lost answer is ambiguous in the same way as `202`. Answers carry `Cache-Control: no-store`. The app never saves or logs the password (`SEC-001`).

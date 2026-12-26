@@ -7,8 +7,8 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
 import 'package:relay/features/settings/presentation/screens/delete_account_screen.dart';
 
-import '../../support/fakes.dart';
-import '../../support/pump.dart';
+import '../../../support/fakes.dart';
+import '../../../support/pump.dart';
 
 void main() {
   for (final entry in <RelayErrorCode, String>{

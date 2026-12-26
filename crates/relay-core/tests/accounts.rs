@@ -6,7 +6,7 @@ use relay_core::{AccountService, CoreError, HttpErrorCode, SessionEvent, StoredS
 use support::{Fake, login_response, stored};
 
 #[tokio::test]
-async fn deletion_answer_does_not_end_a_later_sign_in() {
+async fn a_sign_in_waits_for_a_running_deletion_and_stays_signed_in() {
     let api = Fake::default();
     let (mut accepted, release) = api.gate_deletion();
     let service = std::sync::Arc::new(AccountService::new(api));
