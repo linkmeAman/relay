@@ -178,6 +178,15 @@ impl World {
         self.stops.remove(from.0, to.0, reason).await.unwrap()
     }
 
+    /// Creates or removes a block.
+    async fn change(&self, creating: bool, from: Person, to: Person) -> bool {
+        if creating {
+            self.create(from, to, Block).await
+        } else {
+            self.remove(from, to, Block).await
+        }
+    }
+
     async fn positions(&self, chat: ConversationId, user: Person) -> (i64, i64) {
         sqlx::query_as("SELECT last_delivered_sequence, last_read_sequence FROM conversation_members WHERE conversation_id = $1 AND user_id = $2")
             .bind(chat.0).bind(user.0.0).fetch_one(&self.pool).await.unwrap()
@@ -240,33 +249,42 @@ fn marks(reason: &str, delivered: i64, read: i64) -> (String, Option<i64>, Optio
 }
 
 #[tokio::test]
-async fn a_stop_freezes_the_positions_before_or_after_a_receipt_that_runs_with_it() {
+async fn a_stop_change_and_a_receipt_wait_for_each_other_and_never_mix_positions() {
     let (_c, world) = World::start().await;
     for (kind, moved) in [(Receipt::Ack, (5, 2)), (Receipt::Read, (3, 4))] {
-        for (first, (delivered, read)) in [(STOP_WRITTEN, (3, 2)), (RECEIPT_MOVED, moved)] {
+        for (creating, first, frozen) in [
+            (true, STOP_WRITTEN, vec![marks("block", 3, 2)]),
+            (true, RECEIPT_MOVED, vec![marks("block", moved.0, moved.1)]),
+            (false, STOP_WRITTEN, vec![]),
+            (false, RECEIPT_MOVED, vec![]),
+        ] {
+            let case = format!("{kind:?}, creating {creating}, first {first}");
             let [alice, bob] = world.people().await;
             let chat = world.chat(alice, bob).await;
-            let start_stop = || spawn!(world, w => w.create(alice, bob, Block));
+            if !creating {
+                // Nothing pauses yet: nobody holds a trigger's key here.
+                assert!(world.create(alice, bob, Block).await);
+            }
+            let start_change = || spawn!(world, w => w.change(creating, alice, bob));
             let start_receipt = || spawn!(world, w => w.receipt(kind, alice, chat));
 
             // The first one pauses with its locks; the second one must wait at Alice's member row.
             let pause = world.hold(first).await;
-            let (stop, receipt) = if first == STOP_WRITTEN {
-                let stop = start_stop();
+            let (change, receipt) = if first == STOP_WRITTEN {
+                let change = start_change();
                 world.until(PAUSED, first).await;
-                (stop, start_receipt())
+                (change, start_receipt())
             } else {
                 let receipt = start_receipt();
                 world.until(PAUSED, first).await;
-                (start_stop(), receipt)
+                (start_change(), receipt)
             };
             world.until(WAITS_FOR_ROW, "conversation_members").await;
             pause.commit().await.unwrap();
-            assert!(done(stop).await);
+            assert!(done(change).await, "{case}");
             done(receipt).await;
-            let expected = [marks("block", delivered, read)];
-            assert_eq!(world.frozen(alice, bob).await, expected, "{kind:?} {first}");
-            assert_eq!(world.positions(chat, alice).await, moved, "{kind:?}");
+            assert_eq!(world.frozen(alice, bob).await, frozen, "{case}");
+            assert_eq!(world.positions(chat, alice).await, moved, "{case}");
         }
     }
 }
@@ -309,11 +327,7 @@ async fn create_and_remove_take_their_locks_in_the_same_fixed_order() {
                 let locked = repo.lock_pair(&mut blocker, low.0, high.0).await;
                 locked.unwrap();
             }
-            let change = if creating {
-                spawn!(world, w => w.create(creator, other, Block))
-            } else {
-                spawn!(world, w => w.remove(creator, other, Block))
-            };
+            let change = spawn!(world, w => w.change(creating, creator, other));
             if let Some(row) = blocked {
                 world.until(WAITS_FOR_ROW, rows[row].0).await;
             }
@@ -325,6 +339,15 @@ async fn create_and_remove_take_their_locks_in_the_same_fixed_order() {
                     let sql = AssertSqlSafe(format!("{lock} SKIP LOCKED"));
                     let free = sqlx::query(sql).fetch_optional(&mut *probe).await.unwrap();
                     assert_eq!(free.is_some(), Some(index) > blocked, "{table} {blocked:?}");
+                    // User and counter rows stay open to foreign keys, held or not.
+                    let weak = lock.replace("FOR NO KEY UPDATE", "FOR KEY SHARE SKIP LOCKED");
+                    if weak != *lock {
+                        let open = sqlx::query(AssertSqlSafe(weak)).fetch_optional(&mut *probe);
+                        assert!(
+                            open.await.unwrap().is_some(),
+                            "{table} {blocked:?} too strong"
+                        );
+                    }
                 }
             }
             probe.rollback().await.unwrap();
