@@ -257,11 +257,17 @@ mod tests {
 
     #[test]
     fn pagination_rejects_invalid_limits_and_cursors() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let pre_epoch = format!(
+            "cursor={}",
+            URL_SAFE_NO_PAD.encode("-377705116800000000000:019b0000-0000-7000-8000-000000000001")
+        );
         for query in [
             "limit=0",
             "limit=101",
             "limit=no",
             "cursor=invalid",
+            pre_epoch.as_str(),
             "before=0",
         ] {
             assert!(parse_page(query).is_err(), "{query}");
@@ -692,11 +698,22 @@ mod tests {
         assert_eq!(list_body["conversations"][0]["last_read_sequence"], 1);
         assert_eq!(list_body["conversations"][0]["peer_delivered_sequence"], 2);
         assert_eq!(list_body["conversations"][0]["peer_read_sequence"], 0);
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let pre_epoch = format!(
+            "cursor={}",
+            URL_SAFE_NO_PAD.encode("-377705116800000000000:019b0000-0000-7000-8000-000000000001")
+        );
+        let one_before_epoch = format!(
+            "cursor={}",
+            URL_SAFE_NO_PAD.encode("-1:019b0000-0000-7000-8000-000000000001")
+        );
         for query in [
             "limit=0",
             "limit=101",
             "limit=abc",
             "cursor=bad",
+            pre_epoch.as_str(),
+            one_before_epoch.as_str(),
             "limit=-1",
         ] {
             let response = list::<Chat>

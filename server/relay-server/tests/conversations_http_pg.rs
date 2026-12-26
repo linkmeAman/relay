@@ -817,6 +817,24 @@ async fn summary_receipt_cursors_on_open_and_list() {
     assert_eq!(page2["conversations"][0]["id"], conv_ab);
     assert_summary_cursors(&page2["conversations"][0], 3, 4, 2);
 
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    for raw in [
+        "-377705116800000000000:019b0000-0000-7000-8000-000000000001",
+        "-1:019b0000-0000-7000-8000-000000000001",
+    ] {
+        let bad = URL_SAFE_NO_PAD.encode(raw);
+        let (status, body) = request(
+            address,
+            Some(&alice_tok),
+            "GET",
+            &format!("/v1/conversations?cursor={bad}"),
+            "",
+        )
+        .await;
+        assert_eq!(status, 400, "{raw}");
+        assert_eq!(body["code"], "invalid_request", "{raw}");
+    }
+
     let (status, outsider_list) =
         request(address, Some(&outsider_tok), "GET", "/v1/conversations", "").await;
     assert_eq!(status, 200);

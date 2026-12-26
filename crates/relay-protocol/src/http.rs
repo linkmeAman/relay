@@ -41,6 +41,8 @@ pub mod paths {
     pub const DIRECT_CONVERSATIONS: &str = "/v1/conversations/direct";
     /// Conversation list with cursors.
     pub const CONVERSATIONS: &str = "/v1/conversations";
+    /// Caller's blocked people list with cursors.
+    pub const BLOCKED_CONTACTS: &str = "/v1/contacts/blocked";
     /// Conversation prefix for per-conversation routes.
     pub const CONVERSATION_PREFIX: &str = "/v1/conversations/";
     /// History suffix appended to a conversation path.
@@ -328,6 +330,12 @@ pub const HISTORY_DEFAULT_LIMIT: u32 = 50;
 /// Maximum page size for `GET /v1/conversations/{id}/messages`.
 pub const HISTORY_MAX_LIMIT: u32 = 100;
 
+/// Default page size for `GET /v1/contacts/blocked`.
+pub const BLOCKED_CONTACTS_DEFAULT_LIMIT: u32 = 50;
+
+/// Maximum page size for `GET /v1/contacts/blocked`.
+pub const BLOCKED_CONTACTS_MAX_LIMIT: u32 = 100;
+
 /// Query parameters for `GET /v1/conversations`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationListQuery {
@@ -428,6 +436,25 @@ pub struct DirectConversationResponse {
 pub struct ConversationListResponse {
     /// One page of summaries, newest activity first.
     pub conversations: Vec<ConversationSummary>,
+    /// Cursor for the next page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// One person in the caller's blocked list (`GET /v1/contacts/blocked`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedPerson {
+    /// Blocked account UUID.
+    pub user_id: UserId,
+    /// Blocked account handle.
+    pub handle: String,
+}
+
+/// Response body for `GET /v1/contacts/blocked`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedPeopleResponse {
+    /// One page of blocked people, newest block first.
+    pub people: Vec<BlockedPerson>,
     /// Cursor for the next page; absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
@@ -869,6 +896,12 @@ mod tests {
         round_trip::<ConversationMessagesResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/conversation_messages_response.json"
         ));
+        round_trip::<BlockedPeopleResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/blocked_people_response.json"
+        ));
+        round_trip::<BlockedPeopleResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/blocked_people_response_with_cursor.json"
+        ));
     }
 
     #[test]
@@ -1052,6 +1085,21 @@ mod tests {
             serde_json::from_value::<ConversationMessagesResponse>(end_json).unwrap(),
             end_page
         );
+
+        let mut blocked_val: Value = serde_json::from_str(include_str!(
+            "../../../docs/protocol/fixtures/http/blocked_people_response.json"
+        ))
+        .unwrap();
+        blocked_val["extra"] = json!(true);
+        blocked_val["people"][0]["extra"] = json!("ignored");
+        let parsed_blocked: BlockedPeopleResponse = serde_json::from_value(blocked_val).unwrap();
+        assert_eq!(parsed_blocked.next_cursor, None);
+        assert!(
+            serde_json::to_value(&parsed_blocked)
+                .unwrap()
+                .get("next_cursor")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1075,6 +1123,7 @@ mod tests {
     fn chat_paths_and_query_bounds_match_contract() {
         assert_eq!(paths::DIRECT_CONVERSATIONS, "/v1/conversations/direct");
         assert_eq!(paths::CONVERSATIONS, "/v1/conversations");
+        assert_eq!(paths::BLOCKED_CONTACTS, "/v1/contacts/blocked");
         assert_eq!(paths::CONVERSATION_PREFIX, "/v1/conversations/");
         assert_eq!(paths::CONVERSATION_MESSAGES_SUFFIX, "/messages");
         let id: relay_domain::ConversationId =
@@ -1092,6 +1141,8 @@ mod tests {
         assert_eq!(CONVERSATION_LIST_MAX_LIMIT, 100);
         assert_eq!(HISTORY_DEFAULT_LIMIT, 50);
         assert_eq!(HISTORY_MAX_LIMIT, 100);
+        assert_eq!(BLOCKED_CONTACTS_DEFAULT_LIMIT, 50);
+        assert_eq!(BLOCKED_CONTACTS_MAX_LIMIT, 100);
 
         let empty_list = ConversationListQuery::default();
         assert_eq!(serde_json::to_value(&empty_list).unwrap(), json!({}));

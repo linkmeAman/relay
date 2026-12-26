@@ -1,7 +1,7 @@
 //! Application service that creates and removes contact stops (ADR-063, ARC-019).
 use super::{
-    ContactStop, ContactStopReason, ContactStopRepository, ConversationRepository,
-    ConversationsError, DirectKey, ReceiptPositions,
+    BlockedPeoplePage, BlockedPeopleReader, BlockedPersonCursor, ContactStop, ContactStopReason,
+    ContactStopRepository, ConversationRepository, ConversationsError, DirectKey, ReceiptPositions,
 };
 use crate::infrastructure::outbox::{OutboxRow, OutboxWriter, Topic, WakePayload};
 use crate::modules::{
@@ -44,14 +44,7 @@ struct Locked<Tx> {
     chat: Option<ConversationId>,
 }
 
-impl<U, R, US, S, O> ContactStopsService<U, R, US, S, O>
-where
-    U: UnitOfWork,
-    R: ConversationRepository<U::Tx> + ContactStopRepository<U::Tx> + EligibilityBarrier<U::Tx>,
-    US: UserRepository<U::Tx>,
-    S: SyncRepository<U::Tx>,
-    O: OutboxWriter<U::Tx>,
-{
+impl<U: UnitOfWork, R, US, S, O> ContactStopsService<U, R, US, S, O> {
     pub fn new(
         uow: U,
         repo: R,
@@ -67,7 +60,49 @@ where
             outbox,
         }
     }
+}
 
+impl<U, R, US, S, O> ContactStopsService<U, R, US, S, O>
+where
+    U: UnitOfWork,
+    R: BlockedPeopleReader<U::Tx>,
+{
+    /// Lists one keyset page of people `caller` has blocked (`ADR-063`), newest first then user ID ascending.
+    pub async fn blocked_people(
+        &self,
+        caller: UserId,
+        limit: usize,
+        cursor: Option<BlockedPersonCursor>,
+    ) -> Result<BlockedPeoplePage, ConversationsError> {
+        if !(1..=(relay_protocol::http::BLOCKED_CONTACTS_MAX_LIMIT as usize)).contains(&limit) {
+            return Err(ConversationsError::InvalidRequest);
+        }
+        let mut tx = self.uow.begin().await?;
+        let mut rows = self
+            .repo
+            .blocked_people_page(&mut tx, caller, limit + 1, cursor)
+            .await?;
+        let next_cursor = rows.get(limit).map(|row| BlockedPersonCursor {
+            created_at: row.created_at,
+            user_id: row.user_id,
+        });
+        rows.truncate(limit);
+        self.uow.commit(tx).await?;
+        Ok(BlockedPeoplePage {
+            people: rows,
+            next_cursor,
+        })
+    }
+}
+
+impl<U, R, US, S, O> ContactStopsService<U, R, US, S, O>
+where
+    U: UnitOfWork,
+    R: ConversationRepository<U::Tx> + ContactStopRepository<U::Tx> + EligibilityBarrier<U::Tx>,
+    US: UserRepository<U::Tx>,
+    S: SyncRepository<U::Tx>,
+    O: OutboxWriter<U::Tx>,
+{
     /// Stops contact between both people. Returns false when `creator` already had this stop;
     /// nothing changes then. An unknown, deleted or unverified person is `NotFound`.
     pub async fn create(

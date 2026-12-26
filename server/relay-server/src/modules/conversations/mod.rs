@@ -12,10 +12,12 @@ pub use ports::ConversationRepository;
 pub use service::ConversationsService;
 
 /// ADR-027 HTTP application boundary and bounded activity cursor.
-pub use model::{ConversationCursor, ConversationPage};
+pub use model::{
+    BlockedPeoplePage, BlockedPerson, BlockedPersonCursor, ConversationCursor, ConversationPage,
+};
 pub use ports::{
-    AdvancingMember, ContactStop, ContactStopReason, ContactStopRepository, ConversationApi,
-    ConversationDeliveryRepository, ConversationListing, ConversationReadRepository,
-    ReceiptPositions,
+    AdvancingMember, BlockedPeopleReader, ContactStop, ContactStopReason, ContactStopRepository,
+    ConversationApi, ConversationDeliveryRepository, ConversationListing,
+    ConversationReadRepository, ReceiptPositions,
 };
 pub use service::ConversationHttpService;

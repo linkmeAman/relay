@@ -247,3 +247,16 @@ pub trait ContactStopRepository<Tx: Send>: Send + Sync {
         reason: ContactStopReason,
     ) -> impl Future<Output = Result<bool, StorageError>> + Send;
 }
+
+/// Bounded read role for listing people a caller has blocked (`ADR-063`, `SOL-019`).
+pub trait BlockedPeopleReader<Tx: Send>: Send + Sync {
+    /// One keyset page of `from_user`'s `block` stops (excluding deleted people),
+    /// ordered newest `created_at` first then `to_user` ascending, without locking (`ADR-063`).
+    fn blocked_people_page(
+        &self,
+        tx: &mut Tx,
+        from_user: UserId,
+        limit: usize,
+        cursor: Option<super::BlockedPersonCursor>,
+    ) -> impl Future<Output = Result<Vec<super::BlockedPerson>, StorageError>> + Send;
+}
