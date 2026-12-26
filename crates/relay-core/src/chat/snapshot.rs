@@ -47,6 +47,7 @@ pub(super) async fn reset<A: ChatApi, B: AccountApi>(
             match snapshot.conversations.iter_mut().find(|c| c.id == row.id) {
                 Some(earlier) => {
                     row.reported = row.reported.or(earlier.reported);
+                    row.contact_state = row.contact_state.or(earlier.contact_state);
                     row.created_at = row.created_at.or(earlier.created_at.take());
                     *earlier = row;
                 }

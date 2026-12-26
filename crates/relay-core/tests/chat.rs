@@ -55,6 +55,13 @@ fn message(n: u64, client: &str) -> MessageSummary {
     }
 }
 impl ChatApi for FakeChat {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(conversation())
@@ -168,6 +175,13 @@ fn history_message(n: u64) -> MessageSummary {
 }
 
 impl ChatApi for HistoryFake {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(
         &self,
         access: String,
@@ -683,6 +697,13 @@ async fn history_propagates_auth_and_permanent_errors_instead_of_cache_fallback(
 #[derive(Clone)]
 struct SummaryChat(Arc<std::sync::Mutex<ConversationSummary>>);
 impl ChatApi for SummaryChat {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
         Ok(self.0.lock().unwrap().clone())
     }
@@ -933,4 +954,88 @@ async fn a_refresh_that_only_brings_a_start_is_announced_once() {
     );
     assert_eq!(start().await.as_deref(), Some("2026-01-01T00:00:00Z"));
     assert!(changes.try_recv().is_err());
+}
+
+// Catches a missing summary mapping, clearing on a legacy answer, and repeated timeline notices.
+#[tokio::test]
+async fn open_and_list_keep_and_announce_contact_state() {
+    use relay_core::chat::sync_driver::ChatChange;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let store = StoreHandle::open(path.clone(), [3; 32]).await.unwrap();
+    let account = Arc::new(AccountService::new(support::Fake::default()));
+    account.restore(support::stored("saved")).await.unwrap();
+    let api = SummaryChat(Arc::new(std::sync::Mutex::new(conversation())));
+    let service = ChatService::new(api.clone(), account, support::stored("").user_id, store);
+    service.open_direct("bob".into()).await.unwrap();
+    let mut changes = service.subscribe_changes();
+    let state = ContactState {
+        blocked_by_me: false,
+        ended_by_me: true,
+        can_block: true,
+    };
+    api.0.lock().unwrap().contact_state = Some(state.clone());
+    service.open_direct("bob".into()).await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::MessagesChanged(conversation().id)
+    );
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    api.0.lock().unwrap().contact_state = None;
+    service.open_direct("bob".into()).await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    assert_eq!(
+        relay_storage::Store::open(&path, &[3; 32])
+            .unwrap()
+            .conversations()
+            .unwrap()[0]
+            .contact_state,
+        Some(relay_storage::ContactState {
+            blocked_by_me: false,
+            ended_by_me: true,
+            can_block: true
+        })
+    );
+    let mut changed = state.clone();
+    changed.can_block = false;
+    api.0.lock().unwrap().contact_state = Some(changed);
+    service.refresh_conversations().await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::MessagesChanged(conversation().id)
+    );
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    service.refresh_conversations().await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    api.0.lock().unwrap().contact_state = None;
+    service.refresh_conversations().await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    assert!(changes.try_recv().is_err());
+    assert_eq!(
+        relay_storage::Store::open(&path, &[3; 32])
+            .unwrap()
+            .conversations()
+            .unwrap()[0]
+            .contact_state,
+        Some(relay_storage::ContactState {
+            blocked_by_me: false,
+            ended_by_me: true,
+            can_block: false
+        })
+    );
 }

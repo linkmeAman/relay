@@ -98,6 +98,12 @@ struct Lists {
     gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     /// The same for the next history request.
     history_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    contact_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    contact_requests: Vec<ConversationId>,
+    contact_started: Option<mpsc::UnboundedSender<ConversationId>>,
+    contact_answers: VecDeque<Result<ConversationSummary, CoreError>>,
+    contact_error: Option<(ConversationId, CoreError)>,
+    direct_answers: VecDeque<Result<ConversationSummary, CoreError>>,
 }
 /// Chat list with scripted answers; a request without one fails like a lost network.
 #[derive(Clone, Default)]
@@ -116,6 +122,12 @@ impl Api {
         self.0.lock().unwrap().gate = Some((started, release_rx));
         (started_rx, release)
     }
+    fn contact_gate(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (started, started_rx) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        self.0.lock().unwrap().contact_gate = Some((started, release_rx));
+        (started_rx, release)
+    }
     fn history_gate(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (started, started_rx) = oneshot::channel();
         let (release, release_rx) = oneshot::channel();
@@ -125,7 +137,7 @@ impl Api {
 }
 impl ChatApi for Api {
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
-        unreachable!()
+        self.0.lock().unwrap().direct_answers.pop_front().unwrap()
     }
     async fn list_conversations(&self, _: String, cursor: Option<String>) -> ListResult {
         let (answer, gate) = {
@@ -133,6 +145,32 @@ impl ChatApi for Api {
             lists.requests.push(cursor);
             let answer = lists.answers.pop_front();
             (answer.unwrap_or(Err(CoreError::Network)), lists.gate.take())
+        };
+        if let Some((started, release)) = gate {
+            let _ = started.send(());
+            let _ = release.await;
+        }
+        answer
+    }
+    async fn conversation(
+        &self,
+        _: String,
+        id: ConversationId,
+    ) -> Result<ConversationSummary, CoreError> {
+        let (answer, gate) = {
+            let mut lists = self.0.lock().unwrap();
+            lists.contact_requests.push(id);
+            if let Some(started) = &lists.contact_started {
+                let _ = started.send(id);
+            }
+            let answer = match lists.contact_error {
+                Some((chat, error)) if chat == id => Err(error),
+                _ => lists
+                    .contact_answers
+                    .pop_front()
+                    .unwrap_or(Err(CoreError::Network)),
+            };
+            (answer, lists.contact_gate.take())
         };
         if let Some((started, release)) = gate {
             let _ = started.send(());
@@ -594,12 +632,15 @@ async fn repair_reads_every_page_once_and_no_later_connection_repeats_it() {
     let path = dir.path().join("store.db");
     seed(&path, &[1, 2], false);
     let api = Api::default();
+    let mut first = summary(1, 12, (Some(7), Some(9), Some(8)));
+    first.contact_state = Some(ContactState {
+        blocked_by_me: true,
+        ended_by_me: false,
+        can_block: true,
+    });
     api.answer([
-        page(
-            vec![summary(1, 12, (Some(7), Some(9), Some(8)))],
-            Some("p2"),
-        ),
-        page(vec![summary(2, 12, all(3))], None),
+        page(vec![first], Some("p2")),
+        page(vec![summary(1, 12, ABSENT), summary(2, 12, all(3))], None),
     ]);
     let mut app = App::start(&path, &api).await;
     app.expect_sent([Sent::Hello(5)]).await;
@@ -615,6 +656,21 @@ async fn repair_reads_every_page_once_and_no_later_connection_repeats_it() {
         assert_eq!(change.unwrap(), expected);
     }
     assert_eq!(api.requests(), cursors(&[None, Some("p2")]));
+    // Catches duplicate repair pages discarding a state or receipt fields on the first page.
+    assert_eq!(
+        app.store()
+            .conversations()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == chat(1))
+            .unwrap()
+            .contact_state,
+        Some(relay_storage::ContactState {
+            blocked_by_me: true,
+            ended_by_me: false,
+            can_block: true
+        })
+    );
     assert_eq!(app.positions(1), (7, 7, 9, 8));
     assert_eq!(app.positions(2), (3, 3, 3, 3));
     assert!(!app.needs_repair());
@@ -1576,8 +1632,14 @@ async fn a_chat_fetched_for_an_event_or_a_reset_keeps_its_start() {
         let api = Api::default();
         let mut app = App::start(&path, &api).await;
         app.expect_sent([Sent::Hello(5)]).await;
+        let mut first = summary(2, 12, all(0));
+        first.contact_state = Some(ContactState {
+            blocked_by_me: true,
+            ended_by_me: false,
+            can_block: true,
+        });
         api.answer([
-            page(vec![summary(2, 12, all(0))], Some("p2")),
+            page(vec![first], Some("p2")),
             page(vec![undated(2), summary(3, 12, all(0))], None),
         ]);
         if reset {
@@ -1593,6 +1655,21 @@ async fn a_chat_fetched_for_an_event_or_a_reset_keeps_its_start() {
         }
         assert_eq!(api.requests(), cursors(&[None, Some("p2")]));
         assert_eq!(app.started(2).as_deref(), Some(START), "reset {reset}");
+        // Catches a required lookup or reset dropping the first page's contact state.
+        assert_eq!(
+            app.store()
+                .conversations()
+                .unwrap()
+                .into_iter()
+                .find(|c| c.id == chat(2))
+                .unwrap()
+                .contact_state,
+            Some(relay_storage::ContactState {
+                blocked_by_me: true,
+                ended_by_me: false,
+                can_block: true
+            })
+        );
         assert_eq!(app.started(3).as_deref(), Some(START), "reset {reset}");
         app.stop().await;
     }
@@ -1617,6 +1694,1242 @@ async fn a_reset_without_a_usable_start_keeps_the_stored_one() {
             app.expect_sent([Sent::Hello(head)]).await;
             assert_eq!(app.started(1).as_deref(), Some(START), "{sent:?}");
         }
+        app.stop().await;
+    }
+}
+
+// Catches contact-only changes lost by repair or read confirmation, and catches notices
+// repeated for an equal or absent answer.
+#[tokio::test(start_paused = true)]
+async fn contact_state_from_repair_and_confirmation_is_announced_once() {
+    for (repaired, present, changed) in [
+        (false, true, true),
+        (true, true, true),
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        seed(&path, &[1], repaired);
+        let store = Store::open(&path, &KEY).unwrap();
+        let mut row = store.conversations().unwrap().remove(0);
+        row.created_at = Some(START.into());
+        row.contact_state = Some(relay_storage::ContactState {
+            blocked_by_me: false,
+            ended_by_me: false,
+            can_block: true,
+        });
+        store.upsert_conversation(&row).unwrap();
+        drop(store);
+        let mut answer = summary(1, 12, all(0));
+        if present {
+            answer.contact_state = Some(ContactState {
+                blocked_by_me: false,
+                ended_by_me: false,
+                can_block: !changed,
+            });
+        }
+        let api = Api::default();
+        api.answer([page(vec![answer], None)]);
+        let mut app = App::start(&path, &api).await;
+        app.expect_sent([Sent::Hello(5)]).await;
+        app.caught_up(5).await;
+        app.expect_sent([Sent::Ack(5)]).await;
+        if repaired {
+            app.read(1, 9).await;
+            app.expect_sent([Sent::Read(chat(1), 9)]).await;
+        }
+        support::within("list response", async {
+            while api.requests().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        if changed {
+            assert_eq!(
+                support::within("contact change", app.handle.changes.recv())
+                    .await
+                    .unwrap(),
+                ChatChange::MessagesChanged(chat(1))
+            );
+            assert_eq!(
+                support::within("list change", app.handle.changes.recv())
+                    .await
+                    .unwrap(),
+                ChatChange::ConversationsChanged
+            );
+        } else {
+            app.settle(6).await;
+            assert_eq!(
+                app.handle.changes.try_recv().unwrap(),
+                ChatChange::ConversationsChanged
+            );
+        }
+        assert!(app.handle.changes.try_recv().is_err());
+        assert_eq!(
+            app.store().conversations().unwrap()[0]
+                .contact_state
+                .unwrap()
+                .can_block,
+            !changed
+        );
+        app.stop().await;
+    }
+}
+
+// Catches a paged refresh losing a state on a later legacy page or failing to notify.
+#[tokio::test]
+async fn paged_refresh_preserves_contact_state_on_duplicate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1, 2], true);
+    let api = Api::default();
+    let mut first = summary(1, 12, ABSENT);
+    first.contact_state = Some(ContactState {
+        blocked_by_me: true,
+        ended_by_me: true,
+        can_block: false,
+    });
+    api.answer([
+        page(vec![first], Some("p2")),
+        page(vec![summary(1, 12, ABSENT), summary(2, 12, ABSENT)], None),
+    ]);
+    let service = service(&path, &api).await;
+    let mut changes = service.subscribe_changes();
+    service.refresh_conversations().await.unwrap();
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::MessagesChanged(chat(1))
+    );
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        ChatChange::ConversationsChanged
+    );
+    assert!(changes.try_recv().is_err());
+    assert_eq!(
+        Store::open(&path, &KEY)
+            .unwrap()
+            .conversations()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == chat(1))
+            .unwrap()
+            .contact_state,
+        Some(relay_storage::ContactState {
+            blocked_by_me: true,
+            ended_by_me: true,
+            can_block: false
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn contact_fetch_does_not_delay_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    api.0
+        .lock()
+        .unwrap()
+        .contact_answers
+        .push_back(Ok(summary(1, 12, all(0))));
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("the contact fetch", started).await.unwrap();
+    app.frame(ServerFrame::Event(Event {
+        event_seq: EventSeq(7),
+        event_type: EventType::MessageNew,
+        conversation_id: chat(1),
+        message_id: Some(message(13).id),
+        sequence_number: Some(SequenceNumber(13)),
+        actor_id: None,
+    }))
+    .await;
+    app.expect_sent([Sent::Ack(7)]).await;
+    app.chat.send(chat(1), "hi".into()).await.unwrap();
+    app.expect_sent([Sent::Message("hi".into())]).await;
+    release.send(()).unwrap();
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fifty_due_contacts_are_fetched_one_at_a_time_with_message_traffic() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let chats: Vec<u8> = (1..=50).collect();
+    seed(&path, &chats, true);
+    let mut store = Store::open(&path, &KEY).unwrap();
+    let ids: Vec<_> = chats.iter().map(|n| chat(*n)).collect();
+    store
+        .apply_batch_with_effects(&[], &[], &[], &ids, EventSeq(6), own())
+        .unwrap();
+    drop(store);
+    let api = Api::default();
+    let (requested, mut requests) = mpsc::unbounded_channel();
+    {
+        let mut script = api.0.lock().unwrap();
+        script.contact_started = Some(requested);
+        script
+            .contact_answers
+            .extend(chats.iter().map(|n| Ok(summary(*n, 12, all(0)))));
+    }
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(6)]).await;
+    app.caught_up(6).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("first contact request", started)
+        .await
+        .unwrap();
+    assert_eq!(requests.recv().await, Some(chat(1)));
+    assert!(requests.try_recv().is_err());
+    app.frame(ServerFrame::Event(Event {
+        event_seq: EventSeq(7),
+        event_type: EventType::MessageNew,
+        conversation_id: chat(1),
+        message_id: Some(message(13).id),
+        sequence_number: Some(SequenceNumber(13)),
+        actor_id: None,
+    }))
+    .await;
+    app.expect_sent([Sent::Ack(7)]).await;
+    app.chat.send(chat(1), "hi".into()).await.unwrap();
+    app.expect_sent([Sent::Message("hi".into())]).await;
+    release.send(()).unwrap();
+    for n in 2..=50 {
+        assert_eq!(
+            support::within("contact request", requests.recv()).await,
+            Some(chat(n))
+        );
+    }
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_contact_does_not_starve_later_ids_or_spin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1, 2], true);
+    let mut store = Store::open(&path, &KEY).unwrap();
+    store
+        .apply_batch_with_effects(&[], &[], &[], &[chat(1), chat(2)], EventSeq(6), own())
+        .unwrap();
+    drop(store);
+    let api = Api::default();
+    let (requested, mut requests) = mpsc::unbounded_channel();
+    {
+        let mut script = api.0.lock().unwrap();
+        script.contact_started = Some(requested);
+        script.contact_answers.extend([
+            Err(CoreError::Network),
+            Ok(summary(2, 12, all(0))),
+            Err(CoreError::Api(HttpErrorCode::NotFound)),
+        ]);
+    }
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(6)]).await;
+    app.caught_up(6).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("first contact request", started)
+        .await
+        .unwrap();
+    assert_eq!(requests.recv().await, Some(chat(1)));
+    release.send(()).unwrap();
+    assert_eq!(
+        support::within("second contact request", requests.recv()).await,
+        Some(chat(2))
+    );
+    let now = tokio::time::Instant::now();
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(tokio::time::Instant::now(), now);
+    assert!(requests.try_recv().is_err());
+    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    assert_eq!(
+        support::within("delayed retry", requests.recv()).await,
+        Some(chat(1))
+    );
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn contact_reset_discards_old_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    api.answer([page(vec![summary(1, 12, all(4))], None)]);
+    api.0
+        .lock()
+        .unwrap()
+        .contact_answers
+        .push_back(Ok(summary(1, 12, all(9))));
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("the contact fetch", started).await.unwrap();
+    app.reset(20).await;
+    app.expect_sent([Sent::Hello(20)]).await;
+    assert!(release.send(()).is_err());
+    app.caught_up(20).await;
+    app.expect_sent([Sent::Ack(20)]).await;
+    assert_eq!(app.positions(1), (4, 4, 4, 4));
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn contact_mark_during_fetch_is_retried_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    let mut first = summary(1, 12, all(0));
+    first.contact_state = Some(ContactState {
+        blocked_by_me: true,
+        ended_by_me: false,
+        can_block: true,
+    });
+    let mut second = first.clone();
+    second.contact_state.as_mut().unwrap().blocked_by_me = false;
+    let (requested, mut requests) = mpsc::unbounded_channel();
+    {
+        let mut script = api.0.lock().unwrap();
+        script.contact_started = Some(requested);
+        script.contact_answers.extend([Ok(first), Ok(second)]);
+    }
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("first contact fetch", started)
+        .await
+        .unwrap();
+    assert_eq!(requests.recv().await, Some(chat(1)));
+    app.event(7, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(7)]).await;
+    assert!(requests.try_recv().is_err());
+    release.send(()).unwrap();
+    assert_eq!(
+        support::within("newer contact fetch", requests.recv()).await,
+        Some(chat(1))
+    );
+    support::within("second contact applied", async {
+        loop {
+            let store = app.store();
+            if store.due_contact_summaries(None, 1).unwrap().is_empty() {
+                assert!(
+                    !store.conversations().unwrap()[0]
+                        .contact_state
+                        .unwrap()
+                        .blocked_by_me
+                );
+                break;
+            }
+            drop(store);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(
+        api.0.lock().unwrap().contact_requests,
+        vec![chat(1), chat(1)]
+    );
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn contact_not_found_finishes_the_mark_without_removing_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    api.0
+        .lock()
+        .unwrap()
+        .contact_answers
+        .push_back(Err(CoreError::Api(HttpErrorCode::NotFound)));
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("the contact request", started)
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    support::within("the completed mark", async {
+        loop {
+            let store = app.store();
+            if store.due_contact_summaries(None, 1).unwrap().is_empty() {
+                assert_eq!(store.conversations().unwrap().len(), 1);
+                break;
+            }
+            drop(store);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_and_rate_limited_contact_errors_defer_the_whole_pass() {
+    for failure in [
+        CoreError::Internal,
+        CoreError::Api(HttpErrorCode::RateLimited),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        seed(&path, &[1, 2], true);
+        let mut store = Store::open(&path, &KEY).unwrap();
+        store
+            .apply_batch_with_effects(&[], &[], &[], &[chat(1), chat(2)], EventSeq(6), own())
+            .unwrap();
+        drop(store);
+        let api = Api::default();
+        let (requested, mut requests) = mpsc::unbounded_channel();
+        {
+            let mut script = api.0.lock().unwrap();
+            script.contact_started = Some(requested);
+            script
+                .contact_answers
+                .extend([Err(failure), Err(CoreError::Api(HttpErrorCode::NotFound))]);
+        }
+        let (started, release) = api.contact_gate();
+        let mut app = App::start(&path, &api).await;
+        app.expect_sent([Sent::Hello(6)]).await;
+        app.caught_up(6).await;
+        app.expect_sent([Sent::Ack(6)]).await;
+        support::within("first request", started).await.unwrap();
+        assert_eq!(requests.recv().await, Some(chat(1)));
+        release.send(()).unwrap();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert!(requests.try_recv().is_err());
+        assert_eq!(app.store().due_contact_summaries(None, 2).unwrap().len(), 2);
+        tokio::time::advance(std::time::Duration::from_secs(60)).await;
+        assert_eq!(
+            support::within("delayed request", requests.recv()).await,
+            Some(chat(2))
+        );
+        assert_eq!(
+            support::within("wrapped request", requests.recv()).await,
+            Some(chat(1))
+        );
+        app.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn contact_fetch_session_fence() {
+    for switch_account in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        seed(&path, &[1], true);
+        let api = Api::default();
+        api.0
+            .lock()
+            .unwrap()
+            .contact_answers
+            .push_back(Ok(summary(1, 12, all(9))));
+        let (started, release) = api.contact_gate();
+        let mut app = App::start(&path, &api).await;
+        app.expect_sent([Sent::Hello(5)]).await;
+        app.caught_up(5).await;
+        app.expect_sent([Sent::Ack(5)]).await;
+        app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+        app.expect_sent([Sent::Ack(6)]).await;
+        support::within("contact request", started).await.unwrap();
+        app.session.logout().await.unwrap();
+        if switch_account {
+            let mut other = support::stored("other");
+            other.user_id = peer();
+            app.session.restore(other).await.unwrap();
+        }
+        let _ = release.send(());
+        support::within("driver shutdown", async {
+            while app.handle.state.changed().await.is_ok() {}
+        })
+        .await;
+        assert_eq!(app.positions(1), (0, 0, 0, 0));
+        assert_eq!(app.store().due_contact_summaries(None, 1).unwrap().len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn contact_restart_and_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    api.0
+        .lock()
+        .unwrap()
+        .contact_answers
+        .push_back(Ok(summary(1, 12, all(9))));
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("first contact request", started)
+        .await
+        .unwrap();
+    app.stop().await;
+    assert!(release.send(()).is_err());
+    assert_eq!(
+        Store::open(&path, &KEY)
+            .unwrap()
+            .due_contact_summaries(None, 1)
+            .unwrap()
+            .len(),
+        1
+    );
+    let before = api.0.lock().unwrap().contact_requests.len();
+    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    assert_eq!(api.0.lock().unwrap().contact_requests.len(), before);
+    api.0
+        .lock()
+        .unwrap()
+        .contact_answers
+        .push_back(Ok(summary(1, 12, all(9))));
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(6)]).await;
+    app.caught_up(6).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("restarted contact request", started)
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    support::within("restarted contact applied", async {
+        loop {
+            let store = app.store();
+            if store.due_contact_summaries(None, 1).unwrap().is_empty() {
+                break;
+            }
+            drop(store);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(app.positions(1), (9, 9, 9, 9));
+    assert_eq!(
+        api.0.lock().unwrap().contact_requests,
+        vec![chat(1), chat(1)]
+    );
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_contact_token_waits_for_session_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let mut store = Store::open(&path, &KEY).unwrap();
+    store
+        .apply_batch_with_effects(&[], &[], &[], &[chat(1)], EventSeq(6), own())
+        .unwrap();
+    drop(store);
+    let api = Api::default();
+    let (requested, mut requests) = mpsc::unbounded_channel();
+    {
+        let mut script = api.0.lock().unwrap();
+        script.contact_started = Some(requested);
+        script.contact_answers.extend([
+            Err(CoreError::Api(HttpErrorCode::Unauthorized)),
+            Err(CoreError::Api(HttpErrorCode::NotFound)),
+        ]);
+    }
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(6)]).await;
+    app.caught_up(6).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("rejected request", started).await.unwrap();
+    assert_eq!(requests.recv().await, Some(chat(1)));
+    release.send(()).unwrap();
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert!(requests.try_recv().is_err());
+    tokio::time::advance(std::time::Duration::from_secs(3570)).await;
+    app.expect_sent([Sent::Refresh]).await;
+    assert_eq!(
+        support::within("request after refresh", requests.recv()).await,
+        Some(chat(1))
+    );
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn renewal_while_contact_request_is_in_flight_retries_old_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let mut store = Store::open(&path, &KEY).unwrap();
+    store
+        .apply_batch_with_effects(&[], &[], &[], &[chat(1)], EventSeq(6), own())
+        .unwrap();
+    drop(store);
+    let api = Api::default();
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    {
+        let mut script = api.0.lock().unwrap();
+        script.contact_started = Some(tx);
+        script.contact_answers.extend([
+            Err(CoreError::Api(HttpErrorCode::Unauthorized)),
+            Err(CoreError::Api(HttpErrorCode::NotFound)),
+        ]);
+    }
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(6)]).await;
+    app.caught_up(6).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("old token request", started).await.unwrap();
+    assert_eq!(requests.recv().await, Some(chat(1)));
+    tokio::time::advance(std::time::Duration::from_secs(3570)).await;
+    app.expect_sent([Sent::Refresh]).await;
+    release.send(()).unwrap();
+    assert_eq!(
+        support::within("renewed token request", requests.recv()).await,
+        Some(chat(1))
+    );
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_contact_does_not_starve_later_contacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1, 2, 3], true);
+    let mut store = Store::open(&path, &KEY).unwrap();
+    store
+        .apply_batch_with_effects(
+            &[],
+            &[],
+            &[],
+            &[chat(1), chat(2), chat(3)],
+            EventSeq(6),
+            own(),
+        )
+        .unwrap();
+    drop(store);
+    let api = Api::default();
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    {
+        let mut script = api.0.lock().unwrap();
+        script.contact_started = Some(tx);
+        script.contact_error = Some((chat(1), CoreError::Internal));
+        script.contact_answers.extend([
+            Err(CoreError::Api(HttpErrorCode::NotFound)),
+            Err(CoreError::Api(HttpErrorCode::NotFound)),
+        ]);
+    }
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(6)]).await;
+    app.caught_up(6).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    assert_eq!(
+        support::within("first contact", requests.recv()).await,
+        Some(chat(1))
+    );
+    assert_eq!(
+        support::within("second contact", requests.recv()).await,
+        Some(chat(2))
+    );
+    assert_eq!(
+        support::within("third contact", requests.recv()).await,
+        Some(chat(3))
+    );
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn contact_failures_retry_without_busy_looping() {
+    for error in [
+        CoreError::Network,
+        CoreError::Api(HttpErrorCode::RateLimited),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        seed(&path, &[1], true);
+        let mut store = Store::open(&path, &KEY).unwrap();
+        store
+            .apply_batch_with_effects(&[], &[], &[], &[chat(1)], EventSeq(6), own())
+            .unwrap();
+        drop(store);
+        let api = Api::default();
+        let (started, mut requests) = mpsc::unbounded_channel();
+        {
+            let mut script = api.0.lock().unwrap();
+            script.contact_error = Some((chat(1), error));
+            script.contact_started = Some(started);
+        }
+        let mut app = App::start(&path, &api).await;
+        app.expect_sent([Sent::Hello(6)]).await;
+        app.caught_up(6).await;
+        app.expect_sent([Sent::Ack(6)]).await;
+        // Paused time moves only while everything waits: retries without a delay need none.
+        let mut first = None;
+        for _ in 0..6 {
+            let next =
+                tokio::time::timeout(std::time::Duration::from_secs(600), requests.recv()).await;
+            assert_eq!(next.unwrap(), Some(chat(1)), "{error:?}");
+            first.get_or_insert_with(tokio::time::Instant::now);
+        }
+        let elapsed = first.unwrap().elapsed();
+        assert!(
+            elapsed > std::time::Duration::from_secs(1),
+            "{error:?}: {elapsed:?}"
+        );
+        app.stop().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_completed_contact_mark_is_not_requested_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    api.0
+        .lock()
+        .unwrap()
+        .contact_answers
+        .push_back(Ok(summary(1, 12, all(0))));
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("contact request", started).await.unwrap();
+    release.send(()).unwrap();
+    support::within("contact mark completed", async {
+        loop {
+            let store = app.store();
+            if store.due_contact_summaries(None, 1).unwrap().is_empty() {
+                break;
+            }
+            drop(store);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    app.settle(7).await;
+    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    assert_eq!(api.0.lock().unwrap().contact_requests, vec![chat(1)]);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn stale_list_raises_contact_mark_and_fetches_a_correction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], false);
+    let mut old = summary(1, 12, all(0));
+    old.contact_state = Some(ContactState {
+        blocked_by_me: false,
+        ended_by_me: false,
+        can_block: true,
+    });
+    let mut fresh = old.clone();
+    fresh.contact_state.as_mut().unwrap().blocked_by_me = true;
+    let api = Api::default();
+    api.answer([page(vec![old], None)]);
+    let (list_started, list_release) = api.gate();
+    let (requested, mut requests) = mpsc::unbounded_channel();
+    {
+        let mut script = api.0.lock().unwrap();
+        script.contact_started = Some(requested);
+        script
+            .contact_answers
+            .extend([Ok(fresh.clone()), Ok(fresh)]);
+    }
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    support::within("old list request", list_started)
+        .await
+        .unwrap();
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    assert_eq!(
+        support::within("first contact request", requests.recv()).await,
+        Some(chat(1))
+    );
+    support::within("first contact applied", async {
+        loop {
+            let store = app.store();
+            if store.due_contact_summaries(None, 1).unwrap().is_empty()
+                && store.conversations().unwrap()[0]
+                    .contact_state
+                    .is_some_and(|c| c.blocked_by_me)
+            {
+                break;
+            }
+            drop(store);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    list_release.send(()).unwrap();
+    assert_eq!(
+        support::within("corrective contact request", requests.recv()).await,
+        Some(chat(1))
+    );
+    support::within("corrected contact", async {
+        loop {
+            let store = app.store();
+            if store.due_contact_summaries(None, 1).unwrap().is_empty()
+                && store.conversations().unwrap()[0]
+                    .contact_state
+                    .is_some_and(|c| c.blocked_by_me)
+            {
+                break;
+            }
+            drop(store);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(
+        api.0.lock().unwrap().contact_requests,
+        vec![chat(1), chat(1)]
+    );
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn legacy_contact_summary_completes_mark_without_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    api.0
+        .lock()
+        .unwrap()
+        .contact_answers
+        .push_back(Ok(summary(1, 12, all(0))));
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("legacy summary", started).await.unwrap();
+    release.send(()).unwrap();
+    support::within("legacy mark completed", async {
+        loop {
+            let store = app.store();
+            if store.due_contact_summaries(None, 1).unwrap().is_empty() {
+                assert!(store.conversations().unwrap()[0].contact_state.is_none());
+                break;
+            }
+            drop(store);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(api.0.lock().unwrap().contact_requests, vec![chat(1)]);
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_error_does_not_starve_later_contact() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1, 2], true);
+    let mut store = Store::open(&path, &KEY).unwrap();
+    store
+        .apply_batch_with_effects(&[], &[], &[], &[chat(1), chat(2)], EventSeq(6), own())
+        .unwrap();
+    drop(store);
+    let api = Api::default();
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    {
+        let mut script = api.0.lock().unwrap();
+        script.contact_started = Some(tx);
+        script.contact_answers.extend([
+            Err(CoreError::Api(HttpErrorCode::Internal)),
+            Err(CoreError::Api(HttpErrorCode::NotFound)),
+        ]);
+    }
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(6)]).await;
+    app.caught_up(6).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("first contact", started).await.unwrap();
+    assert_eq!(requests.recv().await, Some(chat(1)));
+    release.send(()).unwrap();
+    assert_eq!(
+        support::within("second contact", requests.recv()).await,
+        Some(chat(2))
+    );
+    support::within("second mark completed", async {
+        loop {
+            let due = app.store().due_contact_summaries(None, 2).unwrap();
+            if due.len() == 1 {
+                assert_eq!(due[0].0, chat(1));
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_refresh_leaves_contact_mark_for_next_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    api.0
+        .lock()
+        .unwrap()
+        .contact_answers
+        .push_back(Err(CoreError::Api(HttpErrorCode::Unauthorized)));
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("contact request", started).await.unwrap();
+    app.account
+        .refresh_error(CoreError::Api(HttpErrorCode::Unauthorized));
+    release.send(()).unwrap();
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(std::time::Duration::from_secs(3570)).await;
+    app.state(SyncState::SignedOut).await;
+    assert_eq!(app.store().due_contact_summaries(None, 1).unwrap().len(), 1);
+    assert_eq!(api.0.lock().unwrap().contact_requests, vec![chat(1)]);
+    app.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnected_contact_request_is_dropped_and_retried_on_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let api = Api::default();
+    api.0
+        .lock()
+        .unwrap()
+        .contact_answers
+        .extend([Ok(summary(1, 12, all(9))), Ok(summary(1, 12, all(4)))]);
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("first contact request", started)
+        .await
+        .unwrap();
+    app.reconnect().await;
+    app.expect_sent([Sent::Hello(6)]).await;
+    assert!(release.send(()).is_err());
+    app.caught_up(6).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("reconnected contact applied", async {
+        loop {
+            let store = app.store();
+            if store.due_contact_summaries(None, 1).unwrap().is_empty() {
+                break;
+            }
+            drop(store);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(app.positions(1), (4, 4, 4, 4));
+    assert_eq!(
+        api.0.lock().unwrap().contact_requests,
+        vec![chat(1), chat(1)]
+    );
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn stale_can_block_alone_waits_for_the_next_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], false);
+    let mut old = summary(1, 12, all(0));
+    old.contact_state = Some(ContactState {
+        blocked_by_me: true,
+        ended_by_me: false,
+        can_block: false,
+    });
+    let mut fresh = old.clone();
+    fresh.contact_state.as_mut().unwrap().can_block = true;
+    let api = Api::default();
+    api.answer([page(vec![old], None)]);
+    let (list_started, list_release) = api.gate();
+    let (requested, mut requests) = mpsc::unbounded_channel();
+    {
+        let mut script = api.0.lock().unwrap();
+        script.contact_started = Some(requested);
+        script.contact_answers.push_back(Ok(fresh));
+    }
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    support::within("old list request", list_started)
+        .await
+        .unwrap();
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    assert_eq!(
+        support::within("contact request", requests.recv()).await,
+        Some(chat(1))
+    );
+    support::within("contact applied", async {
+        loop {
+            let store = app.store();
+            if store.due_contact_summaries(None, 1).unwrap().is_empty()
+                && store.conversations().unwrap()[0]
+                    .contact_state
+                    .is_some_and(|c| c.can_block)
+            {
+                break;
+            }
+            drop(store);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    list_release.send(()).unwrap();
+    support::within("list repair", async {
+        while app.needs_repair() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        !app.store().conversations().unwrap()[0]
+            .contact_state
+            .unwrap()
+            .can_block
+    );
+    assert!(
+        app.store()
+            .due_contact_summaries(None, 1)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(api.0.lock().unwrap().contact_requests, vec![chat(1)]);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn fetched_contact_announces_list_changes_and_peer_cursor_changes() {
+    for contact_only in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        seed(&path, &[1], true);
+        let store = Store::open(&path, &KEY).unwrap();
+        let mut row = store.conversations().unwrap().remove(0);
+        row.created_at = Some("2026-12-09T00:00:00Z".into());
+        row.contact_state = Some(relay_storage::ContactState {
+            blocked_by_me: false,
+            ended_by_me: false,
+            can_block: true,
+        });
+        store.upsert_conversation(&row).unwrap();
+        drop(store);
+        let mut answer = summary(
+            1,
+            12,
+            if contact_only {
+                all(0)
+            } else {
+                (Some(0), Some(4), Some(4))
+            },
+        );
+        answer.contact_state = Some(ContactState {
+            blocked_by_me: contact_only,
+            ended_by_me: false,
+            can_block: true,
+        });
+        let api = Api::default();
+        api.0.lock().unwrap().contact_answers.push_back(Ok(answer));
+        let (started, release) = api.contact_gate();
+        let mut app = App::start(&path, &api).await;
+        app.expect_sent([Sent::Hello(5)]).await;
+        app.caught_up(5).await;
+        app.expect_sent([Sent::Ack(5)]).await;
+        app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+        app.expect_sent([Sent::Ack(6)]).await;
+        support::within("contact request", started).await.unwrap();
+        while app.handle.changes.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        if contact_only {
+            assert_eq!(
+                support::within("list change", app.handle.changes.recv())
+                    .await
+                    .unwrap(),
+                ChatChange::ConversationsChanged
+            );
+        }
+        assert_eq!(
+            support::within("chat change", app.handle.changes.recv())
+                .await
+                .unwrap(),
+            ChatChange::MessagesChanged(chat(1))
+        );
+        assert!(app.handle.changes.try_recv().is_err());
+        app.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn legacy_contact_summary_preserves_cached_state_and_completes_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    seed(&path, &[1], true);
+    let store = Store::open(&path, &KEY).unwrap();
+    let mut row = store.conversations().unwrap().remove(0);
+    let cached = relay_storage::ContactState {
+        blocked_by_me: true,
+        ended_by_me: false,
+        can_block: true,
+    };
+    row.contact_state = Some(cached);
+    store.upsert_conversation(&row).unwrap();
+    drop(store);
+    let api = Api::default();
+    api.0
+        .lock()
+        .unwrap()
+        .contact_answers
+        .push_back(Ok(summary(1, 12, all(0))));
+    let (started, release) = api.contact_gate();
+    let mut app = App::start(&path, &api).await;
+    app.expect_sent([Sent::Hello(5)]).await;
+    app.caught_up(5).await;
+    app.expect_sent([Sent::Ack(5)]).await;
+    app.event(6, EventType::ContactChanged, 1, 0, own()).await;
+    app.expect_sent([Sent::Ack(6)]).await;
+    support::within("legacy summary", started).await.unwrap();
+    release.send(()).unwrap();
+    support::within("mark completed", async {
+        loop {
+            let store = app.store();
+            if store.due_contact_summaries(None, 1).unwrap().is_empty() {
+                assert_eq!(
+                    store.conversations().unwrap()[0].contact_state,
+                    Some(cached)
+                );
+                break;
+            }
+            drop(store);
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(api.0.lock().unwrap().contact_requests, vec![chat(1)]);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn open_and_refresh_wake_contact_fetch_after_raising_a_mark() {
+    for open in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        seed(&path, &[1], true);
+        let store = Store::open(&path, &KEY).unwrap();
+        let mut row = store.conversations().unwrap().remove(0);
+        row.contact_state = Some(relay_storage::ContactState {
+            blocked_by_me: false,
+            ended_by_me: false,
+            can_block: true,
+        });
+        store.upsert_conversation(&row).unwrap();
+        drop(store);
+        let mut changed = summary(1, 12, all(0));
+        changed.contact_state = Some(ContactState {
+            blocked_by_me: true,
+            ended_by_me: false,
+            can_block: true,
+        });
+        let api = Api::default();
+        {
+            let mut script = api.0.lock().unwrap();
+            script.direct_answers.push_back(Ok(changed.clone()));
+            script.answers.push_back(page(vec![changed.clone()], None));
+            script.contact_answers.push_back(Ok(changed));
+        }
+        let (started, release) = api.contact_gate();
+        let mut app = App::start(&path, &api).await;
+        app.expect_sent([Sent::Hello(5)]).await;
+        app.caught_up(5).await;
+        app.expect_sent([Sent::Ack(5)]).await;
+        if open {
+            assert_eq!(app.chat.open_direct("peer1".into()).await.unwrap(), chat(1));
+        } else {
+            app.chat.refresh_conversations().await.unwrap();
+        }
+        support::within("contact fetch after summary write", started)
+            .await
+            .unwrap();
+        assert_eq!(app.store().due_contact_summaries(None, 1).unwrap().len(), 1);
+        release.send(()).unwrap();
+        support::within("contact mark completed", async {
+            loop {
+                if app
+                    .store()
+                    .due_contact_summaries(None, 1)
+                    .unwrap()
+                    .is_empty()
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(api.0.lock().unwrap().contact_requests, vec![chat(1)]);
         app.stop().await;
     }
 }

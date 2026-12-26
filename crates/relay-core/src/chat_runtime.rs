@@ -2539,6 +2539,13 @@ mod tests {
     /// A chat API whose conversation list is empty and tells that it was read.
     struct EmptyList(std::sync::Mutex<Option<oneshot::Sender<()>>>);
     impl crate::ChatApi for EmptyList {
+        async fn conversation(
+            &self,
+            _: String,
+            _: relay_domain::ConversationId,
+        ) -> Result<relay_protocol::http::ConversationSummary, crate::CoreError> {
+            Err(crate::CoreError::Network)
+        }
         async fn open_direct(
             &self,
             _: String,
@@ -2971,6 +2978,13 @@ mod tests {
     }
 
     impl crate::ChatApi for PagedChat {
+        async fn conversation(
+            &self,
+            _: String,
+            _: relay_domain::ConversationId,
+        ) -> Result<relay_protocol::http::ConversationSummary, crate::CoreError> {
+            Err(crate::CoreError::Network)
+        }
         async fn open_direct(
             &self,
             access: String,
@@ -3689,6 +3703,13 @@ mod tests {
 
     struct FakeChatApi;
     impl crate::ChatApi for FakeChatApi {
+        async fn conversation(
+            &self,
+            _: String,
+            _: relay_domain::ConversationId,
+        ) -> Result<relay_protocol::http::ConversationSummary, crate::CoreError> {
+            Err(crate::CoreError::Network)
+        }
         async fn open_direct(
             &self,
             _: String,

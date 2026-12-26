@@ -26,6 +26,13 @@ const CURSOR: EventSeq = EventSeq(7);
 
 struct FakeChat;
 impl ChatApi for FakeChat {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
         unreachable!()
     }

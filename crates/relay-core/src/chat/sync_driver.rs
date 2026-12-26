@@ -1,5 +1,6 @@
 //! Connect the sync state machine to transport and durable storage.
 use super::{
+    contact_fetch::{ContactFetch, Outcome as ContactOutcome},
     conversation_row,
     ports::{ChatApi, SyncReceiver, SyncSender, SyncTransport},
     store::StoreHandle,
@@ -884,6 +885,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
         // with this connection.
         let mut list_load: Option<ListLoad> = None;
         let mut list_request: Option<ListRequest<'_>> = None;
+        let mut contact_request: Option<ContactRequest<'_>> = None;
+        let mut contact = ContactFetch::default();
         if wakeups.send_pause.is_some() {
             // The previous socket failed mid-wait; this one still owes the rest of it.
             machine.handle(Input::SendsPaused);
@@ -995,6 +998,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         let mut required = Vec::new();
                         let mut messages = Vec::new();
                         let mut receipts = Vec::new();
+                        let mut contacts = Vec::new();
                         for event in events {
                             match event.event_type {
                                 EventType::MessageNew => {
@@ -1024,7 +1028,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                         sequence_number: event.sequence_number,
                                     });
                                 }
-                                EventType::ContactChanged => {}
+                                EventType::ContactChanged => contacts.push(event.conversation_id),
                                 _ => {}
                             }
                         }
@@ -1051,6 +1055,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                             }
                             Err(_) => None,
                         };
+                        let has_contact_changes = !contacts.is_empty()
+                            || rows.as_ref().is_some_and(|rows| !rows.is_empty());
                         let applied = match rows {
                             Some(rows) => {
                                 if self.cancel.is_cancelled() {
@@ -1061,12 +1067,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                     .write(move |s| {
                                         let previous = s.cursor()?;
                                         let effects = s.apply_batch_with_effects(
-                                            &rows,
-                                            &messages,
-                                            &receipts,
-                                            &[],
-                                            new_cursor,
-                                            own,
+                                            &rows, &messages, &receipts, &contacts, new_cursor, own,
                                         )?;
                                         Ok((effects, new_cursor > previous))
                                     })
@@ -1082,6 +1083,9 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         let mut produced = Vec::new();
                         let follow = match applied {
                             Ok((effects, advanced)) => {
+                                if has_contact_changes {
+                                    contact.signal();
+                                }
                                 if advanced {
                                     wakeups.snapshots = 0;
                                 }
@@ -1103,6 +1107,8 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         read_requests.prune_confirmed(machine);
                     }
                     Action::ResetSnapshot => {
+                        contact_request = None;
+                        contact.reset();
                         let head = snapshot_head.take().ok_or(CoreError::Internal)?;
                         if wakeups.snapshots >= RESET_MAX_ATTEMPTS {
                             return Ok(Disconnect::SnapshotLimit);
@@ -1281,6 +1287,16 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                 && (list_load.is_some()
                     || *self.state.borrow() == SyncState::Live
                         && (wakeups.repair_due || !unconfirmed.is_empty()));
+            contact.start();
+            if contact.running && contact_request.is_none() && contact.in_flight.is_none() {
+                let after = contact.after;
+                let due = self
+                    .store
+                    .run(move |s| s.due_contact_summaries(after, 1))
+                    .await?;
+                contact.next_chat(due.into_iter().next());
+                continue;
+            }
             let frame = tokio::select! {
                 biased;
                 _ = self.cancel.cancelled() => return Ok(Disconnect::Stop),
@@ -1305,6 +1321,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 return Ok(Disconnect::Stop);
                             };
                             wakeups.repair_due |= due;
+                            contact.token_renewed();
                             continue;
                         }
                         SendOutcome::SocketEnded => {
@@ -1340,6 +1357,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                                 return Ok(Disconnect::Stop);
                             };
                             wakeups.repair_due |= due;
+                            contact.token_renewed();
                             continue;
                         }
                         SendOutcome::SocketEnded => {
@@ -1383,6 +1401,14 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     actions.extend(loaded);
                     continue;
                 }
+                _ = self.store.contact_wake.notified() => {
+                    contact.signal();
+                    continue;
+                }
+                _ = sleep_until_deadline(contact.retry) => {
+                    contact.retry_due();
+                    continue;
+                }
                 // The list branches are last, so that events and wake-ups that are already
                 // here go first.
                 page = list_response(&mut list_request) => {
@@ -1404,7 +1430,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                         Err(_) => continue,
                     }
                     match self.store_list(load).await {
-                        Ok(Some(())) => {}
+                        Ok(Some(())) => { contact.signal(); }
                         Ok(None) => return Ok(Disconnect::Stop),
                         Err(_) => continue,
                     }
@@ -1434,6 +1460,55 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     });
                     let page = self.api.list_conversations(access, load.cursor.clone());
                     list_request = Some(Box::pin(page));
+                    continue;
+                }
+                result = contact_response(&mut contact_request) => {
+                    contact_request = None;
+                    let Some((id, mark)) = contact.in_flight else { continue; };
+                    match result {
+                        Ok(summary) if summary.id == id => {
+                            let row = conversation_row(summary);
+                            let Some(applied) = self.write(move |s| s.apply_contact_summary(&row, mark)).await? else {
+                                return Ok(Disconnect::Stop);
+                            };
+                            if !still_current(self.account.clone(), self.session, self.cancel.clone())() {
+                                return Ok(Disconnect::Stop);
+                            }
+                            if applied.list_changed {
+                                let _ = self.changes.send(ChatChange::ConversationsChanged);
+                            }
+                            if applied.list_changed || applied.peer_cursors_moved {
+                                let _ = self.changes.send(ChatChange::MessagesChanged(id));
+                            }
+                            if let Some(committed) = applied.committed {
+                                actions.extend(machine.handle(conversation_known(&committed)));
+                            }
+                            contact.outcome(ContactOutcome::Success);
+                        }
+                        Err(CoreError::Api(relay_protocol::http::HttpErrorCode::NotFound)) => {
+                            if self.write(move |s| s.finish_contact_fetch(id, mark)).await?.is_none() {
+                                return Ok(Disconnect::Stop);
+                            }
+                            contact.outcome(ContactOutcome::Success);
+                        }
+                        Err(error) if error.is_credential_rejection() => contact.outcome(ContactOutcome::Unauthorized),
+                        Err(CoreError::Api(relay_protocol::http::HttpErrorCode::RateLimited) | CoreError::Internal) => {
+                            contact.outcome(ContactOutcome::Defer);
+                        }
+                        _ => contact.outcome(ContactOutcome::Failure),
+                    }
+                    continue;
+                }
+                access = self.account.access_token(self.session), if contact.in_flight.is_some() && contact_request.is_none() => {
+                    let access = match access {
+                        Ok(access) => access,
+                        Err(error) if error.is_credential_rejection() => return Ok(Disconnect::Revoked),
+                        Err(_) => { contact.outcome(ContactOutcome::Failure); continue; }
+                    };
+                    if let Some((id, _)) = contact.in_flight {
+                        contact.request_started();
+                        contact_request = Some(Box::pin(self.api.conversation(access, id)));
+                    }
                     continue;
                 }
             };
@@ -1766,6 +1841,7 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
                     match rows.iter_mut().find(|r| r.id == row.id) {
                         Some(earlier) => {
                             row.reported = row.reported.or(earlier.reported);
+                            row.contact_state = row.contact_state.or(earlier.contact_state);
                             row.created_at = row.created_at.or(earlier.created_at.take());
                             *earlier = row;
                         }
@@ -1801,15 +1877,18 @@ impl<A: ChatApi, B: AccountApi> Driver<A, B> {
     }
 }
 
-/// The peer's name and the start of each stored chat: what only a summary can change, to
-/// notice that a chat list brought something new.
+type StoredDetails =
+    HashMap<ConversationId, (String, Option<String>, Option<relay_storage::ContactState>)>;
+
+/// The peer's name, the start, and the contact state of each stored chat: what only a
+/// summary can change, to notice that a chat list brought something new.
 fn stored_details(
     store: &relay_storage::Store,
-) -> Result<HashMap<ConversationId, (String, Option<String>)>, relay_storage::StorageError> {
+) -> Result<StoredDetails, relay_storage::StorageError> {
     let rows = store.conversations()?;
     Ok(rows
         .into_iter()
-        .map(|c| (c.id, (c.peer_handle, c.created_at)))
+        .map(|c| (c.id, (c.peer_handle, c.created_at, c.contact_state)))
         .collect())
 }
 
@@ -1831,6 +1910,23 @@ type ListRequest<'a> =
 async fn list_response(
     request: &mut Option<ListRequest<'_>>,
 ) -> Result<ConversationListResponse, CoreError> {
+    match request {
+        Some(request) => request.await,
+        None => std::future::pending().await,
+    }
+}
+
+type ContactRequest<'a> = Pin<
+    Box<
+        dyn Future<Output = Result<relay_protocol::http::ConversationSummary, CoreError>>
+            + Send
+            + 'a,
+    >,
+>;
+
+async fn contact_response(
+    request: &mut Option<ContactRequest<'_>>,
+) -> Result<relay_protocol::http::ConversationSummary, CoreError> {
     match request {
         Some(request) => request.await,
         None => std::future::pending().await,
@@ -1861,14 +1957,25 @@ impl ListLoad {
     /// page announced by one without a new chat, fails the load.
     fn add(&mut self, page: ConversationListResponse) -> Result<bool, CoreError> {
         let rows = page.conversations.into_iter().map(conversation_row);
-        if let ListPurpose::ConfirmReads(ids) = &self.purpose {
-            self.rows.extend(rows.filter(|row| ids.contains(&row.id)));
-            return Ok(true);
-        }
         let known = self.listed.len();
-        for row in rows {
+        for mut row in rows {
+            if let ListPurpose::ConfirmReads(ids) = &self.purpose
+                && !ids.contains(&row.id)
+            {
+                continue;
+            }
             self.listed.insert(row.id);
-            self.rows.push(row);
+            if let Some(earlier) = self.rows.iter_mut().find(|earlier| earlier.id == row.id) {
+                row.reported = row.reported.or(earlier.reported);
+                row.created_at = row.created_at.or(earlier.created_at.take());
+                row.contact_state = row.contact_state.or(earlier.contact_state);
+                *earlier = row;
+            } else {
+                self.rows.push(row);
+            }
+        }
+        if matches!(self.purpose, ListPurpose::ConfirmReads(_)) {
+            return Ok(true);
         }
         let Some(next) = page.next_cursor else {
             return Ok(true);
@@ -2566,6 +2673,13 @@ mod tests {
         list_calls: Arc<AtomicUsize>,
     }
     impl ChatApi for CountingChatApi {
+        async fn conversation(
+            &self,
+            _: String,
+            _: relay_domain::ConversationId,
+        ) -> Result<relay_protocol::http::ConversationSummary, crate::CoreError> {
+            Err(crate::CoreError::Network)
+        }
         async fn open_direct(
             &self,
             _: String,
@@ -2741,6 +2855,135 @@ mod tests {
             .await
             .unwrap();
         (store, account)
+    }
+
+    #[tokio::test]
+    async fn contact_batch_storage_failure_preserves_cursor_and_replays_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, account) = setup_store_and_account(&dir.path().join("store.db"), &[]).await;
+        let session = account.session_stamp().await.unwrap();
+        let (own, _, _, id) = test_ids();
+        let message = |n: u64| relay_storage::ConfirmedMessage {
+            id: format!("00000000-0000-7000-9000-{n:012}").parse().unwrap(),
+            conversation_id: id,
+            sender_id: own,
+            client_message_id: format!("00000000-0000-4000-9000-{n:012}").parse().unwrap(),
+            sequence_number: SequenceNumber(n),
+            body: b"message".to_vec(),
+            created_at: "2026-12-09T00:01:00Z".into(),
+            parked: false,
+        };
+        let messages = vec![message(1), message(2)];
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        store.hooks.set(move |_, _| {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(StorageError::Database)
+            } else {
+                Ok(())
+            }
+        });
+        for fail in [true, false] {
+            let batch = messages.clone();
+            let current = super::still_current(account.clone(), session, CancellationToken::new());
+            let result = store
+                .run_if(current, move |s| {
+                    s.apply_batch_with_effects(&[], &batch, &[], &[id], EventSeq(3), own)
+                })
+                .await;
+            if fail {
+                assert!(matches!(result, Err(CoreError::Storage)));
+            } else {
+                assert!(result.unwrap().is_some());
+            }
+            let (cursor, due, rows) = store
+                .run(move |s| {
+                    Ok((
+                        s.cursor()?,
+                        s.due_contact_summaries(None, 1)?,
+                        s.page(id, None, 10)?,
+                    ))
+                })
+                .await
+                .unwrap();
+            if fail {
+                assert_eq!(cursor, EventSeq(0));
+                assert!(due.is_empty());
+                assert!(rows.is_empty());
+            } else {
+                assert_eq!(cursor, EventSeq(3));
+                assert_eq!(due, vec![(id, 1)]);
+                assert_eq!(rows.len(), 2);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_contact_write_is_fenced_after_sign_out_or_account_change() {
+        for switch_account in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, account) = setup_store_and_account(&dir.path().join("store.db"), &[]).await;
+            let session = account.session_stamp().await.unwrap();
+            let (own, device_id, session_id, id) = test_ids();
+            store
+                .run(move |s| s.apply_batch_with_effects(&[], &[], &[], &[id], EventSeq(1), own))
+                .await
+                .unwrap();
+            let mut row = store
+                .run(move |s| Ok(s.conversations()?.remove(0)))
+                .await
+                .unwrap();
+            row.contact_state = Some(relay_storage::ContactState {
+                blocked_by_me: true,
+                ended_by_me: false,
+                can_block: true,
+            });
+            let (held_tx, held_rx) = oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let holder_store = store.clone();
+            let holder = tokio::spawn(async move {
+                holder_store
+                    .run(move |_| {
+                        let _ = held_tx.send(());
+                        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                        Ok(())
+                    })
+                    .await
+            });
+            held_rx.await.unwrap();
+            let (waiting_tx, mut waiting_rx) = mpsc::unbounded_channel();
+            let writer_store = store.clone();
+            let current = super::still_current(account.clone(), session, CancellationToken::new());
+            let writer = tokio::spawn(async move {
+                crate::chat_runtime::report_if_pending(
+                    writer_store.run_if(current, move |s| s.apply_contact_summary(&row, 1)),
+                    Some(&waiting_tx),
+                )
+                .await
+            });
+            waiting_rx.recv().await.unwrap();
+            account.clear().await;
+            if switch_account {
+                account
+                    .restore(StoredSession {
+                        user_id: "00000000-0000-0000-0000-000000000099".parse().unwrap(),
+                        device_id,
+                        session_id,
+                        refresh_token: "other".into(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            release_tx.send(()).unwrap();
+            holder.await.unwrap().unwrap();
+            assert!(writer.await.unwrap().unwrap().is_none());
+            let (rows, due) = store
+                .run(move |s| Ok((s.conversations()?, s.due_contact_summaries(None, 1)?)))
+                .await
+                .unwrap();
+            assert!(rows[0].contact_state.is_none());
+            assert_eq!(due, vec![(id, 1)]);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -3665,6 +3908,13 @@ mod tests {
         let cancel_on_list = CancellationToken::new();
         struct CancelOnListApi(CancellationToken);
         impl ChatApi for CancelOnListApi {
+            async fn conversation(
+                &self,
+                _: String,
+                _: relay_domain::ConversationId,
+            ) -> Result<relay_protocol::http::ConversationSummary, crate::CoreError> {
+                Err(crate::CoreError::Network)
+            }
             async fn open_direct(
                 &self,
                 _: String,

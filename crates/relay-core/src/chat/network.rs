@@ -34,6 +34,36 @@ impl ChatApi for NetworkChatApi {
             )
             .await?)
     }
+    async fn conversation(
+        &self,
+        access: String,
+        id: ConversationId,
+    ) -> Result<ConversationSummary, CoreError> {
+        self.0
+            .conversation(&access, id)
+            .await
+            .map_err(|error| match error {
+                relay_network::Error::Api(error)
+                    if error.status == 404
+                        && error.code == relay_protocol::http::HttpErrorCode::NotFound =>
+                {
+                    CoreError::Api(relay_protocol::http::HttpErrorCode::NotFound)
+                }
+                relay_network::Error::Api(error) if error.status == 404 => CoreError::Internal,
+                relay_network::Error::Api(error) if error.status == 429 => {
+                    CoreError::Api(relay_protocol::http::HttpErrorCode::RateLimited)
+                }
+                relay_network::Error::Api(error) if error.status == 401 => {
+                    CoreError::Api(relay_protocol::http::HttpErrorCode::Unauthorized)
+                }
+                relay_network::Error::Api(error)
+                    if error.code == relay_protocol::http::HttpErrorCode::NotFound =>
+                {
+                    CoreError::Api(relay_protocol::http::HttpErrorCode::Internal)
+                }
+                other => other.into(),
+            })
+    }
     async fn history(
         &self,
         access: String,
@@ -109,5 +139,64 @@ impl super::ports::SyncReceiver for relay_network::ws::WsReceiver {
     }
     async fn close(self) {
         self.close().await;
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[tokio::test]
+    async fn only_readable_not_found_404_completes_a_contact_mark() {
+        for (status, body, expected) in [
+            (
+                "404 Not Found",
+                r#"{"code":"not_found","message":"missing"}"#,
+                CoreError::Api(relay_protocol::http::HttpErrorCode::NotFound),
+            ),
+            (
+                "404 Not Found",
+                r#"{"code":"unauthorized","message":"missing"}"#,
+                CoreError::Internal,
+            ),
+            (
+                "404 Not Found",
+                "<html>proxy error</html>",
+                CoreError::Internal,
+            ),
+            (
+                "500 Internal Server Error",
+                r#"{"code":"not_found","message":"missing"}"#,
+                CoreError::Api(relay_protocol::http::HttpErrorCode::Internal),
+            ),
+            (
+                "401 Unauthorized",
+                r#"{"code":"not_found","message":"missing"}"#,
+                CoreError::Api(relay_protocol::http::HttpErrorCode::Unauthorized),
+            ),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).unwrap();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            });
+            let api = NetworkChatApi(ApiClient::new(format!("http://{addr}")).unwrap());
+            let id = "00000000-0000-0000-0000-000000000001".parse().unwrap();
+            assert_eq!(
+                api.conversation("token".into(), id).await.unwrap_err(),
+                expected
+            );
+            server.join().unwrap();
+        }
     }
 }

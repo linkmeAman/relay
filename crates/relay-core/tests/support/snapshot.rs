@@ -19,6 +19,13 @@ struct Script {
 #[derive(Clone, Default)]
 struct SnapshotApi(Arc<Mutex<Script>>);
 impl ChatApi for SnapshotApi {
+    async fn conversation(
+        &self,
+        _: String,
+        _: relay_domain::ConversationId,
+    ) -> Result<relay_protocol::http::ConversationSummary, relay_core::CoreError> {
+        Err(relay_core::CoreError::Network)
+    }
     async fn open_direct(&self, _: String, _: String) -> Result<ConversationSummary, CoreError> {
         unreachable!()
     }
@@ -1066,5 +1073,78 @@ async fn caught_up_clears_auth_failures_but_not_snapshot_attempts() {
     h.reset(2, Some(9)).await;
     h.state(SyncState::ConnectionFailed).await;
     assert_eq!(h.store().cursor().unwrap(), EventSeq(7));
+    h.script_consumed().await;
+}
+
+// Catches reset losing a present duplicate-page state, clearing it on a legacy answer,
+// or deleting waiting sends and drafts while replacing the snapshot.
+#[tokio::test]
+async fn reset_keeps_contact_state_pending_sends_and_draft() {
+    let a = conversation(10);
+    let mut present = a.clone();
+    present.contact_state = Some(relay_protocol::http::ContactState {
+        blocked_by_me: true,
+        ended_by_me: false,
+        can_block: true,
+    });
+    let mut script = Script::default();
+    script.list(None, vec![present], Some("p2"));
+    script.list(Some("p2"), vec![a.clone()], None);
+    script.history(a.id, None, Ok(vec![]));
+    script.list(None, vec![a.clone()], None);
+    script.history(a.id, None, Ok(vec![]));
+    let mut h = Harness::start(script).await;
+    let draft = relay_storage::Draft {
+        conversation_id: a.id,
+        session_id: support::stored("").session_id,
+        body: b"draft".to_vec(),
+        send_id: "00000000-0000-0000-0004-000000000001".parse().unwrap(),
+    };
+    assert_eq!(
+        h.store().save_draft(&draft).unwrap(),
+        relay_storage::DraftSaved::Stored
+    );
+    {
+        let mut store = h.store();
+        store
+            .apply_batch_with_effects(
+                &[],
+                &[],
+                &[],
+                &[a.id],
+                EventSeq(100),
+                support::stored("").user_id,
+            )
+            .unwrap();
+        assert_eq!(store.due_contact_summaries(None, 1).unwrap().len(), 1);
+    }
+    for head in [5, 9] {
+        h.reset(0, Some(head)).await;
+        assert_eq!(h.hello().await, EventSeq(head));
+        let store = h.store();
+        assert_eq!(store.cursor().unwrap(), EventSeq(head));
+        assert_eq!(store.due_contact_summaries(None, 1).unwrap().len(), 1);
+        assert_eq!(
+            store.conversations().unwrap()[0].contact_state,
+            Some(relay_storage::ContactState {
+                blocked_by_me: true,
+                ended_by_me: false,
+                can_block: true
+            })
+        );
+        assert_eq!(store.list_in_creation_order().unwrap(), h.pending);
+        assert_eq!(
+            store.draft(a.id, draft.session_id).unwrap(),
+            Some(draft.clone())
+        );
+        assert_eq!(
+            h.handle.changes.recv().await.unwrap(),
+            ChatChange::ConversationsChanged
+        );
+        assert_eq!(
+            h.handle.changes.recv().await.unwrap(),
+            ChatChange::MessagesChanged(a.id)
+        );
+    }
     h.script_consumed().await;
 }
