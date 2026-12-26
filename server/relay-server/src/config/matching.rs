@@ -152,6 +152,23 @@ mod tests {
             assert!(err.to_string().contains(setting));
             assert!(!format!("{err} {err:?}").contains(A));
         }
+        // Every spelling of one account is the same account; U+FFFD stands for a broken value.
+        for same in [
+            A.replace('-', ""),
+            format!("{{{A}}}"),
+            format!("urn:uuid:{A}"),
+            format!("\u{2003}{A}\u{a0}"),
+        ] {
+            assert!(config(Some("true"), &format!("{A},{same}"), "").is_err());
+            assert!(config(Some("true"), A, &same).is_err());
+        }
+        for malformed in [
+            format!("{A};{B}"),
+            format!("{A}\u{fffd}"),
+            format!("{A},,{B}"),
+        ] {
+            assert!(config(Some("true"), &malformed, "").is_err());
+        }
         let err = config(Some("true"), A, &A.to_uppercase()).unwrap_err();
         assert!(err.to_string().contains(OWN));
         assert!(err.to_string().contains(TESTERS));

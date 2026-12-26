@@ -118,7 +118,10 @@ pub async fn migrate() -> anyhow::Result<()> {
 }
 
 pub async fn run() -> anyhow::Result<()> {
-    let matching = MatchingAccess::from_env(|name| std::env::var(name).ok())?;
+    // Lossy on purpose: a value that is not UTF-8 stays set and is refused as malformed.
+    let matching = MatchingAccess::from_env(|name| {
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    })?;
     let config = Config::from_env(|name| std::env::var(name).ok())?;
     let metrics_config = MetricsConfig::from_env(|name| std::env::var(name).ok())?;
     let db_config = DatabaseConfig::from_env(|name| std::env::var(name).ok())?;
