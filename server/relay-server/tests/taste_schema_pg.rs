@@ -1,21 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 use relay_server::{config::DatabaseConfig, infrastructure::postgres};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
 
 #[tokio::test]
 async fn taste_schema_upgrade_constraints_and_membership_removal() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();

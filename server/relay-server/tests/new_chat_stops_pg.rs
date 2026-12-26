@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! New chats and stops serialize at the pair lock (ADR-063, BE-006).
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use relay_domain::{ConversationId, DeviceId, UserId, UuidV7Generator};
@@ -23,23 +26,11 @@ use relay_server::{
 };
 use sqlx::{AssertSqlSafe, PgPool};
 use std::time::Duration;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
-async fn setup() -> (ContainerAsync<Postgres>, PgPool, UserId, UserId) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+async fn setup() -> (database::Guard, PgPool, UserId, UserId) {
+    let (container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -92,8 +83,8 @@ async fn wait(pool: &PgPool, sql: &'static str) {
     .await
     .expect("transaction must reach barrier");
 }
-const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 0 AND objid = 811)";
-const PAIR_WAIT: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid::bigint >> 16 = 21068)";
+const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 0 AND objid = 811)";
+const PAIR_WAIT: &str = "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory' AND NOT granted AND classid::bigint >> 16 = 21068)";
 
 #[tokio::test]
 async fn stop_and_open_serialize_in_both_orders() {
@@ -320,7 +311,7 @@ async fn new_chat_locks_lower_user_first_for_either_caller() {
                 .open_direct_by_handle(caller, Handle::parse(handle).unwrap())
                 .await
         });
-        wait(&pool, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted)").await;
+        wait(&pool, "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'transactionid' AND NOT granted)").await;
         let mut probe = pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE NOWAIT")
             .bind(high.0)
@@ -563,7 +554,7 @@ async fn deletion_and_creation_serialize_in_both_orders() {
                         .open_direct_by_handle(a, Handle::parse("person_b").unwrap())
                         .await
                 });
-                wait(&pool, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted)").await;
+                wait(&pool, "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'transactionid' AND NOT granted)").await;
                 tx.commit().await.unwrap();
                 assert_eq!(open.await.unwrap(), Err(ConversationsError::NotFound));
                 let count: i64 = sqlx::query_scalar("SELECT count(*) FROM conversations")
@@ -591,7 +582,7 @@ async fn deletion_and_creation_serialize_in_both_orders() {
                 let deletion = tokio::spawn(async move {
                     common::delete_user(&p, deleted).await.unwrap();
                 });
-                wait(&pool, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted)").await;
+                wait(&pool, "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'transactionid' AND NOT granted)").await;
                 barrier.commit().await.unwrap();
                 assert!(open.await.unwrap().1);
                 deletion.await.unwrap();

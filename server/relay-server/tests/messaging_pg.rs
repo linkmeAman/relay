@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use relay_domain::{ClientMessageId, ConversationId, DeviceId, MessageId, SequenceNumber, UserId};
@@ -18,22 +21,12 @@ use relay_server::{
         uow::UnitOfWork,
     },
 };
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 #[tokio::test]
 async fn messaging_idempotency_sequences_and_history() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -151,16 +144,7 @@ async fn messaging_idempotency_sequences_and_history() {
 
 #[tokio::test]
 async fn history_and_retry_survive_a_missing_sender_device() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -265,16 +249,7 @@ async fn history_and_retry_survive_a_missing_sender_device() {
 
 #[tokio::test]
 async fn history_hides_deleted_author_body_without_parking_and_pages_across_border() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();

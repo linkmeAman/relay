@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use common::races::deadlock_count;
@@ -27,10 +30,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -57,17 +57,8 @@ impl Clock for TestClock {
     }
 }
 
-async fn setup_db() -> (ContainerAsync<Postgres>, PgPool) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+async fn setup_db() -> (database::Guard, PgPool) {
+    let (container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();

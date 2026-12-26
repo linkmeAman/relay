@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 use std::{
     net::SocketAddr,
     sync::{
@@ -40,10 +43,7 @@ use relay_server::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
@@ -148,16 +148,7 @@ fn json_body(raw: &str) -> Value {
 
 #[tokio::test]
 async fn taste_http_membership_cards_answers_stale_refusal_and_delist() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();
@@ -836,16 +827,7 @@ async fn taste_http_membership_cards_answers_stale_refusal_and_delist() {
 
 #[tokio::test]
 async fn taste_http_rate_limits_enforce_per_account_windows() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();

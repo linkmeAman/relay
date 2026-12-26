@@ -6,6 +6,9 @@
 //! requests a client UI would never send (a known conversation id, another user's device id).
 //! The Memes routes are exercised with every kind of caller of ADR-069.
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 #[path = "common/taste_meeting.rs"]
 mod taste_meeting;
@@ -53,10 +56,7 @@ use relay_server::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use time::OffsetDateTime;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -245,16 +245,7 @@ async fn send_message(
 #[tokio::test]
 async fn authz_matrix_conversation_membership_per_operation_authorization_per_operation_server_authorization()
  {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();
@@ -685,16 +676,7 @@ async fn send_frame_expecting_error(
 
 #[tokio::test]
 async fn authz_matrix_matching_routes_per_operation() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();

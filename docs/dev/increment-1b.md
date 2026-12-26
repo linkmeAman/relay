@@ -101,3 +101,6 @@ scripts/smoke-increment-1b.sh
 ```
 
 The script starts throwaway Podman PostgreSQL and Mailpit containers and a private `relay-server` on random localhost ports, runs migrations, verifies two-user chat (`open`, `chats`, live `listen`, `send`, cursor resume, `history`) and non-member send rejection, and removes its throwaway containers and server process on exit without touching `.env` or any running `scripts/dev.sh` stack.
+
+For local server tests, set `RELAY_TEST_POSTGRES_URL` to a disposable PostgreSQL server whose user can create databases, in the form `postgres://user:password@host:port/database`.
+Each test creates an isolated database there; the server owner must discard them after the run. Without the variable, tests start their own containers as in CI.

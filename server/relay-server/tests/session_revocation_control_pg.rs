@@ -9,6 +9,9 @@
 //! PRO-032, PRO-033: a socket is bound to its refresh-token family, so it accepts an
 //! in-band `auth.refresh` from the rotated session and still closes on revocation.
 
+#[path = "common/database.rs"]
+mod database;
+
 use std::{net::SocketAddr, sync::Arc};
 
 use futures_util::{SinkExt, StreamExt};
@@ -50,10 +53,7 @@ use relay_server::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use time::OffsetDateTime;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -348,7 +348,7 @@ struct Harness<K: SessionKicker + 'static> {
     #[allow(dead_code)]
     shutdown: CancellationToken,
     #[allow(dead_code)]
-    container: ContainerAsync<Postgres>,
+    container: database::Guard,
 }
 
 /// Builds the server; `kicker` receives the registry the WebSocket layer registers
@@ -364,16 +364,7 @@ async fn harness_with_hook<K: SessionKicker + Clone + 'static>(
     kicker: impl FnOnce(ConnectionRegistry) -> K,
     hook: Option<UpgradeHook>,
 ) -> Harness<K> {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();

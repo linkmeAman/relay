@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use relay_domain::{DeviceId, SessionId, UserId};
@@ -20,27 +23,17 @@ use relay_server::{
     },
 };
 use sqlx::{PgPool, Row};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 struct TestDb {
-    _container: ContainerAsync<Postgres>,
+    _container: database::Guard,
     pool: PgPool,
 }
 
 async fn setup_db() -> TestDb {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let db_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    let (container, db_url) = database::start().await;
 
     let db_config = DatabaseConfig::from_env(|key| match key {
         "RELAY_DATABASE_URL" => Some(db_url.clone()),

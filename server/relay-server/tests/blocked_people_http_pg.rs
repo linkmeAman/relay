@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Real HTTP + PostgreSQL integration tests for `GET /v1/contacts/blocked` (ADR-063).
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 #[path = "common/contact_stops.rs"]
 mod common_stops;

@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 use relay_domain::{SequenceNumber, UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
@@ -19,14 +22,11 @@ use relay_server::{
 };
 use sqlx::PgPool;
 use std::time::Duration;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 type StopFixture = (
-    ContainerAsync<Postgres>,
+    database::Guard,
     PgPool,
     PgUnitOfWork,
     PgConversationRepository,
@@ -35,16 +35,7 @@ type StopFixture = (
 );
 
 async fn stop_fixture() -> StopFixture {
-    let c = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        c.get_host().await.unwrap(),
-        c.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (c, url) = database::start().await;
     let cfg =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&cfg).await.unwrap();
@@ -97,7 +88,7 @@ fn sorted(mut rows: Vec<ContactStop>) -> Vec<ContactStop> {
 async fn wait_for_advisory_lock(pool: &PgPool, pid: i32) {
     tokio::time::timeout(Duration::from_secs(60), async {
         while !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted)",
+            "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted)",
         )
         .bind(pid)
         .fetch_one(pool)

@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 use std::time::Duration as StdDuration;
 
 use relay_domain::{SystemClock, UserId};
@@ -15,23 +18,13 @@ use relay_server::{
     },
 };
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use time::{Duration, OffsetDateTime};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-async fn setup_db() -> (ContainerAsync<Postgres>, PgPool) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+async fn setup_db() -> (database::Guard, PgPool) {
+    let (container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();

@@ -4,6 +4,9 @@
 //! is cached as "never" and this test captures nothing.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "common/database.rs"]
+mod database;
+
 use relay_domain::{ConversationId, EventSeq, MessageId, SequenceNumber, UserId};
 use relay_server::{
     config::DatabaseConfig,
@@ -19,23 +22,13 @@ use std::{
     io,
     sync::{Arc, Mutex},
 };
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 const UNKNOWN_TYPE: &str = "future.secret.event";
 
-async fn setup_db() -> (ContainerAsync<Postgres>, PgPool) {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let host = container.get_host().await.unwrap();
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let db_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+async fn setup_db() -> (database::Guard, PgPool) {
+    let (container, db_url) = database::start().await;
     let config = DatabaseConfig::from_env(|key| match key {
         "RELAY_DATABASE_URL" => Some(db_url.clone()),
         _ => None,

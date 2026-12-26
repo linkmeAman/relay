@@ -1,4 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "common/database.rs"]
+mod database;
+
 use relay_domain::{
     ClientMessageId, ConversationId, DeviceId, SystemClock, UserId, UuidV7Generator,
 };
@@ -18,10 +21,7 @@ use relay_server::{
 };
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 struct Ports {
@@ -78,7 +78,7 @@ fn command(conversation_id: ConversationId) -> SendCommand {
 }
 type Service = Arc<MessagingService<Ports>>;
 type Fixture = (
-    ContainerAsync<Postgres>,
+    database::Guard,
     PgPool,
     [UserId; 3],
     DeviceId,
@@ -87,16 +87,7 @@ type Fixture = (
 );
 /// Alice with one device, Bob in her conversation and an outsider.
 async fn fixture() -> Fixture {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();
@@ -333,7 +324,7 @@ async fn send_and_its_push_job_commit_together_or_not_at_all() {
     // Hang detector only; the lock is the synchronization.
     tokio::time::timeout(Duration::from_secs(60), async {
         while !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)",
+            "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory' AND NOT granted)",
         )
         .fetch_one(&pool)
         .await

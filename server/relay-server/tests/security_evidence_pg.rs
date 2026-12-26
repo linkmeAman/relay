@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Focused security evidence tests (SEC-031, SEC-036). PG-backed; captain runs with Docker.
 
+#[path = "common/database.rs"]
+mod database;
+
 use std::{sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
@@ -45,10 +48,7 @@ use relay_server::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use time::OffsetDateTime;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -163,21 +163,12 @@ struct Harness {
     pool: PgPool,
     ws_url: String,
     alice_token: String,
-    _container: testcontainers_modules::testcontainers::ContainerAsync<Postgres>,
+    _container: database::Guard,
     _shutdown: CancellationToken,
 }
 
 async fn harness() -> Harness {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();

@@ -1,4 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "common/database.rs"]
+mod database;
+
 use relay_domain::{DeviceId, UserId, UuidV7Generator};
 use relay_server::{
     config::DatabaseConfig,
@@ -16,10 +19,7 @@ use relay_server::{
     },
 };
 use std::{sync::Arc, time::Duration};
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ImageExt, runners::AsyncRunner},
-};
+
 use uuid::Uuid;
 
 fn item(card_id: Uuid, answer: &str, tone: Option<&str>, revision: i64) -> Answer {
@@ -43,16 +43,7 @@ async fn wait_for_lock(pool: &sqlx::PgPool) {
 
 #[tokio::test]
 async fn cards_answers_and_transaction_races() {
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+    let (_container, url) = database::start().await;
     let config =
         DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
     let pool = postgres::connect_pool(&config).await.unwrap();

@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Transactional contact-change notification and HTTP block/unblock checks (ADR-063).
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 #[path = "common/contact_stops.rs"]
 mod common_stops;

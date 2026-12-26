@@ -6,6 +6,9 @@
 //! stage, storage operation and error kind, without tokens, emails, handles or bound
 //! parameter values, and the HTTP status must stay unchanged.
 
+#[path = "common/database.rs"]
+mod database;
+
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -54,10 +57,6 @@ use relay_server::{
 };
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions};
-use testcontainers_modules::{
-    postgres::Postgres as PgImage,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
 use time::OffsetDateTime;
 use tokio_tungstenite::{
     connect_async,
@@ -122,17 +121,8 @@ fn capture() -> (Buf, tracing::dispatcher::DefaultGuard) {
     (buf, guard)
 }
 
-async fn start_pg() -> (ContainerAsync<PgImage>, String, PgPool) {
-    let container = PgImage::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .unwrap();
-    let db_url = format!(
-        "postgres://postgres:postgres@{}:{}/postgres",
-        container.get_host().await.unwrap(),
-        container.get_host_port_ipv4(5432).await.unwrap()
-    );
+async fn start_pg() -> (database::Guard, String, PgPool) {
+    let (container, db_url) = database::start().await;
     let db_config =
         DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
     let pool = postgres::connect_pool(&db_config).await.unwrap();

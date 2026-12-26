@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Shared HTTP + PostgreSQL test fixture and helpers for contact-stops integration tests.
 
+use crate::database;
 use pasetors::{
     keys::{AsymmetricKeyPair, Generate},
     version4::V4,
@@ -34,10 +35,7 @@ use std::{
     net::SocketAddr,
     sync::{Arc, Mutex},
 };
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -90,7 +88,7 @@ impl ServerHandle {
 pub type TestAuthPorts = PgAuthPorts<UnusedEmail, RegistryKicker>;
 
 pub struct Fixture {
-    _container: ContainerAsync<Postgres>,
+    _container: database::Guard,
     pub pool: PgPool,
     keys: TokenKeyring,
     pub stops: Arc<
@@ -118,16 +116,7 @@ pub struct Fixture {
 
 impl Fixture {
     pub async fn start() -> Self {
-        let container = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .unwrap();
-        let url = format!(
-            "postgres://postgres:postgres@{}:{}/postgres",
-            container.get_host().await.unwrap(),
-            container.get_host_port_ipv4(5432).await.unwrap()
-        );
+        let (container, url) = database::start().await;
         let config =
             DatabaseConfig::from_env(|key| (key == "RELAY_DATABASE_URL").then(|| url.clone()))
                 .unwrap();

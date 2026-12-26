@@ -3,6 +3,9 @@
 //! (`ADR-063`, `BE-006`). Every wait is a barrier observed in `pg_locks` / `pg_stat_activity`,
 //! never a sleep.
 
+#[path = "common/database.rs"]
+mod database;
+
 mod common;
 
 use pasetors::{
@@ -45,35 +48,32 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use testcontainers_modules::{
-    postgres::Postgres,
-    testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner},
-};
+
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 const WAITS_FOR_ROW: &str = "SELECT EXISTS (
-    SELECT 1 FROM pg_locks waiting JOIN pg_locks queued USING (pid)
+    SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) waiting JOIN (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) queued USING (pid)
     WHERE waiting.locktype = 'transactionid' AND NOT waiting.granted
       AND queued.locktype = 'tuple' AND queued.granted AND queued.relation = $1::text::regclass)";
 const WAITS_FOR_INSERT: &str = "SELECT EXISTS (
     SELECT 1
-    FROM pg_locks waiting
-    JOIN pg_locks wrel ON wrel.pid = waiting.pid
-    JOIN pg_locks holder ON holder.locktype = 'transactionid'
+    FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) waiting
+    JOIN (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) wrel ON wrel.pid = waiting.pid
+    JOIN (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) holder ON holder.locktype = 'transactionid'
         AND holder.granted
         AND holder.transactionid = waiting.transactionid
-    JOIN pg_locks hrel ON hrel.pid = holder.pid
+    JOIN (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) hrel ON hrel.pid = holder.pid
     WHERE waiting.locktype = 'transactionid' AND NOT waiting.granted
       AND wrel.locktype = 'relation' AND wrel.granted
       AND wrel.mode = 'RowExclusiveLock' AND wrel.relation = $1::text::regclass
       AND hrel.locktype = 'relation' AND hrel.granted
       AND hrel.mode = 'RowExclusiveLock' AND hrel.relation = $1::text::regclass)";
-const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory'
     AND NOT granted AND classid = 0 AND objid::bigint = $1::text::bigint)";
-const PAIR_LOCK: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+const PAIR_LOCK: &str = "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks WHERE locktype = 'advisory'
     AND classid::bigint >> 16 = 21068 AND granted = $1::text::boolean)";
-const PAIR_WAIT_COUNT: &str = "SELECT count(*) >= $1::text::bigint FROM pg_locks
+const PAIR_WAIT_COUNT: &str = "SELECT count(*) >= $1::text::bigint FROM (SELECT * FROM pg_locks WHERE pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())) AS scoped_locks
     WHERE locktype = 'advisory' AND classid::bigint >> 16 = 21068 AND NOT granted";
 
 #[derive(Clone, Copy)]
@@ -152,17 +152,8 @@ struct World {
 }
 
 impl World {
-    async fn start() -> (ContainerAsync<Postgres>, Self) {
-        let container = Postgres::default()
-            .with_tag("17-alpine")
-            .start()
-            .await
-            .unwrap();
-        let url = format!(
-            "postgres://postgres:postgres@{}:{}/postgres",
-            container.get_host().await.unwrap(),
-            container.get_host_port_ipv4(5432).await.unwrap()
-        );
+    async fn start() -> (database::Guard, Self) {
+        let (container, url) = database::start().await;
         let cfg =
             DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| url.clone())).unwrap();
         let pool = postgres::connect_pool(&cfg).await.unwrap();
