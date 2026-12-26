@@ -1207,7 +1207,13 @@ fn the_list_shows_no_draft_of_a_signed_out_session() {
             let list = within("the list", list).await.unwrap();
             assert!(!list.is_empty());
             assert!(list.iter().all(|row| row.draft_preview.is_none()));
-            within("the save", save).await.unwrap().unwrap();
+            // The mark stops the save if there is one.
+            let expected = if step_fails {
+                SAVED
+            } else {
+                refused_save(DraftRefused::SessionEnded)
+            };
+            assert_eq!(within("the save", save).await.unwrap(), expected);
             assert_eq!(draft(&service).await.is_some(), step_fails);
             assert_eq!(draft_line(&service).await, None);
             // Nor does the next session on this phone.
