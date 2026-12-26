@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE deletion_jobs SET failures=failures+1, leased_until=NULL, next_attempt_at=clock_timestamp()+$3::integer * interval '1 minute' WHERE user_id=$1 AND lease_token=$2 AND leased_until > clock_timestamp() AND finished_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "abab9f2c590cf8c7e467705aec4e109f9e828e1fe4a5e6842baa90167293a556"
+}
