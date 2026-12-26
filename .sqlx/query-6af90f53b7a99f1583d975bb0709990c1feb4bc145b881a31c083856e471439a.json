@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT paused, introductions_enabled, consent_version FROM taste_memberships WHERE id = $1 /* join choices */",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "paused",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "paused"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "introductions_enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "introductions_enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "consent_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "consent_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6af90f53b7a99f1583d975bb0709990c1feb4bc145b881a31c083856e471439a"
+}

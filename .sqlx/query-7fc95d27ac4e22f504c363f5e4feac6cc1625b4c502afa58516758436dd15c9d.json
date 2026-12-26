@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT answer, (SELECT count(*) FROM taste_memberships WHERE user_id = $1) AS \"periods!\" FROM taste_adult_answers WHERE user_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "answer",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_adult_answers",
+            "name": "answer"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "periods!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "7fc95d27ac4e22f504c363f5e4feac6cc1625b4c502afa58516758436dd15c9d"
+}

@@ -78,3 +78,39 @@ pub mod messaging;
 pub mod outbox;
 pub mod receipts;
 pub mod sync;
+
+pub mod taste;
+
+// A small cap keeps matching work from exhausting ordinary traffic's connections.
+const MATCHING_MAX_CONNECTIONS: u32 = 3;
+// Fail promptly when all matching connections are occupied.
+const MATCHING_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(1);
+// Bound query work and locks held by idle matching transactions.
+const MATCHING_STATEMENT_TIMEOUT: &str = "5s";
+const MATCHING_IDLE_TIMEOUT: &str = "5s";
+
+/// Isolated, bounded connections for matching work (ADR-065).
+pub async fn connect_matching_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error> {
+    PgPoolOptions::new()
+        .max_connections(MATCHING_MAX_CONNECTIONS)
+        .acquire_timeout(MATCHING_ACQUIRE_TIMEOUT)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query!(
+                    "SELECT set_config('statement_timeout', $1, false)",
+                    MATCHING_STATEMENT_TIMEOUT
+                )
+                .fetch_one(&mut *connection)
+                .await?;
+                sqlx::query!(
+                    "SELECT set_config('idle_in_transaction_session_timeout', $1, false)",
+                    MATCHING_IDLE_TIMEOUT
+                )
+                .fetch_one(&mut *connection)
+                .await?;
+                Ok(())
+            })
+        })
+        .connect(config.url())
+        .await
+}

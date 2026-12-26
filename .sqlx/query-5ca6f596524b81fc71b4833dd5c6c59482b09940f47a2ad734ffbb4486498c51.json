@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.paused, m.introductions_enabled, m.consent_version, a.answer FROM taste_memberships m JOIN taste_adult_answers a ON a.user_id = m.user_id WHERE m.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "paused",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "paused"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "introductions_enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "introductions_enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "consent_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "consent_version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "answer",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_adult_answers",
+            "name": "answer"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "5ca6f596524b81fc71b4833dd5c6c59482b09940f47a2ad734ffbb4486498c51"
+}

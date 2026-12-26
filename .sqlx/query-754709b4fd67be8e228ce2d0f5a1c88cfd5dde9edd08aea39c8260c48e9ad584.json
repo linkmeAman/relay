@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_adult_answers (user_id, answer, answered_at) VALUES ($1, $2, now()) ON CONFLICT (user_id) DO UPDATE SET answer = EXCLUDED.answer, answered_at = EXCLUDED.answered_at WHERE taste_adult_answers.answer <> 'refused' AND taste_adult_answers.answer <> EXCLUDED.answer",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "754709b4fd67be8e228ce2d0f5a1c88cfd5dde9edd08aea39c8260c48e9ad584"
+}

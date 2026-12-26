@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE taste_memberships SET left_at = COALESCE(left_at, GREATEST(now(), joined_at)), generation = generation + CASE WHEN left_at IS NULL THEN 1 ELSE 0 END WHERE user_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "37f8dae415d648faccd85e4e412549fa51be207262b4588a9c973d14101d36e3"
+}
