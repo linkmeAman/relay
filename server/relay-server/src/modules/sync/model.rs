@@ -13,6 +13,7 @@ pub enum EventType {
     MessageNew,
     MessageDelivered,
     MessageRead,
+    MessageParked,
     ConversationCreated,
     ContactChanged,
 }
@@ -24,6 +25,7 @@ impl EventType {
             Self::MessageNew => "message.new",
             Self::MessageDelivered => "message.delivered",
             Self::MessageRead => "message.read",
+            Self::MessageParked => "message.parked",
             Self::ConversationCreated => "conversation.created",
             Self::ContactChanged => "contact.changed",
         }
@@ -35,6 +37,7 @@ impl EventType {
             "message.new" => Ok(Self::MessageNew),
             "message.delivered" => Ok(Self::MessageDelivered),
             "message.read" => Ok(Self::MessageRead),
+            "message.parked" => Ok(Self::MessageParked),
             "conversation.created" => Ok(Self::ConversationCreated),
             "contact.changed" => Ok(Self::ContactChanged),
             _ => Err(UnrepresentableReason::UnknownEventType),
@@ -105,6 +108,7 @@ mod tests {
             (EventType::MessageNew, "message.new"),
             (EventType::MessageDelivered, "message.delivered"),
             (EventType::MessageRead, "message.read"),
+            (EventType::MessageParked, "message.parked"),
             (EventType::ConversationCreated, "conversation.created"),
             (EventType::ContactChanged, "contact.changed"),
         ] {

@@ -66,6 +66,56 @@ fn message_event(conv: ConversationId, msg: MessageId, seq: u64) -> NewUserEvent
 }
 
 #[tokio::test]
+async fn parked_event_round_trip_and_page() {
+    let (_container, pool) = setup_db().await;
+    let recipient = insert_user(&pool, "parked_recipient", "parked.recipient@example.com").await;
+    let actor = insert_user(&pool, "parked_actor", "parked.actor@example.com").await;
+    let conversation = ConversationId(Uuid::now_v7());
+    let uow = PgUnitOfWork::new(pool.clone());
+    let service = SyncService::new(uow.clone(), PgSyncRepository);
+    let mut tx = uow.begin().await.unwrap();
+    let events = [
+        message_event(conversation, MessageId(Uuid::now_v7()), 1),
+        NewUserEvent {
+            event_type: EventType::MessageParked,
+            conversation_id: Some(conversation),
+            message_id: None,
+            sequence_number: Some(SequenceNumber(42)),
+            actor_id: Some(actor),
+        },
+        message_event(conversation, MessageId(Uuid::now_v7()), 2),
+    ];
+    for (index, event) in events.into_iter().enumerate() {
+        assert_eq!(
+            service.append(&mut tx, recipient, event).await.unwrap(),
+            EventSeq(index as u64 + 1)
+        );
+    }
+    uow.commit(tx).await.unwrap();
+
+    let first = service.page(recipient, EventSeq(0), 2).await.unwrap();
+    assert_eq!(first.head, EventSeq(3));
+    assert!(!first.caught_up);
+    assert_eq!(first.events.len(), 2);
+    assert_eq!(first.events[0].event_seq, EventSeq(1));
+    assert_eq!(first.events[0].event_type, EventType::MessageNew);
+    let parked = &first.events[1];
+    assert_eq!(parked.event_seq, EventSeq(2));
+    assert_eq!(parked.event_type, EventType::MessageParked);
+    assert_eq!(parked.conversation_id, conversation);
+    assert_eq!(parked.actor_id, Some(actor));
+    assert_eq!(parked.message_id, None);
+    assert_eq!(parked.sequence_number, Some(SequenceNumber(42)));
+    let next = service.page(recipient, parked.event_seq, 2).await.unwrap();
+    assert_eq!(next.head, EventSeq(3));
+    assert!(next.caught_up);
+    assert_eq!(next.events.len(), 1);
+    assert_eq!(next.events[0].event_seq, EventSeq(3));
+    assert_eq!(next.events[0].event_type, EventType::MessageNew);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn lazy_counter_starts_at_one_two_users_independent_and_rollback_undoes_append() {
     let (_container, pool) = setup_db().await;
     let alice = insert_user(&pool, "alice_sync", "alice.sync@example.com").await;

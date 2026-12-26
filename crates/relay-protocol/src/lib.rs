@@ -383,6 +383,17 @@ mod tests {
     }
 
     #[test]
+    fn parked_event_round_trips() {
+        let fixture = include_str!("../../../docs/protocol/fixtures/ws/event_message_parked.json");
+        round_trip::<Event>(fixture);
+        let frame: Envelope<Event> = serde_json::from_str(fixture).unwrap();
+        assert_eq!(frame.payload.event_type, EventType::MessageParked);
+        assert_eq!(frame.payload.message_id, None);
+        assert!(frame.payload.actor_id.is_some());
+        assert_eq!(frame.payload.sequence_number, Some(SequenceNumber(42)));
+    }
+
+    #[test]
     fn event_actor_id_n_minus_one_and_none_omission() {
         // Older client ignores actor_id on receipt events (PRO-014).
         #[derive(Debug, Deserialize)]

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "type": "event",
+  "payload": {
+    "event_seq": 1,
+    "event_type": "message.parked",
+    "conversation_id": "019b0000-0000-7000-8000-000000000003",
+    "sequence_number": 42,
+    "actor_id": "019b0000-0000-7000-8000-000000000010"
+  }
+}
