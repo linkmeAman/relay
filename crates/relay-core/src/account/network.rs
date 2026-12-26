@@ -12,7 +12,7 @@ impl From<Error> for CoreError {
         match error {
             Error::Api(error) if error.code == HttpErrorCode::Stale => Self::Stale,
             Error::Api(error) => Self::Api(error.code),
-            Error::Transport => Self::Network,
+            Error::Transport | Error::Connect => Self::Network,
             Error::Forbidden => Self::Forbidden,
             _ => Self::Internal,
         }
@@ -20,6 +20,17 @@ impl From<Error> for CoreError {
 }
 
 impl AccountApi for NetworkAccountApi {
+    async fn delete_account(
+        &self,
+        access: String,
+        body: AccountDeletionRequest,
+    ) -> Result<AccountDeletionStatus, CoreError> {
+        match self.0.delete_account(&access, &body).await {
+            Ok(status) => Ok(status),
+            Err(Error::Transport | Error::Decode) => Ok(AccountDeletionStatus::InProgress),
+            Err(error) => Err(error.into()),
+        }
+    }
     async fn register(&self, body: RegisterRequest) -> Result<(), CoreError> {
         Ok(self.0.register(&body).await?)
     }
@@ -56,5 +67,29 @@ impl AccountApi for NetworkAccountApi {
     }
     async fn reset_password(&self, body: PasswordResetConfirm) -> Result<(), CoreError> {
         Ok(self.0.confirm_password_reset(&body).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deletion_connection_failure_maps_to_network() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", listener.local_addr()?);
+        drop(listener);
+        let api = NetworkAccountApi(ApiClient::new(url)?);
+        let result = api
+            .delete_account(
+                "test-access".into(),
+                AccountDeletionRequest {
+                    password: "password".into(),
+                },
+            )
+            .await;
+        assert!(matches!(result, Err(CoreError::Network)));
+        Ok(())
     }
 }

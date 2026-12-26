@@ -3109,6 +3109,13 @@ async fn offline_restore_recovery_rejection_signs_out_and_keeps_pending() {
 struct NoYieldAccountApi(support::Fake);
 
 impl relay_core::AccountApi for NoYieldAccountApi {
+    async fn delete_account(
+        &self,
+        access: String,
+        body: relay_core::http::AccountDeletionRequest,
+    ) -> Result<relay_core::http::AccountDeletionStatus, CoreError> {
+        self.0.delete_account(access, body).await
+    }
     async fn register(&self, body: RegisterRequest) -> Result<(), CoreError> {
         self.0.register(body).await
     }

@@ -6,6 +6,90 @@ use relay_core::{AccountService, CoreError, HttpErrorCode, SessionEvent, StoredS
 use support::{Fake, login_response, stored};
 
 #[tokio::test]
+async fn a_sign_in_waits_for_a_running_deletion_and_stays_signed_in() {
+    let api = Fake::default();
+    let (mut accepted, release) = api.gate_deletion();
+    let service = std::sync::Arc::new(AccountService::new(api));
+    service.restore(stored("saved-refresh")).await.unwrap();
+    let deleting = {
+        let service = service.clone();
+        tokio::spawn(async move { service.delete_account("secret".into()).await })
+    };
+    support::within("deletion request", accepted.recv())
+        .await
+        .unwrap();
+    let signing_in = {
+        let service = service.clone();
+        tokio::spawn(async move {
+            service
+                .login(
+                    "alice".into(),
+                    "password123".into(),
+                    "android".into(),
+                    Some("Relay Android".into()),
+                )
+                .await
+        })
+    };
+    // One thread runs this test: the sign-in goes as far as it can before we go on.
+    tokio::task::yield_now().await;
+    assert!(!signing_in.is_finished());
+    release.send(()).unwrap();
+    deleting.await.unwrap().unwrap();
+    signing_in.await.unwrap().unwrap();
+    assert!(service.whoami().await.is_ok());
+}
+
+#[tokio::test]
+async fn account_deletion_ends_only_a_confirmed_session_and_never_revokes() {
+    use relay_core::{DeletionOutcome, http::AccountDeletionStatus};
+    for (status, expected) in [
+        (AccountDeletionStatus::Deleted, DeletionOutcome::Deleted),
+        (AccountDeletionStatus::InProgress, DeletionOutcome::Unknown),
+    ] {
+        let api = Fake::default();
+        api.deletion_result(Ok(status));
+        let service = AccountService::new(api.clone());
+        service.restore(stored("saved-refresh")).await.unwrap();
+        assert_eq!(
+            service
+                .delete_account("private-password".into())
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            service.whoami().await.is_err(),
+            status == AccountDeletionStatus::Deleted
+        );
+        assert!(!api.calls().iter().any(|call| call.starts_with("revoke:")));
+    }
+}
+
+#[tokio::test]
+async fn deletion_errors_do_not_expose_the_password() {
+    for error in [
+        CoreError::Api(HttpErrorCode::InvalidCredentials),
+        CoreError::Api(HttpErrorCode::DeletionUnavailable),
+        CoreError::Api(HttpErrorCode::RateLimited),
+        CoreError::Network,
+        CoreError::NotSignedIn,
+    ] {
+        let api = Fake::default();
+        api.deletion_result(Err(error));
+        let service = AccountService::new(api);
+        service.restore(stored("saved-refresh")).await.unwrap();
+        let result = service
+            .delete_account("private-password".into())
+            .await
+            .unwrap_err();
+        assert_eq!(result, error);
+        assert!(!format!("{result:?} {result}").contains("private-password"));
+        assert!(service.whoami().await.is_ok());
+    }
+}
+
+#[tokio::test]
 async fn all_public_account_flows_use_the_port() {
     let api = Fake::default();
     let service = AccountService::new(api.clone());

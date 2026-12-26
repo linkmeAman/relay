@@ -20,6 +20,7 @@ abstract final class AppRoutes {
   static const String devicesName = 'devices';
   static const String settingsName = 'settings';
   static const String blockedPeopleName = 'blockedPeople';
+  static const String deleteAccountName = 'deleteAccount';
   static const String licensesName = 'licenses';
 
   static const String boot = '/';
@@ -55,6 +56,7 @@ abstract final class AppRoutes {
   static const String devicesSegment = 'devices';
   static const String settingsSegment = 'settings';
   static const String blockedPeopleSegment = 'blocked';
+  static const String deleteAccountSegment = 'delete-account';
   static const String licensesSegment = 'licenses';
 
   /// Full paths of the nested routes, for redirects and tests.
@@ -62,6 +64,7 @@ abstract final class AppRoutes {
   static const String devices = '$you/$devicesSegment';
   static const String settings = '$you/$settingsSegment';
   static const String blockedPeople = '$settings/$blockedPeopleSegment';
+  static const String deleteAccount = '$settings/$deleteAccountSegment';
   static const String licenses = '$settings/$licensesSegment';
 
   /// Memes, only when `RELAY_TASTE` is on. The feature names its own routes in

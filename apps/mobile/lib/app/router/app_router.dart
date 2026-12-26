@@ -25,6 +25,7 @@ import '../../features/devices/presentation/screens/devices_screen.dart';
 import '../../features/profile/presentation/screens/you_screen.dart';
 import '../../features/settings/presentation/screens/licenses_screen.dart';
 import '../../features/settings/presentation/screens/settings_screen.dart';
+import '../../features/settings/presentation/screens/delete_account_screen.dart';
 import '../screens/boot_screen.dart';
 import '../taste_switch.dart';
 import '../update_required_provider.dart';
@@ -59,6 +60,7 @@ const Set<String> _signedInExactPaths = {
   AppRoutes.devices,
   AppRoutes.settings,
   AppRoutes.blockedPeople,
+  AppRoutes.deleteAccount,
   AppRoutes.licenses,
 };
 
@@ -217,6 +219,21 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           ),
         ),
         routes: [
+          GoRoute(
+            path: AppRoutes.deleteAccountSegment,
+            name: AppRoutes.deleteAccountName,
+            pageBuilder: (context, state) => _drillDown(
+              state,
+              DeleteAccountScreen(
+                onDelete: ref
+                    .read(sessionControllerProvider.notifier)
+                    .deleteAccount,
+                topBanner: CredentialsUnsavedBanner(
+                  unsaved: credentialsUnsaved,
+                ),
+              ),
+            ),
+          ),
           GoRoute(
             path: AppRoutes.blockedPeopleSegment,
             name: AppRoutes.blockedPeopleName,

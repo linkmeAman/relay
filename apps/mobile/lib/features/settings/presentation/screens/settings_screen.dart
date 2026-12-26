@@ -75,6 +75,18 @@ class SettingsScreen extends StatelessWidget {
               const _TechnicalDetails(),
             ],
           ),
+          RelaySection(
+            title: l10n.settingsAccountSection,
+            children: [
+              RelaySettingsRow(
+                icon: Icons.delete_rounded,
+                title: l10n.deleteAccountTitle,
+                destructive: true,
+                chevron: true,
+                onTap: () => context.pushNamed(AppRoutes.deleteAccountName),
+              ),
+            ],
+          ),
         ],
       ),
     );

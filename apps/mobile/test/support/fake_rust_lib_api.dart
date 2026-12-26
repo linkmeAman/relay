@@ -34,6 +34,8 @@ class FakeRustLibApi implements RustLibApi {
   })?
   onResetPassword;
   Future<void> Function({required String sessionId})? onLogout;
+  Future<AccountDeletionResult> Function({required String password})?
+  onDeleteAccount;
   Future<Identity> Function()? onWhoami;
   Future<List<Device>> Function()? onListDevices;
   Future<void> Function({required String id})? onRevokeDevice;
@@ -63,6 +65,11 @@ class FakeRustLibApi implements RustLibApi {
     required String text,
   })?
   onDraftSend;
+
+  @override
+  Future<AccountDeletionResult> crateApiAccountAccountDelete({
+    required String password,
+  }) => onDeleteAccount!(password: password);
 
   @override
   Future<void> crateApiAccountAccountForgotPassword({required String email}) =>

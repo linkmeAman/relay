@@ -20,6 +20,15 @@ use std::{collections::HashMap, fmt, future::Future};
 use tokio::sync::{Mutex, MutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
+/// Whether the server confirmed account deletion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletionOutcome {
+    /// Deletion was confirmed and the local session ended.
+    Deleted,
+    /// The server could not confirm the outcome.
+    Unknown,
+}
+
 /// Runs a future unless `cancel` fires first, returning `None` on cancellation.
 pub(crate) async fn run_cancellable<T, F: Future<Output = T>>(
     cancel: Option<&CancellationToken>,
@@ -358,6 +367,27 @@ impl<A: AccountApi> AccountService<A> {
         let mut session = self.session.lock().await;
         self.authenticated(&mut session, |access| self.api.list_devices(access))
             .await
+    }
+    /// Delete the signed-in account, ending the local session only on confirmation.
+    pub async fn delete_account(&self, password: String) -> Result<DeletionOutcome, CoreError> {
+        let mut session = self.session.lock().await;
+        let status = self
+            .authenticated(&mut session, |access| {
+                self.api.delete_account(
+                    access,
+                    AccountDeletionRequest {
+                        password: password.clone(),
+                    },
+                )
+            })
+            .await?;
+        match status {
+            AccountDeletionStatus::Deleted => {
+                self.sign_out(&mut session).await;
+                Ok(DeletionOutcome::Deleted)
+            }
+            AccountDeletionStatus::InProgress => Ok(DeletionOutcome::Unknown),
+        }
     }
     /// Revoke an owned device; revoking this device also clears local credentials.
     pub async fn revoke_device(&self, id: DeviceId) -> Result<(), CoreError> {

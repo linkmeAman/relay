@@ -34,6 +34,7 @@ import 'package:relay/features/devices/presentation/screens/devices_screen.dart'
 import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/features/profile/presentation/screens/you_screen.dart';
 import 'package:relay/features/settings/data/settings_repository.dart';
+import 'package:relay/features/settings/presentation/screens/delete_account_screen.dart';
 import 'package:relay/features/settings/presentation/screens/licenses_screen.dart';
 import 'package:relay/features/settings/presentation/screens/settings_screen.dart';
 import 'package:relay/services/engine/engine_service.dart';
@@ -63,6 +64,7 @@ const _signedInRoutes = [
   AppRoutes.devices,
   AppRoutes.settings,
   AppRoutes.blockedPeople,
+  AppRoutes.deleteAccount,
   AppRoutes.licenses,
 ];
 
@@ -284,6 +286,59 @@ class _EngineAuthRepository extends FakeAuthRepository {
 _App _signedIn() => _App(store: FakeSessionStore()..session = sampleSession());
 
 void main() {
+  for (final eventFirst in [true, false]) {
+    testWidgets(
+      'deletion banner survives sign-out order $eventFirst and next sign-in',
+      (tester) async {
+        final bridge = FakeEngineBridge();
+        final store = FakeSessionStore()..session = sampleSession();
+        final engine = EngineService(
+          bridge: bridge,
+          sessionStore: store,
+          platform: 'android',
+        );
+        addTearDown(engine.dispose);
+        await engine.ensureStarted();
+        final app = _App(store: store, engine: engine);
+        await app.pump(tester);
+        bridge.emit(EngineSessionEvent.rotated(sampleSession()));
+        await tester.pump();
+        await engine.flushEvents();
+        final gate = Completer<void>();
+        app.auth.deletionGate = gate;
+        final controller = app.container.read(
+          sessionControllerProvider.notifier,
+        );
+        final deletion = controller.deleteAccount('password');
+        if (eventFirst) {
+          bridge.emit(const EngineSessionEvent.signedOut());
+          await tester.pump();
+          await engine.flushEvents();
+        }
+        gate.complete();
+        await deletion;
+        if (!eventFirst) {
+          bridge.emit(const EngineSessionEvent.signedOut());
+          await tester.pump();
+          await engine.flushEvents();
+        }
+        await tester.pumpAndSettle();
+        expect(app.location, AppRoutes.welcome);
+        expect(find.text('Your account was deleted.'), findsOneWidget);
+        await controller.login(
+          serverUrl: 'http://127.0.0.1:8080',
+          handle: 'alice',
+          password: 'password123',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Your account was deleted.'), findsNothing);
+        expect(
+          app.container.read(sessionControllerProvider).accountDeleted,
+          isFalse,
+        );
+      },
+    );
+  }
   group('redirect table (design/12 §3)', () {
     test('unknown always shows boot', () {
       expect(_redirect(SessionStatus.unknown, AppRoutes.boot), isNull);
@@ -493,6 +548,7 @@ void main() {
         AppRoutes.devices: DevicesScreen,
         AppRoutes.settings: SettingsScreen,
         AppRoutes.blockedPeople: BlockedPeopleScreen,
+        AppRoutes.deleteAccount: DeleteAccountScreen,
         AppRoutes.licenses: LicensesScreen,
       };
       for (final entry in screens.entries) {
@@ -544,6 +600,18 @@ void main() {
         'http://127.0.0.1:8080',
       );
       expect(find.text('127.0.0.1:8080'), findsOneWidget);
+    });
+
+    testWidgets('settings opens account deletion', (tester) async {
+      final app = _signedIn();
+      await app.pump(tester);
+      app.router.go(AppRoutes.settings);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Delete account'));
+      await tester.tap(find.text('Delete account'));
+      await tester.pumpAndSettle();
+      expect(app.location, AppRoutes.deleteAccount);
+      expect(find.byType(DeleteAccountScreen), findsOneWidget);
     });
   });
 

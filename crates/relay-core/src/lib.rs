@@ -15,7 +15,7 @@ mod runtime;
 pub mod taste;
 
 pub use account::{
-    AccountService,
+    AccountService, DeletionOutcome,
     network::NetworkAccountApi,
     ports::AccountApi,
     session::{SessionEvent, SessionIdentity, StoredSession},

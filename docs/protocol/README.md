@@ -377,6 +377,24 @@ event, stop older clients from syncing and require them to update: they can
 advance their cursor without clearing saved text. Once an event is stored, do
 not roll back to a server that cannot read it.
 
+## Deleting the own account (ADR-062, ADR-070)
+
+`POST /v1/me/deletion` with a bearer token and `{ "password": "…" }` deletes the account of the caller. The password is the current one, entered again. The request names no account.
+
+| Status | Body | Meaning for the app |
+|---|---|---|
+| `200` | `{ "status": "deleted" }` | The account is deleted. Remove the local data and sign out. Cleaning up on the server goes on. |
+| `202` | `{ "status": "in_progress" }` | The server could not confirm the outcome. Say so, and don't send the request again by itself. |
+| `401` | `invalid_credentials` | The password was wrong; nothing was deleted. |
+| `401` | `unauthorized` | The sign-in is not valid any more. This is no proof that the account is deleted. |
+| `403` | `deletion_unavailable` | This server does not offer deletion; nothing was deleted. |
+| `404` | none | The server is older than this route; the same as `deletion_unavailable`. |
+| `429` | `rate_limited` | Too many tries, with `Retry-After`. |
+
+A lost answer is ambiguous in the same way as `202`. Answers carry `Cache-Control: no-store`. The app never saves or logs the password (`SEC-001`).
+
+Once a server has offered deletion, it closes the connection of an app whose `sync.hello` does not carry `whole_author_parked: true`, with the `unsupported_version` error and `4003` ("update required"), before it sends any event.
+
 ## Contact state and changes (ADR-063)
 
 `PUT /v1/contacts/{user_id}/block` creates a block when enabled; `DELETE /v1/contacts/{user_id}/block` removes only the caller’s block. Both require authentication and an empty body and return an empty `204` after commit, including repeats. Self and malformed IDs return `400 invalid_request`. PUT returns `404 not_found` when disabled or when the target is unknown, deleted, or unverified. DELETE returns `204` for any other ID, even when no block exists. Together these routes admit 30 requests per caller per rolling minute; excess requests receive `429 rate_limited` with `Retry-After`.
