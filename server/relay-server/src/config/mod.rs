@@ -19,6 +19,8 @@ pub enum ConfigError {
     InvalidMetricsAddress,
     #[error("RELAY_CONTACT_STOPS must be true or false")]
     InvalidContactStops,
+    #[error("RELAY_DELETION_ON_OWNER_ONLY_SERVER must be true or false")]
+    InvalidDeletionSetting,
     #[error("{0} is invalid")]
     InvalidMatchingConfig(&'static str),
     #[error("RELAY_DATABASE_URL is required")]
@@ -55,6 +57,15 @@ pub fn contact_stops_enabled(
         None | Some("false") => Ok(false),
         Some("true") => Ok(true),
         Some(_) => Err(ConfigError::InvalidContactStops),
+    }
+}
+
+/// Allows deletion only on a private server whose owner is its sole user.
+pub fn deletion_enabled(get: impl FnOnce(&str) -> Option<String>) -> Result<bool, ConfigError> {
+    match get("RELAY_DELETION_ON_OWNER_ONLY_SERVER").as_deref() {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err(ConfigError::InvalidDeletionSetting),
     }
 }
 
@@ -198,6 +209,16 @@ mod tests {
         assert!(super::contact_stops_enabled(|_| Some("true".into())).unwrap());
         for invalid in ["", "1", "TRUE", " true "] {
             assert!(super::contact_stops_enabled(|_| Some(invalid.into())).is_err());
+        }
+    }
+
+    #[test]
+    fn deletion_setting_is_strict_and_defaults_off() {
+        assert!(!super::deletion_enabled(|_| None).unwrap());
+        assert!(!super::deletion_enabled(|_| Some("false".into())).unwrap());
+        assert!(super::deletion_enabled(|_| Some("true".into())).unwrap());
+        for invalid in ["", "1", "TRUE", " true "] {
+            assert!(super::deletion_enabled(|_| Some(invalid.into())).is_err());
         }
     }
 

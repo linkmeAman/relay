@@ -76,6 +76,7 @@ pub struct WsState<M, S, R, W> {
     close_metrics: Arc<dyn WsCloseMetrics>,
     poll_metrics: Arc<dyn SafetyPollMetrics>,
     hook: Option<UpgradeHook>,
+    require_whole_author_parked: bool,
     #[cfg(test)]
     before_admit_hook: Option<BeforeAdmitHook>,
     #[cfg(test)]
@@ -111,6 +112,7 @@ impl<M, S, R, W> Clone for WsState<M, S, R, W> {
             close_metrics: Arc::clone(&self.close_metrics),
             poll_metrics: Arc::clone(&self.poll_metrics),
             hook: self.hook.clone(),
+            require_whole_author_parked: self.require_whole_author_parked,
             #[cfg(test)]
             before_admit_hook: self.before_admit_hook.clone(),
             #[cfg(test)]
@@ -149,6 +151,7 @@ where
             close_metrics: Arc::new(InMemoryCloseMetrics::default()),
             poll_metrics: Arc::new(NoopSafetyPollMetrics),
             hook: None,
+            require_whole_author_parked: false,
             #[cfg(test)]
             before_admit_hook: None,
             #[cfg(test)]
@@ -156,6 +159,12 @@ where
             #[cfg(test)]
             write_probe: None,
         }
+    }
+
+    /// Requires clients to understand whole-author parked events.
+    pub fn with_deletion_gate(mut self, required: bool) -> Self {
+        self.require_whole_author_parked = required;
+        self
     }
 
     /// Replaces the process-wide `message.send` limiter, e.g. with one on a test clock (`SEC-020`).
@@ -379,6 +388,7 @@ where
         let wake_bus = Arc::clone(&self.wake_bus);
         let send_limiter = self.send_limiter.clone();
         let poll_metrics = Arc::clone(&self.poll_metrics);
+        let require_whole_author_parked = self.require_whole_author_parked;
         let sink = AxumSink {
             frames: out_tx,
             close_cmd: Some(close_cmd_tx),
@@ -396,7 +406,8 @@ where
                     send_limiter,
                     handle,
                 )
-                .with_poll_metrics(poll_metrics),
+                .with_poll_metrics(poll_metrics)
+                .with_deletion_gate(require_whole_author_parked),
                 auth,
                 caller,
                 family,

@@ -54,7 +54,7 @@ trait DeletionPass: Send + Sync {
     fn pass(&self) -> impl Future<Output = Result<(usize, u64), CleanupError>> + Send;
 }
 
-async fn run_loop(job: &impl DeletionPass, cancel: CancellationToken) {
+async fn run_loop(job: &impl DeletionPass, cancel: CancellationToken, wake: &tokio::sync::Notify) {
     loop {
         let result = tokio::select! {
             biased;
@@ -73,7 +73,8 @@ async fn run_loop(job: &impl DeletionPass, cancel: CancellationToken) {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
-            _ = tokio::time::sleep(delay) => {}
+            _ = tokio::time::sleep(delay) => {},
+            _ = wake.notified() => {}
         }
     }
 }
@@ -133,7 +134,12 @@ where
     /// Runs immediately and repeats until cancelled. Cancelling during a batch rolls back its
     /// uncommitted transaction; its lease expires before another worker can claim it.
     pub async fn run(self, cancel: CancellationToken) {
-        run_loop(&self, cancel).await;
+        run_loop(&self, cancel, &tokio::sync::Notify::new()).await;
+    }
+
+    /// Runs with a shared notification for newly committed jobs.
+    pub async fn run_with_wake(self, cancel: CancellationToken, wake: Arc<tokio::sync::Notify>) {
+        run_loop(&self, cancel, &wake).await;
     }
 
     pub async fn run_once(&self, limit: usize) -> Result<usize, CleanupError> {
@@ -309,10 +315,16 @@ where
     J: DeletionJobs<U::Tx>,
 {
     async fn pass(&self) -> Result<(usize, u64), CleanupError> {
-        let batches = self.run_once(DELETION_BATCHES).await?;
-        let (open, age) = self.jobs.counts().await?;
-        self.metrics.set_open(open, age);
-        Ok((batches, open))
+        let ran = self.run_once(DELETION_BATCHES).await;
+        // The alerts need both, also when no job could be claimed.
+        let counted = self.jobs.counts().await;
+        if let Ok((open, age)) = counted {
+            self.metrics.set_open(open, age);
+        }
+        if ran.is_err() || counted.is_err() {
+            self.metrics.batch_failed();
+        }
+        Ok((ran?, counted?.0))
     }
 }
 
@@ -363,7 +375,9 @@ mod tests {
         let task = {
             let job = job.clone();
             let cancel = cancel.clone();
-            tokio::spawn(async move { run_loop(job.as_ref(), cancel).await })
+            tokio::spawn(async move {
+                run_loop(job.as_ref(), cancel, &tokio::sync::Notify::new()).await
+            })
         };
         tokio::task::yield_now().await;
         assert_eq!(*job.calls.lock().unwrap(), 2);
@@ -390,6 +404,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn notification_wakes_idle_worker() {
+        let job = fake([Ok((0, 0)), Ok((0, 0))]);
+        let cancel = CancellationToken::new();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let task = {
+            let job = job.clone();
+            let cancel = cancel.clone();
+            let wake = wake.clone();
+            tokio::spawn(async move { run_loop(job.as_ref(), cancel, &wake).await })
+        };
+        tokio::task::yield_now().await;
+        assert_eq!(*job.calls.lock().unwrap(), 1);
+        wake.notify_one();
+        tokio::task::yield_now().await;
+        assert_eq!(*job.calls.lock().unwrap(), 2);
+        cancel.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn cancellation_between_full_passes_stops_worker() {
         let cancel = CancellationToken::new();
         let job = Fake {
@@ -397,7 +431,7 @@ mod tests {
             calls: Mutex::new(0),
             cancel_after_pass: Some(cancel.clone()),
         };
-        run_loop(&job, cancel).await;
+        run_loop(&job, cancel, &tokio::sync::Notify::new()).await;
         assert_eq!(*job.calls.lock().unwrap(), 1);
     }
 }

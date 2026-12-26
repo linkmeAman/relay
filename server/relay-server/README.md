@@ -58,3 +58,6 @@ count. `behind` also includes polls that beat a normal wake, so it is not a
 lost-wake counter. Labels contain no identifiers. No poll alert or threshold is
 defined. The dropped-hint PostgreSQL test runs in CI; Redis outage and the
 separate outbox-crash evidence remain open.
+
+`RELAY_DELETION_ON_OWNER_ONLY_SERVER` defaults to false. It is only for a private
+server whose owner is its sole user. Follow the [account deletion runbook](../../docs/runbooks/account-deletion.md) before enabling it.

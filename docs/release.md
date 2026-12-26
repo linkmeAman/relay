@@ -70,6 +70,6 @@ An older server still starts on this database, so check which version you start.
 
 ## Account deletion job
 
-The background job cleans up accounts with existing deletion jobs. No version offers account deletion yet.
+The background job cleans up accounts with existing deletion jobs. Account deletion is for testing, only on a server that nobody but its owner uses; the [account deletion runbook](runbooks/account-deletion.md) has the limits.
 Monitor `relay_deletion_open_jobs`, `relay_deletion_oldest_open_job_seconds`, and `relay_deletion_failed_batches_total`.
 An open job older than 24 hours needs a look.

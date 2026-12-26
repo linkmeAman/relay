@@ -10,6 +10,12 @@ use time::OffsetDateTime;
 pub struct PgDeletionJobs(pub PgPool);
 
 impl DeletionJobs<PgTx> for PgDeletionJobs {
+    async fn any(&self) -> Result<bool, StorageError> {
+        sqlx::query_scalar!("SELECT EXISTS (SELECT 1 FROM deletion_jobs) AS \"exists!\"")
+            .fetch_one(&self.0)
+            .await
+            .map_err(storage_error("deletion.any"))
+    }
     async fn create(
         &self,
         tx: &mut PgTx,

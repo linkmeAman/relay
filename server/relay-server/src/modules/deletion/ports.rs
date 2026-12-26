@@ -37,6 +37,7 @@ pub trait RemovalMatching<Tx: Send>: Send + Sync {
 
 /// Durable job storage. Each claim owns exactly one batch.
 pub trait DeletionJobs<Tx: Send>: Send + Sync {
+    fn any(&self) -> impl Future<Output = Result<bool, StorageError>> + Send;
     fn create(
         &self,
         tx: &mut Tx,

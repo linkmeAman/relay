@@ -24,6 +24,7 @@ pub enum ApiError {
     TokenReused,
     EmailNotVerified,
     MatchingUnavailable,
+    DeletionUnavailable,
     NotFound,
     HandleTaken,
     DeviceLimit,
@@ -64,6 +65,7 @@ impl ApiError {
             Self::TokenReused => "token_reused",
             Self::EmailNotVerified => "email_not_verified",
             Self::MatchingUnavailable => "matching_unavailable",
+            Self::DeletionUnavailable => "deletion_unavailable",
             Self::NotFound => "not_found",
             Self::HandleTaken => "handle_taken",
             Self::DeviceLimit => "device_limit",
@@ -81,7 +83,9 @@ impl ApiError {
             Self::InvalidCredentials | Self::Unauthorized | Self::TokenReused => {
                 StatusCode::UNAUTHORIZED
             }
-            Self::EmailNotVerified | Self::MatchingUnavailable => StatusCode::FORBIDDEN,
+            Self::EmailNotVerified | Self::MatchingUnavailable | Self::DeletionUnavailable => {
+                StatusCode::FORBIDDEN
+            }
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::HandleTaken | Self::DeviceLimit | Self::Stale => StatusCode::CONFLICT,
             Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
@@ -100,6 +104,7 @@ impl ApiError {
             Self::TokenReused => "token reused",
             Self::EmailNotVerified => "email not verified",
             Self::MatchingUnavailable => "matching unavailable",
+            Self::DeletionUnavailable => "deletion unavailable",
             Self::NotFound => "not found",
             Self::HandleTaken => "handle taken",
             Self::DeviceLimit => "device limit",

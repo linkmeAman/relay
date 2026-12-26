@@ -269,7 +269,7 @@ async fn confirm_read(
     let hello = sender
         .send_sync_hello(SyncHello {
             cursor: state.event_cursor.unwrap_or(EventSeq(0)),
-            whole_author_parked: None,
+            whole_author_parked: Some(true),
         })
         .await?;
     let head = loop {
@@ -741,6 +741,9 @@ mod tests {
         };
         let frame: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(frame["type"], frame_type);
+        if frame_type == "sync.hello" {
+            assert_eq!(frame["payload"]["whole_author_parked"], true);
+        }
         frame
     }
 

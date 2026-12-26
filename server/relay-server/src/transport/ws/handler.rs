@@ -100,6 +100,7 @@ pub struct WsHandler<M, S, R, W> {
     poll_behind: bool,
     poll_metrics: Arc<dyn SafetyPollMetrics>,
     closing: bool,
+    require_whole_author_parked: bool,
 }
 
 /// Result of reading and queueing one page of the event log.
@@ -150,7 +151,13 @@ where
             poll_behind: false,
             poll_metrics: Arc::new(NoopSafetyPollMetrics),
             closing: false,
+            require_whole_author_parked: false,
         }
+    }
+
+    pub(super) fn with_deletion_gate(mut self, required: bool) -> Self {
+        self.require_whole_author_parked = required;
+        self
     }
 
     pub(super) fn with_poll_metrics(mut self, metrics: Arc<dyn SafetyPollMetrics>) -> Self {
@@ -267,6 +274,18 @@ where
                 "invalid sync.hello payload",
             )?));
         };
+
+        if self.require_whole_author_parked && hello.whole_author_parked != Some(true) {
+            let err = error_frame(
+                request_id,
+                ErrorCode::UnsupportedVersion,
+                "unsupported protocol version",
+            )?;
+            self.handle
+                .trigger_protocol_close(err, CloseCode::ProtocolViolation);
+            self.closing = true;
+            return Ok(None);
+        }
 
         // This hello replaces the stream an owed page belonged to and pages the log itself;
         // wakes published from here on stay unseen in `wake_rx`.
@@ -1334,6 +1353,10 @@ mod tests {
         }
 
         fn start_with(block_close: bool) -> Self {
+            Self::start_with_gate(block_close, false)
+        }
+
+        fn start_with_gate(block_close: bool, gate: bool) -> Self {
             let identity = ConnectionIdentity {
                 user_id: UserId(Uuid::from_u128(1)),
                 // The device ID gives this harness a 7-second poll phase.
@@ -1374,6 +1397,7 @@ mod tests {
                 move |handle| {
                     WsHandler::new(identity, m, s, r, w, SendLimiter::default(), handle)
                         .with_poll_metrics(poll_sink)
+                        .with_deletion_gate(gate)
                 },
                 drain.clone(),
             );
@@ -1782,6 +1806,25 @@ mod tests {
         h.send_json(hello).await;
         assert_eq!(h.recv_json().await, answer);
         h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn deletion_gate_rejects_old_hello_and_accepts_capable_hello() {
+        let mut old = Harness::start_with_gate(false, true);
+        old.sync
+            .push_event(msg_event(old.identity.user_id, 1, 10, 101, 1));
+        old.send_json(json!({"version": 1, "type": "sync.hello", "request_id": Uuid::now_v7(), "payload": {"cursor": 0}})).await;
+        assert_eq!(
+            old.recv_json().await["payload"]["code"],
+            "unsupported_version"
+        );
+        assert_eq!(old.recv_close().await, Some(4003));
+        old.shutdown().await;
+
+        let mut capable = Harness::start_with_gate(false, true);
+        capable.send_json(json!({"version": 1, "type": "sync.hello", "request_id": Uuid::now_v7(), "payload": {"cursor": 0, "whole_author_parked": true}})).await;
+        assert_eq!(capable.recv_json().await["type"], "sync.caught_up");
+        capable.shutdown().await;
     }
 
     #[tokio::test]

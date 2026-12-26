@@ -442,7 +442,7 @@ async fn exports_outbox_signals_content_types_alerts_and_sec_001_hygiene() {
         .filter_map(|line| line.trim().strip_prefix("expr:"))
         .map(str::trim)
         .collect();
-    assert_eq!(exprs.len(), 3, "expected 3 alert rules in alerts.yml");
+    assert_eq!(exprs.len(), 6, "expected 6 alert rules in alerts.yml");
     for expr in exprs {
         let metric_name = expr
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))

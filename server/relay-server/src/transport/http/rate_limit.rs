@@ -99,6 +99,7 @@ pub struct HttpRateLimits {
     registration: WindowLimiter<PeerIp>,
     ws_connect: WindowLimiter<PeerIp>,
     contact_stops: WindowLimiter<relay_domain::UserId>,
+    deletion: WindowLimiter<relay_domain::UserId>,
     matching_status: WindowLimiter<relay_domain::UserId>,
     taste_reads: WindowLimiter<relay_domain::UserId>,
     taste_changes: WindowLimiter<relay_domain::UserId>,
@@ -136,6 +137,11 @@ impl HttpRateLimits {
             login: LoginLimiter::new(login, MAX_TRACKED_KEYS, now.clone()),
             registration: WindowLimiter::new(registration, MAX_TRACKED_KEYS, now.clone()),
             ws_connect: WindowLimiter::new(ws_connect, MAX_TRACKED_KEYS, now.clone()),
+            deletion: WindowLimiter::new(
+                Window::new(5, Duration::from_secs(900)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
             contact_stops: WindowLimiter::new(
                 Window::new(30, Duration::from_secs(60)),
                 MAX_TRACKED_KEYS,
@@ -215,6 +221,11 @@ impl HttpRateLimits {
     /// Counts one registration request from `peer` (`SEC-019`).
     pub fn check_registration(&self, peer: PeerIp) -> Result<(), ApiError> {
         self.registration.check(peer).map_err(limited)
+    }
+
+    /// Counts an account deletion attempt.
+    pub fn check_deletion(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.deletion.check(user).map_err(limited)
     }
 
     /// Counts a block or unblock request for the authenticated caller.

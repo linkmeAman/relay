@@ -344,13 +344,23 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
         Arc::new(SyncService::new(uow, PgSyncRepository)),
         Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone()))),
         Arc::clone(&wake_bus),
-        registry,
+        registry.clone(),
         cancel.clone(),
     );
-    let router = http::router_with_chat(
-        AppState::new(Arc::clone(&auth)),
-        Arc::clone(&conversations),
-        ws_state.clone(),
+    let state = AppState::new(Arc::clone(&auth));
+    let deletion = Arc::new(relay_server::modules::deletion::AccountDeletionService {
+        auth: auth.clone(),
+        uow: PgUnitOfWork::new(pool.clone()),
+        users: PgUserRepository::new(pool.clone()),
+        jobs: postgres::deletion_jobs::PgDeletionJobs(pool.clone()),
+        kicker: RegistryKicker::new(registry),
+        wake: Arc::new(tokio::sync::Notify::new()),
+    });
+    let router = http::apply_matching_gate(
+        http::router_with_chat(state.clone(), Arc::clone(&conversations), ws_state.clone()).merge(
+            http::account_deletion_router(state.clone(), deletion, false),
+        ),
+        state,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -452,6 +462,7 @@ async fn authz_matrix_conversation_membership_per_operation_authorization_per_op
         ("GET", history_path.as_str(), ""),
         ("GET", single_path.as_str(), ""),
         ("GET", "/v1/devices", ""),
+        ("POST", "/v1/me/deletion", "{}"),
         ("DELETE", &format!("/v1/devices/{}", alice_spare.0), ""),
     ];
     for (case, token) in [
