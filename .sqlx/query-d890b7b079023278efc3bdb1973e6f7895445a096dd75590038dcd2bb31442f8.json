@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM taste_adult_answers\n             WHERE user_id = $1\n               AND answer = 'confirmed'\n               AND NOT EXISTS (\n                   SELECT 1 FROM taste_memberships WHERE user_id = $1\n               )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d890b7b079023278efc3bdb1973e6f7895445a096dd75590038dcd2bb31442f8"
+}

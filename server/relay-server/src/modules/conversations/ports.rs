@@ -293,3 +293,33 @@ pub trait RemainingNotices<Tx: Send>: Send + Sync {
         user: UserId,
     ) -> impl Future<Output = Result<bool, crate::modules::uow::StorageError>> + Send;
 }
+
+/// Conversations-owned removal and verification of contact stops during account deletion (`ADR-062`, `ADR-063`, `ARC-022`).
+pub trait ContactStopRemoval<Tx: Send>: Send + Sync {
+    /// Deletes every stop made by or against `user` inside the caller's open transaction,
+    /// returning the number of rows removed.
+    ///
+    /// Emits no `contact.changed` events: the account is gone (tombstoned, credentials/sessions
+    /// removed) and peers only observe that stops involving the deleted user no longer apply.
+    ///
+    /// Caller lock contract (`ADR-062`, `ADR-063`): the caller MUST already hold inside `tx`
+    /// 1. the shared eligibility barrier (`EligibilityBarrier::lock_shared`), and
+    /// 2. `users(user)` `FOR NO KEY UPDATE` (acquired before any `contact_stops` write).
+    ///
+    /// Do NOT take a pair lock and do NOT lock the other person's `users` row; rows are
+    /// locked and deleted in `(from_user, to_user, reason)` primary key order so concurrent
+    /// deletions cannot cycle.
+    fn remove_stops_of(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<u64, StorageError>> + Send;
+
+    /// Counts remaining `contact_stops` rows made by or against `user` inside the caller's
+    /// closing deletion transaction (`ADR-062`).
+    fn stops_left(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<i64, StorageError>> + Send;
+}

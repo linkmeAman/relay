@@ -6,7 +6,7 @@ use crate::{
     modules::{
         conversations::{
             BlockedPeopleReader, BlockedPerson, BlockedPersonCursor, ContactStop,
-            ContactStopReason, ContactStopRepository, ReceiptPositions,
+            ContactStopReason, ContactStopRemoval, ContactStopRepository, ReceiptPositions,
         },
         uow::{EligibilityBarrier, StorageError},
     },
@@ -254,6 +254,44 @@ impl BlockedPeopleReader<PgTx> for PgConversationRepository {
                 created_at: row.created_at,
             })
             .collect())
+    }
+}
+
+impl ContactStopRemoval<PgTx> for PgConversationRepository {
+    async fn remove_stops_of(&self, tx: &mut PgTx, user: UserId) -> Result<u64, StorageError> {
+        // Lock in primary key order before deleting so concurrent deletions of two users
+        // sharing stops acquire row locks in the same order without cycling.
+        let res = sqlx::query!(
+            "WITH target AS MATERIALIZED (
+                SELECT from_user, to_user, reason
+                FROM contact_stops
+                WHERE from_user = $1 OR to_user = $1
+                ORDER BY from_user, to_user, reason
+                FOR UPDATE
+            )
+            DELETE FROM contact_stops cs
+            USING target t
+            WHERE cs.from_user = t.from_user
+              AND cs.to_user = t.to_user
+              AND cs.reason = t.reason",
+            user.0,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.remove_stops_of"))?;
+        Ok(res.rows_affected())
+    }
+
+    async fn stops_left(&self, tx: &mut PgTx, user: UserId) -> Result<i64, StorageError> {
+        sqlx::query_scalar!(
+            "SELECT count(*) AS \"count!\"
+             FROM contact_stops
+             WHERE from_user = $1 OR to_user = $1",
+            user.0,
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.stops_left"))
     }
 }
 

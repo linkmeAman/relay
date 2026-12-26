@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_introductions (id, round_number, user_a, user_b, membership_a, membership_b, created_at, closes_at)\n         VALUES ($1, 1, $2, $3, $4, $5, now(), now() + interval '144 hours'),\n                ($6, 1, $7, $8, $9, $10, now(), now() + interval '144 hours') /* removal intros */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "094ebaf210b0ccd6470a3498fa5c656d406b683138ce37273d5049ea80daf185"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_waits (membership_id, rounds) VALUES ($1, 2), ($2, 1) /* removal waits */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4bcfd127a7c4fc9db7c6d79d0107d2b2c4d9096c4543f35c4178b1cc5a9ee82d"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM taste_waits\n             WHERE membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bd5d60fe1b74c75e8a1d8c692391cf1354a4d4e2c1911c93c7dd30a2d715c16c"
+}

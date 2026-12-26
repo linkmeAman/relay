@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_rounds (number, seed, engine_version, trial, state, fence, created_at, completed_at, closes_at) VALUES (1, 1, 'test', false, 'completed', 0, now(), now(), now() + interval '144 hours')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "2c16599aea9fe93d8de91a13156f274b86f27b392d5658b4baf00ad20f474713"
+}

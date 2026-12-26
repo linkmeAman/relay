@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT nickname, city, language, intent, humour_tags FROM taste_memberships WHERE id = $1 /* scrubbed */",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "nickname",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "nickname"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "city",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "city"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "language",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "language"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "intent",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "intent"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "humour_tags",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "taste_memberships",
+            "name": "humour_tags"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "be79ead0547046c404b15c82a39a3f1db84ded2f4a8243b15c0310f090bd145a"
+}

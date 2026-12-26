@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM taste_round_snapshot\n             WHERE membership_id IN (SELECT id FROM taste_memberships WHERE user_id = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7029d62f7fa1f54c40ff49b09ad2bf9f7ebd1c4ca3f3bb8a7f94f44b6e955b2c"
+}

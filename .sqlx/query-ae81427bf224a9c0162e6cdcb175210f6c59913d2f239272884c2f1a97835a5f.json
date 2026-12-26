@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE taste_introductions SET round_number = 3 WHERE id = $1 /* move bc to round 3 */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae81427bf224a9c0162e6cdcb175210f6c59913d2f239272884c2f1a97835a5f"
+}

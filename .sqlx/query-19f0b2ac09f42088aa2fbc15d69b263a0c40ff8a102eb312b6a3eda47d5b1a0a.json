@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE taste_memberships SET introductions_enabled = true WHERE id = $1 /* own eligibility */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "19f0b2ac09f42088aa2fbc15d69b263a0c40ff8a102eb312b6a3eda47d5b1a0a"
+}

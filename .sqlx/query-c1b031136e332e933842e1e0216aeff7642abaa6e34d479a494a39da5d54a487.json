@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO conversation_counters (conversation_id, last_sequence) VALUES ($1, 1) /* removal counter */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c1b031136e332e933842e1e0216aeff7642abaa6e34d479a494a39da5d54a487"
+}

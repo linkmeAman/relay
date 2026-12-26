@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET deleted_at = NULL, email = 'restored@example.test', password_hash = 'hash' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0599146d005a519c41e93f74085467be3b63cb46e03ad901eeb4fa883b918d9c"
+}

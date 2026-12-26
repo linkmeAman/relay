@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO messages (id, conversation_id, sender_id, sender_device_id, client_message_id, sequence_number, content_type, body)\n         VALUES ($1, $2, $3, $4, $5, 1, 'text/plain', '\\x6869') /* removal msg */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fc4c715bd974c9463b9eead65c25bf22b55f79ae37d71616736643db62c278ef"
+}

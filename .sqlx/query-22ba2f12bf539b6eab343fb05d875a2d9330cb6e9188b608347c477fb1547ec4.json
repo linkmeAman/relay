@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE taste_introductions SET created_at = now() - interval '145 hours', closes_at = now() - interval '1 hour' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "22ba2f12bf539b6eab343fb05d875a2d9330cb6e9188b608347c477fb1547ec4"
+}

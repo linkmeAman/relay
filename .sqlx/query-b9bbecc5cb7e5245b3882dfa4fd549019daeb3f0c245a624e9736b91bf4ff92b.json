@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_answers (membership_id, card_id, answer, tone, answered_at)\n         VALUES ($1, $3, 'pass', NULL, now()), ($2, $3, 'like', 'so_me', now()) /* interrupt answers */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b9bbecc5cb7e5245b3882dfa4fd549019daeb3f0c245a624e9736b91bf4ff92b"
+}

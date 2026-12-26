@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_memberships\n            (id, user_id, nickname, city, language, intent, humour_tags, consent_version, consented_at, introductions_enabled, paused, generation, joined_at, left_at)\n         VALUES ($1, $4, 'AliceOld', 'NYC', 'en', 'open', ARRAY[]::text[], '1', now() - interval '3 days', true, false, 1, now() - interval '3 days', now() - interval '2 hours'),\n                ($2, $5, 'BobOld', 'NYC', 'en', 'open', ARRAY[]::text[], '1', now() - interval '2 days', true, false, 1, now() - interval '2 days', now() - interval '1 hour'),\n                ($3, $4, 'AliceNew', 'NYC', 'en', 'open', ARRAY['dry'], '1', now(), true, false, 0, now(), NULL) /* interrupt & rejoin */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5731407eaf6354f5def4d59a090c25fc5f5450706f54ed8bddc951c55f845e6e"
+}

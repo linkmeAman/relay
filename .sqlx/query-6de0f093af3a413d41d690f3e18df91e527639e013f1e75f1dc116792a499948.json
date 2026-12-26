@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET deleted_at = now(), email = NULL, password_hash = NULL WHERE id = $1 /* caller */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6de0f093af3a413d41d690f3e18df91e527639e013f1e75f1dc116792a499948"
+}

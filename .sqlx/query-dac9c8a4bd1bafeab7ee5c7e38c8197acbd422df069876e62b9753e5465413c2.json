@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_answer_revisions (membership_id, card_id, device_id, revision)\n         VALUES ($1, $2, $3, 1) /* cleanup rev */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dac9c8a4bd1bafeab7ee5c7e38c8197acbd422df069876e62b9753e5465413c2"
+}

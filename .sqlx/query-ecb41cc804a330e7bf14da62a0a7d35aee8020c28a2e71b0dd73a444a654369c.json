@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_adult_answers (user_id, answer, answered_at) VALUES ($1, 'confirmed', now()) /* barrier adult */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ecb41cc804a330e7bf14da62a0a7d35aee8020c28a2e71b0dd73a444a654369c"
+}

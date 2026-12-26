@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_memberships\n            (id, user_id, nickname, city, language, intent, humour_tags, consent_version, consented_at, introductions_enabled, paused, generation, joined_at)\n         VALUES ($1, $3, 'A', 'NYC', 'en', 'open', ARRAY[]::text[], '1', now(), true, false, 0, now()),\n                ($2, $4, 'B', 'NYC', 'en', 'open', ARRAY[]::text[], '1', now(), true, false, 0, now()) /* race memberships */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "30ee08b91a8fd6359ae621927d50e77a0de8d0f0b05a78e56eb7322cd553e4b6"
+}

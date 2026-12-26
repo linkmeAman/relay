@@ -1,7 +1,8 @@
 //! Application service that creates and removes contact stops (ADR-063, ARC-019).
 use super::{
     BlockedPeoplePage, BlockedPeopleReader, BlockedPersonCursor, ContactStop, ContactStopReason,
-    ContactStopRepository, ConversationRepository, ConversationsError, DirectKey, ReceiptPositions,
+    ContactStopRemoval, ContactStopRepository, ConversationRepository, ConversationsError,
+    DirectKey, ReceiptPositions,
 };
 use crate::infrastructure::outbox::{OutboxRow, OutboxWriter, Topic, WakePayload};
 use crate::modules::{
@@ -224,5 +225,39 @@ where
             positions,
             chat: chat.map(|chat| chat.id),
         })
+    }
+}
+
+impl<U, R, US, S, O> ContactStopsService<U, R, US, S, O>
+where
+    U: UnitOfWork,
+    R: ContactStopRemoval<U::Tx>,
+{
+    /// Deletes every stop made by or against `user` inside the caller's open transaction,
+    /// returning how many rows were removed (`ADR-062`, `ADR-063`).
+    ///
+    /// Emits no `contact.changed` events because the account is gone (tombstoned, with
+    /// credentials and sessions removed); peers simply stop seeing the deleted user's stops.
+    ///
+    /// Caller lock contract: the caller MUST already hold inside `tx` the shared eligibility
+    /// barrier (`EligibilityBarrier::lock_shared`) and `users(user)` `FOR NO KEY UPDATE` (before
+    /// deleting devices). Takes no pair lock, does not lock the other user's row, and deletes
+    /// rows in `(from_user, to_user, reason)` primary key order.
+    pub async fn remove_stops_of(
+        &self,
+        tx: &mut U::Tx,
+        user: UserId,
+    ) -> Result<u64, ConversationsError> {
+        Ok(self.repo.remove_stops_of(tx, user).await?)
+    }
+
+    /// Counts remaining `contact_stops` rows made by or against `user` inside the closing
+    /// deletion verification transaction (`ADR-062`).
+    pub async fn stops_left(
+        &self,
+        tx: &mut U::Tx,
+        user: UserId,
+    ) -> Result<i64, ConversationsError> {
+        Ok(self.repo.stops_left(tx, user).await?)
     }
 }

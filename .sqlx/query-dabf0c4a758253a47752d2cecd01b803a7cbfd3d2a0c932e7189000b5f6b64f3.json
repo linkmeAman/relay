@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE taste_rounds SET state = 'completed', completed_at = now() WHERE number = 2 /* finish reserved */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "dabf0c4a758253a47752d2cecd01b803a7cbfd3d2a0c932e7189000b5f6b64f3"
+}

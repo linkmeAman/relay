@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (\n            (SELECT count(*) FROM taste_introduction_sides WHERE introduction_id = $1)\n            + (SELECT count(*) FROM taste_introduction_scores WHERE introduction_id = $1)\n            + (SELECT count(*) FROM taste_introduction_likes WHERE introduction_id = $1)\n         ) AS \"count!\" /* pair history stripped */",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d3387bff6b3e01661419017350588fa90620fbdc04e2b9a142c63a217557415f"
+}

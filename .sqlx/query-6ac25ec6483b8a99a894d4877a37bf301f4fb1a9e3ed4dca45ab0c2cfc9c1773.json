@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_matches (user_a, user_b, conversation_id, created_at) SELECT $1, $2, $3, clock_timestamp() FROM taste_introductions WHERE id = $4 AND closes_at > clock_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6ac25ec6483b8a99a894d4877a37bf301f4fb1a9e3ed4dca45ab0c2cfc9c1773"
+}

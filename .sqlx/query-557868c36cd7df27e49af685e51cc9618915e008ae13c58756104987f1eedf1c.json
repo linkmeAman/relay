@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE taste_memberships SET paused = true WHERE id = $1 /* own eligibility */",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "557868c36cd7df27e49af685e51cc9618915e008ae13c58756104987f1eedf1c"
+}
