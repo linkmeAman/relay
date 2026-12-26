@@ -1,9 +1,11 @@
 //! Conversation ownership and application service.
+mod contact_stops;
 mod error;
 mod model;
 mod ports;
 mod service;
 
+pub use contact_stops::ContactStopsService;
 pub use error::{ConversationsError, CreateDirectError};
 pub use model::{Conversation, ConversationKind, ConversationSummary, DirectKey};
 pub use ports::ConversationRepository;
@@ -14,5 +16,6 @@ pub use model::{ConversationCursor, ConversationPage};
 pub use ports::{
     AdvancingMember, ContactStop, ContactStopReason, ContactStopRepository, ConversationApi,
     ConversationDeliveryRepository, ConversationListing, ConversationReadRepository,
+    ReceiptPositions,
 };
 pub use service::ConversationHttpService;

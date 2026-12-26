@@ -165,6 +165,13 @@ pub struct ContactStop {
     pub frozen_read_sequence: Option<SequenceNumber>,
 }
 
+/// One member's true receipt positions, read from the locked member row (`ADR-063`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiptPositions {
+    pub delivered: SequenceNumber,
+    pub read: SequenceNumber,
+}
+
 /// Conversations-owned pair locking and contact-stop storage (`ADR-063`, `ARC-022`, `BE-035`).
 pub trait ContactStopRepository<Tx: Send>: Send + Sync {
     /// Transaction-scoped pair lock from sorted IDs in a dedicated advisory namespace.
@@ -174,6 +181,23 @@ pub trait ContactStopRepository<Tx: Send>: Send + Sync {
         a: UserId,
         b: UserId,
     ) -> impl Future<Output = Result<(), StorageError>> + Send;
+
+    /// Locks the chat counter without changing it, as a send does. The caller holds
+    /// `lock_pair` and both user rows.
+    fn lock_chat_counter(
+        &self,
+        tx: &mut Tx,
+        conversation_id: ConversationId,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
+
+    /// Locks `creator`'s member row, where stops and receipts meet, and returns both positions
+    /// from that one row version. The caller already holds the chat counter.
+    fn lock_receipt_positions(
+        &self,
+        tx: &mut Tx,
+        conversation_id: ConversationId,
+        creator: UserId,
+    ) -> impl Future<Output = Result<ReceiptPositions, StorageError>> + Send;
 
     /// Every stop between `a` and `b` in either direction. Decisions require the pair
     /// lock for sends, stops, new chats and matches. For `sync.ack` and
@@ -199,7 +223,9 @@ pub trait ContactStopRepository<Tx: Send>: Send + Sync {
 
     /// Removes this exact stop, returning whether a row was removed. The caller must
     /// hold `lock_pair` for these users in the same transaction because insertions
-    /// copy frozen positions from an earlier stop.
+    /// copy frozen positions from an earlier stop. It also holds the user rows, the chat
+    /// counter and the creator's member row, taken in that order (`ADR-063`): removing a
+    /// stop takes the same locks as creating one.
     fn remove_stop(
         &self,
         tx: &mut Tx,
