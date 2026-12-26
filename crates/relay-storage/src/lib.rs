@@ -71,12 +71,13 @@ fn open_error(error: rusqlite::Error) -> StorageError {
 }
 
 /// Forward-only embedded migrations; step `n` moves `user_version` to `n + 1` (CE-023).
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_read_state.sql"),
     include_str!("../migrations/0003_receipt_cursors.sql"),
     include_str!("../migrations/0004_drafts.sql"),
     include_str!("../migrations/0005_conversation_created_at.sql"),
+    include_str!("../migrations/0006_contact_state.sql"),
 ];
 
 /// The newest `user_version` this build can open (CE-024).
@@ -128,6 +129,18 @@ pub struct ConversationRow {
     /// Cursors the server reported with this summary; empty on rows read back from the
     /// store, where [`Store::receipt_cursors`] returns the confirmed values.
     pub reported: ReportedCursors,
+    /// Contact state reported by the server, if available.
+    pub contact_state: Option<ContactState>,
+}
+/// The signed-in user's contact controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContactState {
+    /// This user blocked the peer.
+    pub blocked_by_me: bool,
+    /// This user ended the contact.
+    pub ended_by_me: bool,
+    /// The server currently permits blocking.
+    pub can_block: bool,
 }
 /// Optional receipt cursors of one server summary. `None` means the server did not
 /// report the cursor, so the stored value stays as it is (ADR-053 §2).
@@ -256,6 +269,8 @@ pub struct ConversationOverview {
     /// Unsent text, cut like `preview`, when the row shows it in place of `preview`: nothing
     /// is unread and the newest item is not a failed send. Otherwise `None` (ADR-061).
     pub draft_preview: Option<String>,
+    /// Stored contact controls, if known.
+    pub contact_state: Option<ContactState>,
 }
 impl fmt::Debug for ConversationOverview {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -267,6 +282,7 @@ impl fmt::Debug for ConversationOverview {
             .field("kind", &self.kind)
             .field("state", &self.state)
             .field("unread_count", &self.unread_count)
+            .field("contact_state", &self.contact_state)
             .finish_non_exhaustive()
     }
 }
@@ -355,6 +371,18 @@ fn invalid_text(column: usize) -> rusqlite::Error {
             "invalid stored value",
         )),
     )
+}
+
+fn decode_contact(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<ContactState>> {
+    let blocked: Option<bool> = row.get(column)?;
+    Ok(match blocked {
+        Some(blocked_by_me) => Some(ContactState {
+            blocked_by_me,
+            ended_by_me: row.get(column + 1)?,
+            can_block: row.get(column + 2)?,
+        }),
+        None => None,
+    })
 }
 
 fn decode_sequence(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
@@ -469,7 +497,7 @@ impl Store {
     }
     /// All conversation rows, newest activity first.
     pub fn conversations(&self) -> Result<Vec<ConversationRow>, StorageError> {
-        let mut s = self.conn.prepare("SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at FROM conversations ORDER BY last_activity DESC, id")?;
+        let mut s = self.conn.prepare("SELECT id, peer_user_id, peer_handle, last_sequence, last_activity, created_at, blocked_by_me, ended_by_me, can_block FROM conversations ORDER BY last_activity DESC, id")?;
         let rows = s.query_map([], |r| {
             Ok(ConversationRow {
                 id: decode_id(r, 0)?,
@@ -479,6 +507,7 @@ impl Store {
                 last_activity: r.get(4)?,
                 created_at: r.get(5)?,
                 reported: ReportedCursors::default(),
+                contact_state: decode_contact(r, 6)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -543,7 +572,7 @@ impl Store {
         let mut s = self.conn.prepare(
             "SELECT c.id, c.peer_user_id, c.peer_handle, c.last_sequence, c.last_activity, c.last_read_sequence, \
              p.body, p.status, m.id, m.body, m.sender_id, m.parked, \
-             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence, c.created_at, d.body \
+             (SELECT count(*) FROM (SELECT 1 FROM messages u WHERE u.conversation_id = c.id AND u.sender_id != ?1 AND u.sequence_number > c.last_read_sequence LIMIT ?3)), c.peer_delivered_sequence, c.peer_read_sequence, c.created_at, d.body, c.blocked_by_me, c.ended_by_me, c.can_block \
              FROM conversations c \
              LEFT JOIN pending_sends p ON p.rowid = (SELECT rowid FROM pending_sends WHERE conversation_id = c.id ORDER BY rowid DESC LIMIT 1) \
              LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages WHERE conversation_id = c.id ORDER BY sequence_number DESC LIMIT 1) \
@@ -569,6 +598,7 @@ impl Store {
                     last_activity: r.get(4)?,
                     created_at: r.get(15)?,
                     reported: ReportedCursors::default(),
+                    contact_state: decode_contact(r, 17)?,
                 };
                 let pending: Option<Vec<u8>> = r.get(6)?;
                 let confirmed: Option<String> = r.get(8)?;
@@ -597,7 +627,11 @@ impl Store {
                 };
                 let unread_count = r.get(12)?;
                 // The one place that chooses the line of a row (ADR-061, "Chat list").
-                let draft: Option<Vec<u8>> = if state == PreviewState::Failed || unread_count > 0 {
+                let contact_state = conversation.contact_state;
+                let draft: Option<Vec<u8>> = if state == PreviewState::Failed
+                    || unread_count > 0
+                    || contact_state.is_some_and(|s| s.blocked_by_me)
+                {
                     None
                 } else {
                     r.get(16)?
@@ -612,6 +646,7 @@ impl Store {
                     state,
                     unread_count,
                     draft_preview: draft.as_deref().map(preview_text),
+                    contact_state,
                 })
             },
         )?;
@@ -954,6 +989,50 @@ impl Store {
             conversations: committed,
         })
     }
+    /// Advances the event cursor and marks a known conversation for a summary fetch.
+    pub fn mark_contact_changed(
+        &mut self,
+        id: ConversationId,
+        cursor: EventSeq,
+    ) -> Result<(), StorageError> {
+        let cursor = encode_sequence(cursor.0)?;
+        let tx = self.conn.transaction()?;
+        let receipts_current = receipts_applied(&tx)?;
+        tx.execute(
+            "UPDATE conversations SET contact_wanted = contact_wanted + 1 WHERE id = ?1",
+            [id.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE sync_state SET event_cursor = max(event_cursor, ?1) WHERE id = 1",
+            [cursor],
+        )?;
+        if receipts_current {
+            set_receipts_applied(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    /// Due conversation ids and the mark to pass back after fetching, ordered by id.
+    pub fn due_contact_summaries(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(ConversationId, i64)>, StorageError> {
+        let mut s = self.conn.prepare("SELECT id, contact_wanted FROM conversations WHERE contact_wanted > contact_done ORDER BY id LIMIT ?1")?;
+        let rows = s.query_map([limit], |r| Ok((decode_id(r, 0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+    /// Applies a fetched summary and completes only the mark read before its fetch.
+    pub fn apply_contact_summary(
+        &mut self,
+        summary: &ConversationRow,
+        mark: i64,
+    ) -> Result<(), StorageError> {
+        let tx = self.conn.transaction()?;
+        upsert_conversation(&tx, summary)?;
+        tx.execute("UPDATE conversations SET contact_done = max(contact_done, min(?2, contact_wanted)) WHERE id = ?1", params![summary.id.to_string(), mark])?;
+        tx.commit()?;
+        Ok(())
+    }
     /// Replaces conversations and messages with a snapshot, keeping pending sends and drafts.
     pub fn reset_snapshot(
         &mut self,
@@ -978,6 +1057,16 @@ impl Store {
             s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<_, _>>()?
         };
+        let mut contacts: HashMap<String, StoredContact> = {
+            let mut s = tx.prepare("SELECT id, blocked_by_me, ended_by_me, can_block, contact_wanted, contact_done FROM conversations")?;
+            s.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
+                ))
+            })?
+            .collect::<Result<_, _>>()?
+        };
         tx.execute("DELETE FROM messages", [])?;
         tx.execute("DELETE FROM conversations", [])?;
         for conversation in &snapshot.conversations {
@@ -986,6 +1075,9 @@ impl Store {
             // row written here, not on the state from before the reset.
             let id = conversation.id.to_string();
             let written = reset_cursors(&tx, conversation, known.get(&id))?;
+            if let Some((blocked, ended, can_block, wanted, done)) = contacts.remove(&id) {
+                tx.execute("UPDATE conversations SET blocked_by_me = coalesce(blocked_by_me, ?2), ended_by_me = coalesce(ended_by_me, ?3), can_block = coalesce(can_block, ?4), contact_wanted = ?5, contact_done = ?6 WHERE id = ?1", params![id, blocked, ended, can_block, wanted, done])?;
+            }
             if let Some(start) = starts.get(&id) {
                 tx.execute(
                     "UPDATE conversations SET created_at = coalesce(created_at, ?2) WHERE id = ?1",
@@ -1031,6 +1123,8 @@ impl Store {
 }
 /// The local read cursor, then the synced read, peer delivery and peer read cursors.
 type StoredCursors = [i64; 4];
+/// The three optional contact flags and the wanted and completed fetch marks.
+type StoredContact = (Option<bool>, Option<bool>, Option<bool>, i64, i64);
 
 /// A reported cursor as a SQL value. One too large for SQLite is cut to the largest value
 /// it has; every statement then limits it to `last_sequence`.
@@ -1060,11 +1154,12 @@ fn set_receipts_applied(conn: &Connection) -> Result<(), StorageError> {
 /// replaces a known one.
 fn upsert_conversation(conn: &Connection, c: &ConversationRow) -> Result<(), StorageError> {
     conn.execute(
-        "INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity, last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, coalesce(min(?6, ?4), 0), coalesce(min(?6, ?4), 0), coalesce(min(?7, ?4), 0), coalesce(min(?8, ?4), 0), ?9) \
+        "INSERT INTO conversations (id, peer_user_id, peer_handle, last_sequence, last_activity, last_read_sequence, synced_read_sequence, peer_delivered_sequence, peer_read_sequence, created_at, blocked_by_me, ended_by_me, can_block) \
+         VALUES (?1, ?2, ?3, ?4, ?5, coalesce(min(?6, ?4), 0), coalesce(min(?6, ?4), 0), coalesce(min(?7, ?4), 0), coalesce(min(?8, ?4), 0), ?9, ?10, ?11, ?12) \
          ON CONFLICT(id) DO UPDATE SET peer_user_id=excluded.peer_user_id, peer_handle=excluded.peer_handle, \
          last_sequence=max(last_sequence, excluded.last_sequence), last_activity=max(last_activity, excluded.last_activity), \
          created_at=coalesce(excluded.created_at, created_at), \
+         blocked_by_me=coalesce(excluded.blocked_by_me, blocked_by_me), ended_by_me=coalesce(excluded.ended_by_me, ended_by_me), can_block=coalesce(excluded.can_block, can_block), \
          last_read_sequence=max(last_read_sequence, coalesce(min(?6, max(last_sequence, excluded.last_sequence)), 0)), \
          synced_read_sequence=max(synced_read_sequence, coalesce(min(?6, max(last_sequence, excluded.last_sequence)), 0)), \
          peer_delivered_sequence=max(peer_delivered_sequence, coalesce(min(?7, max(last_sequence, excluded.last_sequence)), 0)), \
@@ -1079,6 +1174,9 @@ fn upsert_conversation(conn: &Connection, c: &ConversationRow) -> Result<(), Sto
             reported_cursor(c.reported.peer_delivered_sequence),
             reported_cursor(c.reported.peer_read_sequence),
             c.created_at,
+            c.contact_state.map(|s| s.blocked_by_me),
+            c.contact_state.map(|s| s.ended_by_me),
+            c.contact_state.map(|s| s.can_block),
         ],
     )?;
     Ok(())

@@ -129,6 +129,7 @@ fn conversation_row(summary: ConversationSummary) -> ConversationRow {
             peer_delivered_sequence: summary.peer_delivered_sequence,
             peer_read_sequence: summary.peer_read_sequence,
         },
+        contact_state: None,
     }
 }
 
@@ -523,6 +524,7 @@ mod tests {
             last_activity: "2026-12-26T00:00:00Z".into(),
             reported: ReportedCursors::default(),
             created_at: None,
+            contact_state: None,
         };
         store
             .run(move |s| s.upsert_conversation(&known))

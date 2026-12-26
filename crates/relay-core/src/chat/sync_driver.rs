@@ -2705,6 +2705,7 @@ mod tests {
                     last_activity: "2026-12-09T00:00:00Z".into(),
                     created_at: None,
                     reported: relay_storage::ReportedCursors::default(),
+                    contact_state: None,
                 })
                 .unwrap();
             for &(id, body) in pending_ids {
@@ -3643,6 +3644,7 @@ mod tests {
                     last_activity: "2026-12-09T00:00:00Z".into(),
                     created_at: None,
                     reported: ReportedCursors::default(),
+                    contact_state: None,
                 })
             })
             .await

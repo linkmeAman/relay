@@ -751,6 +751,7 @@ mod tests {
                 last_activity: "2026-12-09T00:00:00Z".into(),
                 created_at: Some("2026-05-03T08:00:00Z".into()),
                 reported: relay_core::ReportedCursors::default(),
+                contact_state: None,
             },
             last_read_sequence: SequenceNumber(4),
             peer_delivered_sequence: SequenceNumber(6),
@@ -760,6 +761,7 @@ mod tests {
             state: PreviewState::Pending,
             unread_count: 3,
             draft_preview: Some("draft".into()),
+            contact_state: None,
         };
         let dto: ChatSummary = overview.clone().into();
         assert_eq!((dto.id.as_str(), dto.peer_user_id.as_str()), (ID, OTHER));

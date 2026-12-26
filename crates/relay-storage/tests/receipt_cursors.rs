@@ -56,6 +56,7 @@ fn row(last_sequence: u64, (read, delivered, peer_read): Report) -> Conversation
             peer_delivered_sequence: delivered.map(SequenceNumber),
             peer_read_sequence: peer_read.map(SequenceNumber),
         },
+        contact_state: None,
     }
 }
 /// `(synced_read_sequence, peer_delivered_sequence, peer_read_sequence)` as stored.

@@ -39,6 +39,7 @@ fn row(n: u64, last_sequence: u64, (read, delivered, peer_read): Report) -> Conv
             peer_delivered_sequence: delivered.map(SequenceNumber),
             peer_read_sequence: peer_read.map(SequenceNumber),
         },
+        contact_state: None,
     }
 }
 /// The local read cursor, then the confirmed read, peer delivery and peer read cursors.

@@ -32,6 +32,7 @@ fn store(dir: &tempfile::TempDir) -> Store {
             last_activity: "2026-12-01T00:00:00Z".into(),
             created_at: None,
             reported: ReportedCursors::default(),
+            contact_state: None,
         })
         .unwrap();
     store
@@ -261,6 +262,7 @@ fn row(n: u64, last_sequence: u64) -> ConversationRow {
         last_activity: "2026-12-01T00:00:00Z".into(),
         created_at: None,
         reported: ReportedCursors::default(),
+        contact_state: None,
     }
 }
 
@@ -622,4 +624,47 @@ fn no_text_is_in_the_debug_output_of_a_row() {
     let shown = format!("{row:?} {row:#?}");
     assert!(shown.contains("unread_count"), "{shown}");
     assert!(!shown.contains("zebra"), "{shown}");
+}
+
+#[test]
+fn blocked_hides_draft_until_unblocked_and_keeps_failed_state_and_debug_redacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    save_draft(&store, conversation_id(), "private draft");
+    let mut chat = store.conversations().unwrap().remove(0);
+    let blocked = relay_storage::ContactState {
+        blocked_by_me: true,
+        ended_by_me: false,
+        can_block: true,
+    };
+    chat.contact_state = Some(blocked);
+    store.upsert_conversation(&chat).unwrap();
+    let overview = seen(&store);
+    assert_eq!(overview.contact_state, Some(blocked));
+    assert_eq!(overview.draft_preview, None);
+    assert!(format!("{overview:?}").contains("blocked_by_me"));
+    assert!(!format!("{overview:?}").contains("private"));
+    chat.contact_state = Some(relay_storage::ContactState {
+        blocked_by_me: false,
+        ..blocked
+    });
+    store.upsert_conversation(&chat).unwrap();
+    assert_eq!(draft_line(&store).as_deref(), Some("private draft"));
+    store.enqueue(&pending(1, "private message")).unwrap();
+    store
+        .mark_failed(pending(1, "").client_message_id, "forbidden")
+        .unwrap();
+    chat.contact_state = Some(blocked);
+    store.upsert_conversation(&chat).unwrap();
+    let failed = seen(&store);
+    assert_eq!(failed.state, PreviewState::Failed);
+    assert_eq!(failed.draft_preview, None);
+    assert!(!format!("{failed:?}").contains("private"));
+    chat.contact_state = Some(relay_storage::ContactState {
+        blocked_by_me: false,
+        ..blocked
+    });
+    store.upsert_conversation(&chat).unwrap();
+    assert_eq!(seen(&store).state, PreviewState::Failed);
+    assert_eq!(draft_line(&store), None);
 }

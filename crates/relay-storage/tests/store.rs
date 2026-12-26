@@ -58,6 +58,7 @@ fn conversation() -> relay_storage::ConversationRow {
         last_activity: "2026-01-01".into(),
         created_at: None,
         reported: relay_storage::ReportedCursors::default(),
+        contact_state: None,
     }
 }
 fn message(id: &str, sequence: i64) -> relay_storage::ConfirmedMessage {

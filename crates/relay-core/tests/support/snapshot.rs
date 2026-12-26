@@ -141,6 +141,7 @@ fn row(c: &ConversationSummary) -> ConversationRow {
         last_activity: c.created_at.clone(),
         created_at: Some(c.created_at.clone()),
         reported: ReportedCursors::default(),
+        contact_state: None,
     }
 }
 fn confirmed(c: ConversationId, m: &MessageSummary) -> ConfirmedMessage {
