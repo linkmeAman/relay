@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE taste_reports\n             SET handled_at = COALESCE(handled_at, now())\n             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "86228c92a2f2e101e2eeaf309eedca625a0c7e1c74f97ceff300816f9119c8ac"
+}

@@ -41,12 +41,13 @@ pub enum Command {
     Migrate,
     Keygen,
     MatchingCards,
+    MatchingReports,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error(
-        "unknown subcommand `{0}`; expected no arguments, `migrate`, `keygen <path>`, or `matching-cards <folder>`"
+        "unknown subcommand `{0}`; expected no arguments, `migrate`, `keygen <path>`, `matching-cards <folder>`, or `matching-reports [--handled <id>]`"
     )]
     UnknownSubcommand(String),
     #[error("keygen requires a path")]
@@ -63,19 +64,27 @@ impl Command {
             Some("migrate") => Ok(Self::Migrate),
             Some("keygen") => Ok(Self::Keygen),
             Some("matching-cards") => Ok(Self::MatchingCards),
+            Some("matching-reports") => Ok(Self::MatchingReports),
             Some(other) => Err(CliError::UnknownSubcommand(other.to_owned())),
         }
     }
 }
 
-pub async fn dispatch(arg: Option<&str>, path: Option<&str>) -> anyhow::Result<()> {
+pub async fn dispatch(args: &[&str]) -> anyhow::Result<()> {
+    let arg = args.first().copied();
+    let rest = args.get(1..).unwrap_or(&[]);
     match Command::from_arg(arg)? {
         Command::Serve => run().await,
         Command::Migrate => migrate().await,
-        Command::Keygen => keygen(Path::new(path.ok_or(CliError::MissingKeyPath)?)),
+        Command::Keygen => keygen(Path::new(
+            rest.first().copied().ok_or(CliError::MissingKeyPath)?,
+        )),
+        Command::MatchingReports => crate::commands::matching_reports::run(rest)
+            .await
+            .map_err(Into::into),
         Command::MatchingCards => {
             crate::commands::matching_cards::run(Path::new(
-                path.ok_or(CliError::MissingCardsFolder)?,
+                rest.first().copied().ok_or(CliError::MissingCardsFolder)?,
             ))
             .await?;
             Ok(())
@@ -442,19 +451,23 @@ mod tests {
             Command::from_arg(Some("matching-cards")).unwrap(),
             Command::MatchingCards
         );
+        assert_eq!(
+            Command::from_arg(Some("matching-reports")).unwrap(),
+            Command::MatchingReports
+        );
         assert!(matches!(
             Command::from_arg(Some("unknown")),
             Err(CliError::UnknownSubcommand(ref s)) if s == "unknown"
         ));
         assert!(
-            super::dispatch(Some("keygen"), None)
+            super::dispatch(&["keygen"])
                 .await
                 .unwrap_err()
                 .downcast_ref::<CliError>()
                 .is_some_and(|err| matches!(err, CliError::MissingKeyPath))
         );
         assert!(
-            super::dispatch(Some("matching-cards"), None)
+            super::dispatch(&["matching-cards"])
                 .await
                 .unwrap_err()
                 .downcast_ref::<CliError>()

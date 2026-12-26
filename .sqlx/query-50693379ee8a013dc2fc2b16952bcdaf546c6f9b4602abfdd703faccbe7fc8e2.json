@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM taste_reports\n             WHERE id IN (\n                 SELECT id FROM taste_reports\n                 WHERE handled_at IS NOT NULL\n                   AND handled_at < now() - make_interval(days => $1)\n                 ORDER BY handled_at ASC, id ASC\n                 LIMIT $2\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "50693379ee8a013dc2fc2b16952bcdaf546c6f9b4602abfdd703faccbe7fc8e2"
+}

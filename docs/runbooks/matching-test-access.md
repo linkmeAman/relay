@@ -1,6 +1,6 @@
 # Memes test access (ADR-069)
 
-The authenticated status route and matching access gate use these settings. The server has no round command or taste-data routes yet.
+The authenticated status route and matching access gate use these settings. The server has no round command yet.
 
 `RELAY_MATCHING` defaults to `false`. Set it to `true` only for the permitted development test; the switch alone admits nobody. `RELAY_MATCHING_OWN_ACCOUNTS` and `RELAY_MATCHING_TESTERS` default to empty. Each is a comma-separated list of user IDs: the first is for accounts used only by the owner, the second for the other approved adults, one account each. Do not put the lists or IDs in logs or public records.
 
@@ -26,3 +26,11 @@ To change a list, stop all serving instances and the round command, then restart
 
    The import runs in one transaction under the shared eligibility barrier, prints only counts, and is idempotent when run twice. Cards are never deleted, `withdrawn_at` is stamped once when `withdrawn` is `true`, and changing the picture of a card that already has answers refuses the whole folder.
    A card that should come back needs a new ID.
+
+## Handling introduction reports (ADR-069)
+
+Only the project owner runs report handling and reads reports. Never record user IDs, report IDs, reasons, or outcomes in logs or public files (`docs/gates/`).
+
+1. **List unhandled reports:** Run `relay-server matching-reports` with `RELAY_DATABASE_URL` set. Standard output prints one tab-separated line per unhandled report: `id`, RFC 3339 `created_at`, `reason`, `reporter` user ID, and `reported` user ID.
+2. **Block and remove from the list after a report:** Reporting an introduction already creates a `block` contact stop from the reporter against the reported account (when `RELAY_CONTACT_STOPS=true`), stopping messages and future matches between them. To remove the reported account from the Memes test access list: stop all serving instances and any running round command, remove their user ID from `RELAY_MATCHING_TESTERS` (or `RELAY_MATCHING_OWN_ACCOUNTS`, or empty the lists to pause matching for everyone), and restart all instances with the updated environment before matching runs again. Keep `RELAY_MATCHING=true` while any taste data remains so removed accounts can still leave, delete taste data, and report.
+3. **Mark a report handled:** Run `relay-server matching-reports --handled <id>` after completing review and any list or account action. Handled reports are retained for `KEPT_DAYS = 90` days after `handled_at` and deleted automatically when `matching-reports` runs.
