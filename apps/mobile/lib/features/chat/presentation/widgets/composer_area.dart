@@ -32,8 +32,11 @@ class _ComposerAreaState extends ConsumerState<ComposerArea> {
     super.initState();
     // Also at once, for a text that an earlier visit could not save.
     ref.listenManual(
-      chatContactProvider(widget.conversationId)
-          .select((contact) => contact?.blockedByMe ?? false),
+      conversationSummaryProvider(widget.conversationId).select(
+        (summary) =>
+            (summary.value?.peerDeleted ?? false) ||
+            (summary.value?.contactState?.blockedByMe ?? false),
+      ),
       (_, blocked) {
         if (!blocked) return;
         ref.read(composerProvider(widget.conversationId).notifier).saveNow();
@@ -45,26 +48,33 @@ class _ComposerAreaState extends ConsumerState<ComposerArea> {
   @override
   Widget build(BuildContext context) {
     final contact = ref.watch(chatContactProvider(widget.conversationId));
+    final deleted =
+        ref.watch(chatPeerProvider(widget.conversationId)).value?.deleted ??
+        false;
     final busy = ref.watch(contactActionProvider(widget.conversationId));
     // Watched behind the row too, so the box comes back with the same text.
     ref.watch(composerProvider(widget.conversationId).notifier);
-    if (contact != null &&
-        contact.blockedByMe &&
+    if ((deleted || (contact?.blockedByMe ?? false)) &&
         ref.watch(composerSettledProvider(widget.conversationId))) {
       return _BlockedBar(
-        handle: contact.handle,
+        label: deleted
+            ? AppLocalizations.of(context).deletedCannotMessage
+            : AppLocalizations.of(context).chatBlockedBanner(contact!.handle),
         busy: busy,
-        onUnblock: () =>
-            changeBlocked(context, ref, widget.conversationId, contact),
+        onUnblock: deleted
+            ? null
+            : () =>
+                  changeBlocked(context, ref, widget.conversationId, contact!),
       );
     }
     return Composer(
       conversationId: widget.conversationId,
       onSent: widget.onSent,
+      peerDeleted: deleted,
       blockedHandle: contact != null && contact.blockedByMe
           ? contact.handle
           : null,
-      above: busy
+      above: busy && !deleted
           ? RelayLoadingView(
               label: AppLocalizations.of(context).contactChangePending,
               compact: true,
@@ -76,14 +86,14 @@ class _ComposerAreaState extends ConsumerState<ComposerArea> {
 
 class _BlockedBar extends StatelessWidget {
   const _BlockedBar({
-    required this.handle,
+    required this.label,
     required this.busy,
     required this.onUnblock,
   });
 
-  final String handle;
+  final String label;
   final bool busy;
-  final VoidCallback onUnblock;
+  final VoidCallback? onUnblock;
 
   @override
   Widget build(BuildContext context) {
@@ -103,7 +113,7 @@ class _BlockedBar extends StatelessWidget {
           const SizedBox(width: RelaySpacing.sm),
           Expanded(
             child: Text(
-              l10n.chatBlockedBanner(handle),
+              this.label,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
@@ -112,12 +122,14 @@ class _BlockedBar extends StatelessWidget {
         ],
       ),
     );
-    final button = RelayButton(
-      label: l10n.actionUnblock,
-      variant: RelayButtonVariant.tonal,
-      loading: busy,
-      onPressed: onUnblock,
-    );
+    final button = onUnblock == null
+        ? null
+        : RelayButton(
+            label: l10n.actionUnblock,
+            variant: RelayButtonVariant.tonal,
+            loading: busy,
+            onPressed: onUnblock,
+          );
     final stacked = MediaQuery.textScalerOf(context).scale(1) > 1.5;
     return ColoredBox(
       color: scheme.surfaceContainer,
@@ -136,7 +148,9 @@ class _BlockedBar extends StatelessWidget {
                 constraints: const BoxConstraints(
                   maxWidth: RelayLayout.listWidth,
                 ),
-                child: stacked
+                child: button == null
+                    ? label
+                    : stacked
                     ? Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -125,6 +125,7 @@ class _ChatEngine extends FakeRustLibApi {
   Completer<void>? configureGate;
 
   static final _alice = bridge_chat.ChatSummary(
+    peerDeleted: false,
     id: 'c-1',
     peerUserId: 'user-9',
     peerHandle: 'alice',

@@ -250,7 +250,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get uiMessageRemoved => 'Message removed';
+  String get uiMessageRemoved => 'Message deleted';
 
   @override
   String get uiNotSent => 'Not sent';
@@ -399,8 +399,14 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String chatInfoFor(String username) {
-    return 'Chat info for @$username';
+  String get deletedUser => 'Deleted user';
+
+  @override
+  String get deletedCannotMessage => 'You can\'t message this user.';
+
+  @override
+  String chatInfoForName(String name) {
+    return 'Chat info for $name';
   }
 
   @override

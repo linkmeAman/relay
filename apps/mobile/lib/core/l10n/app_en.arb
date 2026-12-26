@@ -334,9 +334,9 @@
       }
     }
   },
-  "uiMessageRemoved": "Message removed",
+  "uiMessageRemoved": "Message deleted",
   "@uiMessageRemoved": {
-    "description": "Chat-row preview and bubble text of a parked (removed) message."
+    "description": "Chat-row preview and bubble text of a deleted message."
   },
   "uiNotSent": "Not sent",
   "@uiNotSent": {
@@ -536,13 +536,21 @@
       }
     }
   },
-  "chatInfoFor": "Chat info for @{username}",
-  "@chatInfoFor": {
-    "description": "Screen-reader label of the header of a chat, a button (design/14 §3.1).",
+  "deletedUser": "Deleted user",
+  "@deletedUser": {
+    "description": "Name shown for a deleted account."
+  },
+  "deletedCannotMessage": "You can't message this user.",
+  "@deletedCannotMessage": {
+    "description": "Notice that messages cannot be sent to a deleted account."
+  },
+  "chatInfoForName": "Chat info for {name}",
+  "@chatInfoForName": {
+    "description": "Screen-reader label for opening chat info using the displayed name.",
     "placeholders": {
-      "username": {
+      "name": {
         "type": "String",
-        "example": "asha"
+        "example": "Deleted user"
       }
     }
   },

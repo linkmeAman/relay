@@ -12,11 +12,12 @@ Widget relayTestApp(
   List<Override> overrides = const [],
   TextScaler textScaler = TextScaler.noScaling,
   bool alwaysUse24HourFormat = false,
+  ThemeData? theme,
 }) {
   return ProviderScope(
     overrides: overrides,
     child: MaterialApp(
-      theme: AppTheme.light(),
+      theme: theme ?? AppTheme.light(),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       builder: (context, inner) => MediaQuery(

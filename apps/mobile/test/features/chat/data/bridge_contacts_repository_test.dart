@@ -73,6 +73,7 @@ class _Engine extends FakeRustLibApi {
   Future<bridge_chat.ChatSummary?> crateApiChatChatConversation({
     required String conversationId,
   }) async => bridge_chat.ChatSummary(
+    peerDeleted: false,
     id: conversationId,
     peerUserId: 'u-2',
     peerHandle: 'alice',

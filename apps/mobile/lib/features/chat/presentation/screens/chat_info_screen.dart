@@ -18,6 +18,7 @@ import '../../application/contact_action_controller.dart';
 import '../../application/conversation_controller.dart';
 import '../widgets/block_actions.dart';
 import '../widgets/copy_username.dart';
+import '../widgets/peer_name.dart';
 
 /// Who a chat is with (`design/14` §3.6). It shows only what this phone holds
 /// and asks the server for nothing.
@@ -37,7 +38,7 @@ class ChatInfoScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final peer = ref.watch(chatPeerProvider(conversationId));
-    final handle = peer.value;
+    final identity = peer.value;
     final start = ref.watch(chatStartProvider(conversationId));
     final contact = ref.watch(chatContactProvider(conversationId));
     final busy = ref.watch(contactActionProvider(conversationId));
@@ -45,10 +46,11 @@ class ChatInfoScreen extends ConsumerWidget {
       title: l10n.chatInfoTitle,
       width: RelayContentWidth.list,
       topBanner: topBanner,
-      scroll: handle != null,
-      child: handle != null
+      scroll: identity != null,
+      child: identity != null
           ? _Identity(
-              handle: handle,
+              handle: identity.handle,
+              deleted: identity.deleted,
               start: start,
               contact: contact,
               busy: busy,
@@ -86,6 +88,7 @@ class ChatInfoScreen extends ConsumerWidget {
 class _Identity extends StatelessWidget {
   const _Identity({
     required this.handle,
+    required this.deleted,
     required this.start,
     required this.contact,
     required this.busy,
@@ -94,6 +97,7 @@ class _Identity extends StatelessWidget {
   });
 
   final String handle;
+  final bool deleted;
   final DateTime? start;
   final ChatContact? contact;
   final bool busy;
@@ -112,14 +116,17 @@ class _Identity extends StatelessWidget {
           Center(
             // The name below says the same.
             child: ExcludeSemantics(
-              child: RelayAvatar(handle: handle, size: RelayAvatarSize.hero),
+              child: RelayAvatar(
+                handle: deleted ? null : handle,
+                size: RelayAvatarSize.hero,
+              ),
             ),
           ),
           const SizedBox(height: RelaySpacing.lg),
           Semantics(
             header: true,
             child: Text(
-              '@$handle',
+              peerName(AppLocalizations.of(context), handle, deleted: deleted),
               // The `@` stays in front in right-to-left languages.
               textDirection: TextDirection.ltr,
               textAlign: TextAlign.center,
@@ -131,15 +138,21 @@ class _Identity extends StatelessWidget {
             _StartedOn(start),
           ],
           const SizedBox(height: RelaySpacing.xl),
-          RelaySection(
-            children: [
-              RelaySettingsRow(
-                title: AppLocalizations.of(context).actionCopyUsername,
-                icon: Icons.content_copy_rounded,
-                onTap: onCopy,
-              ),
-            ],
-          ),
+          if (deleted)
+            Text(
+              AppLocalizations.of(context).deletedCannotMessage,
+              textAlign: TextAlign.center,
+            )
+          else
+            RelaySection(
+              children: [
+                RelaySettingsRow(
+                  title: AppLocalizations.of(context).actionCopyUsername,
+                  icon: Icons.content_copy_rounded,
+                  onTap: onCopy,
+                ),
+              ],
+            ),
           if (contact != null && contact.canChange) ...[
             const SizedBox(height: RelaySpacing.lg),
             RelaySection(

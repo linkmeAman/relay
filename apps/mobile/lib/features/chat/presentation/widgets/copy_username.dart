@@ -14,8 +14,9 @@ Future<void> copyPeerUsername(
   WidgetRef ref,
   String conversationId,
 ) async {
-  final handle = ref.read(chatPeerProvider(conversationId)).value;
-  if (handle != null) return copyUsername(context, handle);
+  final peer = ref.read(chatPeerProvider(conversationId)).value;
+  if (peer?.deleted ?? false) return;
+  if (peer != null) return copyUsername(context, peer.handle);
   RelaySnackbar.show(
     context,
     message: AppLocalizations.of(context).usernameCopyFailed,

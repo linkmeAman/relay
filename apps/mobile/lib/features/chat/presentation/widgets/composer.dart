@@ -25,6 +25,7 @@ class Composer extends ConsumerStatefulWidget {
     required this.conversationId,
     this.onSent,
     this.blockedHandle,
+    this.peerDeleted = false,
     this.above,
   });
 
@@ -36,6 +37,7 @@ class Composer extends ConsumerStatefulWidget {
   /// Who was blocked, while the box has to stay in that chat; the line under
   /// the field says so too (ADR-063).
   final String? blockedHandle;
+  final bool peerDeleted;
 
   /// A line over the field. It moves with the box when room is short.
   final Widget? above;
@@ -102,6 +104,7 @@ class _ComposerState extends ConsumerState<Composer> {
   void _onChanged() => _composer.edit(_text.text);
 
   Future<void> _send() async {
+    if (widget.peerDeleted) return;
     RelayHaptics.sent();
     final result = await _composer.send(_text.text);
     if (mounted && result is SendSucceeded) widget.onSent?.call();
@@ -181,7 +184,12 @@ class _ComposerState extends ConsumerState<Composer> {
         ref.watch(composer);
     final bytes = ComposerController.byteLength(text);
     final tooLong = bytes > ComposerController.maxBytes;
-    final canSend = takesText && text.trim().isNotEmpty && !tooLong && !sending;
+    final canSend =
+        !widget.peerDeleted &&
+        takesText &&
+        text.trim().isNotEmpty &&
+        !tooLong &&
+        !sending;
     return ColoredBox(
       color: scheme.surfaceContainer,
       child: SafeArea(
@@ -237,6 +245,12 @@ class _ComposerState extends ConsumerState<Composer> {
                         ),
                       ],
                     ),
+                    if (widget.peerDeleted)
+                      _NoticeLine(
+                        message: l10n.deletedCannotMessage,
+                        actionLabel: null,
+                        onAction: null,
+                      ),
                     // Not on a chat that is closing: its account may have ended,
                     // and then the text can't be read for a good reason.
                     if (notice != null && !_isClosing)

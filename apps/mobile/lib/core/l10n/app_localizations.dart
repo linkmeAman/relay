@@ -517,10 +517,10 @@ abstract class AppLocalizations {
   /// **'You: {preview}'**
   String uiPreviewSelf(String preview);
 
-  /// Chat-row preview and bubble text of a parked (removed) message.
+  /// Chat-row preview and bubble text of a deleted message.
   ///
   /// In en, this message translates to:
-  /// **'Message removed'**
+  /// **'Message deleted'**
   String get uiMessageRemoved;
 
   /// Chat-row preview when your last message failed to send.
@@ -744,11 +744,23 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 new message} other{{count} new messages}}'**
   String jumpToLatestBadge(int count);
 
-  /// Screen-reader label of the header of a chat, a button (design/14 §3.1).
+  /// Name shown for a deleted account.
   ///
   /// In en, this message translates to:
-  /// **'Chat info for @{username}'**
-  String chatInfoFor(String username);
+  /// **'Deleted user'**
+  String get deletedUser;
+
+  /// Notice that messages cannot be sent to a deleted account.
+  ///
+  /// In en, this message translates to:
+  /// **'You can\'t message this user.'**
+  String get deletedCannotMessage;
+
+  /// Screen-reader label for opening chat info using the displayed name.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat info for {name}'**
+  String chatInfoForName(String name);
 
   /// Tooltip of the three-dot button of a chat (design/14 §3.1).
   ///

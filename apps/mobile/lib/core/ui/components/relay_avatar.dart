@@ -18,7 +18,7 @@ class RelayAvatar extends StatelessWidget {
     this.size = RelayAvatarSize.lg,
   });
 
-  final String handle;
+  final String? handle;
 
   /// One of the [RelayAvatarSize] tokens.
   final double size;
@@ -58,11 +58,28 @@ class RelayAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final handle = this.handle;
+    if (handle == null) {
+      final scheme = Theme.of(context).colorScheme;
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest,
+          shape: BoxShape.circle,
+        ),
+        child: Icon(
+          Icons.person_rounded,
+          size: size * 0.6,
+          color: scheme.onSurfaceVariant,
+        ),
+      );
+    }
     final palette = RelaySemanticColors.of(context).avatarPalette;
     final (background, foreground) =
         palette[paletteIndexOf(handle, length: palette.length)];
     return Semantics(
-      label: _labelOf(context),
+      label: _labelOf(context, handle),
       excludeSemantics: true,
       child: Container(
         width: size,
@@ -86,7 +103,7 @@ class RelayAvatar extends StatelessWidget {
 
   /// "@handle" from the ARB; a bare tree without app localizations (a
   /// component preview) still reads the handle with its `@`.
-  String _labelOf(BuildContext context) {
+  String _labelOf(BuildContext context, String handle) {
     final bare = normalizeForLabel(handle);
     final l10n = Localizations.of<AppLocalizations>(context, AppLocalizations);
     return l10n?.a11yAvatarOf(bare) ?? '@$bare';

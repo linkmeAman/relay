@@ -31,12 +31,30 @@ AsyncValue<ConversationItem?> _current(AsyncValue<ConversationItem?> summary) {
   };
 }
 
+/// Identity of a chat peer, including whether the account was deleted.
+class ChatPeer {
+  const ChatPeer(this.handle, this.deleted);
+
+  final String handle;
+  final bool deleted;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChatPeer && other.handle == handle && other.deleted == deleted;
+
+  @override
+  int get hashCode => Object.hash(handle, deleted);
+}
+
 /// The username of the person in one chat, null when this device doesn't hold
 /// the chat. Unlike the summary it never carries a name of an old account.
 final chatPeerProvider = Provider.autoDispose
-    .family<AsyncValue<String?>, String>((ref, conversationId) {
+    .family<AsyncValue<ChatPeer?>, String>((ref, conversationId) {
       final summary = ref.watch(conversationSummaryProvider(conversationId));
-      return _current(summary).whenData((chat) => chat?.peerHandle);
+      return _current(summary).whenData(
+        (chat) =>
+            chat == null ? null : ChatPeer(chat.peerHandle, chat.peerDeleted),
+      );
     });
 
 /// When the chat was created, null while this device doesn't know. Like the
@@ -89,7 +107,7 @@ final chatContactProvider = Provider.autoDispose.family<ChatContact?, String>((
   final summary = ref.watch(conversationSummaryProvider(conversationId));
   final chat = _current(summary).value;
   final contact = chat?.contactState;
-  if (chat == null || contact == null) return null;
+  if (chat == null || chat.peerDeleted || contact == null) return null;
   return ChatContact(
     userId: chat.peerUserId,
     handle: chat.peerHandle,

@@ -237,6 +237,7 @@ class _Engine extends FakeRustLibApi {
   );
 
   bridge_chat.ChatSummary get _chat => bridge_chat.ChatSummary(
+    peerDeleted: false,
     id: 'c-1',
     peerUserId: 'user-9',
     peerHandle: user == 'user-1' ? alice : 'carol',

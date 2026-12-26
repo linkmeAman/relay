@@ -31,6 +31,7 @@ import '../../application/chat_providers.dart';
 import '../widgets/chat_connection_banner.dart';
 import '../widgets/copy_username.dart';
 import '../widgets/credentials_unsaved_banner.dart';
+import '../widgets/peer_name.dart';
 import '../widgets/storage_recovery_banner.dart';
 
 /// Height of the wordmark in the Chats app bar (`design/14` §1).
@@ -370,7 +371,7 @@ class _ChatRowItem extends ConsumerWidget {
     if (item == null) return const SizedBox.shrink();
     final l10n = AppLocalizations.of(context);
     final locale = Localizations.localeOf(context);
-    final handle = '@${item.peerHandle}';
+    final handle = peerName(l10n, item.peerHandle, deleted: item.peerDeleted);
     final time = relayTimestampLabel(
       item.lastActivityAt,
       locale: locale,
@@ -389,6 +390,7 @@ class _ChatRowItem extends ConsumerWidget {
     };
     return RelayChatRow(
       handle: item.peerHandle,
+      peerDeleted: item.peerDeleted,
       title: handle,
       preview: kind == RelayPreviewKind.none ? l10n.chatRowNoMessages : preview,
       previewKind: kind,
@@ -410,7 +412,7 @@ class _ChatRowItem extends ConsumerWidget {
         AppRoutes.conversationName,
         pathParameters: {AppRoutes.conversationIdParam: item.id},
       ),
-      onLongPress: () => _showActions(context, item.peerHandle),
+      onLongPress: item.peerDeleted ? null : () => _showActions(context, item),
     );
   }
 
@@ -429,7 +431,8 @@ class _ChatRowItem extends ConsumerWidget {
     };
   }
 
-  static void _showActions(BuildContext context, String peerHandle) {
+  static void _showActions(BuildContext context, ConversationItem item) {
+    final peerHandle = item.peerHandle;
     final l10n = AppLocalizations.of(context);
     RelayHaptics.selection();
     RelaySheet.show<void>(

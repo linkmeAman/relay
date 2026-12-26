@@ -49,6 +49,7 @@ class ConversationSummary {
     required this.id,
     this.peerUserId = '',
     required this.peerHandle,
+    this.peerDeleted = false,
     required this.lastActivityAt,
     this.startedAt,
     this.lastMessagePreview,
@@ -64,6 +65,7 @@ class ConversationSummary {
   final String id;
   final String peerUserId;
   final String peerHandle;
+  final bool peerDeleted;
   final DateTime lastActivityAt;
 
   /// When the server created the chat, in UTC; null while this device has not
