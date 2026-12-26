@@ -81,6 +81,7 @@ pub mod sync;
 
 pub mod taste;
 mod taste_answers;
+mod taste_pictures;
 
 // A small cap keeps matching work from exhausting ordinary traffic's connections.
 const MATCHING_MAX_CONNECTIONS: u32 = 3;

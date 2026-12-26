@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO taste_cards (id, position, language, description, picture_hash, rights_record, withdrawn_at)\n             VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7::boolean THEN now() ELSE NULL END)\n             ON CONFLICT (id) DO UPDATE SET\n                 position = EXCLUDED.position,\n                 language = EXCLUDED.language,\n                 description = EXCLUDED.description,\n                 picture_hash = EXCLUDED.picture_hash,\n                 rights_record = EXCLUDED.rights_record,\n                 withdrawn_at = CASE\n                     WHEN $7 THEN COALESCE(taste_cards.withdrawn_at, now())\n                     ELSE NULL\n                 END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Text",
+        "Text",
+        "Bytea",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4d05c881fe3b56de5e199ed2662c9b489a5088730960507898b95ef85c18ae0d"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.media_type, p.bytes\n             FROM taste_pictures p\n             WHERE p.hash = $1\n               AND EXISTS (\n                   SELECT 1\n                   FROM taste_cards c\n                   WHERE c.picture_hash = p.hash\n                     AND c.withdrawn_at IS NULL\n               )",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "media_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "taste_pictures",
+            "name": "media_type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "bytes",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "taste_pictures",
+            "name": "bytes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "7cfcc67f6a0550ba94572d8fdebeee9918b2514d92f6f600f074c59a47f257ff"
+}

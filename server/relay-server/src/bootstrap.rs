@@ -40,14 +40,19 @@ pub enum Command {
     Serve,
     Migrate,
     Keygen,
+    MatchingCards,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
-    #[error("unknown subcommand `{0}`; expected no arguments, `migrate`, or `keygen <path>`")]
+    #[error(
+        "unknown subcommand `{0}`; expected no arguments, `migrate`, `keygen <path>`, or `matching-cards <folder>`"
+    )]
     UnknownSubcommand(String),
     #[error("keygen requires a path")]
     MissingKeyPath,
+    #[error("matching-cards requires a folder")]
+    MissingCardsFolder,
 }
 
 impl Command {
@@ -57,6 +62,7 @@ impl Command {
             None => Ok(Self::Serve),
             Some("migrate") => Ok(Self::Migrate),
             Some("keygen") => Ok(Self::Keygen),
+            Some("matching-cards") => Ok(Self::MatchingCards),
             Some(other) => Err(CliError::UnknownSubcommand(other.to_owned())),
         }
     }
@@ -67,6 +73,13 @@ pub async fn dispatch(arg: Option<&str>, path: Option<&str>) -> anyhow::Result<(
         Command::Serve => run().await,
         Command::Migrate => migrate().await,
         Command::Keygen => keygen(Path::new(path.ok_or(CliError::MissingKeyPath)?)),
+        Command::MatchingCards => {
+            crate::commands::matching_cards::run(Path::new(
+                path.ok_or(CliError::MissingCardsFolder)?,
+            ))
+            .await?;
+            Ok(())
+        }
     }
 }
 
@@ -417,17 +430,36 @@ pub async fn shutdown_tasks(mut tasks: tokio::task::JoinSet<()>) {
 mod tests {
     use super::{CliError, Command};
 
-    #[test]
-    fn parses_cli_subcommand() {
+    #[tokio::test]
+    async fn parses_cli_subcommand() {
         assert_eq!(Command::from_arg(None).unwrap(), Command::Serve);
         assert_eq!(
             Command::from_arg(Some("migrate")).unwrap(),
             Command::Migrate
         );
+        assert_eq!(Command::from_arg(Some("keygen")).unwrap(), Command::Keygen);
+        assert_eq!(
+            Command::from_arg(Some("matching-cards")).unwrap(),
+            Command::MatchingCards
+        );
         assert!(matches!(
             Command::from_arg(Some("unknown")),
             Err(CliError::UnknownSubcommand(ref s)) if s == "unknown"
         ));
+        assert!(
+            super::dispatch(Some("keygen"), None)
+                .await
+                .unwrap_err()
+                .downcast_ref::<CliError>()
+                .is_some_and(|err| matches!(err, CliError::MissingKeyPath))
+        );
+        assert!(
+            super::dispatch(Some("matching-cards"), None)
+                .await
+                .unwrap_err()
+                .downcast_ref::<CliError>()
+                .is_some_and(|err| matches!(err, CliError::MissingCardsFolder))
+        );
     }
 
     #[tokio::test]
