@@ -35,6 +35,8 @@ pub use reports::{
     KEPT_DAYS, LIST_LIMIT, ReportAdmin, ReportReason, ReportService, TasteReportsRepository,
     UnhandledReport,
 };
-pub use retention::{TASTE_CLEANUP_BATCH, TASTE_CLEANUP_INTERVAL, TasteCleanup, TastePruner};
+pub use retention::{
+    ReportCleanup, TASTE_CLEANUP_BATCH, TASTE_CLEANUP_INTERVAL, TasteCleanup, TastePruner,
+};
 pub use rounds::{RoundError, RoundService, RoundSummary};
 pub use service::TasteService;

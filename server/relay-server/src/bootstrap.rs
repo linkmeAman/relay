@@ -248,14 +248,19 @@ pub async fn run() -> anyhow::Result<()> {
     );
     background_tasks.spawn(code_pruner.run(background_token.clone()));
     // Taste data can remain after the matching switch is turned off.
-    let taste_pruner =
-        crate::modules::taste::TastePruner::new(crate::modules::taste::TasteRemoval::new(
+    let taste_pruner = crate::modules::taste::TastePruner::new(
+        crate::modules::taste::TasteRemoval::new(
             postgres::PgUnitOfWork::new(pool.clone()),
             postgres::taste::PgTasteRepository,
             postgres::conversations::PgConversationRepository,
             postgres::users::PgUserRepository::new(pool.clone()),
             relay_domain::SystemClock,
-        ));
+        ),
+        crate::modules::taste::ReportAdmin::new(
+            postgres::PgUnitOfWork::new(pool.clone()),
+            postgres::taste::PgTasteRepository,
+        ),
+    );
     background_tasks.spawn(taste_pruner.run(background_token.clone()));
     background_tasks.spawn(deletion_worker(&pool, &metrics).run(background_token.clone()));
     if let Some((metrics_addr, metrics_listener)) = metrics_listener {

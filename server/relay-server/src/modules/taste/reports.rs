@@ -19,7 +19,7 @@ use crate::{
     },
 };
 
-/// Days a handled report is retained after `handled_at`. The project owner decides this number.
+/// Days a handled report is retained after `handled_at`. The project owner decided this on 2026-12-26.
 pub const KEPT_DAYS: i32 = 90;
 
 pub const LIST_LIMIT: usize = 500;
