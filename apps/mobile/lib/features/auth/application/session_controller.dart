@@ -38,12 +38,6 @@ class SessionController extends Notifier<SessionState> {
   final Set<Timer> _clearTimers = {};
 
   bool _clearOwed = false;
-
-  /// A deletion request is awaiting its answer.
-  bool _deletingAccount = false;
-
-  /// The engine signed out while deletion was pending.
-  bool _deletionSignedOut = false;
   int _clearGeneration = 0;
 
   /// The run of the newest [logout] that is not over. An older one that ends
@@ -125,10 +119,6 @@ class SessionController extends Notifier<SessionState> {
     final engine = ref.watch(engineServiceProvider);
     if (engine != null) {
       final sub = engine.signedOutStream.listen((revision) {
-        if (revision == engine.sessionRevision && _deletingAccount) {
-          _deletionSignedOut = true;
-          return;
-        }
         if (revision == engine.sessionRevision &&
             !_loggingOut &&
             state.status == SessionStatus.signedIn) {
@@ -611,35 +601,29 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
-  /// Confirm deletion while deferring a concurrent engine sign-out until its answer.
+  /// Deletes the account and returns whether the server confirmed it. The
+  /// engine's sign-out is shown at once, also before the answer is here; a
+  /// confirmed deletion then replaces its reason.
   Future<bool> deleteAccount(String password) async {
     final identity = state.identity;
-    _deletingAccount = true;
-    _deletionSignedOut = false;
-    try {
-      final deleted = await ref
-          .read(authRepositoryProvider)
-          .deleteAccount(password);
-      if (deleted && ref.mounted && state.identity == identity) {
-        await logout(accountDeleted: true);
-      }
-      return deleted;
-    } finally {
-      _deletingAccount = false;
-      if (_deletionSignedOut &&
-          ref.mounted &&
-          state.identity == identity &&
-          state.status == SessionStatus.signedIn) {
-        _restoreRun += 1;
-        state = SessionState(
-          status: SessionStatus.signedOut,
-          failure: const RelayFailure(RelayErrorCode.unauthorized),
-          serverConfigured: state.serverConfigured,
-          credentialsNotCleared: _notClearedCredentials,
-        );
-      }
-      _deletionSignedOut = false;
+    final run = _restoreRun;
+    final deleted = await ref
+        .read(authRepositoryProvider)
+        .deleteAccount(password);
+    if (!deleted || !ref.mounted) return deleted;
+    if (state.identity == identity) {
+      await logout(accountDeleted: true);
+    } else if (state.status == SessionStatus.signedOut &&
+        _restoreRun == run + 1) {
+      // Only that sign-out happened since: no later login or restore.
+      state = SessionState(
+        status: SessionStatus.signedOut,
+        accountDeleted: true,
+        serverConfigured: state.serverConfigured,
+        credentialsNotCleared: state.credentialsNotCleared,
+      );
     }
+    return deleted;
   }
 
   /// Revokes this device on the server, then always ends the session on this

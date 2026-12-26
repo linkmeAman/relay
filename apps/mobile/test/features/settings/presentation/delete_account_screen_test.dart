@@ -69,7 +69,7 @@ void main() {
     );
     for (final part in [
       'Your password, sessions, devices and their notification details are '
-          'removed, and unsent text on this phone too.',
+          'removed, and unsent text on all of them too.',
       'others see "Message deleted" from "Deleted user"',
       'The server keeps your sent messages hidden; they are not erased '
           'automatically.',

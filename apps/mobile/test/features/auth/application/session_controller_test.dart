@@ -84,6 +84,9 @@ void main() {
           bridge.emit(const EngineSessionEvent.signedOut());
           await Future<void>.delayed(Duration.zero);
           await engine.flushEvents();
+          final early = container.read(sessionControllerProvider);
+          expect(early.status, SessionStatus.signedOut);
+          expect(early.failure?.code, RelayErrorCode.unauthorized);
         }
         gate.complete();
         expect(await deletion, isTrue);
