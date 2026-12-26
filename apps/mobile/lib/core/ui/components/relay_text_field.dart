@@ -34,6 +34,7 @@ class RelayTextField extends StatefulWidget {
     this.onChanged,
     this.onSubmitted,
     this.enabled = true,
+    this.readOnly = false,
     this.minLines = 1,
     this.maxLines = 1,
     this.suffix,
@@ -66,6 +67,9 @@ class RelayTextField extends StatefulWidget {
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
   final bool enabled;
+
+  /// Takes no typing for now, without looking disabled.
+  final bool readOnly;
   final int minLines;
 
   /// Null grows without limit.
@@ -165,6 +169,7 @@ class _RelayTextFieldState extends State<RelayTextField> {
           ? widget.controller.clearComposing
           : null,
       enabled: widget.enabled,
+      readOnly: widget.readOnly,
       autofocus: widget.autofocus,
       textCapitalization: widget.textCapitalization,
       minLines: widget.obscureText ? 1 : widget.minLines,
