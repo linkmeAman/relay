@@ -47,6 +47,8 @@ pub mod paths {
     pub const CONVERSATION_PREFIX: &str = "/v1/conversations/";
     /// History suffix appended to a conversation path.
     pub const CONVERSATION_MESSAGES_SUFFIX: &str = "/messages";
+    /// Authenticated Memes availability.
+    pub const MATCHING_STATUS: &str = "/v1/matching/status";
     /// Authenticated WebSocket upgrade.
     pub const WS: &str = "/v1/ws";
 
@@ -460,6 +462,13 @@ pub struct BlockedPeopleResponse {
     pub next_cursor: Option<String>,
 }
 
+/// Response body for `GET /v1/matching/status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchingStatusResponse {
+    /// Whether matching is available to the authenticated account.
+    pub available: bool,
+}
+
 /// Message history entry returned by `GET /v1/conversations/{id}/messages` (ADR-027 §6).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageSummary {
@@ -537,6 +546,8 @@ pub enum HttpErrorCode {
     DeviceLimit,
     /// Too many requests; the `Retry-After` header gives the wait in seconds.
     RateLimited,
+    /// Memes is unavailable to this account.
+    MatchingUnavailable,
     /// An unexpected server failure; details stay in server logs.
     Internal,
 }
@@ -556,6 +567,7 @@ impl HttpErrorCode {
             Self::HandleTaken => "handle_taken",
             Self::DeviceLimit => "device_limit",
             Self::RateLimited => "rate_limited",
+            Self::MatchingUnavailable => "matching_unavailable",
             Self::Internal => "internal",
         }
     }
@@ -574,6 +586,7 @@ impl HttpErrorCode {
             "handle_taken" => Some(Self::HandleTaken),
             "device_limit" => Some(Self::DeviceLimit),
             "rate_limited" => Some(Self::RateLimited),
+            "matching_unavailable" => Some(Self::MatchingUnavailable),
             "internal" => Some(Self::Internal),
             _ => None,
         }
@@ -750,6 +763,7 @@ mod tests {
             (HttpErrorCode::HandleTaken, "handle_taken"),
             (HttpErrorCode::DeviceLimit, "device_limit"),
             (HttpErrorCode::RateLimited, "rate_limited"),
+            (HttpErrorCode::MatchingUnavailable, "matching_unavailable"),
             (HttpErrorCode::Internal, "internal"),
         ];
         for (variant, wire) in cases {
@@ -762,6 +776,12 @@ mod tests {
             );
         }
         assert_eq!(HttpErrorCode::from_code("not_a_real_code"), None);
+        // An older client reads unknown codes from ErrorBody as strings.
+        let legacy: ErrorBody = serde_json::from_str(
+            r#"{"code":"matching_unavailable","message":"matching unavailable"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.code, "matching_unavailable");
     }
 
     #[test]
@@ -859,6 +879,7 @@ mod tests {
         assert_eq!(paths::VERIFY_EMAIL, "/v1/auth/verify-email");
         assert_eq!(paths::VERIFY_EMAIL_RESEND, "/v1/auth/verify-email/resend");
         assert_eq!(paths::ME, "/v1/me");
+        assert_eq!(paths::MATCHING_STATUS, "/v1/matching/status");
         assert_eq!(paths::LOGIN, "/v1/auth/login");
         assert_eq!(paths::REFRESH, "/v1/auth/refresh");
         assert_eq!(paths::LOGOUT, "/v1/auth/logout");
@@ -896,6 +917,13 @@ mod tests {
         round_trip::<ConversationMessagesResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/conversation_messages_response.json"
         ));
+        round_trip::<MatchingStatusResponse>(include_str!(
+            "../../../docs/protocol/fixtures/http/matching_status_response.json"
+        ));
+        let status: MatchingStatusResponse = parse_with_extra_field(include_str!(
+            "../../../docs/protocol/fixtures/http/matching_status_response.json"
+        ));
+        assert!(status.available);
         round_trip::<BlockedPeopleResponse>(include_str!(
             "../../../docs/protocol/fixtures/http/blocked_people_response.json"
         ));

@@ -3,6 +3,8 @@ mod bearer;
 mod device_routes;
 pub mod error;
 pub mod extract;
+mod matching_routes;
+pub use matching_routes::apply_gate as apply_matching_gate;
 pub mod rate_limit;
 pub mod state;
 mod user_routes;
@@ -99,6 +101,7 @@ async fn readiness_after_probe(
 pub fn router<P: AuthPorts>(state: AppState<P>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .merge(matching_routes::router::<P>())
         .route(
             paths::REGISTER,
             post(auth_routes::register::<P>).route_layer(axum::middleware::from_fn_with_state(
@@ -1290,6 +1293,24 @@ pub fn router_with_conversations<
 
 /// Adds ADR-027 conversation routes and the authenticated `/v1/ws` WebSocket endpoint.
 pub fn router_with_chat<
+    P: AuthPorts,
+    C: crate::modules::conversations::ConversationApi,
+    M: crate::transport::ws::MessageSender,
+    S: crate::transport::ws::EventSyncer,
+    R: crate::transport::ws::ReceiptWriter,
+    W: crate::infrastructure::outbox::WakeBus + 'static,
+>(
+    state: AppState<P>,
+    conversations: std::sync::Arc<C>,
+    ws: crate::transport::ws::WsState<M, S, R, W>,
+) -> Router {
+    apply_matching_gate(
+        router_with_chat_unchecked(state.clone(), conversations, ws),
+        state,
+    )
+}
+
+pub(crate) fn router_with_chat_unchecked<
     P: AuthPorts,
     C: crate::modules::conversations::ConversationApi,
     M: crate::transport::ws::MessageSender,

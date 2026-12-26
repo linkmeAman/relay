@@ -99,6 +99,7 @@ pub struct HttpRateLimits {
     registration: WindowLimiter<PeerIp>,
     ws_connect: WindowLimiter<PeerIp>,
     contact_stops: WindowLimiter<relay_domain::UserId>,
+    matching_status: WindowLimiter<relay_domain::UserId>,
 }
 
 /// The production limits: [`LOGIN_RATE`], [`REGISTRATION_RATE`], [`WS_CONNECT_RATE`].
@@ -128,6 +129,11 @@ impl HttpRateLimits {
             ws_connect: WindowLimiter::new(ws_connect, MAX_TRACKED_KEYS, now.clone()),
             contact_stops: WindowLimiter::new(
                 Window::new(30, Duration::from_secs(60)),
+                MAX_TRACKED_KEYS,
+                now.clone(),
+            ),
+            matching_status: WindowLimiter::new(
+                Window::new(60, Duration::from_secs(60)),
                 MAX_TRACKED_KEYS,
                 now,
             ),
@@ -160,6 +166,11 @@ impl HttpRateLimits {
     /// Counts a block or unblock request for the authenticated caller.
     pub fn check_contact_stop(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
         self.contact_stops.check(user).map_err(limited)
+    }
+
+    /// Counts a status request for the authenticated account.
+    pub fn check_matching_status(&self, user: relay_domain::UserId) -> Result<(), ApiError> {
+        self.matching_status.check(user).map_err(limited)
     }
 
     /// Counts one WebSocket connect from `peer`, before any auth work (`SEC-021`).

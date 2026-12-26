@@ -39,6 +39,11 @@ impl MatchingAccess {
         })
     }
 
+    /// Whether the switch permits taste-data safety operations (ADR-069).
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn may_use_memes(&self, user: UserId) -> bool {
         self.enabled && (self.own.contains(&user) || self.testers.contains(&user))
     }
