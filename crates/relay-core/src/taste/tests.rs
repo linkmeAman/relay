@@ -640,22 +640,26 @@ async fn an_access_that_is_not_available_sends_nothing() {
 #[tokio::test]
 async fn only_an_explicit_answer_without_a_membership_clears_the_phone() {
     // Status and body of the answer, then: is the data kept, did the server give a status?
+    // `answered` is `None` where the access fails: there is then no answer at all.
     for (status, body, kept, answered) in [
-        (200, NOT_AVAILABLE.to_owned(), false, true),
-        (200, LISTED_OFF.to_owned(), true, true),
-        (404, String::new(), true, false),
-        (500, error("internal"), true, false),
-        (429, error("rate_limited"), true, false),
-        (0, String::new(), true, false),
-        (403, error("matching_unavailable"), true, false),
-        (403, error("forbidden"), true, false),
+        (200, NOT_AVAILABLE.to_owned(), false, Some(true)),
+        (200, LISTED_OFF.to_owned(), true, Some(true)),
+        (404, String::new(), true, Some(false)),
+        (500, error("internal"), true, None),
+        (429, error("rate_limited"), true, None),
+        (0, String::new(), true, None),
+        (403, error("matching_unavailable"), true, Some(false)),
+        (403, error("forbidden"), true, Some(false)),
     ] {
         let server = Server::start(vec![on(STATUS, status, body)]);
         let phone = Phone::start(&server.url, sent).await;
-        let access = within("the access", phone.service.access()).await.unwrap();
-        assert!(access.membership.is_none());
-        assert_eq!(access.status.is_some(), answered, "{status}");
-        assert!(access.status.is_none_or(|s| !s.available), "{status}");
+        let access = within("the access", phone.service.access()).await;
+        assert_eq!(access.is_ok(), answered.is_some(), "{status}");
+        if let Ok(access) = access {
+            assert!(access.membership.is_none());
+            assert_eq!(Some(access.status.is_some()), answered, "{status}");
+            assert!(access.status.is_none_or(|s| !s.available), "{status}");
+        }
         assert_eq!(phone.membership().await.is_some(), kept, "{status}");
         assert_eq!(phone.revisions().await.len(), usize::from(kept), "{status}");
         server.finish().await;
@@ -775,6 +779,64 @@ async fn an_answer_sent_while_the_answers_are_read_is_not_lost() {
                 (uuid(OTHER_CARD), CardAnswer::Like)
             ]
     );
+    server.finish().await;
+}
+
+#[tokio::test]
+async fn offline_deck_and_answers_come_from_the_phone() {
+    fn a_member_with_a_deck(store: &mut Store) -> Result<(), StorageError> {
+        a_member(store)?;
+        let card = format!(r#"{{"id":"{CARD}","position":1,"description":"d","picture":"p"}}"#);
+        store.save_taste_cards(ID, &[(CARD.into(), 1, card)])
+    }
+    // Nothing listens on the port once the listener is dropped.
+    let url = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
+    let phone = Phone::manual(&url, a_member_with_a_deck).await;
+    let (id, card) = (uuid(ID), uuid(CARD));
+    let answer = phone.service.answer(id, card, CardAnswer::Like, None);
+    within("the answer", answer).await.unwrap();
+    let deck = within("the deck", phone.service.deck(id)).await.unwrap();
+    assert_eq!(deck[0].id, card);
+    let answers = within("the answers", phone.service.answers(id))
+        .await
+        .unwrap();
+    assert!(answers.len() == 1 && answers[0].answer == CardAnswer::Like);
+    let access = within("the access", phone.service.access()).await;
+    assert_eq!(access.err(), Some(CoreError::Network));
+}
+
+#[tokio::test]
+async fn a_closed_area_carries_what_can_be_left_and_reported() {
+    let body =
+        format!(r#"{{"available":false,"membership_id":"{ID}","introduction_id":"{OTHER_CARD}"}}"#);
+    let server = Server::start(vec![on(STATUS, 200, body)]);
+    let phone = Phone::manual(&server.url, a_member).await;
+    let access = within("the access", phone.service.access()).await.unwrap();
+    let status = access.status.unwrap();
+    assert!(!status.available && access.membership.is_none());
+    assert_eq!(status.membership_id, Some(uuid(ID)));
+    assert_eq!(status.introduction_id, Some(uuid(OTHER_CARD)));
+    server.finish().await;
+}
+
+#[tokio::test]
+async fn closing_the_service_cuts_off_a_running_picture_download() {
+    let (picture, gate) = on(PICTURE, 200, JPEG).gated();
+    let server = Server::start(vec![picture]);
+    let phone = Phone::manual(&server.url, a_member).await;
+    let hash = relay_network::taste::picture_hash(JPEG);
+    let download = phone.picture(&hash);
+    within("the download", gate.arrived).await.unwrap();
+    phone.service.close();
+    assert_eq!(
+        within("the end of the download", download).await.unwrap(),
+        Err(CoreError::InvalidState)
+    );
+    assert!(!phone.has_picture(&hash).await);
+    gate.release.send(()).unwrap();
     server.finish().await;
 }
 

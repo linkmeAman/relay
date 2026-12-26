@@ -5,6 +5,7 @@ pub mod account;
 pub mod chat;
 pub mod draft;
 pub mod engine;
+pub mod taste;
 
 // Account switches wait for chat commands so a retained service cannot authenticate as another user.
 // Draft commands never authenticate and hold it only while they fetch the service.

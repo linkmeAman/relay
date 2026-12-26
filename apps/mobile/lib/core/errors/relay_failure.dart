@@ -17,6 +17,10 @@ enum RelayErrorCode {
   notSignedIn('not_signed_in'),
   invalidInput('invalid_input'),
 
+  /// The change was made for a state that is no longer the newest one, for
+  /// example because another device changed it (ADR-064). Read it again.
+  stale('stale'),
+
   /// The engine holds no chat configuration, which an engine restart leaves
   /// behind; repositories configure again and retry once (CE-020, ADR-032 §5).
   chatNotConfigured('chat_not_configured'),

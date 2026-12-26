@@ -6,6 +6,7 @@ import '../../../bridge/generated/api/chat.dart' as bridge_chat;
 import '../../../bridge/generated/api/draft.dart' as bridge_draft;
 import '../../../core/errors/bridge_error_mapper.dart';
 import '../../../core/errors/relay_failure.dart';
+import '../../../services/engine/account_engine.dart';
 import '../../../services/local_storage/data_directory.dart';
 import '../../../services/secure_storage/database_key_store.dart';
 import 'chat_bridge_api.dart';
@@ -102,7 +103,7 @@ ConnectionPhase? _phase(String state) {
 /// engine decides which account it runs for. Once the account has ended,
 /// operations fail with `not_signed_in`, nothing is followed or tried again,
 /// and every stream closes without an error.
-class BridgeChatRepository implements ChatRepository {
+class BridgeChatRepository implements ChatRepository, AccountEngine {
   BridgeChatRepository({
     ChatBridgeApi api = const FrbChatBridgeApi(),
     required DatabaseKeyStore keyStore,
@@ -861,9 +862,7 @@ class BridgeChatRepository implements ChatRepository {
     }, unwrapBridgeError: _unwrapBridgeError);
   }
 
-  /// Runs [action], a call to the engine's chat service, for another repository
-  /// of this account. An answer or error that comes after the account has ended
-  /// is replaced by `not_signed_in`.
+  @override
   Future<T> runForAccount<T>(Future<T> Function() action) async {
     final T answer;
     try {
@@ -875,6 +874,40 @@ class BridgeChatRepository implements ChatRepository {
     }
     _requireAccount();
     return answer;
+  }
+
+  @override
+  Stream<T> watchForAccount<T>(Stream<T> Function() source) =>
+      _untilAccountEnds(_followed(source));
+
+  Stream<T> _followed<T>(Stream<T> Function() source) async* {
+    var attempt = 0;
+    var again = false;
+    while (!_accountEnded) {
+      try {
+        await _ensureConfigured();
+        // A stream can't say why it ended. This local call can: it configures
+        // the engine again only if the engine says a restart dropped that.
+        if (again) await _call(_api.openOutcome);
+        _requireAccount();
+        yield* source()
+            .map((value) {
+              attempt = 0;
+              return value;
+            })
+            .handleError((Object error) {
+              final fields = _unwrapBridgeError(error);
+              throw fields == null
+                  ? const RelayFailure(RelayErrorCode.internal)
+                  : mapBridgeError(code: fields.code, message: fields.message);
+            });
+      } on RelayFailure {
+        // Not configured, or the engine failed: tried again below.
+      }
+      if (_accountEnded) return;
+      again = true;
+      await _retryDelay(_resubscribeDelay(attempt++));
+    }
   }
 
   /// Wait before the resubscription attempt after [attempt] consecutive

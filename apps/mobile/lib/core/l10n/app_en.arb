@@ -1243,5 +1243,9 @@
   "tasteUnavailable": "Memes is not open right now. Your chats work as always.",
   "@tasteUnavailable": {
     "description": "Shown on Memes when the area is not open yet."
+  },
+  "errorStale": "This was changed in the meantime, maybe on another phone. Here is how it is now.",
+  "@errorStale": {
+    "description": "A change was made for an old state; the screen shows the newest one (UID-041, ADR-064)."
   }
 }

@@ -10,6 +10,7 @@ use crate::{
         store::RetiredStore,
         sync_driver::{CHAT_CHANGE_CAPACITY, ChatChange},
     },
+    taste::TasteService,
 };
 use std::{future::Future, path::PathBuf, sync::Arc};
 
@@ -63,6 +64,8 @@ pub(crate) struct ChatRuntime<B: AccountApi> {
     config: SharedConfig,
     session: Option<SessionStamp>,
     service: Option<(SessionStamp, Arc<ChatService<NetworkChatApi, B>>)>,
+    /// The Memes service on the store of `service`; dropped with it.
+    taste: Option<Arc<TasteService<B>>>,
     /// One slot is enough: `get` waits for it and empties it before installing another service.
     retired: Option<RetiredStore>,
     recovery: Arc<tokio::sync::Mutex<()>>,
@@ -104,6 +107,7 @@ impl<B: AccountApi> ChatRuntime<B> {
             config: SharedConfig::default(),
             session: None,
             service: None,
+            taste: None,
             retired: None,
             recovery: Arc::new(tokio::sync::Mutex::new(())),
             me_clear: Arc::new(tokio::sync::Mutex::new(())),
@@ -135,6 +139,9 @@ impl<B: AccountApi> ChatRuntime<B> {
 
     /// The only way a service is dropped: the next open must wait for its store.
     fn drop_service(&mut self) {
+        if let Some(taste) = self.taste.take() {
+            taste.close();
+        }
         if let Some((_, service)) = self.service.take() {
             self.retired = Some(service.store.retire());
         }
@@ -457,6 +464,29 @@ impl EngineRuntime {
         self.start_chat_driver(&mut chat, account, DriverStart::Ordinary)
             .await?;
         Ok(service)
+    }
+
+    /// The signed-in user's Memes service, opened at the first Memes call on
+    /// the chat's store and closed with the chat service.
+    pub async fn taste(&self) -> Result<Arc<TasteService<NetworkAccountApi>>, CoreError> {
+        let account = self.account()?;
+        let api = self.chat_api()?;
+        let taste_api = self.chat_api()?.0;
+        let mut chat = self.chat.lock().await;
+        chat.get(account.clone(), api).await?;
+        if let Some(taste) = &chat.taste {
+            return Ok(taste.clone());
+        }
+        // The user of the very session whose store this is.
+        let (stamp, service) = chat.service.as_ref().ok_or(CoreError::InvalidState)?;
+        let (user, store) = (stamp.identity.user_id, service.store.clone());
+        let cancel = self.cancellation_token()?;
+        let taste = TasteService::new(taste_api, account, store, user, cancel, |task| {
+            self.spawn(task);
+        })
+        .await?;
+        chat.taste = Some(taste.clone());
+        Ok(taste)
     }
 
     /// The user's explicit reconnect: restart sync after a newer connection of
@@ -999,6 +1029,57 @@ mod tests {
         chat.session_changed(None);
         assert!(token.is_cancelled());
         assert!(chat.service.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_memes_service_closes_with_the_chat_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Arc::new(AccountService::new(Fake::default()));
+        account.restore(stored("refresh")).await.unwrap();
+        let mut chat = ChatRuntime::default();
+        chat.configure(dir.path().to_path_buf(), vec![7; 32])
+            .unwrap();
+        let api = || ApiClient::new("http://127.0.0.1:8080".into()).unwrap();
+        let store = chat
+            .get(account.clone(), NetworkChatApi(api()))
+            .await
+            .unwrap()
+            .store
+            .clone();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let taste = TasteService::new(
+            api(),
+            account,
+            store,
+            stored("").user_id,
+            cancel.clone(),
+            drop,
+        )
+        .await
+        .unwrap();
+        chat.taste = Some(taste.clone());
+        chat.session_changed(None);
+        assert!(taste.is_closed());
+        assert!(chat.taste.is_none());
+        assert!(cancel.is_cancelled());
+    }
+
+    #[test]
+    fn the_engine_opens_the_memes_service_once_and_closes_it_at_sign_out() {
+        use crate::chat::local_drafts::tests::{engine, engine_store, on_engine};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine();
+        let (runner, path) = (engine.clone(), dir.path().to_path_buf());
+        on_engine(&engine, async move {
+            engine_store(&runner, path).await;
+            let taste = runner.taste().await.unwrap();
+            assert!(Arc::ptr_eq(&taste, &runner.taste().await.unwrap()));
+            assert!(!taste.is_closed());
+            // The revocation finds no server; the session is gone either way.
+            let _ = runner.account().unwrap().logout().await;
+            assert_eq!(runner.taste().await.err(), Some(CoreError::NotSignedIn));
+            assert!(taste.is_closed());
+        });
     }
 
     /// CE-016: the engine stream the bridge forwards to Dart holds at most
