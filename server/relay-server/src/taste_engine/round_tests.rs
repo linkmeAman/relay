@@ -181,7 +181,7 @@ fn sizes_determinism_and_invalidation() {
             }
         }
         let mut rejected = r.clone();
-        round::invalidate(&mut rejected, &old, |_, _| false).unwrap();
+        round::invalidate(&mut rejected, |_, _| false).unwrap();
         assert!(rejected.pairs.is_empty());
         assert_eq!(rejected.wait, vec![3; n]);
     }
@@ -193,7 +193,7 @@ fn sizes_determinism_and_invalidation() {
     let mut r = round::run(&s, &[u64::MAX, 0], 0, false, |_, _| true).unwrap();
     let before = r.clone();
     assert_eq!(
-        round::invalidate(&mut r, &[u64::MAX, 0], |_, _| false),
+        round::invalidate(&mut r, |_, _| false),
         Err(Error::Overflow)
     );
     assert_eq!(r, before);
@@ -314,8 +314,8 @@ fn reference(edges: &[Vec<Option<i64>>], wait: &[u64]) -> Vec<Option<usize>> {
 #[test]
 fn small_graphs_match_reference() {
     let mut rng = SplitMix64::new(0x4261);
-    for _ in 0..300 {
-        let n = (rng.next_u64() % 9) as usize;
+    for _ in 0..4_000 {
+        let n = (rng.next_u64() % 13) as usize;
         let wait: Vec<_> = (0..n).map(|_| rng.next_u64() % 4).collect();
         let mut edges = vec![vec![None; n]; n];
         for a in 0..n {
@@ -464,5 +464,139 @@ fn small_rounds_match_reference() {
                 .collect::<Vec<_>>(),
             expected_pairs
         );
+    }
+}
+
+#[test]
+fn round_limit_and_wait_errors() {
+    let s = Snapshot::new(vec![vec![]; super::MAX_ROUND_PEOPLE]).unwrap();
+    assert!(
+        round::run(&s, &vec![0; super::MAX_ROUND_PEOPLE], 0, false, |_, _| {
+            false
+        })
+        .is_ok()
+    );
+    let s = Snapshot::new(vec![vec![]; super::MAX_ROUND_PEOPLE + 1]).unwrap();
+    let calls = std::cell::Cell::new(0);
+    assert_eq!(
+        round::run(
+            &s,
+            &vec![0; super::MAX_ROUND_PEOPLE + 1],
+            0,
+            false,
+            |_, _| {
+                calls.set(calls.get() + 1);
+                false
+            }
+        ),
+        Err(Error::RoundTooLarge)
+    );
+    assert_eq!(calls.get(), 0);
+    assert_eq!(
+        round::run(&s, &[], 0, false, |_, _| false),
+        Err(Error::RoundTooLarge)
+    );
+    let s = snapshot(&["", ""]);
+    assert_eq!(
+        round::run(&s, &[0], 0, false, |_, _| false),
+        Err(Error::Size)
+    );
+    assert_eq!(
+        round::run(&s, &[u64::MAX, 0], 0, false, |_, _| false),
+        Err(Error::Overflow)
+    );
+}
+
+#[test]
+fn invalidation_preserves_each_original_wait_and_is_idempotent() {
+    let s = Snapshot::new(vec![vec![Answer::Like; 20]; 4]).unwrap();
+    let old = [2, 5, 8, 11];
+    let mut r = round::run(&s, &old, 17, false, |_, _| true).unwrap();
+    assert_eq!(r.pairs.len(), 2);
+    let kept = r.pairs[0].clone();
+    let dropped = r.pairs[1].clone();
+    round::invalidate(&mut r, |a, b| (a, b) == (kept.a, kept.b)).unwrap();
+    assert_eq!(r.pairs, vec![kept.clone()]);
+    assert_eq!((r.wait[kept.a], r.wait[kept.b]), (0, 0));
+    assert_eq!(
+        (r.wait[dropped.a], r.wait[dropped.b]),
+        (old[dropped.a] + 1, old[dropped.b] + 1)
+    );
+    let before = r.clone();
+    round::invalidate(&mut r, |a, b| (a, b) == (kept.a, kept.b)).unwrap();
+    assert_eq!(r, before);
+}
+
+#[test]
+fn exchange_order_and_repair_regressions() {
+    type Edge = (usize, usize, i64);
+    type Case<'a> = (&'a [u64], &'a [Edge], &'a [(usize, usize)]);
+    let cases: &[Case<'_>] = &[
+        (
+            &[2, 1, 0, 2, 1, 2],
+            &[
+                (0, 2, 0),
+                (0, 4, 2),
+                (0, 5, 1),
+                (1, 2, 1),
+                (1, 3, 0),
+                (1, 4, 0),
+                (2, 3, 2),
+                (2, 4, 1),
+                (3, 5, 1),
+                (4, 5, 2),
+            ],
+            &[(0, 4), (1, 2), (3, 5)],
+        ),
+        (
+            &[0, 2, 1, 2, 2],
+            &[(0, 2, 0), (0, 4, 1), (1, 2, 2), (1, 3, 2), (2, 4, 2)],
+            &[(0, 4), (1, 3)],
+        ),
+        (
+            &[2, 0, 0, 0],
+            &[(0, 1, 0), (0, 2, 1), (0, 3, 1), (1, 2, 1), (2, 3, 2)],
+            &[(0, 1), (2, 3)],
+        ),
+        // Two independent 4-person components each require a replacement.
+        (
+            &[0; 8],
+            &[
+                (1, 2, 10),
+                (0, 1, 1),
+                (2, 3, 1),
+                (5, 6, 10),
+                (4, 5, 1),
+                (6, 7, 1),
+            ],
+            &[(0, 1), (2, 3), (4, 5), (6, 7)],
+        ),
+        // Each exchange frees a person who can pair directly with the remaining free person.
+        (
+            &[1, 0, 1, 0, 1, 0, 1, 0],
+            &[
+                (0, 1, 50),
+                (0, 2, 10),
+                (1, 3, 5),
+                (4, 5, 50),
+                (4, 6, 10),
+                (5, 7, 5),
+            ],
+            &[(0, 2), (1, 3), (4, 6), (5, 7)],
+        ),
+    ];
+    for &(wait, edges, expected) in cases {
+        let mates = pairing::pair(&(0..wait.len()).collect::<Vec<_>>(), wait, |a, b| {
+            Ok(edges
+                .iter()
+                .find_map(|&(x, y, w)| ((a == x && b == y) || (a == y && b == x)).then_some(w)))
+        })
+        .unwrap();
+        let pairs: Vec<_> = mates
+            .iter()
+            .enumerate()
+            .filter_map(|(a, &b)| b.filter(|&b| a < b).map(|b| (a, b)))
+            .collect();
+        assert_eq!(pairs, expected);
     }
 }

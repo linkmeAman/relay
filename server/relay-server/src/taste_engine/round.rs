@@ -1,6 +1,6 @@
 //! Pure round selection and commit-time invalidation.
 
-use super::{Error, Snapshot, SplitMix64, pairing};
+use super::{Error, MAX_ROUND_PEOPLE, Snapshot, SplitMix64, pairing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
@@ -23,12 +23,13 @@ pub struct Round {
     pub groups: Vec<Group>,
     pub pairs: Vec<Pair>,
     pub wait: Vec<u64>,
+    missed_wait: Vec<Option<u64>>,
 }
 
 /// The snapshot is ordered by UUID bytes. `allowed` must be deterministic and symmetric.
 /// For n people and c cards, removal takes O(n²c), shuffling O(n), pairing
-/// O(n⁴c) worst case, and output O(nc); auxiliary memory is O(n), in addition
-/// to the snapshot. No pair matrix is allocated, including at MAX_PEOPLE.
+/// O(n³c) worst case, and output O(nc); auxiliary memory is O(n), in addition
+/// to the snapshot. No pair matrix is allocated.
 pub fn run<F>(
     snapshot: &Snapshot,
     wait: &[u64],
@@ -40,6 +41,9 @@ where
     F: Fn(usize, usize) -> bool,
 {
     let n = snapshot.answers.len();
+    if n > MAX_ROUND_PEOPLE {
+        return Err(Error::RoundTooLarge);
+    }
     if wait.len() != n {
         return Err(Error::Size);
     }
@@ -100,14 +104,15 @@ where
         }
     }
     pairs.sort_by_key(|p| (p.a, p.b));
-    let wait = wait
+    let missed_wait: Vec<_> = wait.iter().map(|w| w.checked_add(1)).collect();
+    let wait = missed_wait
         .iter()
         .enumerate()
         .map(|(i, &w)| {
             if paired[i] {
                 Ok(0)
             } else {
-                w.checked_add(1).ok_or(Error::Overflow)
+                w.ok_or(Error::Overflow)
             }
         })
         .collect::<Result<_, _>>()?;
@@ -115,32 +120,30 @@ where
         groups,
         pairs,
         wait,
+        missed_wait,
     })
 }
 
 /// Drop pairs rejected at save time and increment both original waits atomically.
-pub fn invalidate<F>(round: &mut Round, original_wait: &[u64], valid: F) -> Result<(), Error>
+pub fn invalidate<F>(round: &mut Round, valid: F) -> Result<(), Error>
 where
     F: Fn(usize, usize) -> bool,
 {
-    if original_wait.len() != round.wait.len() {
-        return Err(Error::Size);
-    }
     let mut wait = round.wait.clone();
     let mut kept = Vec::with_capacity(round.pairs.len());
     for pair in &round.pairs {
-        if pair.a >= wait.len() || pair.b >= wait.len() {
+        if pair.a >= wait.len()
+            || pair.b >= wait.len()
+            || pair.a >= round.missed_wait.len()
+            || pair.b >= round.missed_wait.len()
+        {
             return Err(Error::Size);
         }
         if valid(pair.a, pair.b) {
             kept.push(pair.clone());
         } else {
-            wait[pair.a] = original_wait[pair.a]
-                .checked_add(1)
-                .ok_or(Error::Overflow)?;
-            wait[pair.b] = original_wait[pair.b]
-                .checked_add(1)
-                .ok_or(Error::Overflow)?;
+            wait[pair.a] = round.missed_wait[pair.a].ok_or(Error::Overflow)?;
+            wait[pair.b] = round.missed_wait[pair.b].ok_or(Error::Overflow)?;
         }
     }
     round.wait = wait;

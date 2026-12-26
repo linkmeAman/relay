@@ -170,12 +170,6 @@
     "expected": [
       {
         "case": "pair_ties_go_to_lower_index",
-        "greedy_only": [
-          1,
-          0,
-          3,
-          2
-        ],
         "mate": [
           1,
           0,
@@ -185,12 +179,6 @@
       },
       {
         "case": "pair_best_first_is_kept_though_total_is_lower",
-        "greedy_only": [
-          1,
-          0,
-          3,
-          2
-        ],
         "mate": [
           1,
           0,
@@ -200,12 +188,6 @@
       },
       {
         "case": "pair_repair_leaves_nobody_out",
-        "greedy_only": [
-          -1,
-          2,
-          1,
-          -1
-        ],
         "mate": [
           1,
           0,
@@ -215,11 +197,6 @@
       },
       {
         "case": "pair_waiting_person_goes_first",
-        "greedy_only": [
-          -1,
-          2,
-          1
-        ],
         "mate": [
           -1,
           2,
@@ -228,12 +205,6 @@
       },
       {
         "case": "pair_exchange_two_waiting",
-        "greedy_only": [
-          1,
-          0,
-          -1,
-          -1
-        ],
         "mate": [
           2,
           -1,
@@ -300,21 +271,6 @@
       "trial": true
     },
     "expected": {
-      "order_after_shuffle_and_removal": [
-        3,
-        10,
-        11,
-        0,
-        2,
-        5,
-        7,
-        12,
-        8,
-        9,
-        4,
-        1,
-        6
-      ],
       "taste": [
         3,
         10,
@@ -475,21 +431,6 @@
       "trial": false
     },
     "expected": {
-      "order_after_shuffle_and_removal": [
-        3,
-        10,
-        11,
-        0,
-        2,
-        5,
-        7,
-        12,
-        8,
-        9,
-        4,
-        1,
-        6
-      ],
       "taste": [
         3,
         10,
