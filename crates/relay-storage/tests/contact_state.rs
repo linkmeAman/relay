@@ -115,6 +115,42 @@ fn cursor_and_mark_commit_or_rollback_together() {
 }
 
 #[test]
+fn contact_mark_rolls_back_with_the_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let mut store = Store::open(&path, &[31; 32]).unwrap();
+    store.upsert_conversation(&row(1)).unwrap();
+    store
+        .apply_batch_with_effects(&[], &[msg(1, 1)], &[], &[], EventSeq(1), own())
+        .unwrap();
+
+    // Catches raising the mark in a second transaction after the batch.
+    raw(&path).execute_batch("CREATE TRIGGER reject_wanted BEFORE UPDATE OF contact_wanted ON conversations BEGIN SELECT RAISE(ABORT, 'reject'); END;").unwrap();
+    assert!(
+        store
+            .apply_batch_with_effects(&[], &[msg(1, 2)], &[], &[id(1)], EventSeq(2), own())
+            .is_err()
+    );
+    assert_eq!(store.cursor().unwrap(), EventSeq(1));
+    assert_eq!(store.page(id(1), None, 10).unwrap().len(), 1);
+    assert!(store.due_contact_summaries(None, 10).unwrap().is_empty());
+    raw(&path)
+        .execute_batch("DROP TRIGGER reject_wanted")
+        .unwrap();
+
+    // Same batch after removing the trigger works and marks the chat due.
+    store
+        .apply_batch_with_effects(&[], &[msg(1, 2)], &[], &[id(1)], EventSeq(2), own())
+        .unwrap();
+    assert_eq!(store.cursor().unwrap(), EventSeq(2));
+    assert_eq!(store.page(id(1), None, 10).unwrap().len(), 2);
+    assert_eq!(
+        store.due_contact_summaries(None, 10).unwrap(),
+        vec![(id(1), 1)]
+    );
+}
+
+#[test]
 fn older_batch_cursor_and_repair_status_with_contact_change() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
@@ -857,6 +893,28 @@ fn finish_contact_fetch_completes_only_its_mark_and_keeps_state() {
         store.due_contact_summaries(None, 10).unwrap(),
         vec![(id(1), 3)]
     );
+}
+
+#[test]
+fn finishing_mark_2_then_late_mark_1_stays_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("store.db"), &[31; 32]).unwrap();
+    store.upsert_conversation(&row(1)).unwrap();
+    store
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(1), own())
+        .unwrap();
+    store
+        .apply_batch_with_effects(&[], &[], &[], &[id(1)], EventSeq(2), own())
+        .unwrap();
+    assert_eq!(
+        store.due_contact_summaries(None, 10).unwrap(),
+        vec![(id(1), 2)]
+    );
+
+    // Catches a late answer lowering the finished mark.
+    store.finish_contact_fetch(id(1), 2).unwrap();
+    store.finish_contact_fetch(id(1), 1).unwrap();
+    assert!(store.due_contact_summaries(None, 10).unwrap().is_empty());
 }
 
 #[test]
