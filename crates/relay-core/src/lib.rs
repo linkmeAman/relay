@@ -33,4 +33,4 @@ pub use error::CoreError;
 pub use relay_domain::{DeviceId, SequenceNumber, SessionId, UserId};
 pub use relay_protocol::http;
 pub use relay_protocol::http::HttpErrorCode;
-pub use runtime::{EngineConfig, EngineRuntime, EngineState};
+pub use runtime::{EngineConfig, EngineRuntime, EngineState, ShutdownStatus};

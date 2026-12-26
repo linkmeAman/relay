@@ -17,6 +17,7 @@ All notable changes are documented here in [Keep a Changelog](https://keepachang
 - Signing out from the page that says your local data couldn't be opened now asks first. Every sign-out question, and the one for resetting local data, says that unsent text on this phone is removed.
 
 ### Fixed
+- The app stays usable when the phone's storage hangs while you sign out.
 - The keyboard stays open when an error under a field appears or goes away while you type.
 - The app now warns you if removing sign-in details from this phone takes too long, and tries to remove them before stopping a stalled session.
 - Signing out no longer gets stuck when the app gets no answer, and old sign-in data is cleared even if the next sign-in fails.

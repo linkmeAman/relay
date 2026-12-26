@@ -8,6 +8,9 @@ import '../secure_storage/session_store.dart';
 
 enum EngineSessionEventKind { rotated, signedOut }
 
+/// Bridge-free shutdown status consumed by [EngineService] (UIA-015, UIA-036).
+enum EngineShutdownStatus { none, running, done, failed }
+
 /// Bridge-free session event consumed by [EngineService] (UIA-015, UIA-036).
 class EngineSessionEvent {
   const EngineSessionEvent.rotated(StoredSession this.session)
@@ -35,7 +38,11 @@ abstract class EngineBridge {
 
   void resume();
 
-  void shutdown();
+  Future<void> shutdown();
+
+  EngineShutdownStatus shutdownStatus();
+
+  Future<void> waitForShutdown();
 
   Stream<EngineSessionEvent> sessionStream();
 }
@@ -138,6 +145,16 @@ class EngineService {
   /// is paused; this is kept to pause an engine that starts afterwards.
   bool _pauseWanted = false;
   bool _restarting = false;
+
+  /// Set before every `_bridge.shutdown()` and cleared only when it finishes
+  /// cleanly, so a subsequent start or attach finishes the owed stop before
+  /// touching the engine.
+  ///
+  /// If a hot restart creates a fresh [EngineService] and loses this flag,
+  /// Rust's `shutdownStatus()` still covers `running` and `failed`; what
+  /// remains uncovered across hot restart is only a `begin_shutdown` failure
+  /// that left native status as `none` with the old session active.
+  bool _stopOwed = false;
   String? _startedServerUrl;
   bool _serverUrlReadFailed = false;
   int _sessionGeneration = 0;
@@ -249,7 +266,11 @@ class EngineService {
       _startedServerUrl = null;
       return;
     }
-    if (_startedServerUrl == targetUrl) {
+    final status = _bridge.shutdownStatus();
+    if (!_stopOwed &&
+        _startedServerUrl == targetUrl &&
+        status != EngineShutdownStatus.running &&
+        status != EngineShutdownStatus.failed) {
       if (_sessionSub == null) {
         await _sessionStore.writeServerUrl(targetUrl);
         await _attachSessionStream();
@@ -267,15 +288,16 @@ class EngineService {
       _retainedSession = false;
       _latestSession = null;
       _unpersisted = null;
-      final cancellation = _sessionSub?.cancel();
-      _sessionSub = null;
+      final cancellation = _cancelSessionSubscription();
       _startedServerUrl = null;
       try {
-        _bridge.shutdown();
+        await _shutdownEngine();
       } finally {
         _restarting = false;
       }
       await cancellation;
+    } else {
+      await _finishOwedShutdown();
     }
 
     var activeUrl = targetUrl;
@@ -373,16 +395,18 @@ class EngineService {
       // A failed initial read must not let a later auth call bypass readiness.
       _sessionGeneration += 1;
       _restarting = true;
-      final cancellation = _sessionSub?.cancel();
-      _sessionSub = null;
+      _cancelSessionSubscription();
       _startedServerUrl = null;
       try {
-        _bridge.shutdown();
+        await _shutdownEngine();
+      } on Object catch (error) {
+        // Keep the original readiness error; only the type is logged (SEC-001).
+        debugPrint(
+          'EngineService: stopping after failed readiness failed '
+          '(${error.runtimeType})',
+        );
       } finally {
         _restarting = false;
-      }
-      if (cancellation != null) {
-        unawaited(cancellation.catchError((Object _) {}));
       }
       rethrow;
     }
@@ -610,6 +634,37 @@ class EngineService {
     return next;
   }
 
+  Future<void>? _cancelSessionSubscription() {
+    final cancellation = _sessionSub?.cancel();
+    _sessionSub = null;
+    // Observe immediately so a cancellation failure while shutdown is awaited
+    // never escapes as unhandled; callers that await it still get the error.
+    if (cancellation != null) {
+      unawaited(cancellation.catchError((Object _) {}));
+    }
+    return cancellation;
+  }
+
+  Future<void> _shutdownEngine() async {
+    _stopOwed = true;
+    await _bridge.shutdown();
+    _stopOwed = false;
+  }
+
+  Future<void> _finishOwedShutdown() async {
+    switch (_bridge.shutdownStatus()) {
+      case EngineShutdownStatus.running:
+        await _bridge.waitForShutdown();
+        _stopOwed = false;
+      case EngineShutdownStatus.failed:
+        throw const RelayFailure(RelayErrorCode.internal);
+      case EngineShutdownStatus.done:
+        _stopOwed = false;
+      case EngineShutdownStatus.none:
+        if (_stopOwed) await _shutdownEngine();
+    }
+  }
+
   Future<void> _endLocalSessionImpl() async {
     _sessionGeneration += 1;
     _retainedSession = false;
@@ -618,11 +673,10 @@ class EngineService {
     _setCredentialsUnsaved(false);
     final serverUrl = _startedServerUrl;
     _restarting = true;
-    final cancellation = _sessionSub?.cancel();
-    _sessionSub = null;
+    final cancellation = _cancelSessionSubscription();
     _startedServerUrl = null;
     try {
-      _bridge.shutdown();
+      await _shutdownEngine();
     } finally {
       _restarting = false;
     }

@@ -3,6 +3,7 @@ import '../bridge/generated/api/account.dart' as bridge_account;
 import '../bridge/generated/api/engine.dart' as bridge_engine;
 import '../bridge/generated/frb_generated.dart';
 import '../core/errors/bridge_error_mapper.dart';
+import '../core/errors/relay_failure.dart';
 import '../services/engine/engine_service.dart';
 import '../services/secure_storage/session_store.dart';
 import 'once_async.dart';
@@ -17,6 +18,15 @@ BridgeErrorFields? _unwrapBridgeError(Object error) {
 /// Concrete [EngineBridge] wired in `main.dart` / `app/` bootstrap (UIA-015).
 class FrbEngineBridge implements EngineBridge {
   const FrbEngineBridge();
+
+  /// Native shutdown drains tasks for 5 s before aborting; 8 s gives room for
+  /// teardown and storage cleanup without freezing the UI on a hung database.
+  /// Counted in polls on purpose: time in which the app is suspended does not
+  /// use the limit up, and a stop that finished meanwhile still counts.
+  static const Duration shutdownLimit = Duration(seconds: 8);
+
+  /// Polling interval while waiting for native shutdown completion.
+  static const Duration shutdownPollInterval = Duration(milliseconds: 50);
 
   static final _init = OnceAsync();
 
@@ -54,10 +64,46 @@ class FrbEngineBridge implements EngineBridge {
   );
 
   @override
-  void shutdown() => guardBridgeSync(
-    bridge_engine.engineShutdown,
+  Future<void> shutdown() async {
+    guardBridgeSync(
+      bridge_engine.engineBeginShutdown,
+      unwrapBridgeError: _unwrapBridgeError,
+    );
+    return _awaitShutdownDone();
+  }
+
+  @override
+  EngineShutdownStatus shutdownStatus() => switch (guardBridgeSync(
+    bridge_engine.engineShutdownStatus,
     unwrapBridgeError: _unwrapBridgeError,
-  );
+  )) {
+    bridge_engine.ShutdownStatus.none => EngineShutdownStatus.none,
+    bridge_engine.ShutdownStatus.running => EngineShutdownStatus.running,
+    bridge_engine.ShutdownStatus.done => EngineShutdownStatus.done,
+    bridge_engine.ShutdownStatus.failed => EngineShutdownStatus.failed,
+  };
+
+  @override
+  Future<void> waitForShutdown() => _awaitShutdownDone();
+
+  Future<void> _awaitShutdownDone() async {
+    var elapsed = Duration.zero;
+    while (true) {
+      switch (shutdownStatus()) {
+        case EngineShutdownStatus.none:
+        case EngineShutdownStatus.done:
+          return;
+        case EngineShutdownStatus.failed:
+          throw const RelayFailure(RelayErrorCode.internal);
+        case EngineShutdownStatus.running:
+          if (elapsed >= shutdownLimit) {
+            throw const RelayFailure(RelayErrorCode.internal);
+          }
+          await Future<void>.delayed(shutdownPollInterval);
+          elapsed += shutdownPollInterval;
+      }
+    }
+  }
 
   @override
   Stream<EngineSessionEvent> sessionStream() {

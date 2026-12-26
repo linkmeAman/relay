@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1902937135;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1918724544;
 
 // Section: executor
 
@@ -1269,6 +1269,35 @@ fn wire__crate__api__draft__draft_send_impl(
         },
     )
 }
+fn wire__crate__api__engine__engine_begin_shutdown_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "engine_begin_shutdown",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, crate::api::BridgeError>((move || {
+                let output_ok = crate::api::engine::engine_begin_shutdown()?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__engine__engine_pause_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1327,14 +1356,14 @@ fn wire__crate__api__engine__engine_resume_impl(
         },
     )
 }
-fn wire__crate__api__engine__engine_shutdown_impl(
+fn wire__crate__api__engine__engine_shutdown_status_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "engine_shutdown",
+            debug_name: "engine_shutdown_status",
             port: None,
             mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
         },
@@ -1350,7 +1379,7 @@ fn wire__crate__api__engine__engine_shutdown_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             deserializer.end();
             transform_result_sse::<_, crate::api::BridgeError>((move || {
-                let output_ok = crate::api::engine::engine_shutdown()?;
+                let output_ok = crate::api::engine::engine_shutdown_status()?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -1884,6 +1913,20 @@ impl SseDecode for crate::api::account::SessionEventKind {
     }
 }
 
+impl SseDecode for crate::api::engine::ShutdownStatus {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::engine::ShutdownStatus::None,
+            1 => crate::api::engine::ShutdownStatus::Running,
+            2 => crate::api::engine::ShutdownStatus::Done,
+            3 => crate::api::engine::ShutdownStatus::Failed,
+            _ => unreachable!("Invalid variant for ShutdownStatus: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::account::StoredSession {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2005,7 +2048,7 @@ fn pde_ffi_dispatcher_primary_impl(
         30 => wire__crate__api__draft__draft_open_impl(port, ptr, rust_vec_len, data_len),
         31 => wire__crate__api__draft__draft_save_impl(port, ptr, rust_vec_len, data_len),
         32 => wire__crate__api__draft__draft_send_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__account__session_stream_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__account__session_stream_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2018,10 +2061,11 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        33 => wire__crate__api__engine__engine_pause_impl(ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__engine__engine_resume_impl(ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__engine__engine_shutdown_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__engine__engine_start_impl(ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__engine__engine_begin_shutdown_impl(ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__engine__engine_pause_impl(ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__engine__engine_resume_impl(ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__engine__engine_shutdown_status_impl(ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__engine__engine_start_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2402,6 +2446,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::account::SessionEventKind>
     for crate::api::account::SessionEventKind
 {
     fn into_into_dart(self) -> crate::api::account::SessionEventKind {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::engine::ShutdownStatus {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::None => 0.into_dart(),
+            Self::Running => 1.into_dart(),
+            Self::Done => 2.into_dart(),
+            Self::Failed => 3.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::engine::ShutdownStatus
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::engine::ShutdownStatus>
+    for crate::api::engine::ShutdownStatus
+{
+    fn into_into_dart(self) -> crate::api::engine::ShutdownStatus {
         self
     }
 }
@@ -2793,6 +2860,24 @@ impl SseEncode for crate::api::account::SessionEventKind {
             match self {
                 crate::api::account::SessionEventKind::Rotated => 0,
                 crate::api::account::SessionEventKind::SignedOut => 1,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::engine::ShutdownStatus {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::engine::ShutdownStatus::None => 0,
+                crate::api::engine::ShutdownStatus::Running => 1,
+                crate::api::engine::ShutdownStatus::Done => 2,
+                crate::api::engine::ShutdownStatus::Failed => 3,
                 _ => {
                     unimplemented!("");
                 }
