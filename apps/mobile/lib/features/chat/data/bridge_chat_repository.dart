@@ -861,6 +861,22 @@ class BridgeChatRepository implements ChatRepository {
     }, unwrapBridgeError: _unwrapBridgeError);
   }
 
+  /// Runs [action], a call to the engine's chat service, for another repository
+  /// of this account. An answer or error that comes after the account has ended
+  /// is replaced by `not_signed_in`.
+  Future<T> runForAccount<T>(Future<T> Function() action) async {
+    final T answer;
+    try {
+      await _ensureConfigured();
+      answer = await _call(action);
+    } on RelayFailure {
+      _requireAccount();
+      rethrow;
+    }
+    _requireAccount();
+    return answer;
+  }
+
   /// Wait before the resubscription attempt after [attempt] consecutive
   /// failures (CE-020).
   static Duration _resubscribeDelay(int attempt) {
@@ -1143,6 +1159,7 @@ class BridgeChatRepository implements ChatRepository {
   static ConversationSummary _mapConversation(bridge_chat.ChatSummary dto) {
     return ConversationSummary(
       id: dto.id,
+      peerUserId: dto.peerUserId,
       peerHandle: dto.peerHandle,
       lastActivityAt: _localTimestamp(dto.lastActivity),
       startedAt: _startedAt(dto.createdAt),
@@ -1153,6 +1170,17 @@ class BridgeChatRepository implements ChatRepository {
       lastSequence: dto.lastSequence.toInt(),
       lastReadSequence: dto.lastReadSequence.toInt(),
       draftPreview: dto.draftPreview,
+      contactState: _contactState(dto.contactState),
+    );
+  }
+
+  /// Null stays null: the server is too old to tell (ADR-063).
+  static ContactState? _contactState(bridge_chat.ChatContactState? dto) {
+    if (dto == null) return null;
+    return ContactState(
+      blockedByMe: dto.blockedByMe,
+      endedByMe: dto.endedByMe,
+      canBlock: dto.canBlock,
     );
   }
 

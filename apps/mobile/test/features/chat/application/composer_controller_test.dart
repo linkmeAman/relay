@@ -72,6 +72,7 @@ class _Chat {
   ComposerController get box =>
       providers.read(composerProvider('c-1').notifier);
   ComposerState get state => providers.read(composerProvider('c-1'));
+  bool get settled => providers.read(composerSettledProvider('c-1'));
   bool get inMemory => providers.read(composerProvider('c-1').exists);
 
   /// The commands since the last look.
@@ -1269,6 +1270,112 @@ void main() {
       chat.toBackground();
       expect(chat.commands, ['open']);
       chat.opened();
+      expect(chat.state.text, isEmpty);
+    });
+  });
+
+  group('whether the box can go (ADR-063)', () {
+    _test('it can before it was opened, and with stored text', (chat) {
+      expect(chat.settled, isTrue);
+      chat.opened('stored');
+      expect(chat.settled, isTrue);
+    });
+
+    _test('it can when the text could not be read: it holds none', (chat) {
+      chat.answer(_failure);
+      expect(chat.settled, isTrue);
+    });
+
+    _test('typed text holds it until its save was answered', (chat) {
+      chat.opened();
+      chat.type('one');
+      expect(chat.settled, isFalse);
+      chat.toBackground();
+      expect(chat.engine.waits, isTrue);
+      expect(chat.settled, isFalse);
+      chat.saved();
+      expect(chat.settled, isTrue);
+    });
+
+    _test('text typed during a save holds it until that is saved too', (chat) {
+      chat.opened();
+      chat.type('one');
+      chat.toBackground();
+      chat.type('one two');
+      chat.saved();
+      expect(chat.settled, isFalse);
+      chat.wait(DraftSaveTimes.pause);
+      chat.saved();
+      expect(chat.settled, isTrue);
+    });
+
+    _test('back to the stored text during a save, that save still counts', (
+      chat,
+    ) {
+      chat.opened('one');
+      chat.type('one two');
+      chat.toBackground();
+      chat.type('one');
+      expect(chat.settled, isFalse);
+      chat.saved();
+      expect(chat.settled, isFalse, reason: '"one two" is stored now');
+      chat.toBackground();
+      chat.saved();
+      expect(chat.settled, isTrue);
+    });
+
+    _test('back to the stored text without a save, it can go', (chat) {
+      chat.opened('one');
+      chat.type('one two');
+      chat.type('one');
+      expect(chat.settled, isTrue);
+      expect(chat.commands, ['open']);
+    });
+
+    _test('a failed save holds it, also of an emptied box', (chat) {
+      chat.opened('one');
+      chat.type('');
+      chat.answer(_failure);
+      expect(chat.settled, isFalse);
+      expect(chat.state.notice, ComposerNotice.notSaved);
+      chat.toBackground();
+      chat.saved();
+      expect(chat.settled, isTrue);
+    });
+
+    _test('the next visit still knows of a failed save', (chat) {
+      chat.opened();
+      chat.type('one');
+      chat.leave();
+      chat.answer(_failure);
+      chat.enter();
+      expect(chat.settled, isFalse);
+      chat.toBackground();
+      chat.saved();
+      expect(chat.settled, isTrue);
+    });
+
+    _test('a text too long to be kept holds it until it is shorter', (chat) {
+      chat.opened('one');
+      chat.type('too long');
+      chat.wait(DraftSaveTimes.pause);
+      chat.answer(DraftSaveResult.tooLong);
+      expect(chat.settled, isFalse);
+      chat.type('one');
+      expect(chat.settled, isTrue);
+    });
+
+    _test('a send holds it, also while nobody knows its end', (chat) {
+      chat.opened();
+      chat.typeAndSave('one');
+      chat.send('one');
+      expect(chat.settled, isFalse);
+      chat.answer(const DraftSendUnknown());
+      expect(chat.settled, isFalse);
+      chat.tryAgain();
+      expect(chat.settled, isFalse);
+      chat.answer(_sent);
+      expect(chat.settled, isTrue);
       expect(chat.state.text, isEmpty);
     });
   });

@@ -1089,5 +1089,85 @@
         "example": "2"
       }
     }
+  },
+  "actionBlock": "Block",
+  "@actionBlock": {
+    "description": "Action that blocks a person from chat info, chat options, or the block confirmation dialog (ADR-063)."
+  },
+  "actionUnblock": "Unblock",
+  "@actionUnblock": {
+    "description": "Action that unblocks a person from chat info, chat options, the blocked chat bar, or Blocked people (ADR-063)."
+  },
+  "blockConfirmTitle": "Block @{handle}?",
+  "@blockConfirmTitle": {
+    "description": "Title of the confirmation dialog before blocking someone (ADR-063).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "alice"
+      }
+    }
+  },
+  "blockConfirmBody": "You and @{handle} can't message each other. The chat stays. They are not told.\n\nThey stop seeing new delivered and read marks from you.",
+  "@blockConfirmBody": {
+    "description": "Body of the confirmation dialog before blocking someone (ADR-063).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "alice"
+      }
+    }
+  },
+  "chatBlockedBanner": "You blocked @{handle}",
+  "@chatBlockedBanner": {
+    "description": "Notice shown in place of the message box when you blocked the other person (ADR-063).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "alice"
+      }
+    }
+  },
+  "contactChangePending": "Waiting for confirmation",
+  "@contactChangePending": {
+    "description": "Line above the message box while the server has not confirmed a block or unblock yet (ADR-063)."
+  },
+  "contactChangeUnconfirmed": "Couldn't confirm. Check your connection and try again.",
+  "@contactChangeUnconfirmed": {
+    "description": "Message when nobody knows whether a block or unblock worked, 10 seconds after its answer was lost (ADR-063)."
+  },
+  "blockFailed": "Couldn't block @{handle}. Try again.",
+  "@blockFailed": {
+    "description": "Message when the server did not block someone (ADR-063).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "alice"
+      }
+    }
+  },
+  "unblockFailed": "Couldn't unblock @{handle}. Try again.",
+  "@unblockFailed": {
+    "description": "Message when the server did not unblock someone (ADR-063).",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "alice"
+      }
+    }
+  },
+  "composerBlockedNotice": "You blocked @{handle}. {notice}",
+  "@composerBlockedNotice": {
+    "description": "Line under the message box while it has to stay in a chat with someone you blocked: the box still holds unsent text (ADR-063, ADR-061). The notice says why, for example that the text is not saved.",
+    "placeholders": {
+      "handle": {
+        "type": "String",
+        "example": "alice"
+      },
+      "notice": {
+        "type": "String",
+        "example": "Not saved on this phone yet."
+      }
+    }
   }
 }

@@ -18,9 +18,11 @@ ConversationSummary conversation({
   PreviewState state = PreviewState.sent,
   int lastSequence = 0,
   int lastRead = 0,
+  ContactState? contact,
 }) {
   return ConversationSummary(
     id: id,
+    peerUserId: 'u-$peerHandle',
     peerHandle: peerHandle,
     lastMessagePreview: preview,
     lastActivityAt: at ?? DateTime(2026, 12, 9, 9, 41),
@@ -30,6 +32,7 @@ ConversationSummary conversation({
     unreadCount: unread,
     lastSequence: lastSequence,
     lastReadSequence: lastRead,
+    contactState: contact,
   );
 }
 
@@ -133,6 +136,7 @@ class FakeChatRepository implements ChatRepository {
     String? draft,
   }) => ConversationSummary(
     id: chat.id,
+    peerUserId: chat.peerUserId,
     peerHandle: chat.peerHandle,
     lastActivityAt: chat.lastActivityAt,
     startedAt: chat.startedAt,
@@ -143,6 +147,7 @@ class FakeChatRepository implements ChatRepository {
     lastSequence: chat.lastSequence,
     lastReadSequence: lastRead ?? chat.lastReadSequence,
     draftPreview: draft,
+    contactState: chat.contactState,
   );
 
   static ConversationSummary _withNewest(
@@ -150,6 +155,7 @@ class FakeChatRepository implements ChatRepository {
     ChatMessage? newest,
   ) => ConversationSummary(
     id: chat.id,
+    peerUserId: chat.peerUserId,
     peerHandle: chat.peerHandle,
     lastActivityAt: chat.lastActivityAt,
     startedAt: chat.startedAt,
@@ -172,6 +178,7 @@ class FakeChatRepository implements ChatRepository {
     unreadCount: chat.unreadCount,
     lastSequence: chat.lastSequence,
     lastReadSequence: chat.lastReadSequence,
+    contactState: chat.contactState,
   );
 
   void _change(

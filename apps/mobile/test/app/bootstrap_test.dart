@@ -13,7 +13,9 @@ import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
 import 'package:relay/features/auth/application/session_state.dart';
 import 'package:relay/features/auth/data/auth_repository.dart';
+import 'package:relay/features/chat/data/bridge_contacts_repository.dart';
 import 'package:relay/features/chat/data/chat_repository.dart';
+import 'package:relay/features/chat/data/contacts_repository.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/features/profile/presentation/screens/you_screen.dart';
 import 'package:relay/services/engine/engine_service.dart';
@@ -104,6 +106,9 @@ class _KeyStore implements DatabaseKeyStore {
 
 /// An engine with an open store whose streams stay open until the test ends.
 class _ChatEngine extends FakeRustLibApi {
+  _ChatEngine({this.onConfigure});
+
+  final void Function()? onConfigure;
   final changes = StreamController<bridge_chat.ChatChangeEvent>.broadcast();
   final states = StreamController<bridge_chat.ChatSyncState>.broadcast();
 
@@ -111,7 +116,7 @@ class _ChatEngine extends FakeRustLibApi {
   Future<void> crateApiChatChatConfigure({
     required String dataDir,
     required List<int> dbKey,
-  }) async {}
+  }) async => onConfigure?.call();
 
   @override
   Future<List<bridge_chat.ChatSummary>> crateApiChatChatConversations() async =>
@@ -440,6 +445,89 @@ void main() {
     expect(engine.states.hasListener, isFalse);
     expect(engine.changes.hasListener, isFalse);
     expect(events, hasLength(2));
+  });
+
+  group('contacts over the bridge (ADR-063)', () {
+    late FakeRustLibApi api;
+    late List<String> calls;
+
+    setUp(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            (_) async => '/tmp/relay-chat-test',
+          );
+      calls = [];
+      api = _ChatEngine(onConfigure: () => calls.add('configure'))
+        ..onChatSetBlocked = (({
+          required userId,
+          conversationId,
+          required blocked,
+        }) async => calls.add('$blocked $userId $conversationId'))
+        ..onChatBlockedPeople = ({cursor}) async {
+          calls.add('list $cursor');
+          return const bridge_chat.BlockedPeoplePage(
+            people: [
+              bridge_chat.BlockedPersonRow(userId: 'u-2', handle: 'alice'),
+            ],
+          );
+        };
+    });
+
+    test('the app reaches the engine, which it configures once', () async {
+      final (container, _) = await _appContainer(api, keyStore: _KeyStore());
+      final contacts = container.read(contactsRepositoryProvider);
+      expect(contacts, isA<BridgeContactsRepository>());
+
+      await container.read(chatRepositoryProvider).watchConversations().first;
+      await contacts.setBlocked(
+        userId: 'u-2',
+        conversationId: 'c-1',
+        blocked: true,
+      );
+      final page = await contacts.blockedPeople();
+      expect(page.people, const [
+        BlockedPerson(userId: 'u-2', handle: 'alice'),
+      ]);
+      expect(calls, ['configure', 'true u-2 c-1', 'list null']);
+    });
+
+    for (final (name, userId, serverUrl) in [
+      ('another account', 'user-2', _FakeSession._server),
+      ('the same user id on another server', 'user-1', _otherServer),
+      ('a sign-out', null, _FakeSession._server),
+    ]) {
+      test('$name gets its own repository; the old one says nothing', () async {
+        final (container, session) = await _appContainer(
+          api,
+          keyStore: _KeyStore(),
+        );
+        final old = container.read(contactsRepositoryProvider);
+        await old.blockedPeople();
+        final gate = Completer<void>();
+        api.onChatSetBlocked = ({
+          required userId,
+          conversationId,
+          required blocked,
+        }) => gate.future;
+        final late = expectLater(
+          old.setBlocked(userId: 'u-2', blocked: true),
+          _notSignedIn,
+        );
+        await pumpEventQueue();
+        calls.clear();
+
+        session.switchTo(userId, serverUrl: serverUrl);
+        gate.complete();
+        await late;
+        await expectLater(old.blockedPeople(), _notSignedIn);
+        expect(calls, isEmpty);
+        final current = container.read(contactsRepositoryProvider);
+        expect(current, isNot(same(old)));
+        await current.blockedPeople();
+        expect(calls, ['configure', 'list null']);
+      });
+    }
   });
 
   group('You never shows another account (UX-33)', () {

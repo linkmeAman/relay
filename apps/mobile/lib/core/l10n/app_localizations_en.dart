@@ -833,4 +833,47 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get actionBlock => 'Block';
+
+  @override
+  String get actionUnblock => 'Unblock';
+
+  @override
+  String blockConfirmTitle(String handle) {
+    return 'Block @$handle?';
+  }
+
+  @override
+  String blockConfirmBody(String handle) {
+    return 'You and @$handle can\'t message each other. The chat stays. They are not told.\n\nThey stop seeing new delivered and read marks from you.';
+  }
+
+  @override
+  String chatBlockedBanner(String handle) {
+    return 'You blocked @$handle';
+  }
+
+  @override
+  String get contactChangePending => 'Waiting for confirmation';
+
+  @override
+  String get contactChangeUnconfirmed =>
+      'Couldn\'t confirm. Check your connection and try again.';
+
+  @override
+  String blockFailed(String handle) {
+    return 'Couldn\'t block @$handle. Try again.';
+  }
+
+  @override
+  String unblockFailed(String handle) {
+    return 'Couldn\'t unblock @$handle. Try again.';
+  }
+
+  @override
+  String composerBlockedNotice(String handle, String notice) {
+    return 'You blocked @$handle. $notice';
+  }
 }

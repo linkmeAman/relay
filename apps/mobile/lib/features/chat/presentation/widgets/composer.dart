@@ -20,12 +20,25 @@ import '../../application/chat_providers.dart';
 /// was sent is cleared, and only once the engine stored it; a failure keeps the
 /// text and says why.
 class Composer extends ConsumerStatefulWidget {
-  const Composer({super.key, required this.conversationId, this.onSent});
+  const Composer({
+    super.key,
+    required this.conversationId,
+    this.onSent,
+    this.blockedHandle,
+    this.above,
+  });
 
   final String conversationId;
 
   /// Called after a successful send, e.g. to return to the newest message.
   final VoidCallback? onSent;
+
+  /// Who was blocked, while the box has to stay in that chat; the line under
+  /// the field says so too (ADR-063).
+  final String? blockedHandle;
+
+  /// A line over the field. It moves with the box when room is short.
+  final Widget? above;
 
   @override
   ConsumerState<Composer> createState() => _ComposerState();
@@ -141,6 +154,17 @@ class _ComposerState extends ConsumerState<Composer> {
     );
   }
 
+  String _noticeText(AppLocalizations l10n, ComposerNotice notice) {
+    final text = switch (notice) {
+      ComposerNotice.unreadable => l10n.composerDraftUnreadable,
+      ComposerNotice.sendUnanswered => l10n.composerSendUnanswered,
+      ComposerNotice.notSaved => l10n.composerDraftNotSaved,
+      ComposerNotice.tooLong => l10n.composerDraftTooLong,
+    };
+    final blocked = widget.blockedHandle;
+    return blocked == null ? text : l10n.composerBlockedNotice(blocked, text);
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -179,7 +203,10 @@ class _ComposerState extends ConsumerState<Composer> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    ?widget.above,
                     Row(
+                      // The field keeps its focus when lines come and go.
+                      key: const ValueKey('field'),
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
                         Expanded(
@@ -214,14 +241,7 @@ class _ComposerState extends ConsumerState<Composer> {
                     // and then the text can't be read for a good reason.
                     if (notice != null && !_isClosing)
                       _NoticeLine(
-                        message: switch (notice) {
-                          ComposerNotice.unreadable =>
-                            l10n.composerDraftUnreadable,
-                          ComposerNotice.sendUnanswered =>
-                            l10n.composerSendUnanswered,
-                          ComposerNotice.notSaved => l10n.composerDraftNotSaved,
-                          ComposerNotice.tooLong => l10n.composerDraftTooLong,
-                        },
+                        message: _noticeText(l10n, notice),
                         actionLabel: switch (notice) {
                           ComposerNotice.unreadable ||
                           ComposerNotice.sendUnanswered => l10n.actionTryAgain,

@@ -41,6 +41,13 @@ class FakeRustLibApi implements RustLibApi {
   Future<ChatOpenOutcome> Function()? onChatOpenOutcome;
   Future<void> Function({required String dataDir, required List<int> dbKey})?
   onChatConfigure;
+  Future<void> Function({
+    required String userId,
+    String? conversationId,
+    required bool blocked,
+  })?
+  onChatSetBlocked;
+  Future<BlockedPeoplePage> Function({String? cursor})? onChatBlockedPeople;
   Future<OpenedDraft> Function({required String conversationId})? onDraftOpen;
   Future<DraftSaveResult> Function({
     required String conversationId,
@@ -136,6 +143,21 @@ class FakeRustLibApi implements RustLibApi {
     required String dataDir,
     required List<int> dbKey,
   }) => onChatConfigure!(dataDir: dataDir, dbKey: dbKey);
+
+  @override
+  Future<void> crateApiChatChatSetBlocked({
+    required String userId,
+    String? conversationId,
+    required bool blocked,
+  }) => onChatSetBlocked!(
+    userId: userId,
+    conversationId: conversationId,
+    blocked: blocked,
+  );
+
+  @override
+  Future<BlockedPeoplePage> crateApiChatChatBlockedPeople({String? cursor}) =>
+      onChatBlockedPeople!(cursor: cursor);
 
   @override
   Future<OpenedDraft> crateApiDraftDraftOpen({

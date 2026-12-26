@@ -18,11 +18,36 @@ enum PreviewKind {
 /// Delivery state of the newest item a chat-list row previews (ADR-032 §2).
 enum PreviewState { none, pending, failed, sent }
 
+/// Who has stopped contact on a direct conversation, and whether the server
+/// lets the caller block (ADR-063).
+class ContactState {
+  const ContactState({
+    required this.blockedByMe,
+    required this.endedByMe,
+    required this.canBlock,
+  });
+
+  final bool blockedByMe;
+  final bool endedByMe;
+  final bool canBlock;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ContactState &&
+      other.blockedByMe == blockedByMe &&
+      other.endedByMe == endedByMe &&
+      other.canBlock == canBlock;
+
+  @override
+  int get hashCode => Object.hash(blockedByMe, endedByMe, canBlock);
+}
+
 /// One-to-one conversation as the chat list shows it (UIA-018, UID-019,
 /// ADR-032 §2).
 class ConversationSummary {
   const ConversationSummary({
     required this.id,
+    this.peerUserId = '',
     required this.peerHandle,
     required this.lastActivityAt,
     this.startedAt,
@@ -33,9 +58,11 @@ class ConversationSummary {
     this.lastSequence = 0,
     this.lastReadSequence = 0,
     this.draftPreview,
+    this.contactState,
   });
 
   final String id;
+  final String peerUserId;
   final String peerHandle;
   final DateTime lastActivityAt;
 
@@ -63,6 +90,10 @@ class ConversationSummary {
   /// Unsent text, cut like [lastMessagePreview]. The engine names it only when
   /// the row shows it in place of [lastMessagePreview] (ADR-061).
   final String? draftPreview;
+
+  /// Contact-stop state confirmed by the server; null when the server predates
+  /// contact stops (ADR-063).
+  final ContactState? contactState;
 }
 
 /// Delivery state of a message, matching the receipt model (UID-019, UID-020).

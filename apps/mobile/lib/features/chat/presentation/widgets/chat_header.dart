@@ -13,7 +13,9 @@ import '../../../../core/ui/components/relay_sheet.dart';
 import '../../../../core/ui/tokens/relay_radius.dart';
 import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
+import '../../application/contact_action_controller.dart';
 import '../../application/conversation_controller.dart';
+import 'block_actions.dart';
 import 'copy_username.dart';
 
 /// The peer's avatar and "@handle", one button that opens the info page of the
@@ -79,7 +81,7 @@ class ChatHeader extends ConsumerWidget {
   }
 }
 
-enum _ChatOption { info, copyUsername }
+enum _ChatOption { info, copyUsername, block, unblock }
 
 /// The three-dot button of a chat and its sheet (`design/14` §3.1). It is there
 /// exactly when [ChatHeader] is a button.
@@ -105,23 +107,38 @@ class ChatOptionsButton extends ConsumerWidget {
     final option = await RelaySheet.show<_ChatOption>(
       context,
       title: l10n.chatOptionsTitle,
-      child: Builder(
-        builder: (sheet) => Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            RelaySettingsRow(
-              title: l10n.chatInfoTitle,
-              icon: Icons.info_outline_rounded,
-              onTap: () => _choose(sheet, _ChatOption.info),
-            ),
-            RelaySettingsRow(
-              title: l10n.actionCopyUsername,
-              icon: Icons.content_copy_rounded,
-              onTap: () => _choose(sheet, _ChatOption.copyUsername),
-            ),
-          ],
-        ),
+      child: Consumer(
+        builder: (sheet, ref, _) {
+          final contact = ref.watch(chatContactProvider(conversationId));
+          final busy = ref.watch(contactActionProvider(conversationId));
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              RelaySettingsRow(
+                title: l10n.chatInfoTitle,
+                icon: Icons.info_outline_rounded,
+                onTap: () => _choose(sheet, _ChatOption.info),
+              ),
+              RelaySettingsRow(
+                title: l10n.actionCopyUsername,
+                icon: Icons.content_copy_rounded,
+                onTap: () => _choose(sheet, _ChatOption.copyUsername),
+              ),
+              if (contact != null && contact.canChange)
+                ContactBlockRow(
+                  blockedByMe: contact.blockedByMe,
+                  busy: busy,
+                  onTap: () => _choose(
+                    sheet,
+                    contact.blockedByMe
+                        ? _ChatOption.unblock
+                        : _ChatOption.block,
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
     if (!context.mounted) return;
@@ -130,6 +147,14 @@ class ChatOptionsButton extends ConsumerWidget {
         _openInfo(context, conversationId);
       case _ChatOption.copyUsername:
         await copyPeerUsername(context, ref, conversationId);
+      case _ChatOption.block || _ChatOption.unblock:
+        // Only what was chosen: the state can have changed meanwhile.
+        final contact = ref.read(chatContactProvider(conversationId));
+        if (contact != null &&
+            contact.canChange &&
+            contact.blockedByMe == (option == _ChatOption.unblock)) {
+          await changeBlocked(context, ref, conversationId, contact);
+        }
       case null:
     }
   }

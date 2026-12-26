@@ -7,7 +7,9 @@ import '../features/auth/application/session_controller.dart';
 import '../features/auth/data/auth_repository.dart';
 import '../features/auth/data/bridge_auth_repository.dart';
 import '../features/chat/data/bridge_chat_repository.dart';
+import '../features/chat/data/bridge_contacts_repository.dart';
 import '../features/chat/data/chat_repository.dart';
+import '../features/chat/data/contacts_repository.dart';
 import '../features/devices/data/bridge_devices_repository.dart';
 import '../features/devices/data/devices_repository.dart';
 import '../features/profile/data/bridge_profile_repository.dart';
@@ -17,6 +19,28 @@ import '../features/settings/data/settings_repository.dart';
 import '../services/engine/engine_service.dart';
 import '../services/secure_storage/database_key_store.dart';
 import '../services/secure_storage/session_store.dart';
+
+/// The one chat repository of the signed-in account. The contacts share it, so
+/// the engine's chat service is configured in one place (CE-020).
+final _accountChatsProvider = Provider<BridgeChatRepository>((ref) {
+  final account = ref.watch(
+    sessionControllerProvider.select(
+      (session) => (session.identity?.serverUrl, session.identity?.userId),
+    ),
+  );
+  final repository = BridgeChatRepository(
+    keyStore: ref.watch(databaseKeyStoreProvider),
+    userId: account.$2,
+    isCurrentAccount: () =>
+        (
+          ref.read(sessionControllerProvider).identity?.serverUrl,
+          ref.read(sessionControllerProvider).identity?.userId,
+        ) ==
+        account,
+  );
+  ref.onDispose(repository.endAccount);
+  return repository;
+});
 
 /// Every service `runApp` needs, built once at start (UIA-001, UIA-025).
 class AppServices {
@@ -65,26 +89,12 @@ class AppServices {
       settingsRepositoryProvider.overrideWithValue(
         const BridgeSettingsRepository(),
       ),
-      chatRepositoryProvider.overrideWith((ref) {
-        final account = ref.watch(
-          sessionControllerProvider.select(
-            (session) =>
-                (session.identity?.serverUrl, session.identity?.userId),
-          ),
-        );
-        final repository = BridgeChatRepository(
-          keyStore: ref.watch(databaseKeyStoreProvider),
-          userId: account.$2,
-          isCurrentAccount: () =>
-              (
-                ref.read(sessionControllerProvider).identity?.serverUrl,
-                ref.read(sessionControllerProvider).identity?.userId,
-              ) ==
-              account,
-        );
-        ref.onDispose(repository.endAccount);
-        return repository;
-      }),
+      chatRepositoryProvider.overrideWith(
+        (ref) => ref.watch(_accountChatsProvider),
+      ),
+      contactsRepositoryProvider.overrideWith(
+        (ref) => BridgeContactsRepository(ref.watch(_accountChatsProvider)),
+      ),
     ],
     child: child,
   );

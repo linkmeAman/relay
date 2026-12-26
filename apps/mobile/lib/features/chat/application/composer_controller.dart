@@ -132,6 +132,21 @@ class OpenComposers {
 final composerProvider = NotifierProvider.autoDispose
     .family<ComposerController, ComposerState, String>(ComposerController.new);
 
+/// Whether a chat's message box can go away without risk: nothing in it is
+/// unsaved, and no save of new text and no send waits for its answer. A box
+/// that was not opened yet holds nothing. A block replaces the box only then
+/// (ADR-063). Not part of [ComposerState], because a save changes nothing in
+/// the box.
+final composerSettledProvider = NotifierProvider.autoDispose
+    .family<ComposerSettled, bool, String>((_) => ComposerSettled());
+
+class ComposerSettled extends Notifier<bool> {
+  @override
+  bool build() => true;
+
+  void _set(bool settled) => state = settled;
+}
+
 class ComposerController extends Notifier<ComposerState> {
   ComposerController(this._conversationId);
 
@@ -152,12 +167,19 @@ class ComposerController extends Notifier<ComposerState> {
 
   @override
   ComposerState build() {
+    // Keeps it as long as this box, which alone writes it.
+    ref.listen(composerSettledProvider(_conversationId), (_, _) {});
     final composers = ref.read(openComposersProvider);
     final owner = _owner = _DraftOwner(
       ref,
       ref.read(chatRepositoryProvider),
       _conversationId,
-      (next) => state = next,
+      (next, {required settled}) {
+        state = next;
+        ref
+            .read(composerSettledProvider(_conversationId).notifier)
+            ._set(settled);
+      },
     );
     composers._owners.add(owner);
     ref.onDispose(() {
@@ -276,7 +298,7 @@ class _DraftOwner {
   final Ref _ref;
   final ChatRepository _repository;
   final String _conversationId;
-  final void Function(ComposerState) _setState;
+  final void Function(ComposerState, {required bool settled}) _setState;
 
   KeepAliveLink? _kept;
 
@@ -333,6 +355,10 @@ class _DraftOwner {
   String get _toKeep => _text.trim().isEmpty ? '' : _text;
 
   bool get _changed => _toKeep != (_writing ?? _stored) && _toKeep != _refused;
+
+  /// Judged by what is certainly stored, so a save under way doesn't count.
+  bool get _settled =>
+      !_opened || (_attempt == null && _writing == null && _toKeep == _stored);
 
   bool get _saveNeeded => _changed || (_left && _unannounced);
 
@@ -673,6 +699,7 @@ class _DraftOwner {
             : _saveNotice,
         tryingAgain: _openWanted || (held && attempt.wanted),
       ),
+      settled: _settled,
     );
     _keep();
   }

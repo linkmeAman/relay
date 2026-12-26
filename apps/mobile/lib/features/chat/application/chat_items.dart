@@ -12,6 +12,7 @@ enum ChatPreviewState { none, pending, failed, sent }
 class ConversationItem {
   const ConversationItem({
     required this.id,
+    this.peerUserId = '',
     required this.peerHandle,
     required this.lastActivityAt,
     this.startedAt,
@@ -21,11 +22,13 @@ class ConversationItem {
     this.unreadCount = 0,
     this.lastReadSequence = 0,
     this.draftPreview,
+    this.contactState,
   });
 
   factory ConversationItem.fromData(ConversationSummary summary) {
     return ConversationItem(
       id: summary.id,
+      peerUserId: summary.peerUserId,
       peerHandle: summary.peerHandle,
       lastActivityAt: summary.lastActivityAt,
       startedAt: summary.startedAt,
@@ -45,10 +48,12 @@ class ConversationItem {
       unreadCount: summary.unreadCount,
       lastReadSequence: summary.lastReadSequence,
       draftPreview: summary.draftPreview,
+      contactState: summary.contactState,
     );
   }
 
   final String id;
+  final String peerUserId;
   final String peerHandle;
   final DateTime lastActivityAt;
 
@@ -67,10 +72,14 @@ class ConversationItem {
   /// it doesn't. The engine has decided that already (ADR-061).
   final String? draftPreview;
 
+  /// Server-confirmed contact-stop state, or null for older servers (ADR-063).
+  final ContactState? contactState;
+
   @override
   bool operator ==(Object other) =>
       other is ConversationItem &&
       other.id == id &&
+      other.peerUserId == peerUserId &&
       other.peerHandle == peerHandle &&
       other.lastActivityAt == lastActivityAt &&
       other.startedAt == startedAt &&
@@ -79,11 +88,13 @@ class ConversationItem {
       other.previewState == previewState &&
       other.unreadCount == unreadCount &&
       other.lastReadSequence == lastReadSequence &&
-      other.draftPreview == draftPreview;
+      other.draftPreview == draftPreview &&
+      other.contactState == contactState;
 
   @override
   int get hashCode => Object.hash(
     id,
+    peerUserId,
     peerHandle,
     lastActivityAt,
     startedAt,
@@ -93,6 +104,7 @@ class ConversationItem {
     unreadCount,
     lastReadSequence,
     draftPreview,
+    contactState,
   );
 }
 
