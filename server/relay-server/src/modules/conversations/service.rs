@@ -1,6 +1,6 @@
 use super::{
-    Conversation, ConversationRepository, ConversationSummary, ConversationsError,
-    CreateDirectError, DirectKey,
+    ContactStopRepository, Conversation, ConversationRepository, ConversationSummary,
+    ConversationsError, CreateDirectError, DirectKey,
 };
 use crate::modules::uow::UnitOfWork;
 use relay_domain::{ConversationId, IdGenerator, UserId};
@@ -16,25 +16,62 @@ impl<U: UnitOfWork, R: ConversationRepository<U::Tx>, I: IdGenerator + Send + Sy
     pub fn new(uow: U, repo: R, ids: I) -> Self {
         Self { uow, repo, ids }
     }
-    pub async fn open_direct(
+    pub async fn open_direct<US: UserRepository<U::Tx>>(
         &self,
         caller: UserId,
         peer: UserId,
-    ) -> Result<(Conversation, bool), ConversationsError> {
-        let (tx, row, created) = self.open_pending(caller, peer).await?;
+        users: &UserService<US, U::Tx>,
+    ) -> Result<(Conversation, bool), ConversationsError>
+    where
+        R: ContactStopRepository<U::Tx>,
+    {
+        let (tx, row, created) = self.open_pending(caller, peer, users).await?;
         self.uow.commit(tx).await?;
         Ok((row, created))
     }
-    async fn open_pending(
+    async fn open_pending<US: UserRepository<U::Tx>>(
         &self,
         caller: UserId,
         peer: UserId,
-    ) -> Result<(U::Tx, Conversation, bool), ConversationsError> {
+        users: &UserService<US, U::Tx>,
+    ) -> Result<(U::Tx, Conversation, bool), ConversationsError>
+    where
+        R: ContactStopRepository<U::Tx>,
+    {
         let key = DirectKey::new(caller, peer)?;
         let mut tx = self.uow.begin().await?;
         let result = if let Some(found) = self.repo.find_direct(&mut tx, &key).await? {
             (found, false)
         } else {
+            self.repo.lock_pair(&mut tx, caller, peer).await?;
+            let mut people = [caller, peer];
+            people.sort_unstable_by_key(|user| user.0);
+            let mut caller_active = false;
+            let mut peer_reachable = false;
+            for person in people {
+                let row = users
+                    .lock_active(&mut tx, person)
+                    .await
+                    .map_err(|_| StorageError)?;
+                if person == caller {
+                    caller_active = row.is_some();
+                } else {
+                    peer_reachable = row.is_some_and(|user| user.email_verified);
+                }
+            }
+            if let Some(found) = self.repo.find_direct(&mut tx, &key).await? {
+                return Ok((tx, found, false));
+            }
+            if !caller_active
+                || !peer_reachable
+                || !self
+                    .repo
+                    .stops_between(&mut tx, caller, peer)
+                    .await?
+                    .is_empty()
+            {
+                return Err(ConversationsError::NotFound);
+            }
             match self
                 .repo
                 .create_direct(
@@ -47,6 +84,7 @@ impl<U: UnitOfWork, R: ConversationRepository<U::Tx>, I: IdGenerator + Send + Sy
                 .await
             {
                 Ok(created) => (created, true),
+                // A writer bypassing the pair lock can still win the unique-key race.
                 Err(CreateDirectError::AlreadyExists) => {
                     drop(tx);
                     tx = self.uow.begin().await?;
@@ -172,19 +210,125 @@ mod tests {
             Ok(vec![])
         }
     }
+    impl ContactStopRepository<()> for Repo {
+        async fn lock_pair(&self, _: &mut (), _: UserId, _: UserId) -> Result<(), StorageError> {
+            Ok(())
+        }
+        async fn lock_chat_counter(
+            &self,
+            _: &mut (),
+            _: ConversationId,
+        ) -> Result<(), StorageError> {
+            unreachable!()
+        }
+        async fn lock_receipt_positions(
+            &self,
+            _: &mut (),
+            _: ConversationId,
+            _: UserId,
+        ) -> Result<super::super::ReceiptPositions, StorageError> {
+            unreachable!()
+        }
+        async fn stops_between(
+            &self,
+            _: &mut (),
+            _: UserId,
+            _: UserId,
+        ) -> Result<Vec<super::super::ContactStop>, StorageError> {
+            Ok(vec![])
+        }
+        async fn insert_stop(
+            &self,
+            _: &mut (),
+            _: super::super::ContactStop,
+        ) -> Result<bool, StorageError> {
+            unreachable!()
+        }
+        async fn remove_stop(
+            &self,
+            _: &mut (),
+            _: UserId,
+            _: UserId,
+            _: super::super::ContactStopReason,
+        ) -> Result<bool, StorageError> {
+            unreachable!()
+        }
+    }
+    struct Users;
+    impl UserRepository<()> for Users {
+        async fn create(
+            &self,
+            _: &mut (),
+            _: crate::modules::users::NewUser,
+        ) -> Result<crate::modules::users::CreateUserOutcome, crate::modules::users::UsersError>
+        {
+            unreachable!()
+        }
+        async fn find(
+            &self,
+            _: crate::modules::users::UserLookup<'_>,
+        ) -> Result<Option<crate::modules::users::UserRecord>, crate::modules::users::UsersError>
+        {
+            unreachable!()
+        }
+        async fn find_public_by_handle(
+            &self,
+            _: &Handle,
+        ) -> Result<Option<(UserId, Handle)>, crate::modules::users::UsersError> {
+            unreachable!()
+        }
+        async fn lock_active(
+            &self,
+            _: &mut (),
+            _: UserId,
+        ) -> Result<Option<crate::modules::users::LockedUser>, crate::modules::users::UsersError>
+        {
+            Ok(Some(crate::modules::users::LockedUser {
+                handle: Handle::parse("user").unwrap(),
+                password_hash: String::new(),
+                email_verified: true,
+            }))
+        }
+        async fn claim_and_verify(
+            &self,
+            _: &mut (),
+            _: UserId,
+            _: &Handle,
+            _: String,
+            _: OffsetDateTime,
+        ) -> Result<crate::modules::users::ClaimHandleOutcome, crate::modules::users::UsersError>
+        {
+            unreachable!()
+        }
+        async fn update_password_hash(
+            &self,
+            _: &mut (),
+            _: UserId,
+            _: String,
+        ) -> Result<bool, crate::modules::users::UsersError> {
+            unreachable!()
+        }
+    }
     fn user(n: u128) -> UserId {
         UserId(Uuid::from_u128(n))
     }
     #[tokio::test]
     async fn create_then_find_and_reject_self_or_nonmember() {
         let svc = ConversationsService::new(Uow, Repo::default(), UuidV7Generator);
-        let (first, created) = svc.open_direct(user(1), user(2)).await.unwrap();
+        let (first, created) = svc
+            .open_direct(user(1), user(2), &UserService::new(Users))
+            .await
+            .unwrap();
         assert!(created);
-        let (second, created) = svc.open_direct(user(2), user(1)).await.unwrap();
+        let (second, created) = svc
+            .open_direct(user(2), user(1), &UserService::new(Users))
+            .await
+            .unwrap();
         assert!(!created);
         assert_eq!(first, second);
         assert_eq!(
-            svc.open_direct(user(1), user(1)).await,
+            svc.open_direct(user(1), user(1), &UserService::new(Users))
+                .await,
             Err(ConversationsError::SelfPair)
         );
         assert_eq!(
@@ -202,7 +346,10 @@ mod tests {
             },
             UuidV7Generator,
         );
-        let (winner, created) = svc.open_direct(user(1), user(2)).await.unwrap();
+        let (winner, created) = svc
+            .open_direct(user(1), user(2), &UserService::new(Users))
+            .await
+            .unwrap();
         assert!(!created);
         assert_eq!(svc.repo.row.lock().unwrap().as_ref(), Some(&winner));
     }
@@ -248,7 +395,10 @@ impl<U: UnitOfWork, R, I, US, S, O, M> ConversationHttpService<U, R, I, US, S, O
 impl<U, R, I, US, S, O, M> ConversationApi for ConversationHttpService<U, R, I, US, S, O, M>
 where
     U: UnitOfWork + 'static,
-    R: ConversationRepository<U::Tx> + ConversationListing<U::Tx> + 'static,
+    R: ConversationRepository<U::Tx>
+        + ContactStopRepository<U::Tx>
+        + ConversationListing<U::Tx>
+        + 'static,
     I: IdGenerator + Send + Sync + 'static,
     US: UserRepository<U::Tx> + 'static,
     S: SyncRepository<U::Tx> + 'static,
@@ -267,7 +417,7 @@ where
             .map_err(|_| StorageError)?
             .ok_or(ConversationsError::NotFound)?;
         let svc = &self.conversations;
-        let (mut tx, conversation, created) = svc.open_pending(caller, peer).await?;
+        let (mut tx, conversation, created) = svc.open_pending(caller, peer, &self.users).await?;
         if created {
             let mut members = [caller, peer];
             members.sort_by_key(|id| id.0);
@@ -481,6 +631,50 @@ mod http_service_tests {
             Ok(vec![])
         }
     }
+    impl ContactStopRepository<Tx> for Fake {
+        async fn lock_pair(&self, _: &mut Tx, _: UserId, _: UserId) -> Result<(), StorageError> {
+            Ok(())
+        }
+        async fn lock_chat_counter(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+        ) -> Result<(), StorageError> {
+            unreachable!()
+        }
+        async fn lock_receipt_positions(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+            _: UserId,
+        ) -> Result<super::super::ReceiptPositions, StorageError> {
+            unreachable!()
+        }
+        async fn stops_between(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: UserId,
+        ) -> Result<Vec<super::super::ContactStop>, StorageError> {
+            Ok(vec![])
+        }
+        async fn insert_stop(
+            &self,
+            _: &mut Tx,
+            _: super::super::ContactStop,
+        ) -> Result<bool, StorageError> {
+            unreachable!()
+        }
+        async fn remove_stop(
+            &self,
+            _: &mut Tx,
+            _: UserId,
+            _: UserId,
+            _: super::super::ContactStopReason,
+        ) -> Result<bool, StorageError> {
+            unreachable!()
+        }
+    }
     impl ConversationListing<Tx> for Fake {
         async fn page_for_user(
             &self,
@@ -534,7 +728,11 @@ mod http_service_tests {
             _: &mut Tx,
             _: UserId,
         ) -> Result<Option<LockedUser>, UsersError> {
-            Err(StorageError.into())
+            Ok(Some(LockedUser {
+                handle: Handle::parse("user").unwrap(),
+                password_hash: String::new(),
+                email_verified: true,
+            }))
         }
         async fn claim_and_verify(
             &self,
