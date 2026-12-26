@@ -61,6 +61,7 @@ class TasteDeckScreen extends ConsumerWidget {
             key: ValueKey(member.membership.deckKey),
             deck: deck,
             deckKey: member.membership.deckKey,
+            introductions: member.membership.introductions,
             topBanner: topBanner,
           ),
         };
@@ -74,11 +75,13 @@ class _DeckPage extends ConsumerStatefulWidget {
     super.key,
     required this.deck,
     required this.deckKey,
+    required this.introductions,
     required this.topBanner,
   });
 
   final TasteDeck deck;
   final TasteDeckKey deckKey;
+  final bool introductions;
   final Widget? topBanner;
 
   @override
@@ -90,12 +93,53 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
   static const int _ahead = 3;
 
   /// On a lower page everything scrolls, so that the card keeps some height.
-  static const double _minHeight = 420;
+  static const double _minHeight = 480;
 
   final GlobalKey<SwipeDeckState> _cards = GlobalKey();
+  final ScrollController _scroll = ScrollController();
+
+  /// How often this visit reached the answers that an introduction needs. An
+  /// undo takes the notice away; it is read out only the first time.
+  int _reached = 0;
+
+  /// The notice stays until the next card is answered or skipped, so that a
+  /// small page has its room again.
+  bool _notice = false;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  bool get _shortLandscape {
+    final size = MediaQuery.sizeOf(context);
+    return size.width > size.height && size.height < RelayLayout.compactHeight;
+  }
 
   TasteDeckController get _controller =>
       ref.read(tasteDeckProvider(widget.deckKey).notifier);
+
+  void _record(TasteAnswer answer) {
+    final before = widget.deck.answered;
+    _controller.answer(answer);
+    final after = ref.read(tasteDeckProvider(widget.deckKey));
+    final reached =
+        before < neededAnswers &&
+        after is TasteDeck &&
+        after.answered >= neededAnswers;
+    if (reached || _notice) {
+      setState(() {
+        if (reached) _reached++;
+        _notice = reached;
+      });
+    }
+    if (reached || _shortLandscape) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+      });
+    }
+  }
 
   void _answer(TasteAnswer answer) => _cards.currentState?.answer(answer);
   void _undo() => _cards.currentState?.undo();
@@ -113,6 +157,7 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final deck = widget.deck;
+    final milestone = _notice && deck.answered >= neededAnswers;
     // The latest card stays loaded too, for an undo.
     final last = deck.cards
         .where((card) => card.id == deck.last?.cardId)
@@ -129,6 +174,7 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
         );
     final unsaved = ref.watch(tasteUnsentProvider) || deck.unkept;
     final large = isLargeText(context);
+    final landscape = _shortLandscape;
     final undo = deck.canUndo ? _undo : null;
     final skip = deck.finished ? null : () => _answer(TasteAnswer.skip);
     return RelayScaffold(
@@ -146,7 +192,7 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
             onPressed: _retry,
           ),
         // Large words leave no room for a row of their own.
-        if (large) ...[
+        if (large || landscape) ...[
           RelayIconButton(
             icon: Icons.undo_rounded,
             tooltip: l10n.tasteUndo,
@@ -161,7 +207,31 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
       ],
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final low = constraints.maxHeight < _minHeight;
+          final text = MediaQuery.textScalerOf(context);
+          final height =
+              _minHeight +
+              (milestone ? text.scale(RelaySpacing.xxl * 5) : 0) +
+              (large ? text.scale(RelaySpacing.xxl * 3) : 0);
+          final low = landscape || constraints.maxHeight < height;
+          final feedback = _Feedback(
+            deck: deck,
+            unsaved: unsaved,
+            large: large,
+            onTone: _controller.toggleTone,
+          );
+          final cards = SwipeDeck(
+            key: _cards,
+            scrolls: low,
+            autoFinish: !milestone,
+            read: () => switch (ref.read(tasteDeckProvider(widget.deckKey))) {
+              final TasteDeck deck => deck,
+              _ => widget.deck,
+            },
+            onAnswer: _record,
+            onUndo: _controller.undo,
+            onFinished: _finish,
+            onShowSkipped: _controller.showSkipped,
+          );
           final page = Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(
@@ -175,32 +245,31 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     _Progress(deck.answered),
-                    const SizedBox(height: RelaySpacing.sm),
-                    _Feedback(
-                      deck: deck,
-                      unsaved: unsaved,
-                      large: large,
-                      onTone: _controller.toggleTone,
-                    ),
-                    const SizedBox(height: RelaySpacing.sm),
-                    Expanded(
-                      child: SwipeDeck(
-                        key: _cards,
-                        scrolls: low,
-                        read: () => switch (ref.read(
-                          tasteDeckProvider(widget.deckKey),
-                        )) {
-                          final TasteDeck deck => deck,
-                          _ => widget.deck,
-                        },
-                        onAnswer: _controller.answer,
-                        onUndo: _controller.undo,
-                        onFinished: _finish,
-                        onShowSkipped: _controller.showSkipped,
+                    if (milestone) ...[
+                      const SizedBox(height: RelaySpacing.sm),
+                      Semantics(
+                        liveRegion: _reached == 1,
+                        child: Text(
+                          widget.introductions
+                              ? l10n.tasteMilestone(neededAnswers)
+                              : l10n.tasteMilestoneOff(neededAnswers),
+                        ),
                       ),
-                    ),
+                    ],
+                    const SizedBox(height: RelaySpacing.sm),
+                    if (!landscape) ...[
+                      feedback,
+                      const SizedBox(height: RelaySpacing.sm),
+                    ],
+                    if (landscape)
+                      SizedBox(
+                        height: RelaySize.illustrationCompact + RelaySpacing.xl,
+                        child: cards,
+                      )
+                    else
+                      Expanded(child: cards),
                     const SizedBox(height: RelaySpacing.md),
-                    if (!large) ...[
+                    if (!large && !landscape) ...[
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -263,15 +332,29 @@ class _DeckPageState extends ConsumerState<_DeckPage> {
                               : null,
                         ),
                       ),
+                    if (landscape) ...[
+                      const SizedBox(height: RelaySpacing.sm),
+                      feedback,
+                    ],
                     const SizedBox(height: RelaySpacing.lg),
                   ],
                 ),
               ),
             ),
           );
+          if (landscape) {
+            return SingleChildScrollView(
+              controller: _scroll,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: _minHeight),
+                child: page,
+              ),
+            );
+          }
           return low
               ? SingleChildScrollView(
-                  child: SizedBox(height: _minHeight, child: page),
+                  controller: _scroll,
+                  child: SizedBox(height: height, child: page),
                 )
               : page;
         },
@@ -334,8 +417,11 @@ class _Feedback extends StatelessWidget {
     final theme = Theme.of(context);
     final scaler = MediaQuery.textScalerOf(context);
     final height = large
-        ? scaler.scale(RelaySpacing.xxl)
-        : scaler.scale(RelaySpacing.lg) + RelaySpacing.xs + RelaySize.touch;
+        ? scaler.scale(RelaySpacing.xxl + RelaySpacing.lg + RelaySize.touch) +
+              RelaySpacing.xs
+        : scaler.scale(RelaySpacing.xxl + RelaySpacing.sm) +
+              RelaySpacing.xs +
+              RelaySize.touch;
     final liked = deck.last?.answer == TasteAnswer.like;
     final note = Text(
       unsaved
@@ -345,12 +431,9 @@ class _Feedback extends StatelessWidget {
               TasteAnswer.none => l10n.tasteTakenBack,
               TasteAnswer.pass => l10n.tasteNotedPass,
               TasteAnswer.skip => l10n.tasteNotedSkip,
-              TasteAnswer.like =>
-                large ? l10n.tasteWhyLikedShort : l10n.tasteWhyLiked,
+              TasteAnswer.like => l10n.tasteWhyLiked,
             },
       textAlign: TextAlign.center,
-      maxLines: liked ? 1 : 2,
-      overflow: TextOverflow.ellipsis,
       style: theme.textTheme.labelMedium?.copyWith(
         color: theme.colorScheme.onSurfaceVariant,
       ),
@@ -369,14 +452,22 @@ class _Feedback extends StatelessWidget {
     if (large) {
       return SizedBox(
         height: height,
-        child: ListView(
-          scrollDirection: Axis.horizontal,
+        child: Column(
           children: [
-            Center(child: note),
-            for (final tone in TasteTone.values) ...[
-              const SizedBox(width: RelaySpacing.sm),
-              Center(child: chip(tone)),
-            ],
+            note,
+            const SizedBox(height: RelaySpacing.xs),
+            SizedBox(
+              height: scaler.scale(RelaySpacing.xl) + RelaySpacing.md,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  for (final tone in TasteTone.values) ...[
+                    chip(tone),
+                    const SizedBox(width: RelaySpacing.sm),
+                  ],
+                ],
+              ),
+            ),
           ],
         ),
       );

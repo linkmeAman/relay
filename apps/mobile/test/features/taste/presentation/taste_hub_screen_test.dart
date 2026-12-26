@@ -131,7 +131,7 @@ void main() {
   });
 
   testWidgets('a match shows here and opens its chat', (tester) async {
-    final area = FakeTasteRepository(tasteMember());
+    final area = FakeTasteRepository(tasteMember(), cards: 21)..answerCards(20);
     final app = TasteApp(area);
     await app.pump(tester);
     expect(find.text('You both said yes'), findsNothing);
@@ -181,7 +181,7 @@ void main() {
     expect(tester.widget<CardFace>(find.byType(CardFace)).card.id, 'card-3');
     expect(find.text('3 cards left'), findsOneWidget);
     expect(
-      find.text('2 of 20 answers until we can look for somebody'),
+      find.text('Nobody is introduced to you until you resume.'),
       findsOneWidget,
     );
     for (final (row, path) in [
@@ -248,5 +248,121 @@ void main() {
     gate.complete();
     await tester.pumpAndSettle();
     expect(find.text('See how it works'), findsOneWidget);
+  });
+  testWidgets('next steps follow membership, progress and introduction', (
+    tester,
+  ) async {
+    for (final (paused, enabled, count, reply, matched, title) in [
+      (true, false, 0, null, false, 'You are paused'),
+      (false, false, 0, null, false, 'Introductions are off'),
+      (false, true, 19, null, false, 'Step 1 of 3: Sort memes'),
+      (false, true, 20, null, false, 'Step 2 of 3: We look for somebody'),
+      (false, true, 20, null, false, 'Step 3 of 3: Meet somebody'),
+      (
+        false,
+        true,
+        20,
+        IntroductionReply.interested,
+        false,
+        'You said: interested',
+      ),
+      (false, true, 20, IntroductionReply.notNow, false, 'You said: not now'),
+      (
+        false,
+        true,
+        20,
+        IntroductionReply.interested,
+        true,
+        'You both said yes',
+      ),
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      final area =
+          FakeTasteRepository(
+              tasteMember(paused: paused, introductions: enabled),
+              cards: 21,
+            )
+            ..answerCards(count)
+            ..introductionState = (
+              introduction: title.startsWith(RegExp('Step [12]'))
+                  ? null
+                  : tasteIntroduction(
+                      reply: reply,
+                      conversationId: matched ? 'c-9' : null,
+                    ),
+              reason: NoIntroduction.waiting,
+            );
+      await TasteApp(area).pump(tester, textScale: 2);
+      expect(find.text(title), findsOneWidget);
+      final (body, button) = switch (title) {
+        'You are paused' => (
+          'Nobody is introduced to you until you resume.',
+          'Open Memes settings',
+        ),
+        'Introductions are off' => (
+          'You can sort memes, but you will not meet anybody until you switch introductions on.',
+          'Switch on in settings',
+        ),
+        'Step 1 of 3: Sort memes' => (
+          'Like the ones that make you laugh. After 20 answers we can look for somebody with the same humour. You have 19.',
+          'Swipe on cards',
+        ),
+        'Step 2 of 3: We look for somebody' => (
+          'You have enough answers. When we find somebody who laughs at the same things, you see them here. This can take a while. You can go on sorting.',
+          'Swipe on cards',
+        ),
+        'Step 3 of 3: Meet somebody' => (
+          'Look at what you both like, then say whether you are interested.',
+          'See the introduction',
+        ),
+        'You said: interested' => (
+          'If they say yes too, a chat opens. You only hear about it if you both say yes.',
+          'See the introduction',
+        ),
+        'You said: not now' => (
+          'You can change your answer until this introduction closes.',
+          'See the introduction',
+        ),
+        _ => ('You and Mango both said yes.', 'Open the chat'),
+      };
+      if (!matched) expect(find.text(body), findsOneWidget);
+      expect(find.text(button), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+  });
+  testWidgets('what somebody already has stays within reach', (tester) async {
+    for (final (paused, enabled, count, matched, titles) in [
+      (true, true, 20, true, ['You are paused', 'You both said yes']),
+      (false, false, 20, true, ['Introductions are off', 'You both said yes']),
+      (false, true, 19, true, ['You both said yes']),
+      (false, true, 19, false, ['Step 3 of 3: Meet somebody']),
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      final area =
+          FakeTasteRepository(
+              tasteMember(paused: paused, introductions: enabled),
+              cards: 21,
+            )
+            ..answerCards(count)
+            ..introductionState = (
+              introduction: tasteIntroduction(
+                conversationId: matched ? 'c-9' : null,
+              ),
+              reason: null,
+            );
+      final app = TasteApp(area);
+      await app.pump(tester);
+      for (final title in titles) {
+        expect(find.text(title), findsOneWidget);
+      }
+      expect(find.text('Step 1 of 3: Sort memes'), findsNothing);
+      await tester.scrollUntilVisible(find.text('Swipe on cards'), 100);
+      expect(find.text('Swipe on cards'), findsOneWidget);
+      if (matched) {
+        await tester.scrollUntilVisible(find.text('Open the chat'), -100);
+        await tapText(tester, 'Open the chat');
+        expect(app.opened, ['c-9']);
+      }
+    }
   });
 }

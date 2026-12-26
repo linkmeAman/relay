@@ -1704,12 +1704,6 @@ abstract class AppLocalizations {
   /// **'Find people who laugh at the same things'**
   String get tasteHeadline;
 
-  /// Under tasteHeadline.
-  ///
-  /// In en, this message translates to:
-  /// **'Swipe on jokes and things, never on people'**
-  String get tasteSubtitle;
-
   /// Button that opens the explanation before joining.
   ///
   /// In en, this message translates to:
@@ -2061,20 +2055,14 @@ abstract class AppLocalizations {
   /// Above the first card.
   ///
   /// In en, this message translates to:
-  /// **'Drag the card, or use the buttons.'**
+  /// **'Right: I like it. Left: not for me. Skip if you can\'t decide.'**
   String get tasteHint;
 
   /// Above the optional words after a like.
   ///
   /// In en, this message translates to:
-  /// **'You liked it. Add a word?'**
+  /// **'You liked it. Add a word if you want.'**
   String get tasteWhyLiked;
-
-  /// tasteWhyLiked with large text.
-  ///
-  /// In en, this message translates to:
-  /// **'You liked it:'**
-  String get tasteWhyLikedShort;
 
   /// Optional word after a like.
   ///
@@ -2459,6 +2447,150 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'You left Memes. Your data is being deleted.'**
   String get tasteLeft;
+
+  /// No description provided for @tasteCalendar.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose in the calendar'**
+  String get tasteCalendar;
+
+  /// No description provided for @tasteNextPausedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'You are paused'**
+  String get tasteNextPausedTitle;
+
+  /// No description provided for @tasteNextPausedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Nobody is introduced to you until you resume.'**
+  String get tasteNextPausedBody;
+
+  /// No description provided for @tasteNextSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Memes settings'**
+  String get tasteNextSettings;
+
+  /// No description provided for @tasteNextOffTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Introductions are off'**
+  String get tasteNextOffTitle;
+
+  /// No description provided for @tasteNextOffBody.
+  ///
+  /// In en, this message translates to:
+  /// **'You can sort memes, but you will not meet anybody until you switch introductions on.'**
+  String get tasteNextOffBody;
+
+  /// No description provided for @tasteNextSwitch.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch on in settings'**
+  String get tasteNextSwitch;
+
+  /// No description provided for @tasteNextSortTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Step 1 of 3: Sort memes'**
+  String get tasteNextSortTitle;
+
+  /// No description provided for @tasteNextSortBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Like the ones that make you laugh. After {needed} answers we can look for somebody with the same humour. You have {count}.'**
+  String tasteNextSortBody(int needed, int count);
+
+  /// No description provided for @tasteNextWaitTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Step 2 of 3: We look for somebody'**
+  String get tasteNextWaitTitle;
+
+  /// No description provided for @tasteNextWaitBody.
+  ///
+  /// In en, this message translates to:
+  /// **'You have enough answers. When we find somebody who laughs at the same things, you see them here. This can take a while. You can go on sorting.'**
+  String get tasteNextWaitBody;
+
+  /// No description provided for @tasteNextMeetTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Step 3 of 3: Meet somebody'**
+  String get tasteNextMeetTitle;
+
+  /// No description provided for @tasteNextMeetBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Look at what you both like, then say whether you are interested.'**
+  String get tasteNextMeetBody;
+
+  /// No description provided for @tasteNextSee.
+  ///
+  /// In en, this message translates to:
+  /// **'See the introduction'**
+  String get tasteNextSee;
+
+  /// No description provided for @tasteNextYesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'You said: interested'**
+  String get tasteNextYesTitle;
+
+  /// No description provided for @tasteNextYesBody.
+  ///
+  /// In en, this message translates to:
+  /// **'If they say yes too, a chat opens. You only hear about it if you both say yes.'**
+  String get tasteNextYesBody;
+
+  /// No description provided for @tasteNextNoTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'You said: not now'**
+  String get tasteNextNoTitle;
+
+  /// No description provided for @tasteNextNoBody.
+  ///
+  /// In en, this message translates to:
+  /// **'You can change your answer until this introduction closes.'**
+  String get tasteNextNoBody;
+
+  /// No description provided for @tasteMilestone.
+  ///
+  /// In en, this message translates to:
+  /// **'{needed} answers done. We can now look for somebody. Go on, or go back to Memes.'**
+  String tasteMilestone(int needed);
+
+  /// No description provided for @tasteMilestoneOff.
+  ///
+  /// In en, this message translates to:
+  /// **'{needed} answers done. Switch on introductions in the Memes settings to meet somebody.'**
+  String tasteMilestoneOff(int needed);
+
+  /// No description provided for @tasteIntroOffHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Off: you can sort memes, but you will not meet anybody.'**
+  String get tasteIntroOffHelp;
+
+  /// No description provided for @tasteHowOne.
+  ///
+  /// In en, this message translates to:
+  /// **'1. Sort memes.'**
+  String get tasteHowOne;
+
+  /// No description provided for @tasteHowTwo.
+  ///
+  /// In en, this message translates to:
+  /// **'2. We look for somebody who laughs at the same things.'**
+  String get tasteHowTwo;
+
+  /// No description provided for @tasteHowThree.
+  ///
+  /// In en, this message translates to:
+  /// **'3. You both say yes, and a chat opens.'**
+  String get tasteHowThree;
 }
 
 class _AppLocalizationsDelegate

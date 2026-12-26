@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/core/ui/tokens/relay_spacing.dart';
 import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/features/taste/presentation/taste_routes.dart';
 import 'package:relay/features/taste/presentation/widgets/swipe_deck.dart';
@@ -328,5 +329,59 @@ void main() {
     expect(tester.getCenter(leaving), place);
     await tester.pumpAndSettle();
     expect(find.text('Card 2 of 5'), findsOneWidget);
+  });
+  for (final enabled in [true, false]) {
+    testWidgets('twentieth answer is announced once, introductions $enabled', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      area = FakeTasteRepository(tasteMember(introductions: enabled), cards: 21)
+        ..answerCards(19);
+      app = TasteApp(area);
+      await app.pump(tester, name: TasteRoutes.deckName, textScale: 2);
+      await tapText(tester, 'I like it');
+      final notice = enabled
+          ? '20 answers done. We can now look for somebody. Go on, or go back to Memes.'
+          : '20 answers done. Switch on introductions in the Memes settings to meet somebody.';
+      expect(find.text(notice), findsOneWidget);
+      // A new live region is what a screen reader speaks by itself.
+      final live = isSemantics(label: notice, isLiveRegion: true);
+      expect(tester.getSemantics(find.text(notice)), live);
+      tester.takeAnnouncements();
+
+      await tester.tap(find.byTooltip('Undo'));
+      await tester.pumpAndSettle();
+      expect(area.kept['card-20']!.answer, TasteAnswer.none);
+      expect(find.text(notice), findsNothing);
+
+      await tapText(tester, 'I like it');
+      expect(area.kept['card-20']!.answer, TasteAnswer.like);
+      expect(find.text(notice), findsOneWidget);
+      expect(tester.getSemantics(find.text(notice)), isNot(live));
+      expect(tester.takeAnnouncements(), isEmpty);
+
+      await tester.tap(find.byTooltip('Skip'));
+      await tester.pumpAndSettle();
+      expect(find.text(notice), findsNothing);
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
+    });
+  }
+
+  testWidgets('the notice takes no more of a tall page than it needs', (
+    tester,
+  ) async {
+    usePhone(tester, const Size(412, 915));
+    area = FakeTasteRepository(tasteMember(), cards: 22)..answerCards(19);
+    app = TasteApp(area);
+    await app.pump(tester, name: TasteRoutes.deckName);
+    final top = find.byKey(const ValueKey('top-card'));
+    final before = tester.getSize(top).height;
+    await tapText(tester, 'I like it');
+    final notice = tester.getSize(find.textContaining('20 answers done.'));
+    expect(
+      tester.getSize(top).height,
+      greaterThanOrEqualTo(before - notice.height - RelaySpacing.sm),
+    );
   });
 }

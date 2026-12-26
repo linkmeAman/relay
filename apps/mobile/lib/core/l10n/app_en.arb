@@ -1310,10 +1310,6 @@
   "@tasteHeadline": {
     "description": "Headline of Memes for somebody who has not joined."
   },
-  "tasteSubtitle": "Swipe on jokes and things, never on people",
-  "@tasteSubtitle": {
-    "description": "Under tasteHeadline."
-  },
   "tasteJoinStart": "See how it works",
   "@tasteJoinStart": {
     "description": "Button that opens the explanation before joining."
@@ -1578,17 +1574,13 @@
   "@tasteUndo": {
     "description": "Takes the latest answer back."
   },
-  "tasteHint": "Drag the card, or use the buttons.",
+  "tasteHint": "Right: I like it. Left: not for me. Skip if you can't decide.",
   "@tasteHint": {
     "description": "Above the first card."
   },
-  "tasteWhyLiked": "You liked it. Add a word?",
+  "tasteWhyLiked": "You liked it. Add a word if you want.",
   "@tasteWhyLiked": {
     "description": "Above the optional words after a like."
-  },
-  "tasteWhyLikedShort": "You liked it:",
-  "@tasteWhyLikedShort": {
-    "description": "tasteWhyLiked with large text."
   },
   "tasteToneSoMe": "So me",
   "@tasteToneSoMe": {
@@ -1913,5 +1905,53 @@
   "tasteLeft": "You left Memes. Your data is being deleted.",
   "@tasteLeft": {
     "description": "Snackbar after the server confirmed the leave (ADR-064)."
-  }
+  },
+  "tasteCalendar": "Choose in the calendar",
+  "tasteNextPausedTitle": "You are paused",
+  "tasteNextPausedBody": "Nobody is introduced to you until you resume.",
+  "tasteNextSettings": "Open Memes settings",
+  "tasteNextOffTitle": "Introductions are off",
+  "tasteNextOffBody": "You can sort memes, but you will not meet anybody until you switch introductions on.",
+  "tasteNextSwitch": "Switch on in settings",
+  "tasteNextSortTitle": "Step 1 of 3: Sort memes",
+  "tasteNextSortBody": "Like the ones that make you laugh. After {needed} answers we can look for somebody with the same humour. You have {count}.",
+  "@tasteNextSortBody": {
+    "placeholders": {
+      "needed": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "tasteNextWaitTitle": "Step 2 of 3: We look for somebody",
+  "tasteNextWaitBody": "You have enough answers. When we find somebody who laughs at the same things, you see them here. This can take a while. You can go on sorting.",
+  "tasteNextMeetTitle": "Step 3 of 3: Meet somebody",
+  "tasteNextMeetBody": "Look at what you both like, then say whether you are interested.",
+  "tasteNextSee": "See the introduction",
+  "tasteNextYesTitle": "You said: interested",
+  "tasteNextYesBody": "If they say yes too, a chat opens. You only hear about it if you both say yes.",
+  "tasteNextNoTitle": "You said: not now",
+  "tasteNextNoBody": "You can change your answer until this introduction closes.",
+  "tasteMilestone": "{needed} answers done. We can now look for somebody. Go on, or go back to Memes.",
+  "@tasteMilestone": {
+    "placeholders": {
+      "needed": {
+        "type": "int"
+      }
+    }
+  },
+  "tasteMilestoneOff": "{needed} answers done. Switch on introductions in the Memes settings to meet somebody.",
+  "@tasteMilestoneOff": {
+    "placeholders": {
+      "needed": {
+        "type": "int"
+      }
+    }
+  },
+  "tasteIntroOffHelp": "Off: you can sort memes, but you will not meet anybody.",
+  "tasteHowOne": "1. Sort memes.",
+  "tasteHowTwo": "2. We look for somebody who laughs at the same things.",
+  "tasteHowThree": "3. You both say yes, and a chat opens."
 }

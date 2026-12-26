@@ -984,9 +984,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteHeadline => 'Find people who laugh at the same things';
 
   @override
-  String get tasteSubtitle => 'Swipe on jokes and things, never on people';
-
-  @override
   String get tasteJoinStart => 'See how it works';
 
   @override
@@ -1186,13 +1183,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tasteUndo => 'Undo';
 
   @override
-  String get tasteHint => 'Drag the card, or use the buttons.';
+  String get tasteHint =>
+      'Right: I like it. Left: not for me. Skip if you can\'t decide.';
 
   @override
-  String get tasteWhyLiked => 'You liked it. Add a word?';
-
-  @override
-  String get tasteWhyLikedShort => 'You liked it:';
+  String get tasteWhyLiked => 'You liked it. Add a word if you want.';
 
   @override
   String get tasteToneSoMe => 'So me';
@@ -1418,4 +1413,90 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tasteLeft => 'You left Memes. Your data is being deleted.';
+
+  @override
+  String get tasteCalendar => 'Choose in the calendar';
+
+  @override
+  String get tasteNextPausedTitle => 'You are paused';
+
+  @override
+  String get tasteNextPausedBody =>
+      'Nobody is introduced to you until you resume.';
+
+  @override
+  String get tasteNextSettings => 'Open Memes settings';
+
+  @override
+  String get tasteNextOffTitle => 'Introductions are off';
+
+  @override
+  String get tasteNextOffBody =>
+      'You can sort memes, but you will not meet anybody until you switch introductions on.';
+
+  @override
+  String get tasteNextSwitch => 'Switch on in settings';
+
+  @override
+  String get tasteNextSortTitle => 'Step 1 of 3: Sort memes';
+
+  @override
+  String tasteNextSortBody(int needed, int count) {
+    return 'Like the ones that make you laugh. After $needed answers we can look for somebody with the same humour. You have $count.';
+  }
+
+  @override
+  String get tasteNextWaitTitle => 'Step 2 of 3: We look for somebody';
+
+  @override
+  String get tasteNextWaitBody =>
+      'You have enough answers. When we find somebody who laughs at the same things, you see them here. This can take a while. You can go on sorting.';
+
+  @override
+  String get tasteNextMeetTitle => 'Step 3 of 3: Meet somebody';
+
+  @override
+  String get tasteNextMeetBody =>
+      'Look at what you both like, then say whether you are interested.';
+
+  @override
+  String get tasteNextSee => 'See the introduction';
+
+  @override
+  String get tasteNextYesTitle => 'You said: interested';
+
+  @override
+  String get tasteNextYesBody =>
+      'If they say yes too, a chat opens. You only hear about it if you both say yes.';
+
+  @override
+  String get tasteNextNoTitle => 'You said: not now';
+
+  @override
+  String get tasteNextNoBody =>
+      'You can change your answer until this introduction closes.';
+
+  @override
+  String tasteMilestone(int needed) {
+    return '$needed answers done. We can now look for somebody. Go on, or go back to Memes.';
+  }
+
+  @override
+  String tasteMilestoneOff(int needed) {
+    return '$needed answers done. Switch on introductions in the Memes settings to meet somebody.';
+  }
+
+  @override
+  String get tasteIntroOffHelp =>
+      'Off: you can sort memes, but you will not meet anybody.';
+
+  @override
+  String get tasteHowOne => '1. Sort memes.';
+
+  @override
+  String get tasteHowTwo =>
+      '2. We look for somebody who laughs at the same things.';
+
+  @override
+  String get tasteHowThree => '3. You both say yes, and a chat opens.';
 }
