@@ -63,8 +63,14 @@ void main() {
           matching: find.byType(CustomPaint),
         ),
       );
-      final outlinedRgba = await _render(outlinedPaint.painter!, 24);
-      final filledRgba = await _render(filledPaint.painter!, 24);
+      // Reading pixels back is real work of the engine, which the fake clock of a
+      // widget test never completes.
+      final (outlinedRgba, filledRgba) = (await tester.runAsync(
+        () async => (
+          await _render(outlinedPaint.painter!, 24),
+          await _render(filledPaint.painter!, 24),
+        ),
+      ))!;
       expect(_inkedPixels(filledRgba), greaterThan(_inkedPixels(outlinedRgba)));
       expect(
         filledPaint.painter!.shouldRepaint(outlinedPaint.painter!),
