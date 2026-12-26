@@ -257,6 +257,7 @@ async fn typed_frames_round_trip() {
     let hello_id = sender
         .send_sync_hello(SyncHello {
             cursor: EventSeq(40),
+            whole_author_parked: None,
         })
         .await
         .unwrap();

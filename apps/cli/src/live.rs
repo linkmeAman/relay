@@ -269,6 +269,7 @@ async fn confirm_read(
     let hello = sender
         .send_sync_hello(SyncHello {
             cursor: state.event_cursor.unwrap_or(EventSeq(0)),
+            whole_author_parked: None,
         })
         .await?;
     let head = loop {
