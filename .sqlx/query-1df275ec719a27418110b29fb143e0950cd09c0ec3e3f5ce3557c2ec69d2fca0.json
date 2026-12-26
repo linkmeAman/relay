@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE devices SET revoked_at = COALESCE(revoked_at, $2), push_token = NULL, push_provider = NULL WHERE user_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1df275ec719a27418110b29fb143e0950cd09c0ec3e3f5ce3557c2ec69d2fca0"
+}

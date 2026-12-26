@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET deleted_at = $2, email = NULL, password_hash = NULL, email_verified_at = NULL, handle = replace(id::text, '-', '') WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4295ede8f2acbba6f1a675812aac40ca71ce92a4c8b2e654162cb05711457acb"
+}

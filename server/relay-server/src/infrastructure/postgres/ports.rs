@@ -1,5 +1,7 @@
 //! PostgreSQL `AuthPorts` bundle (ARC-021, ARC-022, BE-035, BE-039).
 
+use crate::modules::auth::DeletionPorts;
+
 use relay_domain::{SystemClock, UuidV7Generator};
 use sqlx::PgPool;
 
@@ -241,5 +243,16 @@ impl ReceiptsPorts for PgReceiptsPorts {
 
     fn outbox(&self) -> &Self::Outbox {
         &self.outbox
+    }
+}
+
+impl<E: EmailSender + 'static, K: SessionKicker + 'static> DeletionPorts for PgAuthPorts<E, K> {
+    type Barrier = PgConversationRepository;
+    type Counter = PgSyncRepository;
+    fn deletion_barrier(&self) -> &Self::Barrier {
+        &PgConversationRepository
+    }
+    fn deletion_counter(&self) -> &Self::Counter {
+        &PgSyncRepository
     }
 }

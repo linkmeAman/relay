@@ -189,3 +189,13 @@ pub trait UserRepository<Tx: Send>: Send + Sync {
         hash: String,
     ) -> impl Future<Output = Result<bool, UsersError>> + Send;
 }
+
+/// User-table tombstone operation for account deletion.
+pub trait UserDeletionRepository<Tx: Send>: Send + Sync {
+    fn tombstone(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+        at: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), UsersError>> + Send;
+}

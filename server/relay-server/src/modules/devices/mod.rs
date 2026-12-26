@@ -8,7 +8,7 @@ mod service;
 pub use error::DevicesError;
 pub use model::{DeviceName, InactiveCause, Platform, ensure_below_device_limit};
 pub use ports::{
-    DeviceAckRepository, DeviceAckState, DeviceAuthorizationReader, DeviceRepository, DeviceRow,
-    DeviceSessionRevoker, NewDevice,
+    DeviceAckRepository, DeviceAckState, DeviceAuthorizationReader, DeviceDeletionRepository,
+    DeviceRepository, DeviceRow, DeviceSessionRevoker, NewDevice,
 };
 pub use service::{DeviceService, DeviceView};
