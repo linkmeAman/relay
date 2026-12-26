@@ -1089,11 +1089,7 @@ async fn history_hides_deleted_author_text_without_parking_across_page_border() 
     assert_eq!(before_delete["messages"][1]["parked"], false);
     assert_eq!(before_delete["messages"][1]["body"], "alice-live-4");
 
-    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
-        .bind(bob.0)
-        .execute(&pool)
-        .await
-        .unwrap();
+    common::delete_user(&pool, bob).await.unwrap();
     let parked_count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM messages WHERE parked_at IS NOT NULL")
             .fetch_one(&pool)

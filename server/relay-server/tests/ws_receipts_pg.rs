@@ -1201,7 +1201,15 @@ async fn direct_sql_revocation_and_deletion_close_live_sockets_4002_and_refuse_u
 
             if case == "deleted_user" {
                 // Restore active user before the second socket (`is_ack = false`) runs.
-                common::undelete_user(&pool, target_user).await.unwrap();
+                common::undelete_user(
+                    &pool,
+                    target_user,
+                    "restored_user",
+                    "restored_user@example.com",
+                    "test hash",
+                )
+                .await
+                .unwrap();
             }
         }
     }

@@ -32,8 +32,7 @@ async fn set_user_deleted<'e>(
     user_id: UserId,
     deleted_at: Option<OffsetDateTime>,
 ) -> Result<(), sqlx::Error> {
-    // The later deletion migration changes this helper to clear email and password_hash too.
-    sqlx::query("UPDATE users SET deleted_at = COALESCE($2, now()) WHERE id = $1")
+    sqlx::query("UPDATE users SET deleted_at = COALESCE($2, now()), email = NULL, password_hash = NULL, email_verified_at = NULL, handle = replace(id::text, '-', '') WHERE id = $1")
         .bind(user_id.0)
         .bind(deleted_at)
         .execute(executor)
@@ -42,7 +41,6 @@ async fn set_user_deleted<'e>(
 }
 
 /// Marks a user deleted in test setup (`ADR-062`).
-/// The later deletion migration changes this helper to clear `email` and `password_hash` too.
 #[allow(dead_code)]
 pub async fn delete_user<'e>(
     executor: impl PgExecutor<'e>,
@@ -52,7 +50,6 @@ pub async fn delete_user<'e>(
 }
 
 /// Marks a user deleted at an explicit timestamp in test setup (`ADR-062`).
-/// The later deletion migration changes this helper to clear `email` and `password_hash` too.
 #[allow(dead_code)]
 pub async fn delete_user_at<'e>(
     executor: impl PgExecutor<'e>,
@@ -73,14 +70,19 @@ pub async fn delete_user_by_email(pool: &PgPool, email: &str) -> Result<(), sqlx
 }
 
 /// Clears `deleted_at` so a test can reuse an existing user row (`ADR-062`).
-/// The later deletion migration updates this helper when `email` and `password_hash` are cleared.
 #[allow(dead_code)]
 pub async fn undelete_user<'e>(
     executor: impl PgExecutor<'e>,
     user_id: UserId,
+    handle: &str,
+    email: &str,
+    password_hash: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE users SET deleted_at = NULL WHERE id = $1")
+    sqlx::query("UPDATE users SET deleted_at = NULL, email = $2, password_hash = $3, handle = $4, email_verified_at = now() WHERE id = $1")
         .bind(user_id.0)
+        .bind(email)
+        .bind(password_hash)
+        .bind(handle)
         .execute(executor)
         .await?;
     Ok(())

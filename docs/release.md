@@ -57,3 +57,13 @@ Install with `adb install -r relay-v<MAJOR.MINOR.PATCH>-android.apk`, or open th
 ## Rollback and hotfix
 
 If a release is unsafe, stop sharing and tell anyone who received it. In GitHub Releases open the release, select **Edit**, mark it pre-release if needed, and delete the affected assets; this cannot recall downloaded APKs. The workflow already publishes as a pre-release. Diagnose, merge a reviewed patch with a higher SemVer and a never-used higher build number, update the changelog, then tag, verify and smoke-test the new release. Android generally cannot install an older version over a newer one; do not advise uninstalling without understanding the potential loss of local data. Restore server state only using the project's verified recovery procedure.
+
+## Upgrade to the account deletion columns (migration 0011, ADR-062)
+
+1. Stop the server; chats can't be used meanwhile. Make a backup.
+2. With the new version, run `cargo run --locked -p relay-server -- migrate`, using the same settings as the server. The migration locks the users and messages tables while it checks every row. If another program still uses one of them, it gives up after waiting five seconds for that table and changes nothing: stop that program and run the command again.
+3. Start the new server.
+
+The migration allows an empty email and password for deleted accounts and an empty sender device for removed messages. An account that is already marked as deleted loses its email, password and username; its messages stay.
+
+An older server still starts on this database, so check which version you start. Once an account was deleted with a version that offers deletion, go back only to a server that can read messages without a sender device; older ones can't show those chats.
