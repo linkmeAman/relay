@@ -1631,6 +1631,792 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This was changed in the meantime, maybe on another phone. Here is how it is now.'**
   String get errorStale;
+
+  /// Loading label of every screen of the Memes area (UID-017).
+  ///
+  /// In en, this message translates to:
+  /// **'Loading Memes'**
+  String get tasteLoading;
+
+  /// Under tasteUnavailable for a person who still has taste data (ADR-069).
+  ///
+  /// In en, this message translates to:
+  /// **'Your Memes data is still stored. You can delete it here.'**
+  String get tasteUnavailableData;
+
+  /// Under tasteUnavailable for a person with an open introduction (ADR-069).
+  ///
+  /// In en, this message translates to:
+  /// **'You still have an open introduction. You can report that person here.'**
+  String get tasteUnavailableIntroduction;
+
+  /// Shown for good after the adult answer was no (ADR-064).
+  ///
+  /// In en, this message translates to:
+  /// **'This area is not available to you. Everything else in Relay stays the same.'**
+  String get tasteRefused;
+
+  /// Headline of Memes for somebody who has not joined.
+  ///
+  /// In en, this message translates to:
+  /// **'Find people who laugh at the same things'**
+  String get tasteHeadline;
+
+  /// Under tasteHeadline.
+  ///
+  /// In en, this message translates to:
+  /// **'Swipe on jokes and things, never on people'**
+  String get tasteSubtitle;
+
+  /// Button that opens the explanation before joining.
+  ///
+  /// In en, this message translates to:
+  /// **'See how it works'**
+  String get tasteJoinStart;
+
+  /// Title of the joining steps.
+  ///
+  /// In en, this message translates to:
+  /// **'Join Memes'**
+  String get tasteJoinTitle;
+
+  /// Goes to the next joining step.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue'**
+  String get tasteContinue;
+
+  /// Consent text 1, approved by the owner for the first test: heading (ADR-064).
+  ///
+  /// In en, this message translates to:
+  /// **'Before you start'**
+  String get tasteConsentTitle;
+
+  /// Consent text 1, approved by the owner for the first test: purpose.
+  ///
+  /// In en, this message translates to:
+  /// **'Memes is for adults (18+). You sort memes, and Relay uses your answers to find people who laugh at the same things.'**
+  String get tasteConsentIntro;
+
+  /// Consent text 1, approved by the owner for the first test: bold start of tasteConsentStoredBody.
+  ///
+  /// In en, this message translates to:
+  /// **'What is stored:'**
+  String get tasteConsentStoredTitle;
+
+  /// Consent text 1, approved by the owner for the first test: what is stored.
+  ///
+  /// In en, this message translates to:
+  /// **'the nickname, city, language and intent you enter, up to three humour tags, and your answer to each meme. Your messages are never read for this.'**
+  String get tasteConsentStoredBody;
+
+  /// Consent text 1, approved by the owner for the first test: bold start of tasteConsentAgeBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Your age:'**
+  String get tasteConsentAgeTitle;
+
+  /// Consent text 1, approved by the owner for the first test: the age check.
+  ///
+  /// In en, this message translates to:
+  /// **'you enter your birth date on this phone. It is not sent or stored. Only \"18 or older: yes or no\" and the date of that answer are.'**
+  String get tasteConsentAgeBody;
+
+  /// Consent text 1, approved by the owner for the first test: bold start of tasteConsentSeesBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Who sees it:'**
+  String get tasteConsentSeesTitle;
+
+  /// Consent text 1, approved by the owner for the first test: who sees what.
+  ///
+  /// In en, this message translates to:
+  /// **'nobody sees your answers one by one. Someone you are introduced to sees your nickname and up to three memes you both liked. Your username is shown only if you both say yes.'**
+  String get tasteConsentSeesBody;
+
+  /// Consent text 1, approved by the owner for the first test: bold start of tasteConsentTrialBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This is a test:'**
+  String get tasteConsentTrialTitle;
+
+  /// Consent text 1, approved by the owner for the first test: random introductions.
+  ///
+  /// In en, this message translates to:
+  /// **'some introductions are made at random, to check whether matching by taste really works. You are not told which ones.'**
+  String get tasteConsentTrialBody;
+
+  /// Consent text 1, approved by the owner for the first test: bold start of tasteConsentLeaveBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause or leave at any time:'**
+  String get tasteConsentLeaveTitle;
+
+  /// Consent text 1, approved by the owner for the first test: pausing, leaving and deletion.
+  ///
+  /// In en, this message translates to:
+  /// **'leaving hides you at once and deletes your Memes data. If someone has an open introduction to you, they keep the card with your nickname and shared memes until it closes, at most six days. Backups are overwritten after 35 days. Your normal chats stay.'**
+  String get tasteConsentLeaveBody;
+
+  /// Consent text 1, approved by the owner for the first test: label of the consent box.
+  ///
+  /// In en, this message translates to:
+  /// **'I have read this and agree that Relay stores and uses my answers for Memes.'**
+  String get tasteConsentAgree;
+
+  /// Consent text 1, approved by the owner for the first test: label of the separate choice, off by default; also the switch in the settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Introduce me to other people.'**
+  String get tasteConsentIntroductions;
+
+  /// Consent text 1, approved by the owner for the first test: under tasteConsentIntroductions.
+  ///
+  /// In en, this message translates to:
+  /// **'You can sort memes without this, and change it at any time.'**
+  String get tasteConsentIntroductionsHelp;
+
+  /// Error under the consent box.
+  ///
+  /// In en, this message translates to:
+  /// **'Tick this box to go on.'**
+  String get tasteConsentMissing;
+
+  /// Heading of the birth date step; neutral, without a hint about the age needed (ADR-064).
+  ///
+  /// In en, this message translates to:
+  /// **'When were you born?'**
+  String get tasteBirthTitle;
+
+  /// Label of the birth date field.
+  ///
+  /// In en, this message translates to:
+  /// **'Birth date'**
+  String get tasteBirthLabel;
+
+  /// Under the birth date field.
+  ///
+  /// In en, this message translates to:
+  /// **'Day, month, year. The date stays on this phone.'**
+  String get tasteBirthHelp;
+
+  /// The birth date is no real past date.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a real date, for example 24 03 1990.'**
+  String get tasteBirthInvalid;
+
+  /// Asked once when the date says under 18.
+  ///
+  /// In en, this message translates to:
+  /// **'Is this date right?'**
+  String get tasteBirthConfirmTitle;
+
+  /// Body under tasteBirthConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the birth date you entered. You can\'t change your answer later.'**
+  String get tasteBirthConfirmBody;
+
+  /// Confirms the birth date.
+  ///
+  /// In en, this message translates to:
+  /// **'It is right'**
+  String get tasteBirthConfirm;
+
+  /// Goes back to the birth date field.
+  ///
+  /// In en, this message translates to:
+  /// **'Change it'**
+  String get tasteBirthChange;
+
+  /// Heading of the profile fields while joining.
+  ///
+  /// In en, this message translates to:
+  /// **'About you'**
+  String get tasteAboutTitle;
+
+  /// Label of the nickname field in Memes.
+  ///
+  /// In en, this message translates to:
+  /// **'Nickname'**
+  String get tasteNickname;
+
+  /// Under the nickname field.
+  ///
+  /// In en, this message translates to:
+  /// **'Only for Memes. Not your username.'**
+  String get tasteNicknameHelp;
+
+  /// Label of the city field in Memes.
+  ///
+  /// In en, this message translates to:
+  /// **'City'**
+  String get tasteCity;
+
+  /// An empty nickname or city.
+  ///
+  /// In en, this message translates to:
+  /// **'Fill this in to go on.'**
+  String get tasteFieldRequired;
+
+  /// A nickname or city that is too long.
+  ///
+  /// In en, this message translates to:
+  /// **'Use at most {max} characters.'**
+  String tasteFieldTooLong(int max);
+
+  /// Heading of the intent choice.
+  ///
+  /// In en, this message translates to:
+  /// **'What are you looking for?'**
+  String get tasteLookingFor;
+
+  /// An intent.
+  ///
+  /// In en, this message translates to:
+  /// **'Casual talk'**
+  String get tasteIntentCasual;
+
+  /// An intent.
+  ///
+  /// In en, this message translates to:
+  /// **'Friendship'**
+  String get tasteIntentFriendship;
+
+  /// An intent.
+  ///
+  /// In en, this message translates to:
+  /// **'Open to anything'**
+  String get tasteIntentOpen;
+
+  /// Heading of the humour tags.
+  ///
+  /// In en, this message translates to:
+  /// **'Your humour, up to three'**
+  String get tasteHumour;
+
+  /// A humour tag.
+  ///
+  /// In en, this message translates to:
+  /// **'Dry'**
+  String get tasteTagDry;
+
+  /// A humour tag.
+  ///
+  /// In en, this message translates to:
+  /// **'Absurd'**
+  String get tasteTagAbsurd;
+
+  /// A humour tag.
+  ///
+  /// In en, this message translates to:
+  /// **'Wholesome'**
+  String get tasteTagWholesome;
+
+  /// A humour tag.
+  ///
+  /// In en, this message translates to:
+  /// **'Dark'**
+  String get tasteTagDark;
+
+  /// A humour tag.
+  ///
+  /// In en, this message translates to:
+  /// **'Puns'**
+  String get tasteTagPuns;
+
+  /// A humour tag.
+  ///
+  /// In en, this message translates to:
+  /// **'Sarcastic'**
+  String get tasteTagSarcastic;
+
+  /// A humour tag.
+  ///
+  /// In en, this message translates to:
+  /// **'Niche'**
+  String get tasteTagNiche;
+
+  /// Button that joins Memes.
+  ///
+  /// In en, this message translates to:
+  /// **'Join'**
+  String get tasteJoinAction;
+
+  /// Button that opens the deck, and the title of the deck while it loads.
+  ///
+  /// In en, this message translates to:
+  /// **'Swipe on cards'**
+  String get tasteDeckOpen;
+
+  /// Under tasteDeckOpen on the first screen.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{No cards left} =1{1 card left} other{{count} cards left}}'**
+  String tasteCardsLeft(int count);
+
+  /// Progress towards the answers an introduction needs (ADR-065); also read aloud for the bar in the deck.
+  ///
+  /// In en, this message translates to:
+  /// **'{answered} of {needed} answers until we can look for somebody'**
+  String tasteProgress(int answered, int needed);
+
+  /// Next to the progress bar in the deck.
+  ///
+  /// In en, this message translates to:
+  /// **'{answered} of {needed}'**
+  String tasteProgressShort(int answered, int needed);
+
+  /// Title of the own counts, and the row that opens them.
+  ///
+  /// In en, this message translates to:
+  /// **'Your taste'**
+  String get tasteYours;
+
+  /// Title of the introduction, and the row that opens it.
+  ///
+  /// In en, this message translates to:
+  /// **'Introduction'**
+  String get tasteIntroduction;
+
+  /// Title of the settings of Memes, and the row that opens them.
+  ///
+  /// In en, this message translates to:
+  /// **'Memes settings'**
+  String get tasteSettings;
+
+  /// Note while the membership is paused.
+  ///
+  /// In en, this message translates to:
+  /// **'You are paused. Nobody is introduced to you.'**
+  String get tastePausedNote;
+
+  /// Answer to a card.
+  ///
+  /// In en, this message translates to:
+  /// **'I like it'**
+  String get tasteLike;
+
+  /// Answer to a card.
+  ///
+  /// In en, this message translates to:
+  /// **'Not for me'**
+  String get tasteNotForMe;
+
+  /// Goes on without an answer to a card.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip'**
+  String get tasteSkip;
+
+  /// Takes the latest answer back.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo'**
+  String get tasteUndo;
+
+  /// Above the first card.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag the card, or use the buttons.'**
+  String get tasteHint;
+
+  /// Above the optional words after a like.
+  ///
+  /// In en, this message translates to:
+  /// **'You liked it. Add a word?'**
+  String get tasteWhyLiked;
+
+  /// tasteWhyLiked with large text.
+  ///
+  /// In en, this message translates to:
+  /// **'You liked it:'**
+  String get tasteWhyLikedShort;
+
+  /// Optional word after a like.
+  ///
+  /// In en, this message translates to:
+  /// **'So me'**
+  String get tasteToneSoMe;
+
+  /// Optional word after a like.
+  ///
+  /// In en, this message translates to:
+  /// **'Dark but funny'**
+  String get tasteToneDark;
+
+  /// Optional word after a like.
+  ///
+  /// In en, this message translates to:
+  /// **'Sending this to a friend'**
+  String get tasteToneSending;
+
+  /// After "Not for me".
+  ///
+  /// In en, this message translates to:
+  /// **'Not for you. Noted.'**
+  String get tasteNotedPass;
+
+  /// After a skip.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped. That is not an answer.'**
+  String get tasteNotedSkip;
+
+  /// After an undo.
+  ///
+  /// In en, this message translates to:
+  /// **'Taken back. Answer this card again.'**
+  String get tasteTakenBack;
+
+  /// In place of the cards after the last one.
+  ///
+  /// In en, this message translates to:
+  /// **'That was the last card.'**
+  String get tasteLastCard;
+
+  /// Button after the last card when some cards were skipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Show skipped memes again'**
+  String get tasteShowSkipped;
+
+  /// Answers wait on this phone to be sent.
+  ///
+  /// In en, this message translates to:
+  /// **'Your last answers are not saved yet.'**
+  String get tasteUnsaved;
+
+  /// Tooltip of the button that sends waiting answers now (UID-009).
+  ///
+  /// In en, this message translates to:
+  /// **'Not saved yet. Try again'**
+  String get tasteSendAgain;
+
+  /// Empty state of the deck (UID-017).
+  ///
+  /// In en, this message translates to:
+  /// **'There are no cards yet.'**
+  String get tasteNoCards;
+
+  /// Button after the last card.
+  ///
+  /// In en, this message translates to:
+  /// **'See your taste'**
+  String get tasteSeeYours;
+
+  /// Title of the deck, and read aloud with the card.
+  ///
+  /// In en, this message translates to:
+  /// **'Card {position} of {total}'**
+  String tastePosition(int position, int total);
+
+  /// Title of the deck with large text.
+  ///
+  /// In en, this message translates to:
+  /// **'{position} of {total}'**
+  String tastePositionShort(int position, int total);
+
+  /// What a screen reader says for a card (UID-009).
+  ///
+  /// In en, this message translates to:
+  /// **'Picture: {description}'**
+  String tasteReadPicture(String description);
+
+  /// In place of a picture in the deck that failed.
+  ///
+  /// In en, this message translates to:
+  /// **'This picture did not load. Try again, or skip it.'**
+  String get tastePictureError;
+
+  /// Tooltip of the button in place of a small picture that failed (UID-009).
+  ///
+  /// In en, this message translates to:
+  /// **'Load the picture again'**
+  String get tastePictureRetry;
+
+  /// Headline of the own counts.
+  ///
+  /// In en, this message translates to:
+  /// **'You liked {liked} of {total}'**
+  String tasteLiked(int liked, int total);
+
+  /// Under tasteLiked.
+  ///
+  /// In en, this message translates to:
+  /// **'{passed} not for you, {skipped} skipped'**
+  String tasteRest(int passed, int skipped);
+
+  /// Under the own counts.
+  ///
+  /// In en, this message translates to:
+  /// **'These are only counts, and only you see them. Relay does not guess who you are.'**
+  String get tasteOnlyCounts;
+
+  /// Section with how often each word was chosen.
+  ///
+  /// In en, this message translates to:
+  /// **'Your words'**
+  String get tasteWords;
+
+  /// Section with the liked cards.
+  ///
+  /// In en, this message translates to:
+  /// **'Cards you liked'**
+  String get tasteLikedCards;
+
+  /// Takes the answer to one liked card back.
+  ///
+  /// In en, this message translates to:
+  /// **'Take back'**
+  String get tasteTakeBack;
+
+  /// Empty state of the own counts (UID-017).
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing to count yet. Swipe on a few cards first.'**
+  String get tasteNoAnswers;
+
+  /// Section with the shared cards of an introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'You both like'**
+  String get tasteBothLike;
+
+  /// When an introduction closes, in the time zone of the phone (UID-015).
+  ///
+  /// In en, this message translates to:
+  /// **'Open until {date}, {time}'**
+  String tasteClosesAt(String date, String time);
+
+  /// Answer to an introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'Interested'**
+  String get tasteInterested;
+
+  /// Answer to an introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'Not now'**
+  String get tasteNotNow;
+
+  /// Under an introduction; never hints at what the other person did (ADR-065).
+  ///
+  /// In en, this message translates to:
+  /// **'They only find out if you both say yes.'**
+  String get tasteOnlyIfBoth;
+
+  /// The own answer to an introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved: interested. You can change it until this closes.'**
+  String get tasteInterestedDone;
+
+  /// The own answer to an introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved: not now. You can change it until this closes.'**
+  String get tasteNotNowDone;
+
+  /// No introduction: the next round decides.
+  ///
+  /// In en, this message translates to:
+  /// **'Nobody right now'**
+  String get tasteWaitingTitle;
+
+  /// Under tasteWaitingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'We would rather show nobody than the wrong person. We look again in the next round.'**
+  String get tasteWaitingBody;
+
+  /// No introduction: not switched on in the settings.
+  ///
+  /// In en, this message translates to:
+  /// **'Introductions are off'**
+  String get tasteSwitchedOffTitle;
+
+  /// Under tasteSwitchedOffTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'You can switch them on in the Memes settings.'**
+  String get tasteSwitchedOffBody;
+
+  /// No introduction: the membership is paused.
+  ///
+  /// In en, this message translates to:
+  /// **'You are paused'**
+  String get tastePausedTitle;
+
+  /// Under tastePausedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Nobody is introduced to you until you resume in the Memes settings.'**
+  String get tastePausedBody;
+
+  /// No introduction: fewer than 20 answers.
+  ///
+  /// In en, this message translates to:
+  /// **'A few more cards first'**
+  String get tasteNotEnoughTitle;
+
+  /// Under tasteNotEnoughTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Answer 1 more card, then we look for somebody.} other{Answer {count} more cards, then we look for somebody.}}'**
+  String tasteNotEnoughBody(int count);
+
+  /// Shown once, right after the answer that made the match.
+  ///
+  /// In en, this message translates to:
+  /// **'You both said yes'**
+  String get tasteMatchTitle;
+
+  /// Under tasteMatchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'There is a chat with {nickname} now. In it you see each other\'s username.'**
+  String tasteMatchBody(String nickname);
+
+  /// Opens the chat of a match.
+  ///
+  /// In en, this message translates to:
+  /// **'Open the chat'**
+  String get tasteOpenChat;
+
+  /// Reports the person of an introduction.
+  ///
+  /// In en, this message translates to:
+  /// **'Report'**
+  String get tasteReport;
+
+  /// Title above the reasons for a report.
+  ///
+  /// In en, this message translates to:
+  /// **'What is wrong?'**
+  String get tasteReportTitle;
+
+  /// Confirmation of a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Report and block?'**
+  String get tasteReportConfirm;
+
+  /// Body of the confirmation of a report (ADR-063).
+  ///
+  /// In en, this message translates to:
+  /// **'We look at your report. It also blocks this person: you can\'t write to each other or be introduced again. They are not told.'**
+  String get tasteReportBody;
+
+  /// Confirms a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Report and block'**
+  String get tasteReportAction;
+
+  /// After a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Reported and blocked.'**
+  String get tasteReportDone;
+
+  /// A reason for a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Spam'**
+  String get tasteReasonSpam;
+
+  /// A reason for a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Harassment'**
+  String get tasteReasonHarassment;
+
+  /// A reason for a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Seems under age'**
+  String get tasteReasonUnderage;
+
+  /// A reason for a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Sexual content'**
+  String get tasteReasonSexual;
+
+  /// A reason for a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Threat'**
+  String get tasteReasonThreat;
+
+  /// A reason for a report.
+  ///
+  /// In en, this message translates to:
+  /// **'Something else'**
+  String get tasteReasonOther;
+
+  /// Row and title of the profile in Memes.
+  ///
+  /// In en, this message translates to:
+  /// **'Your profile'**
+  String get tasteProfileEdit;
+
+  /// Snackbar after saving the profile.
+  ///
+  /// In en, this message translates to:
+  /// **'Profile saved.'**
+  String get tasteProfileSaved;
+
+  /// Pauses the membership.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause'**
+  String get tastePause;
+
+  /// Under tastePause.
+  ///
+  /// In en, this message translates to:
+  /// **'Nobody is introduced to you. Your data stays.'**
+  String get tastePauseSubtitle;
+
+  /// Ends the pause.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume'**
+  String get tasteResume;
+
+  /// Leaves Memes.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave and delete my Memes data'**
+  String get tasteLeave;
+
+  /// Confirmation of leaving.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave and delete?'**
+  String get tasteLeaveTitle;
+
+  /// What is deleted and what stays (ADR-064).
+  ///
+  /// In en, this message translates to:
+  /// **'You are hidden at once, and your profile and answers are then deleted. This can\'t be undone. If someone has an open introduction to you, they keep its card until it closes, at most six days. Backups are overwritten after 35 days. Your chats and blocks stay.'**
+  String get tasteLeaveBody;
+
+  /// Confirms leaving.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave and delete'**
+  String get tasteLeaveConfirm;
+
+  /// Snackbar after the server confirmed the leave (ADR-064).
+  ///
+  /// In en, this message translates to:
+  /// **'You left Memes. Your data is being deleted.'**
+  String get tasteLeft;
 }
 
 class _AppLocalizationsDelegate

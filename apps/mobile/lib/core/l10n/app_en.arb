@@ -1067,11 +1067,17 @@
     "description": "Screen-reader value added to an action button while it is loading."
   },
   "startupErrorTitle": "Relay couldn't start",
-  "@startupErrorTitle": {"description": "Title shown when app startup fails."},
+  "@startupErrorTitle": {
+    "description": "Title shown when app startup fails."
+  },
   "startupErrorBody": "Something went wrong while opening the app. Try again, and if it keeps happening, reinstall the app.",
-  "@startupErrorBody": {"description": "Recovery guidance when app startup fails."},
+  "@startupErrorBody": {
+    "description": "Recovery guidance when app startup fails."
+  },
   "startupErrorRetry": "Try again",
-  "@startupErrorRetry": {"description": "Action to retry app startup."},
+  "@startupErrorRetry": {
+    "description": "Action to retry app startup."
+  },
   "bannerCredentialsUnsaved": "Your sign-in could not be saved on this device; you may need to sign in again next time.",
   "@bannerCredentialsUnsaved": {
     "description": "Non-blocking warning on signed-in screens when rotated session credentials failed to write to secure storage (CE-042, SEC-027)."
@@ -1255,5 +1261,629 @@
   "errorStale": "This was changed in the meantime, maybe on another phone. Here is how it is now.",
   "@errorStale": {
     "description": "A change was made for an old state; the screen shows the newest one (UID-041, ADR-064)."
+  },
+  "tasteLoading": "Loading Memes",
+  "@tasteLoading": {
+    "description": "Loading label of every screen of the Memes area (UID-017)."
+  },
+  "tasteUnavailableData": "Your Memes data is still stored. You can delete it here.",
+  "@tasteUnavailableData": {
+    "description": "Under tasteUnavailable for a person who still has taste data (ADR-069)."
+  },
+  "tasteUnavailableIntroduction": "You still have an open introduction. You can report that person here.",
+  "@tasteUnavailableIntroduction": {
+    "description": "Under tasteUnavailable for a person with an open introduction (ADR-069)."
+  },
+  "tasteRefused": "This area is not available to you. Everything else in Relay stays the same.",
+  "@tasteRefused": {
+    "description": "Shown for good after the adult answer was no (ADR-064)."
+  },
+  "tasteHeadline": "Find people who laugh at the same things",
+  "@tasteHeadline": {
+    "description": "Headline of Memes for somebody who has not joined."
+  },
+  "tasteSubtitle": "Swipe on jokes and things, never on people",
+  "@tasteSubtitle": {
+    "description": "Under tasteHeadline."
+  },
+  "tasteJoinStart": "See how it works",
+  "@tasteJoinStart": {
+    "description": "Button that opens the explanation before joining."
+  },
+  "tasteJoinTitle": "Join Memes",
+  "@tasteJoinTitle": {
+    "description": "Title of the joining steps."
+  },
+  "tasteContinue": "Continue",
+  "@tasteContinue": {
+    "description": "Goes to the next joining step."
+  },
+  "tasteConsentTitle": "Before you start",
+  "@tasteConsentTitle": {
+    "description": "Consent text 1, approved by the owner for the first test: heading (ADR-064)."
+  },
+  "tasteConsentIntro": "Memes is for adults (18+). You sort memes, and Relay uses your answers to find people who laugh at the same things.",
+  "@tasteConsentIntro": {
+    "description": "Consent text 1, approved by the owner for the first test: purpose."
+  },
+  "tasteConsentStoredTitle": "What is stored:",
+  "@tasteConsentStoredTitle": {
+    "description": "Consent text 1, approved by the owner for the first test: bold start of tasteConsentStoredBody."
+  },
+  "tasteConsentStoredBody": "the nickname, city, language and intent you enter, up to three humour tags, and your answer to each meme. Your messages are never read for this.",
+  "@tasteConsentStoredBody": {
+    "description": "Consent text 1, approved by the owner for the first test: what is stored."
+  },
+  "tasteConsentAgeTitle": "Your age:",
+  "@tasteConsentAgeTitle": {
+    "description": "Consent text 1, approved by the owner for the first test: bold start of tasteConsentAgeBody."
+  },
+  "tasteConsentAgeBody": "you enter your birth date on this phone. It is not sent or stored. Only \"18 or older: yes or no\" and the date of that answer are.",
+  "@tasteConsentAgeBody": {
+    "description": "Consent text 1, approved by the owner for the first test: the age check."
+  },
+  "tasteConsentSeesTitle": "Who sees it:",
+  "@tasteConsentSeesTitle": {
+    "description": "Consent text 1, approved by the owner for the first test: bold start of tasteConsentSeesBody."
+  },
+  "tasteConsentSeesBody": "nobody sees your answers one by one. Someone you are introduced to sees your nickname and up to three memes you both liked. Your username is shown only if you both say yes.",
+  "@tasteConsentSeesBody": {
+    "description": "Consent text 1, approved by the owner for the first test: who sees what."
+  },
+  "tasteConsentTrialTitle": "This is a test:",
+  "@tasteConsentTrialTitle": {
+    "description": "Consent text 1, approved by the owner for the first test: bold start of tasteConsentTrialBody."
+  },
+  "tasteConsentTrialBody": "some introductions are made at random, to check whether matching by taste really works. You are not told which ones.",
+  "@tasteConsentTrialBody": {
+    "description": "Consent text 1, approved by the owner for the first test: random introductions."
+  },
+  "tasteConsentLeaveTitle": "Pause or leave at any time:",
+  "@tasteConsentLeaveTitle": {
+    "description": "Consent text 1, approved by the owner for the first test: bold start of tasteConsentLeaveBody."
+  },
+  "tasteConsentLeaveBody": "leaving hides you at once and deletes your Memes data. If someone has an open introduction to you, they keep the card with your nickname and shared memes until it closes, at most six days. Backups are overwritten after 35 days. Your normal chats stay.",
+  "@tasteConsentLeaveBody": {
+    "description": "Consent text 1, approved by the owner for the first test: pausing, leaving and deletion."
+  },
+  "tasteConsentAgree": "I have read this and agree that Relay stores and uses my answers for Memes.",
+  "@tasteConsentAgree": {
+    "description": "Consent text 1, approved by the owner for the first test: label of the consent box."
+  },
+  "tasteConsentIntroductions": "Introduce me to other people.",
+  "@tasteConsentIntroductions": {
+    "description": "Consent text 1, approved by the owner for the first test: label of the separate choice, off by default; also the switch in the settings."
+  },
+  "tasteConsentIntroductionsHelp": "You can sort memes without this, and change it at any time.",
+  "@tasteConsentIntroductionsHelp": {
+    "description": "Consent text 1, approved by the owner for the first test: under tasteConsentIntroductions."
+  },
+  "tasteConsentMissing": "Tick this box to go on.",
+  "@tasteConsentMissing": {
+    "description": "Error under the consent box."
+  },
+  "tasteBirthTitle": "When were you born?",
+  "@tasteBirthTitle": {
+    "description": "Heading of the birth date step; neutral, without a hint about the age needed (ADR-064)."
+  },
+  "tasteBirthLabel": "Birth date",
+  "@tasteBirthLabel": {
+    "description": "Label of the birth date field."
+  },
+  "tasteBirthHelp": "Day, month, year. The date stays on this phone.",
+  "@tasteBirthHelp": {
+    "description": "Under the birth date field."
+  },
+  "tasteBirthInvalid": "Enter a real date, for example 24 03 1990.",
+  "@tasteBirthInvalid": {
+    "description": "The birth date is no real past date."
+  },
+  "tasteBirthConfirmTitle": "Is this date right?",
+  "@tasteBirthConfirmTitle": {
+    "description": "Asked once when the date says under 18."
+  },
+  "tasteBirthConfirmBody": "Check the birth date you entered. You can't change your answer later.",
+  "@tasteBirthConfirmBody": {
+    "description": "Body under tasteBirthConfirmTitle."
+  },
+  "tasteBirthConfirm": "It is right",
+  "@tasteBirthConfirm": {
+    "description": "Confirms the birth date."
+  },
+  "tasteBirthChange": "Change it",
+  "@tasteBirthChange": {
+    "description": "Goes back to the birth date field."
+  },
+  "tasteAboutTitle": "About you",
+  "@tasteAboutTitle": {
+    "description": "Heading of the profile fields while joining."
+  },
+  "tasteNickname": "Nickname",
+  "@tasteNickname": {
+    "description": "Label of the nickname field in Memes."
+  },
+  "tasteNicknameHelp": "Only for Memes. Not your username.",
+  "@tasteNicknameHelp": {
+    "description": "Under the nickname field."
+  },
+  "tasteCity": "City",
+  "@tasteCity": {
+    "description": "Label of the city field in Memes."
+  },
+  "tasteFieldRequired": "Fill this in to go on.",
+  "@tasteFieldRequired": {
+    "description": "An empty nickname or city."
+  },
+  "tasteFieldTooLong": "Use at most {max} characters.",
+  "@tasteFieldTooLong": {
+    "description": "A nickname or city that is too long.",
+    "placeholders": {
+      "max": {
+        "type": "int",
+        "example": "30"
+      }
+    }
+  },
+  "tasteLookingFor": "What are you looking for?",
+  "@tasteLookingFor": {
+    "description": "Heading of the intent choice."
+  },
+  "tasteIntentCasual": "Casual talk",
+  "@tasteIntentCasual": {
+    "description": "An intent."
+  },
+  "tasteIntentFriendship": "Friendship",
+  "@tasteIntentFriendship": {
+    "description": "An intent."
+  },
+  "tasteIntentOpen": "Open to anything",
+  "@tasteIntentOpen": {
+    "description": "An intent."
+  },
+  "tasteHumour": "Your humour, up to three",
+  "@tasteHumour": {
+    "description": "Heading of the humour tags."
+  },
+  "tasteTagDry": "Dry",
+  "@tasteTagDry": {
+    "description": "A humour tag."
+  },
+  "tasteTagAbsurd": "Absurd",
+  "@tasteTagAbsurd": {
+    "description": "A humour tag."
+  },
+  "tasteTagWholesome": "Wholesome",
+  "@tasteTagWholesome": {
+    "description": "A humour tag."
+  },
+  "tasteTagDark": "Dark",
+  "@tasteTagDark": {
+    "description": "A humour tag."
+  },
+  "tasteTagPuns": "Puns",
+  "@tasteTagPuns": {
+    "description": "A humour tag."
+  },
+  "tasteTagSarcastic": "Sarcastic",
+  "@tasteTagSarcastic": {
+    "description": "A humour tag."
+  },
+  "tasteTagNiche": "Niche",
+  "@tasteTagNiche": {
+    "description": "A humour tag."
+  },
+  "tasteJoinAction": "Join",
+  "@tasteJoinAction": {
+    "description": "Button that joins Memes."
+  },
+  "tasteDeckOpen": "Swipe on cards",
+  "@tasteDeckOpen": {
+    "description": "Button that opens the deck, and the title of the deck while it loads."
+  },
+  "tasteCardsLeft": "{count, plural, =0{No cards left} =1{1 card left} other{{count} cards left}}",
+  "@tasteCardsLeft": {
+    "description": "Under tasteDeckOpen on the first screen.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "12"
+      }
+    }
+  },
+  "tasteProgress": "{answered} of {needed} answers until we can look for somebody",
+  "@tasteProgress": {
+    "description": "Progress towards the answers an introduction needs (ADR-065); also read aloud for the bar in the deck.",
+    "placeholders": {
+      "answered": {
+        "type": "int",
+        "example": "12"
+      },
+      "needed": {
+        "type": "int",
+        "example": "20"
+      }
+    }
+  },
+  "tasteProgressShort": "{answered} of {needed}",
+  "@tasteProgressShort": {
+    "description": "Next to the progress bar in the deck.",
+    "placeholders": {
+      "answered": {
+        "type": "int",
+        "example": "12"
+      },
+      "needed": {
+        "type": "int",
+        "example": "20"
+      }
+    }
+  },
+  "tasteYours": "Your taste",
+  "@tasteYours": {
+    "description": "Title of the own counts, and the row that opens them."
+  },
+  "tasteIntroduction": "Introduction",
+  "@tasteIntroduction": {
+    "description": "Title of the introduction, and the row that opens it."
+  },
+  "tasteSettings": "Memes settings",
+  "@tasteSettings": {
+    "description": "Title of the settings of Memes, and the row that opens them."
+  },
+  "tastePausedNote": "You are paused. Nobody is introduced to you.",
+  "@tastePausedNote": {
+    "description": "Note while the membership is paused."
+  },
+  "tasteLike": "I like it",
+  "@tasteLike": {
+    "description": "Answer to a card."
+  },
+  "tasteNotForMe": "Not for me",
+  "@tasteNotForMe": {
+    "description": "Answer to a card."
+  },
+  "tasteSkip": "Skip",
+  "@tasteSkip": {
+    "description": "Goes on without an answer to a card."
+  },
+  "tasteUndo": "Undo",
+  "@tasteUndo": {
+    "description": "Takes the latest answer back."
+  },
+  "tasteHint": "Drag the card, or use the buttons.",
+  "@tasteHint": {
+    "description": "Above the first card."
+  },
+  "tasteWhyLiked": "You liked it. Add a word?",
+  "@tasteWhyLiked": {
+    "description": "Above the optional words after a like."
+  },
+  "tasteWhyLikedShort": "You liked it:",
+  "@tasteWhyLikedShort": {
+    "description": "tasteWhyLiked with large text."
+  },
+  "tasteToneSoMe": "So me",
+  "@tasteToneSoMe": {
+    "description": "Optional word after a like."
+  },
+  "tasteToneDark": "Dark but funny",
+  "@tasteToneDark": {
+    "description": "Optional word after a like."
+  },
+  "tasteToneSending": "Sending this to a friend",
+  "@tasteToneSending": {
+    "description": "Optional word after a like."
+  },
+  "tasteNotedPass": "Not for you. Noted.",
+  "@tasteNotedPass": {
+    "description": "After \"Not for me\"."
+  },
+  "tasteNotedSkip": "Skipped. That is not an answer.",
+  "@tasteNotedSkip": {
+    "description": "After a skip."
+  },
+  "tasteTakenBack": "Taken back. Answer this card again.",
+  "@tasteTakenBack": {
+    "description": "After an undo."
+  },
+  "tasteLastCard": "That was the last card.",
+  "@tasteLastCard": {
+    "description": "In place of the cards after the last one."
+  },
+  "tasteShowSkipped": "Show skipped memes again",
+  "@tasteShowSkipped": {
+    "description": "Button after the last card when some cards were skipped."
+  },
+  "tasteUnsaved": "Your last answers are not saved yet.",
+  "@tasteUnsaved": {
+    "description": "Answers wait on this phone to be sent."
+  },
+  "tasteSendAgain": "Not saved yet. Try again",
+  "@tasteSendAgain": {
+    "description": "Tooltip of the button that sends waiting answers now (UID-009)."
+  },
+  "tasteNoCards": "There are no cards yet.",
+  "@tasteNoCards": {
+    "description": "Empty state of the deck (UID-017)."
+  },
+  "tasteSeeYours": "See your taste",
+  "@tasteSeeYours": {
+    "description": "Button after the last card."
+  },
+  "tastePosition": "Card {position} of {total}",
+  "@tastePosition": {
+    "description": "Title of the deck, and read aloud with the card.",
+    "placeholders": {
+      "position": {
+        "type": "int",
+        "example": "3"
+      },
+      "total": {
+        "type": "int",
+        "example": "40"
+      }
+    }
+  },
+  "tastePositionShort": "{position} of {total}",
+  "@tastePositionShort": {
+    "description": "Title of the deck with large text.",
+    "placeholders": {
+      "position": {
+        "type": "int",
+        "example": "3"
+      },
+      "total": {
+        "type": "int",
+        "example": "40"
+      }
+    }
+  },
+  "tasteReadPicture": "Picture: {description}",
+  "@tasteReadPicture": {
+    "description": "What a screen reader says for a card (UID-009).",
+    "placeholders": {
+      "description": {
+        "type": "String",
+        "example": "A cat in a box"
+      }
+    }
+  },
+  "tastePictureError": "This picture did not load. Try again, or skip it.",
+  "@tastePictureError": {
+    "description": "In place of a picture in the deck that failed."
+  },
+  "tastePictureRetry": "Load the picture again",
+  "@tastePictureRetry": {
+    "description": "Tooltip of the button in place of a small picture that failed (UID-009)."
+  },
+  "tasteLiked": "You liked {liked} of {total}",
+  "@tasteLiked": {
+    "description": "Headline of the own counts.",
+    "placeholders": {
+      "liked": {
+        "type": "int",
+        "example": "5"
+      },
+      "total": {
+        "type": "int",
+        "example": "20"
+      }
+    }
+  },
+  "tasteRest": "{passed} not for you, {skipped} skipped",
+  "@tasteRest": {
+    "description": "Under tasteLiked.",
+    "placeholders": {
+      "passed": {
+        "type": "int",
+        "example": "15"
+      },
+      "skipped": {
+        "type": "int",
+        "example": "2"
+      }
+    }
+  },
+  "tasteOnlyCounts": "These are only counts, and only you see them. Relay does not guess who you are.",
+  "@tasteOnlyCounts": {
+    "description": "Under the own counts."
+  },
+  "tasteWords": "Your words",
+  "@tasteWords": {
+    "description": "Section with how often each word was chosen."
+  },
+  "tasteLikedCards": "Cards you liked",
+  "@tasteLikedCards": {
+    "description": "Section with the liked cards."
+  },
+  "tasteTakeBack": "Take back",
+  "@tasteTakeBack": {
+    "description": "Takes the answer to one liked card back."
+  },
+  "tasteNoAnswers": "Nothing to count yet. Swipe on a few cards first.",
+  "@tasteNoAnswers": {
+    "description": "Empty state of the own counts (UID-017)."
+  },
+  "tasteBothLike": "You both like",
+  "@tasteBothLike": {
+    "description": "Section with the shared cards of an introduction."
+  },
+  "tasteClosesAt": "Open until {date}, {time}",
+  "@tasteClosesAt": {
+    "description": "When an introduction closes, in the time zone of the phone (UID-015).",
+    "placeholders": {
+      "date": {
+        "type": "String",
+        "example": "January 4, 2027"
+      },
+      "time": {
+        "type": "String",
+        "example": "6:00 PM"
+      }
+    }
+  },
+  "tasteInterested": "Interested",
+  "@tasteInterested": {
+    "description": "Answer to an introduction."
+  },
+  "tasteNotNow": "Not now",
+  "@tasteNotNow": {
+    "description": "Answer to an introduction."
+  },
+  "tasteOnlyIfBoth": "They only find out if you both say yes.",
+  "@tasteOnlyIfBoth": {
+    "description": "Under an introduction; never hints at what the other person did (ADR-065)."
+  },
+  "tasteInterestedDone": "Saved: interested. You can change it until this closes.",
+  "@tasteInterestedDone": {
+    "description": "The own answer to an introduction."
+  },
+  "tasteNotNowDone": "Saved: not now. You can change it until this closes.",
+  "@tasteNotNowDone": {
+    "description": "The own answer to an introduction."
+  },
+  "tasteWaitingTitle": "Nobody right now",
+  "@tasteWaitingTitle": {
+    "description": "No introduction: the next round decides."
+  },
+  "tasteWaitingBody": "We would rather show nobody than the wrong person. We look again in the next round.",
+  "@tasteWaitingBody": {
+    "description": "Under tasteWaitingTitle."
+  },
+  "tasteSwitchedOffTitle": "Introductions are off",
+  "@tasteSwitchedOffTitle": {
+    "description": "No introduction: not switched on in the settings."
+  },
+  "tasteSwitchedOffBody": "You can switch them on in the Memes settings.",
+  "@tasteSwitchedOffBody": {
+    "description": "Under tasteSwitchedOffTitle."
+  },
+  "tastePausedTitle": "You are paused",
+  "@tastePausedTitle": {
+    "description": "No introduction: the membership is paused."
+  },
+  "tastePausedBody": "Nobody is introduced to you until you resume in the Memes settings.",
+  "@tastePausedBody": {
+    "description": "Under tastePausedTitle."
+  },
+  "tasteNotEnoughTitle": "A few more cards first",
+  "@tasteNotEnoughTitle": {
+    "description": "No introduction: fewer than 20 answers."
+  },
+  "tasteNotEnoughBody": "{count, plural, =1{Answer 1 more card, then we look for somebody.} other{Answer {count} more cards, then we look for somebody.}}",
+  "@tasteNotEnoughBody": {
+    "description": "Under tasteNotEnoughTitle.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "4"
+      }
+    }
+  },
+  "tasteMatchTitle": "You both said yes",
+  "@tasteMatchTitle": {
+    "description": "Shown once, right after the answer that made the match."
+  },
+  "tasteMatchBody": "There is a chat with {nickname} now. In it you see each other's username.",
+  "@tasteMatchBody": {
+    "description": "Under tasteMatchTitle.",
+    "placeholders": {
+      "nickname": {
+        "type": "String",
+        "example": "Kiwi"
+      }
+    }
+  },
+  "tasteOpenChat": "Open the chat",
+  "@tasteOpenChat": {
+    "description": "Opens the chat of a match."
+  },
+  "tasteReport": "Report",
+  "@tasteReport": {
+    "description": "Reports the person of an introduction."
+  },
+  "tasteReportTitle": "What is wrong?",
+  "@tasteReportTitle": {
+    "description": "Title above the reasons for a report."
+  },
+  "tasteReportConfirm": "Report and block?",
+  "@tasteReportConfirm": {
+    "description": "Confirmation of a report."
+  },
+  "tasteReportBody": "We look at your report. It also blocks this person: you can't write to each other or be introduced again. They are not told.",
+  "@tasteReportBody": {
+    "description": "Body of the confirmation of a report (ADR-063)."
+  },
+  "tasteReportAction": "Report and block",
+  "@tasteReportAction": {
+    "description": "Confirms a report."
+  },
+  "tasteReportDone": "Reported and blocked.",
+  "@tasteReportDone": {
+    "description": "After a report."
+  },
+  "tasteReasonSpam": "Spam",
+  "@tasteReasonSpam": {
+    "description": "A reason for a report."
+  },
+  "tasteReasonHarassment": "Harassment",
+  "@tasteReasonHarassment": {
+    "description": "A reason for a report."
+  },
+  "tasteReasonUnderage": "Seems under age",
+  "@tasteReasonUnderage": {
+    "description": "A reason for a report."
+  },
+  "tasteReasonSexual": "Sexual content",
+  "@tasteReasonSexual": {
+    "description": "A reason for a report."
+  },
+  "tasteReasonThreat": "Threat",
+  "@tasteReasonThreat": {
+    "description": "A reason for a report."
+  },
+  "tasteReasonOther": "Something else",
+  "@tasteReasonOther": {
+    "description": "A reason for a report."
+  },
+  "tasteProfileEdit": "Your profile",
+  "@tasteProfileEdit": {
+    "description": "Row and title of the profile in Memes."
+  },
+  "tasteProfileSaved": "Profile saved.",
+  "@tasteProfileSaved": {
+    "description": "Snackbar after saving the profile."
+  },
+  "tastePause": "Pause",
+  "@tastePause": {
+    "description": "Pauses the membership."
+  },
+  "tastePauseSubtitle": "Nobody is introduced to you. Your data stays.",
+  "@tastePauseSubtitle": {
+    "description": "Under tastePause."
+  },
+  "tasteResume": "Resume",
+  "@tasteResume": {
+    "description": "Ends the pause."
+  },
+  "tasteLeave": "Leave and delete my Memes data",
+  "@tasteLeave": {
+    "description": "Leaves Memes."
+  },
+  "tasteLeaveTitle": "Leave and delete?",
+  "@tasteLeaveTitle": {
+    "description": "Confirmation of leaving."
+  },
+  "tasteLeaveBody": "You are hidden at once, and your profile and answers are then deleted. This can't be undone. If someone has an open introduction to you, they keep its card until it closes, at most six days. Backups are overwritten after 35 days. Your chats and blocks stay.",
+  "@tasteLeaveBody": {
+    "description": "What is deleted and what stays (ADR-064)."
+  },
+  "tasteLeaveConfirm": "Leave and delete",
+  "@tasteLeaveConfirm": {
+    "description": "Confirms leaving."
+  },
+  "tasteLeft": "You left Memes. Your data is being deleted.",
+  "@tasteLeft": {
+    "description": "Snackbar after the server confirmed the leave (ADR-064)."
   }
 }

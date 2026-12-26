@@ -10,6 +10,9 @@ import '../features/auth/application/session_state.dart';
 import '../features/chat/application/chat_providers.dart';
 import '../features/chat/application/contact_action_controller.dart';
 import '../features/chat/application/conversation_controller.dart';
+import '../features/taste/application/introduction_controller.dart';
+import '../features/taste/application/taste_access_controller.dart';
+import '../features/taste/application/taste_deck_controller.dart';
 import '../services/engine/engine_service.dart';
 import 'router/app_router.dart';
 
@@ -60,7 +63,8 @@ class _RelayAppState extends ConsumerState<RelayApp> {
     // nobody listens to is refreshed only when it is read again, so the text
     // would stay in memory after a sign-out. What an open chat has read ends
     // here too, so a mark of the old account can't start any more (ADR-032),
-    // and so does the wait for a block it asked for (ADR-063).
+    // and so does the wait for a block it asked for (ADR-063) or for a change
+    // in Memes (ADR-066).
     ref.listenManual<(String?, String?)>(
       sessionControllerProvider.select(
         (session) => (session.identity?.serverUrl, session.identity?.userId),
@@ -68,7 +72,10 @@ class _RelayAppState extends ConsumerState<RelayApp> {
       (_, _) => ref
         ..invalidate(composerProvider)
         ..invalidate(contactActionProvider)
-        ..invalidate(conversationControllerProvider),
+        ..invalidate(conversationControllerProvider)
+        ..invalidate(tasteAccessProvider)
+        ..invalidate(tasteDeckProvider)
+        ..invalidate(introductionProvider),
     );
     Future<void>.microtask(
       () => ref.read(sessionControllerProvider.notifier).restore(),

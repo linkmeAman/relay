@@ -16,9 +16,13 @@ import '../features/profile/data/bridge_profile_repository.dart';
 import '../features/profile/data/profile_repository.dart';
 import '../features/settings/data/bridge_settings_repository.dart';
 import '../features/settings/data/settings_repository.dart';
+import '../features/taste/application/taste_unsaved.dart';
+import '../features/taste/data/bridge_taste_repository.dart';
+import '../features/taste/data/taste_repository.dart';
 import '../services/engine/engine_service.dart';
 import '../services/secure_storage/database_key_store.dart';
 import '../services/secure_storage/session_store.dart';
+import 'taste_switch.dart';
 
 /// The one chat repository of the signed-in account. The contacts share it, so
 /// the engine's chat service is configured in one place (CE-020).
@@ -95,6 +99,22 @@ class AppServices {
       contactsRepositoryProvider.overrideWith(
         (ref) => BridgeContactsRepository(ref.watch(_accountChatsProvider)),
       ),
+      tasteAccountProvider.overrideWith(
+        (ref) => ref.watch(
+          sessionControllerProvider.select(
+            (session) =>
+                (session.identity?.serverUrl, session.identity?.userId),
+          ),
+        ),
+      ),
+      // Rebuilt per account, too. Without the build switch there is none, and
+      // the engine's Memes part is never opened.
+      tasteRepositoryProvider.overrideWith((ref) {
+        if (!ref.watch(tasteSwitchProvider)) {
+          throw StateError('Memes is not part of this build');
+        }
+        return BridgeTasteRepository(ref.watch(_accountChatsProvider));
+      }),
     ],
     child: child,
   );

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/router/routes.dart';
+import 'package:relay/app/router/taste_routes.dart';
 import 'package:relay/app/screens/boot_screen.dart';
 import 'package:relay/core/l10n/app_localizations.dart';
 import 'package:relay/core/ui/theme/app_theme.dart';
@@ -30,11 +31,14 @@ import 'package:relay/features/profile/presentation/screens/you_screen.dart';
 import 'package:relay/features/settings/data/settings_repository.dart';
 import 'package:relay/features/settings/presentation/screens/licenses_screen.dart';
 import 'package:relay/features/settings/presentation/screens/settings_screen.dart';
+import 'package:relay/features/taste/application/taste_pictures.dart';
+import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
 
 import '../../support/chat_fakes.dart';
 import '../../support/contact_fakes.dart';
 import '../../support/fakes.dart';
+import '../../support/taste_fakes.dart';
 
 /// Every screen the router can reach, by location, for the P8 sweeps
 /// (UID-011, UID-030, UID-039).
@@ -62,6 +66,20 @@ const Map<String, String> sweepScreens = {
   'blocked people': AppRoutes.blockedPeople,
 };
 
+/// The pages of Memes, which exist only with the build switch on (ADR-066), and
+/// for whom each shows.
+final Map<String, (String, TasteAccess)> tasteSweepScreens = {
+  'memes, closed with data left': (
+    '/memes',
+    const TasteUnavailable(leaveId: 'm-1', introductionId: 'i-1'),
+  ),
+  'memes, refused': ('/memes', const TasteRefused()),
+  'memes, newcomer': ('/memes', const TasteNewcomer()),
+  'memes, joining': ('/memes/join', const TasteNewcomer()),
+  for (final path in tastePaths)
+    if (path != '/memes/join') 'member at $path': (path, tasteMember()),
+};
+
 /// Pumps [location] at a 360×690 dp phone screen with fakes, in the theme and
 /// text scale the sweep asks for, with motion reduced so every animation is
 /// already at rest (and the code field's caret stops blinking).
@@ -71,6 +89,7 @@ Future<GoRouter> pumpSweepScreen(
   TextScaler textScaler = const TextScaler.linear(2),
   ThemeMode themeMode = ThemeMode.dark,
   bool disableAnimations = true,
+  TasteAccess? taste,
 }) async {
   tester.view.physicalSize = const Size(360, 690);
   tester.view.devicePixelRatio = 1;
@@ -184,11 +203,19 @@ Future<GoRouter> pumpSweepScreen(
           ),
         ],
       ),
+      if (taste != null)
+        tasteRoute(
+          page: (state, child) =>
+              MaterialPage<void>(key: state.pageKey, child: child),
+          topBanner: () => const SizedBox.shrink(),
+        ),
     ],
   );
   addTearDown(router.dispose);
   await tester.pumpWidget(
     ProviderScope(
+      // Nothing of the screen before stays.
+      key: UniqueKey(),
       overrides: [
         authRepositoryProvider.overrideWithValue(FakeAuthRepository()),
         sessionStoreProvider.overrideWithValue(store),
@@ -225,6 +252,19 @@ Future<GoRouter> pumpSweepScreen(
         settingsRepositoryProvider.overrideWithValue(FakeSettingsRepository()),
         mailAppAvailableProvider.overrideWith((ref) async => false),
         openMailAppProvider.overrideWithValue(() async => false),
+        if (taste != null) ...[
+          ...tasteOverrides(
+            FakeTasteRepository(taste)
+              ..answerCards(3, likes: 2)
+              ..introductionState = (
+                introduction: tasteIntroduction(
+                  reply: IntroductionReply.interested,
+                ),
+                reason: null,
+              ),
+          ),
+          tastePictureCheckProvider.overrideWithValue((_) async {}),
+        ],
       ],
       child: MaterialApp.router(
         theme: AppTheme.light(),
@@ -258,6 +298,16 @@ void main() {
         await pumpSweepScreen(tester, location, themeMode: themeMode);
         expect(tester.takeException(), isNull, reason: '$name overflowed');
       }
+      for (final MapEntry(key: name, value: (location, access))
+          in tasteSweepScreens.entries) {
+        await pumpSweepScreen(
+          tester,
+          location,
+          themeMode: themeMode,
+          taste: access,
+        );
+        expect(tester.takeException(), isNull, reason: '$name overflowed');
+      }
     });
   }
 
@@ -265,8 +315,18 @@ void main() {
     testWidgets('every screen meets the accessibility guidelines in '
         '$themeName mode', (tester) async {
       final failed = <String>[];
-      for (final MapEntry(key: name, value: location) in sweepScreens.entries) {
-        await pumpSweepScreen(tester, location, themeMode: themeMode);
+      for (final (name, location, access) in <(String, String, TasteAccess?)>[
+        for (final MapEntry(:key, :value) in sweepScreens.entries)
+          (key, value, null),
+        for (final MapEntry(:key, :value) in tasteSweepScreens.entries)
+          (key, value.$1, value.$2),
+      ]) {
+        await pumpSweepScreen(
+          tester,
+          location,
+          themeMode: themeMode,
+          taste: access,
+        );
         expect(tester.takeException(), isNull, reason: '$name overflowed');
         for (final guideline in [
           androidTapTargetGuideline,

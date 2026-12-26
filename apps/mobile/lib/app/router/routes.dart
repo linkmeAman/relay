@@ -1,3 +1,5 @@
+import '../../features/taste/presentation/taste_routes.dart';
+
 /// Named route constants (UIA-031, `design/12` §2). Features navigate by name
 /// only (UIA-035).
 abstract final class AppRoutes {
@@ -19,9 +21,6 @@ abstract final class AppRoutes {
   static const String settingsName = 'settings';
   static const String blockedPeopleName = 'blockedPeople';
   static const String licensesName = 'licenses';
-
-  /// Memes destination; exists only when `RELAY_TASTE` is on.
-  static const String tasteName = 'taste';
 
   static const String boot = '/';
   static const String welcome = '/welcome';
@@ -64,5 +63,8 @@ abstract final class AppRoutes {
   static const String settings = '$you/$settingsSegment';
   static const String blockedPeople = '$settings/$blockedPeopleSegment';
   static const String licenses = '$settings/$licensesSegment';
-  static const String taste = '/memes';
+
+  /// Memes, only when `RELAY_TASTE` is on. The feature names its own routes in
+  /// `TasteRoutes`.
+  static const String taste = TasteRoutes.hub;
 }

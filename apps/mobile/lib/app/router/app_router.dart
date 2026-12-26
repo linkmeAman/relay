@@ -99,7 +99,7 @@ String? appRedirect({
       return path == AppRoutes.restore ? null : AppRoutes.restore;
     case SessionStatus.signedIn:
       if (taste && isTastePath(path)) {
-        return path == AppRoutes.taste ? null : AppRoutes.taste;
+        return tastePaths.contains(path) ? null : AppRoutes.taste;
       }
       return _isSignedInPath(path) ? null : AppRoutes.chats;
     case SessionStatus.signedOut:

@@ -5,9 +5,11 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay/app/bootstrap.dart';
+import 'package:relay/app/taste_switch.dart';
 import 'package:relay/bridge/generated/api.dart' as bridge;
 import 'package:relay/bridge/generated/api/account.dart' as bridge_account;
 import 'package:relay/bridge/generated/api/chat.dart' as bridge_chat;
+import 'package:relay/bridge/generated/api/taste.dart' as bridge_taste;
 import 'package:relay/bridge/generated/frb_generated.dart';
 import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/auth/application/session_controller.dart';
@@ -18,6 +20,9 @@ import 'package:relay/features/chat/data/chat_repository.dart';
 import 'package:relay/features/chat/data/contacts_repository.dart';
 import 'package:relay/features/profile/data/profile_repository.dart';
 import 'package:relay/features/profile/presentation/screens/you_screen.dart';
+import 'package:relay/features/taste/data/bridge_taste_repository.dart';
+import 'package:relay/features/taste/data/taste_repository.dart';
+import 'package:relay/features/taste/domain/taste_models.dart';
 import 'package:relay/services/engine/engine_service.dart';
 import 'package:relay/services/secure_storage/database_key_store.dart';
 import 'package:relay/services/secure_storage/session_store.dart';
@@ -134,6 +139,27 @@ class _ChatEngine extends FakeRustLibApi {
       states.stream;
 }
 
+/// An engine whose Memes area has nobody in it yet.
+class _MemesEngine extends _ChatEngine {
+  _MemesEngine(this.calls) : super(onConfigure: () => calls.add('configure'));
+
+  final List<String> calls;
+  final unsent = StreamController<bool>.broadcast();
+
+  @override
+  Future<bridge_taste.TasteAccessRow> crateApiTasteTasteAccess() async {
+    calls.add('access');
+    return const bridge_taste.TasteAccessRow(
+      available: true,
+      refused: false,
+      answered: 0,
+    );
+  }
+
+  @override
+  Stream<bool> crateApiTasteTasteUnsentStream() => unsent.stream;
+}
+
 bridge_account.Me _me(String userId, String handle) => bridge_account.Me(
   userId: userId,
   handle: handle,
@@ -156,6 +182,7 @@ final Matcher _notSignedIn = throwsA(
 Future<(ProviderContainer, _FakeSession)> _appContainer(
   FakeRustLibApi api, {
   DatabaseKeyStore? keyStore,
+  bool? taste,
 }) async {
   RustLib.initMock(api: api);
   addTearDown(RustLib.dispose);
@@ -173,6 +200,7 @@ Future<(ProviderContainer, _FakeSession)> _appContainer(
       sessionControllerProvider.overrideWith(() => session),
       if (keyStore != null)
         databaseKeyStoreProvider.overrideWithValue(keyStore),
+      if (taste != null) tasteSwitchProvider.overrideWithValue(taste),
     ],
   );
   // The app's router listens to the session for as long as the app runs.
@@ -445,6 +473,74 @@ void main() {
     expect(engine.states.hasListener, isFalse);
     expect(engine.changes.hasListener, isFalse);
     expect(events, hasLength(2));
+  });
+
+  test('Memes exists only with the build switch on', () async {
+    final (container, _) = await _appContainer(FakeRustLibApi());
+    expect(() => container.read(tasteRepositoryProvider), throwsA(anything));
+  });
+
+  group('Memes over the bridge (ADR-066)', () {
+    late List<String> calls;
+    late _MemesEngine engine;
+
+    setUp(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            (_) async => '/tmp/relay-chat-test',
+          );
+      calls = [];
+      engine = _MemesEngine(calls);
+    });
+
+    test('with the switch off the engine is never asked', () async {
+      final (container, _) = await _appContainer(engine, keyStore: _KeyStore());
+      expect(() => container.read(tasteRepositoryProvider), throwsA(anything));
+      await pumpEventQueue();
+      expect(calls, isEmpty);
+    });
+
+    for (final (name, userId, serverUrl) in [
+      ('another account', 'user-2', _FakeSession._server),
+      ('the same user id on another server', 'user-1', _otherServer),
+      ('a sign-out', null, _FakeSession._server),
+    ]) {
+      test('$name gets its own repository; the old one says nothing', () async {
+        final (container, session) = await _appContainer(
+          engine,
+          keyStore: _KeyStore(),
+          taste: true,
+        );
+        final old = container.read(tasteRepositoryProvider);
+        expect(old, isA<BridgeTasteRepository>());
+        expect(await old.access(), isA<TasteNewcomer>());
+        session.reportUnsavedCredentials();
+        expect(container.read(tasteRepositoryProvider), same(old));
+        final ended = <String>[];
+        final events = <bool>[];
+        final waiting = old.watchUnsent().listen(
+          events.add,
+          onDone: () => ended.add('unsent'),
+        );
+        addTearDown(waiting.cancel);
+        await pumpEventQueue();
+        engine.unsent.add(true);
+        await pumpEventQueue();
+        expect(events, [true]);
+        calls.clear();
+
+        session.switchTo(userId, serverUrl: serverUrl);
+        final current = container.read(tasteRepositoryProvider);
+        await pumpEventQueue();
+        expect(current, isNot(same(old)));
+        expect(ended, ['unsent']);
+        await expectLater(old.access(), _notSignedIn);
+        expect(calls, isEmpty);
+        await current.access();
+        expect(calls, ['configure', 'access']);
+      });
+    }
   });
 
   group('contacts over the bridge (ADR-063)', () {

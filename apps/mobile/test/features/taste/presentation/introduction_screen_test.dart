@@ -1,0 +1,268 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/core/errors/relay_failure.dart';
+import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/features/taste/domain/taste_models.dart';
+import 'package:relay/features/taste/presentation/taste_routes.dart';
+import 'package:relay/features/taste/presentation/widgets/taste_picture.dart';
+
+import '../../../support/taste_app.dart';
+
+const _network = RelayFailure(RelayErrorCode.network);
+
+void main() {
+  setUpAll(initializeDateFormatting);
+
+  late FakeTasteRepository area;
+  late TasteApp app;
+
+  Future<void> open(
+    WidgetTester tester, {
+    TasteMember? member,
+    void Function(FakeTasteRepository area)? prepare,
+    bool settle = true,
+  }) async {
+    area = FakeTasteRepository(member ?? tasteMember());
+    prepare?.call(area);
+    app = TasteApp(area);
+    await app.pump(tester, name: TasteRoutes.introductionName, settle: settle);
+  }
+
+  Future<void> nobody(
+    WidgetTester tester,
+    NoIntroduction reason, {
+    TasteMember? member,
+    int answered = 0,
+  }) => open(
+    tester,
+    member: member,
+    prepare: (area) => area
+      ..introductionState = (introduction: null, reason: reason)
+      ..answerCards(answered),
+  );
+
+  List<String> words(WidgetTester tester) => [
+    for (final text in tester.widgetList<Text>(find.byType(Text))) ?text.data,
+  ];
+
+  testWidgets('loading, an error, then who it is', (tester) async {
+    final gate = Completer<void>();
+    await open(
+      tester,
+      settle: false,
+      prepare: (area) => area
+        ..gates['introduction'] = gate
+        ..failures['introduction'] = _network,
+    );
+    await tester.pump();
+    expect(find.text('Loading Memes'), findsOneWidget);
+    gate.complete();
+    await tester.pumpAndSettle();
+    area.failures.clear();
+    await tapText(tester, 'Retry');
+    expect(find.text('Mango'), findsOneWidget);
+    expect(find.byType(CardRow), findsNWidgets(3));
+    expect(find.textContaining('Open until January 4, 2027'), findsOneWidget);
+    expect(
+      find.text('They only find out if you both say yes.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('interested, then not now: nothing about the other person', (
+    tester,
+  ) async {
+    await open(tester);
+    await tapText(tester, 'Interested');
+    expect(find.textContaining('Saved: interested'), findsOneWidget);
+    expect(app.opened, isEmpty);
+    await tapText(tester, 'Not now');
+    expect(find.textContaining('Saved: not now'), findsOneWidget);
+    expect(area.called('reply'), ['reply i-1 interested', 'reply i-1 notNow']);
+    // The page says the same whatever happened on the other side: it knows
+    // only the own answer.
+    final after = words(tester);
+    await tester.pumpWidget(const SizedBox());
+    await open(
+      tester,
+      prepare: (area) => area.introductionState = (
+        introduction: tasteIntroduction(reply: IntroductionReply.notNow),
+        reason: null,
+      ),
+    );
+    expect(words(tester), after);
+  });
+
+  testWidgets('both said yes: once, with the way to the chat', (tester) async {
+    await open(tester, prepare: (area) => area.chat = 'c-9');
+    await tapText(tester, 'Interested');
+    expect(find.text('You both said yes'), findsOneWidget);
+    expect(find.text('Not now'), findsNothing);
+    await tapText(tester, 'Open the chat');
+    expect(app.opened, ['c-9']);
+  });
+
+  testWidgets('the person who said yes first finds the match', (tester) async {
+    await open(
+      tester,
+      prepare: (area) => area.introductionState = (
+        introduction: tasteIntroduction(
+          reply: IntroductionReply.interested,
+          conversationId: 'c-9',
+        ),
+        reason: null,
+      ),
+    );
+    expect(find.text('You both said yes'), findsOneWidget);
+    expect(find.text('Interested'), findsNothing);
+    expect(find.text('Not now'), findsNothing);
+    await tapText(tester, 'Open the chat');
+    expect(app.opened, ['c-9']);
+  });
+
+  testWidgets('a double tap answers once', (tester) async {
+    await open(tester);
+    final gate = area.gates['reply'] = Completer<void>();
+    final yes = find.widgetWithText(RelayButton, 'Interested');
+    await tester.tap(yes);
+    await tester.tap(yes);
+    await tester.pump();
+    await tester.tap(find.widgetWithText(RelayButton, 'Not now'));
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(area.called('reply'), hasLength(1));
+  });
+
+  testWidgets('a failure says so and keeps the page', (tester) async {
+    await open(tester, prepare: (area) => area.failures['reply'] = _network);
+    await tapText(tester, 'Interested');
+    expect(find.textContaining('Cannot reach the server'), findsOneWidget);
+    expect(find.textContaining('Saved'), findsNothing);
+  });
+
+  testWidgets('closed meanwhile: said, and read again', (tester) async {
+    await open(
+      tester,
+      prepare: (area) =>
+          area.failures['reply'] = const RelayFailure(RelayErrorCode.notFound),
+    );
+    area.introductionState = (
+      introduction: null,
+      reason: NoIntroduction.waiting,
+    );
+    await tapText(tester, 'Interested');
+    expect(find.textContaining('changed in the meantime'), findsOneWidget);
+    expect(find.text('Nobody right now'), findsOneWidget);
+  });
+
+  testWidgets('a report takes a reason, and says that it blocks', (
+    tester,
+  ) async {
+    await open(tester);
+    await tapText(tester, 'Report');
+    await tapText(tester, 'Spam');
+    expect(find.textContaining('also blocks this person'), findsOneWidget);
+    await tapText(tester, 'Cancel');
+    expect(area.called('report'), isEmpty);
+    await tapText(tester, 'Report');
+    await tapText(tester, 'Seems under age');
+    await tapText(tester, 'Report and block');
+    expect(area.called('report'), ['report i-1 underage']);
+    expect(find.text('Reported and blocked.'), findsOneWidget);
+    expect(find.text('Interested'), findsNothing);
+  });
+
+  testWidgets('a report that fails after leaving the page is still told', (
+    tester,
+  ) async {
+    await open(tester);
+    final gate = area.gates['report'] = Completer<void>();
+    area.failures['report'] = _network;
+    await tapText(tester, 'Report');
+    await tapText(tester, 'Threat');
+    await tapText(tester, 'Report and block');
+    app.router.goNamed(TasteRoutes.hubName);
+    await tester.pumpAndSettle();
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Cannot reach the server'), findsOneWidget);
+  });
+
+  testWidgets('the three reasons for nobody', (tester) async {
+    await nobody(tester, NoIntroduction.notEnoughAnswers, answered: 5);
+    expect(find.textContaining('Answer 15 more cards'), findsOneWidget);
+    await tapText(tester, 'Swipe on cards');
+    expect(app.location, '/memes/cards');
+
+    for (final reason in [NoIntroduction.waiting, NoIntroduction.unknown]) {
+      await tester.pumpWidget(const SizedBox());
+      await nobody(tester, reason);
+      expect(find.text('Nobody right now'), findsOneWidget);
+    }
+
+    await tester.pumpWidget(const SizedBox());
+    await nobody(
+      tester,
+      NoIntroduction.switchedOff,
+      member: tasteMember(introductions: false),
+    );
+    expect(find.text('Introductions are off'), findsOneWidget);
+    await tapText(tester, 'Memes settings');
+    expect(app.location, '/memes/settings');
+
+    await tester.pumpWidget(const SizedBox());
+    await nobody(
+      tester,
+      NoIntroduction.switchedOff,
+      member: tasteMember(paused: true),
+    );
+    expect(find.text('You are paused'), findsOneWidget);
+  });
+
+  testWidgets('answers the server does not know yet are not asked for', (
+    tester,
+  ) async {
+    area = FakeTasteRepository(tasteMember(answered: 19), cards: 25)
+      ..answerCards(20)
+      ..introductionState = (
+        introduction: null,
+        reason: NoIntroduction.notEnoughAnswers,
+      );
+    app = TasteApp(area);
+    await app.pump(tester, name: TasteRoutes.introductionName);
+    expect(find.text('Nobody right now'), findsOneWidget);
+  });
+
+  testWidgets('a late match of the old account opens nothing', (tester) async {
+    await open(tester, prepare: (area) => area.chat = 'c-old');
+    final gate = area.gates['reply'] = Completer<void>();
+    await tester.tap(find.widgetWithText(RelayButton, 'Interested'));
+    await tester.pump();
+    app.changeAccount(
+      FakeTasteRepository(tasteMember(id: 'm-2'))
+        ..introductionState = (
+          introduction: null,
+          reason: NoIntroduction.waiting,
+        ),
+    );
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('You both said yes'), findsNothing);
+    expect(find.text('Nobody right now'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('the own answer is marked for a screen reader', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await open(tester);
+    await tapText(tester, 'Interested');
+    expect(
+      tester.getSemantics(find.widgetWithText(RelayButton, 'Interested')),
+      isSemantics(isSelected: true, isButton: true, label: 'Interested'),
+    );
+    semantics.dispose();
+  });
+}

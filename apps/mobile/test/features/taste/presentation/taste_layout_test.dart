@@ -1,0 +1,233 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:relay/core/ui/components/relay_button.dart';
+import 'package:relay/features/taste/domain/taste_models.dart';
+import 'package:relay/features/taste/presentation/taste_routes.dart';
+import 'package:relay/features/taste/presentation/widgets/taste_picture.dart';
+
+import '../../../support/taste_app.dart';
+
+const _small = Size(320, 568);
+const _low = Size(568, 320);
+
+/// Every phone and text size with both themes; an overflow fails the test by
+/// itself (UID-003, UID-011).
+void _everywhere(
+  String what,
+  Future<void> Function(
+    WidgetTester tester,
+    Size size,
+    double textScale,
+    Brightness brightness,
+  )
+  body,
+) {
+  for (final size in [
+    _small,
+    _low,
+    const Size(360, 640),
+    const Size(900, 1000),
+  ]) {
+    for (final textScale in [1.0, 1.3, 2.0]) {
+      final brightness = textScale == 1.3 ? Brightness.dark : Brightness.light;
+      testWidgets('$what, ${size.width.round()}x${size.height.round()}, '
+          'text $textScale, ${brightness.name}', (tester) async {
+        usePhone(tester, size);
+        await body(tester, size, textScale, brightness);
+      });
+    }
+  }
+}
+
+void main() {
+  setUpAll(initializeDateFormatting);
+
+  _everywhere('every state of every page', (
+    tester,
+    size,
+    textScale,
+    brightness,
+  ) async {
+    Future<TasteApp> show(TasteAccess access, String name) async {
+      await tester.pumpWidget(const SizedBox());
+      final app = TasteApp(
+        FakeTasteRepository(access)..answerCards(2, likes: 1),
+      );
+      await app.pump(
+        tester,
+        name: name,
+        textScale: textScale,
+        brightness: brightness,
+      );
+      expect(tester.takeException(), isNull, reason: '$name $access');
+      expect(
+        Theme.of(tester.element(find.byType(Scaffold).last)).brightness,
+        brightness,
+      );
+      return app;
+    }
+
+    for (final access in <TasteAccess>[
+      const TasteUnavailable(leaveId: 'm-1', introductionId: 'i-1'),
+      const TasteRefused(),
+      const TasteNewcomer(),
+    ]) {
+      await show(access, TasteRoutes.hubName);
+    }
+    final member = tasteMember(paused: true);
+    for (final name in [
+      TasteRoutes.hubName,
+      TasteRoutes.yoursName,
+      TasteRoutes.introductionName,
+      TasteRoutes.settingsName,
+      TasteRoutes.profileName,
+    ]) {
+      await show(member, name);
+    }
+    // After an answer the introduction has a banner and a chosen button.
+    await show(member, TasteRoutes.introductionName);
+    await tapText(tester, 'Interested');
+    await tapText(tester, 'Report');
+    expect(tester.takeException(), isNull);
+  });
+
+  _everywhere('a match and the end of the deck', (
+    tester,
+    size,
+    textScale,
+    brightness,
+  ) async {
+    for (final name in [
+      TasteRoutes.hubName,
+      TasteRoutes.introductionName,
+      TasteRoutes.deckName,
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      final area = FakeTasteRepository(tasteMember(), cards: 1)
+        ..kept['card-1'] = const TasteCardAnswer(
+          cardId: 'card-1',
+          answer: TasteAnswer.skip,
+        )
+        ..introductionState = (
+          introduction: tasteIntroduction(conversationId: 'c-9'),
+          reason: null,
+        );
+      await TasteApp(
+        area,
+      ).pump(tester, name: name, textScale: textScale, brightness: brightness);
+      expect(tester.takeException(), isNull, reason: name);
+      await tapText(
+        tester,
+        name == TasteRoutes.deckName
+            ? 'Show skipped memes again'
+            : 'Open the chat',
+      );
+      expect(tester.takeException(), isNull, reason: name);
+    }
+  });
+
+  _everywhere('joining', (tester, size, textScale, brightness) async {
+    final area = FakeTasteRepository(const TasteNewcomer());
+    await TasteApp(area).pump(
+      tester,
+      name: TasteRoutes.joinName,
+      textScale: textScale,
+      brightness: brightness,
+    );
+    await tapText(tester, 'Continue');
+    final consent = find.byType(Checkbox);
+    await tester.ensureVisible(consent);
+    await tester.pumpAndSettle();
+    await tester.tap(consent);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Continue');
+    await typeInto(tester, 'birth-date', '24 03 1990');
+    await tapText(tester, 'Continue');
+    await typeInto(tester, 'nickname', 'Kiwi');
+    await typeInto(tester, 'city', 'Pune');
+    await tapText(tester, 'Join');
+    expect(area.joined!.adult, isTrue);
+  });
+
+  _everywhere('the deck keeps a card and both answers', (
+    tester,
+    size,
+    textScale,
+    brightness,
+  ) async {
+    final area = FakeTasteRepository(tasteMember());
+    await TasteApp(area).pump(
+      tester,
+      name: TasteRoutes.deckName,
+      textScale: textScale,
+      brightness: brightness,
+    );
+    final top = find.byKey(const ValueKey('top-card'));
+    expect(tester.getSize(top).height, greaterThan(100));
+    for (final answer in ['I like it', 'Not for me']) {
+      final button = find.widgetWithText(RelayButton, answer);
+      expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
+      await tapText(tester, answer);
+    }
+    expect(area.kept, hasLength(2));
+    // What does not fit is within reach by scrolling beside or on the card.
+    if (size == _low) {
+      final button = find.widgetWithText(RelayButton, 'Not for me');
+      await tester.drag(top, const Offset(0, 400));
+      await tester.pumpAndSettle();
+      final before = tester.getRect(button).top;
+      await tester.drag(top, const Offset(0, -100));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(button).top, lessThan(before));
+      expect(area.kept, hasLength(2), reason: 'scrolling is no answer');
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('like and not for me have the same size', (tester) async {
+    for (final textScale in [1.0, 2.0]) {
+      await tester.pumpWidget(const SizedBox());
+      usePhone(tester, const Size(360, 640));
+      await TasteApp(FakeTasteRepository(tasteMember()))
+          .pump(tester, name: TasteRoutes.deckName, textScale: textScale);
+      final [yes, no] = [
+        for (final answer in ['I like it', 'Not for me'])
+          tester.getSize(find.widgetWithText(RelayButton, answer)),
+      ];
+      expect(yes, no);
+    }
+  });
+
+  testWidgets('a picture shows whole', (tester) async {
+    await TasteApp(FakeTasteRepository(tasteMember()))
+        .pump(tester, name: TasteRoutes.deckName);
+    final image = tester.widget<Image>(
+      find
+          .descendant(of: find.byType(CardFace), matching: find.byType(Image))
+          .last,
+    );
+    expect(image.fit, BoxFit.contain);
+  });
+
+  testWidgets('every page has labelled targets of 48 dp', (tester) async {
+    final semantics = tester.ensureSemantics();
+    for (final (access, name) in <(TasteAccess, String)>[
+      (const TasteNewcomer(), TasteRoutes.hubName),
+      (const TasteNewcomer(), TasteRoutes.joinName),
+      (tasteMember(), TasteRoutes.hubName),
+      (tasteMember(), TasteRoutes.deckName),
+      (tasteMember(), TasteRoutes.yoursName),
+      (tasteMember(), TasteRoutes.introductionName),
+      (tasteMember(), TasteRoutes.settingsName),
+      (tasteMember(), TasteRoutes.profileName),
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      await TasteApp(FakeTasteRepository(access)..answerCards(2, likes: 2))
+          .pump(tester, name: name);
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+    }
+    semantics.dispose();
+  });
+}
