@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO contact_stops\n                (from_user, to_user, reason, frozen_delivered_sequence, frozen_read_sequence)\n             SELECT $1, $2, $3,\n                    CASE WHEN prior.from_user IS NOT NULL THEN prior.frozen_delivered_sequence\n                         ELSE $4::bigint END,\n                    CASE WHEN prior.from_user IS NOT NULL THEN prior.frozen_read_sequence\n                         ELSE $5::bigint END\n             FROM (SELECT 1) AS one\n             LEFT JOIN LATERAL (\n                 SELECT from_user, frozen_delivered_sequence, frozen_read_sequence\n                 FROM contact_stops\n                 WHERE from_user = $1 AND to_user = $2\n                 ORDER BY created_at, reason LIMIT 1\n             ) AS prior ON true\n             ON CONFLICT (from_user, to_user, reason) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2192fc74f5df47748a161a66d39ec193cc269edbc03a5a1c94b89c95fb155586"
+}

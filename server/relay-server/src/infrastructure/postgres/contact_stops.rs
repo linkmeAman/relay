@@ -1,0 +1,157 @@
+//! PostgreSQL contact-stop repository (ADR-063, ARC-022).
+use crate::{
+    infrastructure::postgres::{
+        PgTx, conversations::PgConversationRepository, failure::storage_error,
+    },
+    modules::{
+        conversations::{ContactStop, ContactStopReason, ContactStopRepository},
+        uow::StorageError,
+    },
+};
+use relay_domain::{SequenceNumber, UserId};
+
+/// Sorted-ID advisory key tagged in the high 16 bits with a Relay namespace (`ADR-063`).
+/// The key must remain identical across all server versions running together.
+fn pair_lock_key(a: UserId, b: UserId) -> i64 {
+    use sha2::{Digest, Sha256};
+    let mut ids = [a.0, b.0];
+    ids.sort();
+    let mut hasher = Sha256::new();
+    hasher.update(ids[0].as_bytes());
+    hasher.update(ids[1].as_bytes());
+    let bits = hasher.finalize()[..8]
+        .iter()
+        .fold(0u64, |bits, byte| (bits << 8) | u64::from(*byte));
+    (0x524C_0000_0000_0000 | (bits & 0x0000_FFFF_FFFF_FFFF)) as i64
+}
+
+fn decode_seq(v: Option<i64>) -> Result<Option<SequenceNumber>, StorageError> {
+    v.map(|v| {
+        u64::try_from(v)
+            .map(SequenceNumber)
+            .map_err(|_| StorageError)
+    })
+    .transpose()
+}
+
+fn encode_seq(v: Option<SequenceNumber>) -> Result<Option<i64>, StorageError> {
+    v.map(|s| i64::try_from(s.0).map_err(|_| StorageError))
+        .transpose()
+}
+
+impl ContactStopRepository<PgTx> for PgConversationRepository {
+    async fn lock_pair(&self, tx: &mut PgTx, a: UserId, b: UserId) -> Result<(), StorageError> {
+        sqlx::query_scalar!(
+            "SELECT pg_advisory_xact_lock($1::bigint)",
+            pair_lock_key(a, b)
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.lock_pair"))?;
+        Ok(())
+    }
+
+    async fn stops_between(
+        &self,
+        tx: &mut PgTx,
+        a: UserId,
+        b: UserId,
+    ) -> Result<Vec<ContactStop>, StorageError> {
+        let rows = sqlx::query!(
+            "SELECT from_user, to_user, reason, frozen_delivered_sequence, frozen_read_sequence
+             FROM contact_stops
+             WHERE (from_user = $1 AND to_user = $2) OR (from_user = $2 AND to_user = $1)
+             ORDER BY from_user, to_user, reason",
+            a.0,
+            b.0,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.stops_between"))?;
+        rows.into_iter()
+            .map(|row| {
+                let reason = match row.reason.as_str() {
+                    "block" => ContactStopReason::Block,
+                    "ended" => ContactStopReason::Ended,
+                    _ => return Err(StorageError),
+                };
+                Ok(ContactStop {
+                    from_user: UserId(row.from_user),
+                    to_user: UserId(row.to_user),
+                    reason,
+                    frozen_delivered_sequence: decode_seq(row.frozen_delivered_sequence)?,
+                    frozen_read_sequence: decode_seq(row.frozen_read_sequence)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn insert_stop(&self, tx: &mut PgTx, stop: ContactStop) -> Result<bool, StorageError> {
+        let delivered = encode_seq(stop.frozen_delivered_sequence)?;
+        let read = encode_seq(stop.frozen_read_sequence)?;
+        let res = sqlx::query!(
+            "INSERT INTO contact_stops
+                (from_user, to_user, reason, frozen_delivered_sequence, frozen_read_sequence)
+             SELECT $1, $2, $3,
+                    CASE WHEN prior.from_user IS NOT NULL THEN prior.frozen_delivered_sequence
+                         ELSE $4::bigint END,
+                    CASE WHEN prior.from_user IS NOT NULL THEN prior.frozen_read_sequence
+                         ELSE $5::bigint END
+             FROM (SELECT 1) AS one
+             LEFT JOIN LATERAL (
+                 SELECT from_user, frozen_delivered_sequence, frozen_read_sequence
+                 FROM contact_stops
+                 WHERE from_user = $1 AND to_user = $2
+                 ORDER BY created_at, reason LIMIT 1
+             ) AS prior ON true
+             ON CONFLICT (from_user, to_user, reason) DO NOTHING",
+            stop.from_user.0,
+            stop.to_user.0,
+            stop.reason.as_str(),
+            delivered,
+            read,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.insert_stop"))?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    async fn remove_stop(
+        &self,
+        tx: &mut PgTx,
+        from_user: UserId,
+        to_user: UserId,
+        reason: ContactStopReason,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query!(
+            "DELETE FROM contact_stops WHERE from_user = $1 AND to_user = $2 AND reason = $3",
+            from_user.0,
+            to_user.0,
+            reason.as_str(),
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.remove_stop"))?;
+        Ok(res.rows_affected() == 1)
+    }
+}
+
+#[cfg(test)]
+mod pair_lock_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn key_is_stable_symmetric_and_namespaced() {
+        let a = UserId(Uuid::from_u128(1));
+        let b1 = UserId(Uuid::from_u128(0x01000000_0000_0000_0000_000000ee447b));
+        let b2 = UserId(Uuid::from_u128(0x01000000_0000_0000_0000_000001bf75e6));
+        let key = pair_lock_key(a, b1);
+        // Never update this value: concurrent server versions must use the same key.
+        assert_eq!(key, 0x524c_946b_77c2_154f);
+        assert_eq!(key, pair_lock_key(b1, a));
+        assert_eq!(key, pair_lock_key(a, b2));
+        assert_eq!((key as u64) >> 48, 0x524c);
+    }
+}

@@ -138,3 +138,73 @@ pub trait ConversationReadRepository<Tx: Send>: Send + Sync {
         sequence: SequenceNumber,
     ) -> impl Future<Output = Result<(), StorageError>> + Send;
 }
+
+/// Why a creator stopped contact with another user (`ADR-063`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactStopReason {
+    Block,
+    Ended,
+}
+
+impl ContactStopReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Ended => "ended",
+        }
+    }
+}
+
+/// One stop created by `from_user` against `to_user`; either direction stops contact (`ADR-063`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContactStop {
+    pub from_user: UserId,
+    pub to_user: UserId,
+    pub reason: ContactStopReason,
+    pub frozen_delivered_sequence: Option<SequenceNumber>,
+    pub frozen_read_sequence: Option<SequenceNumber>,
+}
+
+/// Conversations-owned pair locking and contact-stop storage (`ADR-063`, `ARC-022`, `BE-035`).
+pub trait ContactStopRepository<Tx: Send>: Send + Sync {
+    /// Transaction-scoped pair lock from sorted IDs in a dedicated advisory namespace.
+    fn lock_pair(
+        &self,
+        tx: &mut Tx,
+        a: UserId,
+        b: UserId,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
+
+    /// Every stop between `a` and `b` in either direction. Decisions require the pair
+    /// lock for sends, stops, new chats and matches. For `sync.ack` and
+    /// `conversation.read`, lock the receipt creator's member row and read stops in a
+    /// later statement; only that creator's stops govern the receipt. Receipts never take
+    /// the pair lock. Without either lock, this is only suitable for display.
+    fn stops_between(
+        &self,
+        tx: &mut Tx,
+        a: UserId,
+        b: UserId,
+    ) -> impl Future<Output = Result<Vec<ContactStop>, StorageError>> + Send;
+
+    /// Inserts one stop, copying an earlier stop's frozen positions by the same creator.
+    /// The caller holds `lock_pair` and reads the passed frozen positions under the chat
+    /// counter and creator's member row locks, after the user rows (`ADR-063`). Both
+    /// positions are `None` when the users have no chat.
+    fn insert_stop(
+        &self,
+        tx: &mut Tx,
+        stop: ContactStop,
+    ) -> impl Future<Output = Result<bool, StorageError>> + Send;
+
+    /// Removes this exact stop, returning whether a row was removed. The caller must
+    /// hold `lock_pair` for these users in the same transaction because insertions
+    /// copy frozen positions from an earlier stop.
+    fn remove_stop(
+        &self,
+        tx: &mut Tx,
+        from_user: UserId,
+        to_user: UserId,
+        reason: ContactStopReason,
+    ) -> impl Future<Output = Result<bool, StorageError>> + Send;
+}
