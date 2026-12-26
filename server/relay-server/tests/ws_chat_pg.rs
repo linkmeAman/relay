@@ -46,7 +46,10 @@ use relay_server::{
             email::{EmailError, EmailSender, OutgoingEmail},
             hash_token,
         },
-        conversations::{ConversationApi, ConversationHttpService, ConversationsService},
+        conversations::{
+            ContactStopReason, ContactStopsService, ConversationApi, ConversationHttpService,
+            ConversationsService,
+        },
         messaging::MessagingService,
         receipts::ReceiptsService,
         sync::{EventPage, EventType, NewUserEvent, SyncError, SyncService},
@@ -961,5 +964,213 @@ async fn safety_poll_pg_recovers_dropped_wakes_for_each_device() {
     for server in servers {
         server.await.unwrap().unwrap();
     }
+    pool.close().await;
+}
+
+async fn recv_raw_text(ws: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>) -> String {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let msg = ws.next().await.unwrap().unwrap();
+            match msg {
+                Message::Text(text) => return text.to_string(),
+                Message::Ping(_) | Message::Pong(_) => continue,
+                other => {
+                    assert!(
+                        matches!(other, Message::Text(_)),
+                        "expected text frame, got {other:?}"
+                    );
+                }
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn refused_send_error_frames_are_byte_identical_across_causes() {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .unwrap();
+    let db_url = format!(
+        "postgres://postgres:postgres@{}:{}/postgres",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(5432).await.unwrap()
+    );
+    let db_config =
+        DatabaseConfig::from_env(|k| (k == "RELAY_DATABASE_URL").then(|| db_url.clone())).unwrap();
+    let pool = postgres::connect_pool(&db_config).await.unwrap();
+    postgres::run_migrations(&pool).await.unwrap();
+
+    let alice = insert_user(&pool, "eq_alice").await;
+    let _bob = insert_user(&pool, "eq_bob").await;
+    let carol = insert_user(&pool, "eq_carol").await;
+    let dave = insert_user(&pool, "eq_dave").await;
+    let eve = insert_user(&pool, "eq_eve").await;
+    let outsider = insert_user(&pool, "eq_outsider").await;
+
+    let pair = AsymmetricKeyPair::<V4>::generate().unwrap();
+    let keys = TokenKeyring::new("eq-test".into(), vec![("eq-test".into(), pair.secret)]).unwrap();
+    let (alice_token, _, _) = issue_token(&pool, &keys, alice).await;
+    let (outsider_token, _, _) = issue_token(&pool, &keys, outsider).await;
+    let (eve_token, _, _) = issue_token(&pool, &keys, eve).await;
+
+    let registry = ConnectionRegistry::default();
+    let auth = Arc::new(AuthService::new(
+        PgAuthPorts::new(
+            pool.clone(),
+            UnusedEmail,
+            RegistryKicker::new(registry.clone()),
+        ),
+        PasswordHasherPool::new(2),
+        keys,
+        "http://127.0.0.1".into(),
+    ));
+    let uow = PgUnitOfWork::new(pool.clone());
+    let conversations = Arc::new(ConversationHttpService::new(
+        ConversationsService::new(uow.clone(), PgConversationRepository, UuidV7Generator),
+        UserService::new(PgUserRepository::new(pool.clone())),
+        SyncService::new(uow.clone(), PgSyncRepository),
+        PgOutboxWriter,
+        PgMessageRepository,
+    ));
+    let (chat_open, _) = conversations
+        .open_direct_by_handle(alice, Handle::parse("eq_bob").unwrap())
+        .await
+        .unwrap();
+    let (chat_stopped, _) = conversations
+        .open_direct_by_handle(alice, Handle::parse("eq_carol").unwrap())
+        .await
+        .unwrap();
+    let (chat_deleted_peer, _) = conversations
+        .open_direct_by_handle(alice, Handle::parse("eq_dave").unwrap())
+        .await
+        .unwrap();
+    let (chat_deleted_sender, _) = conversations
+        .open_direct_by_handle(alice, Handle::parse("eq_eve").unwrap())
+        .await
+        .unwrap();
+
+    let stops = ContactStopsService::new(
+        uow.clone(),
+        PgConversationRepository,
+        UserService::new(PgUserRepository::new(pool.clone())),
+    );
+    assert!(
+        stops
+            .create(carol, alice, ContactStopReason::Block)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(dave.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let messaging = Arc::new(MessagingService::new(PgMessagingPorts::new(pool.clone())));
+    let sync = Arc::new(SyncService::new(uow, PgSyncRepository));
+    let receipts = Arc::new(ReceiptsService::new(PgReceiptsPorts::new(pool.clone())));
+    let wake_bus = Arc::new(InProcessWakeBus::default());
+    let cancel = CancellationToken::new();
+    let ws_state = WsState::new(
+        messaging,
+        sync,
+        receipts,
+        wake_bus,
+        registry,
+        cancel.clone(),
+    );
+    let router = http::router_with_chat(AppState::new(auth), conversations, ws_state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(http::serve(listener, router, cancel.clone()));
+    let ws_url = format!("ws://{addr}/v1/ws");
+
+    let mut alice_ws = connect_ws(&ws_url, Some(&alice_token)).await;
+    let mut outsider_ws = connect_ws(&ws_url, Some(&outsider_token)).await;
+    let mut eve_ws = connect_ws(&ws_url, Some(&eve_token)).await;
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(eve.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    enum Caller {
+        Alice,
+        Outsider,
+        Eve,
+    }
+    let mut frames: Vec<(&str, String)> = Vec::new();
+    for (label, caller, conv) in [
+        ("non-member", Caller::Outsider, chat_open.id),
+        (
+            "unknown-chat",
+            Caller::Alice,
+            ConversationId(Uuid::now_v7()),
+        ),
+        ("stopped", Caller::Alice, chat_stopped.id),
+        ("deleted-peer", Caller::Alice, chat_deleted_peer.id),
+        ("deleted-sender", Caller::Eve, chat_deleted_sender.id),
+    ] {
+        let ws = match caller {
+            Caller::Alice => &mut alice_ws,
+            Caller::Outsider => &mut outsider_ws,
+            Caller::Eve => &mut eve_ws,
+        };
+        let req_id = Uuid::now_v7();
+        send_frame(
+            ws,
+            json!({
+                "version": 1,
+                "type": "message.send",
+                "request_id": req_id,
+                "payload": {
+                    "client_message_id": Uuid::now_v7(),
+                    "conversation_id": conv,
+                    "content_type": "text/plain",
+                    "body": "must be refused"
+                }
+            }),
+        )
+        .await;
+        let raw = recv_raw_text(ws).await;
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["type"], "error", "{label}: {raw}");
+        assert_eq!(parsed["request_id"], req_id.to_string(), "{label}: {raw}");
+        assert_eq!(parsed["payload"]["code"], "forbidden", "{label}: {raw}");
+        assert_eq!(parsed["payload"]["retryable"], false, "{label}: {raw}");
+        assert_eq!(
+            parsed["payload"]["message"], "Message not sent",
+            "{label}: {raw}"
+        );
+        let stripped = raw.replacen(&req_id.to_string(), "", 1);
+        assert_ne!(stripped, raw, "{label}: request_id missing from raw frame");
+        frames.push((label, stripped));
+    }
+
+    let baseline = &frames[0].1;
+    for (label, frame) in &frames[1..] {
+        assert_eq!(
+            frame.as_bytes(),
+            baseline.as_bytes(),
+            "{label} error frame differed from non-member frame"
+        );
+    }
+
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+
+    alice_ws.close(None).await.unwrap();
+    outsider_ws.close(None).await.unwrap();
+    eve_ws.close(None).await.unwrap();
+    cancel.cancel();
+    ws_state.shutdown().await;
+    server.await.unwrap().unwrap();
     pool.close().await;
 }

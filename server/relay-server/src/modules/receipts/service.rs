@@ -29,11 +29,11 @@ use super::{
 ///
 /// | Tx | Locks Held (in acquisition order) | Locks Awaited / Contention Target |
 /// |---|---|---|
-/// | `register(U)` | `users(U)` (`INSERT`) -> `users(U) FOR NO KEY UPDATE` -> `email_codes` | `users(U)` (auth ops, `send`, `stop`) |
-/// | `resend` / `reset_req(U)` | `users(U) FOR NO KEY UPDATE` -> `email_codes` | `users(U)` (auth ops, `send`, `stop`) |
-/// | `verify_email(U)` | `users(U) FOR NO KEY UPDATE` -> `email_codes FOR UPDATE` -> `users(U) UPDATE` (`NO KEY`) -> `devices(U) FOR UPDATE` (`id ASC`) -> `sessions` | `users(U)` (auth, `send`, `stop`), `devices(U)` (`refresh`/`revoke`/`ack`/`send` `KEY SHARE`), `sessions` (`refresh`) |
-/// | `login(U)` | `users(U) FOR NO KEY UPDATE` -> `devices(U)` (`INSERT`, `UPDATE`) -> `sessions` (`INSERT`) | `users(U)` (auth ops, `send`, `stop`) |
-/// | `confirm_password_reset(U)` | `users(U) FOR NO KEY UPDATE` -> `email_codes FOR UPDATE` -> `users(U) UPDATE` (`NO KEY`) -> `devices(U) FOR UPDATE` (`id ASC`) -> `sessions` | `users(U)` (auth, `send`, `stop`), `devices(U)` (`refresh`/`revoke`/`ack`/`send` `KEY SHARE`), `sessions` (`refresh`) |
+/// | `register(U)` | `users(U)` (`INSERT`) -> `users(U) FOR NO KEY UPDATE` -> `email_codes` | `users(U)` (auth ops, `send`, `stop`, `open_direct`) |
+/// | `resend` / `reset_req(U)` | `users(U) FOR NO KEY UPDATE` -> `email_codes` | `users(U)` (auth ops, `send`, `stop`, `open_direct`) |
+/// | `verify_email(U)` | `users(U) FOR NO KEY UPDATE` -> `email_codes FOR UPDATE` -> `users(U) UPDATE` (`NO KEY`) -> `devices(U) FOR UPDATE` (`id ASC`) -> `sessions` | `users(U)` (auth, `send`, `stop`, `open_direct`), `devices(U)` (`refresh`/`revoke`/`ack`/`send` `KEY SHARE`), `sessions` (`refresh`) |
+/// | `login(U)` | `users(U) FOR NO KEY UPDATE` -> `devices(U)` (`INSERT`, `UPDATE`) -> `sessions` (`INSERT`) | `users(U)` (auth ops, `send`, `stop`, `open_direct`) |
+/// | `confirm_password_reset(U)` | `users(U) FOR NO KEY UPDATE` -> `email_codes FOR UPDATE` -> `users(U) UPDATE` (`NO KEY`) -> `devices(U) FOR UPDATE` (`id ASC`) -> `sessions` | `users(U)` (auth, `send`, `stop`, `open_direct`), `devices(U)` (`refresh`/`revoke`/`ack`/`send` `KEY SHARE`), `sessions` (`refresh`) |
 /// | `refresh(D)` | `devices(D) FOR UPDATE OF d` -> `sessions` (`UPDATE`, `INSERT`) -> `devices(D) UPDATE` | `devices(D)` (`reset`/`verify`/`revoke`/`ack`/`send` `KEY SHARE`), `sessions` (`reset`/`verify`/`revoke`) |
 /// | `revoke_device(D)` | `devices(D) UPDATE` -> `sessions` | `devices(D)` (`reset`/`verify`/`refresh`/`ack`), `sessions` (`reset`/`verify`/`refresh`) |
 /// | `open_direct(A, B)` | plain `SELECT` `conversations`; on miss: pair lock -> `users(A, B) FOR NO KEY UPDATE` (`id ASC`) -> plain `SELECT` `conversations` and `contact_stops` -> `conversations` -> `conversation_counters` + `conversation_members` -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users`) -> `outbox_events` | pair lock (`send`/`stop`/`open_direct`), `users(A, B)` (auth/`send`/`stop`/`open_direct`/deletion), `user_event_counters` (`send`/`ack`/`read`) |
@@ -52,8 +52,11 @@ use super::{
 ///
 /// `users.rs` uses `FOR NO KEY UPDATE` instead of `FOR UPDATE`: auth stays serialized with itself
 /// while `FOR KEY SHARE` from `messages` / `user_events` / `user_event_counters` never blocks on
-/// auth, eliminating the 3-way `ack` / `send` (or `read`) / `reset` cycle. `ack(R)` never locks
-/// `users(R)`: it only reads that row, and `user_events.actor_id` has no FK (`ADR-053`).
+/// auth, eliminating the `ack` / `read` / `reset` cycle. `send` now waits for auth on `users`
+/// (`FOR SHARE` vs `FOR NO KEY UPDATE`), so the 3-way `ack` / `send` / `reset` cycle is avoided
+/// because `send` locks `users` before taking any counter (`conversation_counters` or
+/// `user_event_counters`). `ack(R)` never locks `users(R)`: it only reads that row, and
+/// `user_events.actor_id` has no FK (`ADR-053`).
 pub struct ReceiptsService<P: ReceiptsPorts> {
     ports: P,
 }

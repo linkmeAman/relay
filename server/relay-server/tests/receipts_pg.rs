@@ -1337,7 +1337,94 @@ async fn three_way_ack_send_and_password_reset_no_deadlock() {
     assert_eq!(ack_res.unwrap().unwrap().receipts_emitted, 1);
     reset_res.unwrap().unwrap();
     send_res.unwrap().unwrap();
-    assert_eq!(deadlock_count(&pool).await, 0);
+    let deadlocks_before = deadlock_count(&pool).await;
+    assert_eq!(deadlocks_before, 0);
+
+    // Case 2 (dangerous order): ack holds devices(R) and is paused; reset holds users(R) and
+    // waits for devices(R); send waits for users(R) and holds no counter; release ack.
+    // A send that took event counters before user rows would deadlock here.
+    let login2 = auth
+        .login(
+            Handle::parse("alice_3w").unwrap(),
+            Password::parse("new valid password").unwrap(),
+            Platform::Ios,
+            None,
+        )
+        .await
+        .unwrap();
+    let dev_r2 = login2.device_id;
+    msg_svc.send(s, dev_s, send_cmd(conv)).await.unwrap();
+
+    sqlx::query("UPDATE email_codes SET created_at = created_at - interval '1 hour'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    auth.request_password_reset("alice.3w@example.com")
+        .await
+        .unwrap();
+    auth.flush_email().await;
+    let reset_code_2 = sender.last_reset_code();
+
+    sqlx::raw_sql(
+        "DROP TRIGGER pause_3w_send_s ON user_event_counters;
+        DROP FUNCTION pause_3w_send_s();
+        DROP TRIGGER pause_3w_device ON devices;
+        CREATE OR REPLACE FUNCTION pause_3w_device() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NEW.acked_event_seq = 3 THEN
+                PERFORM pg_advisory_xact_lock(821);
+            END IF;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER pause_3w_device AFTER UPDATE OF acked_event_seq ON devices
+        FOR EACH ROW EXECUTE FUNCTION pause_3w_device();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut b_ack = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(821)")
+        .execute(&mut *b_ack)
+        .await
+        .unwrap();
+
+    // 1. ack(R) locks devices(R) and pauses at 821.
+    let rcpt_clone = Arc::clone(&rcpt_svc);
+    let ack_task = tokio::spawn(async move { rcpt_clone.ack_cursor(r, dev_r2, EventSeq(3)).await });
+    wait_for_wait_event_count(&pool, "advisory", 1).await;
+
+    // 2. reset(R) locks users(R) FOR NO KEY UPDATE and waits on devices(R) FOR UPDATE.
+    let auth_clone = Arc::clone(&auth);
+    let reset_task = tokio::spawn(async move {
+        auth_clone
+            .confirm_password_reset(
+                "alice.3w@example.com",
+                &reset_code_2,
+                Password::parse("third valid password").unwrap(),
+            )
+            .await
+    });
+    wait_for_wait_event_count(&pool, "transactionid", 1).await;
+
+    // 3. send(S -> R) waits on users(R) FOR SHARE without holding any user_event_counters row.
+    let m_clone = Arc::clone(&msg_svc);
+    let send_task = tokio::spawn(async move { m_clone.send(s, dev_s, send_cmd(conv)).await });
+    wait_for_wait_event_count(&pool, "transactionid", 2).await;
+
+    // 4. Release ack(R): ack locks user_event_counters(S) (free) and finishes, unblocking reset and send.
+    b_ack.commit().await.unwrap();
+
+    let (ack_res, reset_res, send_res) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(ack_task, reset_task, send_task)
+    })
+    .await
+    .expect("dangerous-order 3-way ack + reset + send must not deadlock");
+
+    assert_eq!(ack_res.unwrap().unwrap().receipts_emitted, 1);
+    reset_res.unwrap().unwrap();
+    send_res.unwrap().unwrap();
+    assert_eq!(deadlock_count(&pool).await, deadlocks_before);
 
     pool.close().await;
 }

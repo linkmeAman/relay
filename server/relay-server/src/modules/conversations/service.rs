@@ -289,6 +289,13 @@ mod tests {
                 email_verified: true,
             }))
         }
+        async fn lock_active_share(
+            &self,
+            _: &mut (),
+            _: UserId,
+        ) -> Result<bool, crate::modules::users::UsersError> {
+            Ok(true)
+        }
         async fn claim_and_verify(
             &self,
             _: &mut (),

@@ -272,6 +272,8 @@ async fn freezes_are_independent_and_last_until_the_last_reason_is_removed() {
     let (_c, world) = World::start().await;
     let [a, b] = world.people().await;
     let chat = world.chat(a, b).await;
+    // Send message #6 before any stop so it can be acknowledged later under `ended` alone.
+    world.send(b, chat, 1).await;
     let prior_wakes: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox_events WHERE user_id = $1 AND topic = 'wake'",
     )
@@ -296,7 +298,19 @@ async fn freezes_are_independent_and_last_until_the_last_reason_is_removed() {
     );
     tx.commit().await.unwrap();
     assert!(world.create(b, a, Block).await);
-    world.ack(a).await;
+    let seq_5_cursor: i64 = sqlx::query_scalar(
+        "SELECT event_seq FROM user_events WHERE user_id = $1 AND conversation_id = $2 AND event_type = 'message.new' AND sequence_number = 5",
+    )
+    .bind(a.0.0)
+    .bind(chat.0)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    world
+        .receipts
+        .ack_cursor(a.0, a.1, EventSeq(seq_5_cursor.try_into().unwrap()))
+        .await
+        .unwrap();
     world.read(a, chat, 4).await;
     world.read(b, chat, 1).await;
     assert_eq!(world.positions(chat, a).await, (5, 4));
@@ -319,20 +333,6 @@ async fn freezes_are_independent_and_last_until_the_last_reason_is_removed() {
     assert_eq!(events(&world, a, b, "message.read").await, 0);
     assert!(world.remove(a, b, Block).await);
     assert_eq!(summary(&world, chat, b).await, (3, 2, 1));
-    // Seed a message that arrived despite the stop, to exercise receipts under `ended` alone.
-    let message = Uuid::now_v7();
-    sqlx::query("UPDATE conversation_counters SET last_sequence = 6 WHERE conversation_id = $1")
-        .bind(chat.0)
-        .execute(&world.pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO messages (id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body) VALUES ($1, $2, 6, $3, $4, $5, 'text/plain', '\\x6869')")
-        .bind(message).bind(chat.0).bind(b.0.0).bind(b.1.0).bind(Uuid::now_v7())
-        .execute(&world.pool).await.unwrap();
-    let event_seq: i64 = sqlx::query_scalar("UPDATE user_event_counters SET last_event_seq = last_event_seq + 1 WHERE user_id = $1 RETURNING last_event_seq")
-        .bind(a.0.0).fetch_one(&world.pool).await.unwrap();
-    sqlx::query("INSERT INTO user_events (user_id, event_seq, event_type, conversation_id, message_id, sequence_number) VALUES ($1, $2, 'message.new', $3, $4, 6)")
-        .bind(a.0.0).bind(event_seq).bind(chat.0).bind(message).execute(&world.pool).await.unwrap();
     world.ack(a).await;
     world.read(a, chat, 5).await;
     assert_eq!(world.positions(chat, a).await, (6, 5));

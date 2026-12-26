@@ -29,6 +29,8 @@ pub(crate) enum Error {
         code: ErrorCode,
         retry_after_ms: Option<u64>,
     },
+    #[error("forbidden: Not sent.")]
+    SendForbidden,
     #[error("timed out waiting for server confirmation; try again")]
     SendTimeout,
     #[error("read confirmation unavailable; the server may need an upgrade")]
@@ -248,7 +250,7 @@ fn friendly_ws_error(error: WsError) -> &'static str {
 
 fn friendly_ws_frame_error(code: ErrorCode, retry_after_ms: Option<u64>) -> String {
     match code {
-        ErrorCode::Forbidden => "forbidden: Not sent.".into(),
+        ErrorCode::Forbidden => "forbidden: You are not in that chat.".into(),
         ErrorCode::InvalidFrame => "invalid_frame: Message is empty or too long.".into(),
         ErrorCode::IdempotencyConflict => {
             "idempotency_conflict: A different message already used that client ID.".into()
@@ -360,8 +362,9 @@ mod tests {
     fn maps_ws_error_codes_to_friendly_messages() {
         assert_eq!(
             friendly_ws_frame_error(ErrorCode::Forbidden, None),
-            "forbidden: Not sent."
+            "forbidden: You are not in that chat."
         );
+        assert_eq!(Error::SendForbidden.to_string(), "forbidden: Not sent.");
         assert_eq!(
             friendly_ws_frame_error(ErrorCode::InvalidFrame, None),
             "invalid_frame: Message is empty or too long."

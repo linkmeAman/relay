@@ -26,7 +26,7 @@ use relay_server::{
         },
         conversations::{
             ContactStopReason::{self, Block, Ended},
-            ContactStopsService, ConversationsService,
+            ContactStopRepository, ContactStopsService, ConversationsService,
         },
         devices::Platform,
         messaging::{ContentType, MessageBody, MessagingError, MessagingService, SendCommand},
@@ -68,6 +68,8 @@ const PAUSED: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'ad
     AND NOT granted AND classid = 0 AND objid::bigint = $1::text::bigint)";
 const PAIR_LOCK: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
     AND classid::bigint >> 16 = 21068 AND granted = $1::text::boolean)";
+const PAIR_WAIT_COUNT: &str = "SELECT count(*) >= $1::text::bigint FROM pg_locks
+    WHERE locktype = 'advisory' AND classid::bigint >> 16 = 21068 AND NOT granted";
 
 #[derive(Clone, Copy)]
 struct Person(UserId, DeviceId);
@@ -235,13 +237,18 @@ impl World {
     }
 
     async fn open_chat(&self, a: Person, b: Person) -> ConversationId {
+        self.open_chat_outcome(a, b).await.0
+    }
+
+    async fn open_chat_outcome(&self, a: Person, b: Person) -> (ConversationId, bool) {
         let chats = ConversationsService::new(
             PgUnitOfWork::new(self.pool.clone()),
             PgConversationRepository,
             UuidV7Generator,
         );
-        let (chat, _) = chats.open_direct(a.0, b.0).await.unwrap();
-        chat.id
+        let users = UserService::new(PgUserRepository::new(self.pool.clone()));
+        let (chat, created) = chats.open_direct(a.0, b.0, &users).await.unwrap();
+        (chat.id, created)
     }
 
     fn cmd(conversation_id: ConversationId, key: ClientMessageId, text: &str) -> SendCommand {
@@ -537,7 +544,7 @@ async fn accepted_retry_conflict_and_concurrent_identical_sends_during_stop() {
     );
     assert_eq!(world.effects(chat_ab, user_a, user_b).await, snapshot);
 
-    // Two identical sends at the same time (even with a stop queued behind them) -> one message.
+    // Two identical sends at the same time -> one message.
     assert!(world.remove_stop(user_b, user_a, Block).await);
     let race_key = ClientMessageId(Uuid::now_v7());
     let pause = world.hold(783).await;
@@ -553,12 +560,40 @@ async fn accepted_retry_conflict_and_concurrent_identical_sends_during_stop() {
     assert_eq!(o1.sequence_number, SequenceNumber(2));
     assert_eq!(o2.sequence_number, SequenceNumber(2));
     assert_ne!(o1.duplicate, o2.duplicate);
+
+    // Queue a real stop between two identical sends: first is accepted, stop is applied,
+    // second misses the initial lookup, waits behind the stop, and is answered as an accepted
+    // duplicate from the second lookup under the pair lock.
+    let race_key_2 = ClientMessageId(Uuid::now_v7());
+    let pause = world.hold(783).await;
+    let s1 = spawn!(world, w => w.send_with_key(user_a, chat_ab, race_key_2, "queued-stop"));
+    world.until(PAUSED, 783).await;
+    let queued_stop = spawn!(world, w => w.create_stop(user_b, user_a, Block));
+    world.until(PAIR_WAIT_COUNT, 1).await;
+    let s2 = spawn!(world, w => w.send_with_key(user_a, chat_ab, race_key_2, "queued-stop"));
+    world.until(PAIR_WAIT_COUNT, 2).await;
+    pause.commit().await.unwrap();
+
+    let o1 = done(s1).await.unwrap();
+    assert!(!o1.duplicate);
+    assert_eq!(o1.sequence_number, SequenceNumber(3));
+    assert!(done(queued_stop).await);
+    let o2 = done(s2).await.unwrap();
+    assert!(o2.duplicate);
+    assert_eq!(o2.message_id, o1.message_id);
+    assert_eq!(o2.sequence_number, SequenceNumber(3));
+    assert_eq!(
+        world
+            .send_with_key(user_a, chat_ab, ClientMessageId(Uuid::now_v7()), "after")
+            .await,
+        Err(MessagingError::NotFound)
+    );
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE conversation_id = $1")
         .bind(chat_ab.0)
         .fetch_one(&world.pool)
         .await
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 3);
 }
 
 #[tokio::test]
@@ -592,12 +627,29 @@ async fn same_key_in_two_chats_with_one_stopped_or_both_open() {
         SequenceNumber(1)
     );
 
-    // 2. After the open chat committed, sending the same key to the stopped chat hits the in-tx
-    // key lookup and conflicts.
+    // 2. First lookup misses while open_send is uncommitted, then stopped_send waits at its
+    // pair lock until open_send commits; the second lookup under the pair lock finds the
+    // committed message and conflicts before checking stops.
+    let key_race = ClientMessageId(Uuid::now_v7());
+    let pause = world.hold(784).await;
+    let open_send = spawn!(world, w => w.send_with_key(user_a, chat_open, key_race, "second-hit"));
+    world.until(PAUSED, 784).await;
+    let mut blocker = world.pool.begin().await.unwrap();
+    PgConversationRepository
+        .lock_pair(&mut blocker, user_a.0, user_c.0)
+        .await
+        .unwrap();
+    let stopped_send =
+        spawn!(world, w => w.send_with_key(user_a, chat_stopped, key_race, "second-hit"));
+    world.until(PAIR_LOCK, false).await;
+    pause.commit().await.unwrap();
     assert_eq!(
-        world
-            .send_with_key(user_a, chat_stopped, key1, "same")
-            .await,
+        done(open_send).await.unwrap().sequence_number,
+        SequenceNumber(2)
+    );
+    blocker.rollback().await.unwrap();
+    assert_eq!(
+        done(stopped_send).await,
         Err(MessagingError::IdempotencyConflict)
     );
 
@@ -612,7 +664,7 @@ async fn same_key_in_two_chats_with_one_stopped_or_both_open() {
     pause.commit().await.unwrap();
     assert_eq!(
         done(winner).await.unwrap().sequence_number,
-        SequenceNumber(2)
+        SequenceNumber(3)
     );
     assert_eq!(done(loser).await, Err(MessagingError::IdempotencyConflict));
 
@@ -832,9 +884,9 @@ async fn send_against_refresh_and_password_reset_in_both_orders_without_deadlock
 async fn send_against_ack_and_read_finish_in_both_orders() {
     let (_c, world) = World::start().await;
     sqlx::raw_sql(
-        "CREATE TRIGGER pause_send_push BEFORE INSERT ON outbox_events
+        "CREATE TRIGGER pause_send_push AFTER INSERT ON outbox_events
             FOR EACH ROW WHEN (NEW.topic = 'push') EXECUTE FUNCTION pause(789);
-         CREATE TRIGGER pause_receipt_ev BEFORE INSERT ON user_events
+         CREATE TRIGGER pause_receipt_ev AFTER INSERT ON user_events
             FOR EACH ROW WHEN (NEW.event_type IN ('message.delivered', 'message.read'))
             EXECUTE FUNCTION pause(790);",
     )
@@ -895,6 +947,46 @@ async fn send_against_ack_and_read_finish_in_both_orders() {
     assert!(done(read).await.unwrap().advanced);
     assert_eq!(done(send).await, 6);
     assert_eq!(world.deadlock_count().await, 0);
+
+    // Stored effects must all exist (not dropped by triggers).
+    assert_eq!(
+        world.effects(chat, user_a, user_b).await,
+        [6, 6, 21, 21, 27]
+    );
+    let push_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox_events WHERE user_id = $1 AND topic = 'push'",
+    )
+    .bind(user_b.0.0)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(push_count, 6);
+    let delivered_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_events WHERE user_id = $1 AND event_type = 'message.delivered'",
+    )
+    .bind(user_a.0.0)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(delivered_count, 3);
+    let read_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_events WHERE user_id = $1 AND event_type = 'message.read'",
+    )
+    .bind(user_a.0.0)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(read_count, 3);
+    let positions: (i64, i64) = sqlx::query_as(
+        "SELECT last_delivered_sequence, last_read_sequence FROM conversation_members
+         WHERE conversation_id = $1 AND user_id = $2",
+    )
+    .bind(chat.0)
+    .bind(user_b.0.0)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(positions, (4, 5));
 }
 
 #[tokio::test]
@@ -925,4 +1017,54 @@ async fn two_sends_of_one_person_to_two_people_do_not_wait_for_each_other() {
 
     pause.commit().await.unwrap();
     assert_eq!(done(first).await, 1);
+}
+
+#[tokio::test]
+async fn send_against_open_direct_same_pair_and_shared_person_both_finish() {
+    let (_c, world) = World::start().await;
+    sqlx::raw_sql(
+        "CREATE TRIGGER pause_send_msg AFTER INSERT ON messages
+            FOR EACH ROW EXECUTE FUNCTION pause(792);
+         CREATE TRIGGER pause_open_conv AFTER INSERT ON conversations
+            FOR EACH ROW EXECUTE FUNCTION pause(793);",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+
+    let [user_a, user_b, user_c, user_d] = world.people().await;
+    let chat_ab = world.open_chat(user_a, user_b).await;
+
+    // 1. Same pair: open_direct hits find_direct without waiting on send's pair/user locks.
+    let pause = world.hold(792).await;
+    let send = spawn!(world, w => w.send_ok(user_a, chat_ab, "same-pair"));
+    world.until(PAUSED, 792).await;
+    let (opened_id, created) = bounded(world.open_chat_outcome(user_a, user_b)).await;
+    assert_eq!(opened_id, chat_ab);
+    assert!(!created);
+    pause.commit().await.unwrap();
+    assert_eq!(done(send).await, 1);
+
+    // 2a. Shared person (send first): open_direct(A, C) waits on users(A), then both finish.
+    let pause = world.hold(792).await;
+    let send = spawn!(world, w => w.send_ok(user_a, chat_ab, "shared-send-first"));
+    world.until(PAUSED, 792).await;
+    let open = spawn!(world, w => w.open_chat_outcome(user_a, user_c));
+    world.until(WAITS_FOR_ROW, "users").await;
+    pause.commit().await.unwrap();
+    assert_eq!(done(send).await, 2);
+    let (_chat_ac, created) = done(open).await;
+    assert!(created);
+
+    // 2b. Shared person (open_direct first): send waits on users(A), then both finish.
+    let pause = world.hold(793).await;
+    let open = spawn!(world, w => w.open_chat_outcome(user_a, user_d));
+    world.until(PAUSED, 793).await;
+    let send = spawn!(world, w => w.send_ok(user_a, chat_ab, "shared-open-first"));
+    world.until(WAITS_FOR_ROW, "users").await;
+    pause.commit().await.unwrap();
+    let (_chat_ad, created) = done(open).await;
+    assert!(created);
+    assert_eq!(done(send).await, 3);
+    assert_eq!(world.deadlock_count().await, 0);
 }

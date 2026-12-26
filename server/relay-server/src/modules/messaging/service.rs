@@ -110,20 +110,15 @@ impl<P: MessagingPorts> MessagingService<P> {
             return Self::outcome(&stored, &message);
         }
         let mut tx = self.ports.uow().begin().await?;
-        if !self
-            .ports
-            .conversations()
-            .is_member(&mut tx, message.conversation_id, caller)
-            .await?
-        {
-            return Err(MessagingError::NotFound);
-        }
         let mut members = self
             .ports
             .conversations()
             .members(&mut tx, message.conversation_id)
             .await?;
-        if members.len() != 2 || !members.contains(&caller) {
+        if !members.contains(&caller) {
+            return Err(MessagingError::NotFound);
+        }
+        if members.len() != 2 {
             return Err(StorageError.into());
         }
         let peer = members
@@ -276,6 +271,7 @@ mod send_tests {
         events: Vec<UserId>,
         rows: Vec<OutboxRow>,
         member: bool,
+        members_override: Option<Vec<UserId>>,
         race: Option<StoredMessage>,
         in_tx_race: Option<StoredMessage>,
         deleted: Vec<UserId>,
@@ -395,11 +391,18 @@ mod send_tests {
         }
         async fn members(
             &self,
-            _: &mut Tx,
+            tx: &mut Tx,
             _: ConversationId,
         ) -> Result<Vec<UserId>, StorageError> {
             self.step("members");
-            Ok(vec![user(2), user(1)])
+            if let Some(members) = &tx.state.members_override {
+                return Ok(members.clone());
+            }
+            if tx.state.member {
+                Ok(vec![user(2), user(1)])
+            } else {
+                Ok(Vec::new())
+            }
         }
         async fn is_member(
             &self,
@@ -695,8 +698,20 @@ mod send_tests {
         assert_eq!(send(&fake, command()).await, Err(MessagingError::NotFound));
         assert_eq!(
             fake.log.lock().unwrap().steps,
-            vec!["find_key", "commit", "is_member"]
+            vec!["find_key", "commit", "members"]
         );
+
+        let non_member = Fake::default();
+        non_member.state.lock().unwrap().members_override = Some(vec![user(2), user(3)]);
+        assert_eq!(
+            send(&non_member, command()).await,
+            Err(MessagingError::NotFound)
+        );
+        assert_eq!(
+            non_member.log.lock().unwrap().steps,
+            vec!["find_key", "commit", "members"]
+        );
+
         {
             let mut state = fake.state.lock().unwrap();
             state.member = true;
@@ -775,14 +790,7 @@ mod send_tests {
             }
             assert_eq!(
                 fake.log.lock().unwrap().steps,
-                vec![
-                    "find_key",
-                    "commit",
-                    "is_member",
-                    "members",
-                    "lock_pair",
-                    "find_key",
-                ]
+                vec!["find_key", "commit", "members", "lock_pair", "find_key",]
             );
             let state = fake.state.lock().unwrap();
             assert!(state.stored.is_none());
@@ -843,7 +851,6 @@ mod send_tests {
                 vec![
                     "find_key",
                     "commit",
-                    "is_member",
                     "members",
                     "lock_pair",
                     "find_key",

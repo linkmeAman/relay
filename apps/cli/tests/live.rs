@@ -129,8 +129,58 @@ fn send_error_frame_forbidden_exits_nonzero_with_friendly_message() {
     assert!(String::from_utf8_lossy(&output.stdout).is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Not sent."));
+    assert!(!stderr.contains("You are not in that chat."));
     assert!(!stderr.contains("secret-server-message"));
     thread.join().unwrap();
+}
+
+#[test]
+fn read_error_frame_forbidden_exits_nonzero_with_not_in_chat_message() {
+    let (url, server) = start_stoppable_server(2, |_idx, info| {
+        if !info.is_ws_upgrade {
+            return ServerAction::Http {
+                status: 200,
+                body: json!({ "conversations": [] }).to_string(),
+            };
+        }
+        ServerAction::Ws(Box::new(|mut conn| {
+            let Some(WsMsg::Text(_)) = conn.recv() else {
+                panic!("expected sync.hello");
+            };
+            conn.send_json(&json!({
+                "version": 1,
+                "type": "sync.caught_up",
+                "payload": { "head": 0 }
+            }));
+            let Some(WsMsg::Text(raw)) = conn.recv() else {
+                panic!("expected conversation.read");
+            };
+            let frame: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(frame["type"], "conversation.read");
+            conn.send_json(&json!({
+                "version": 1,
+                "type": "error",
+                "request_id": frame["request_id"],
+                "payload": {
+                    "code": "forbidden",
+                    "message": "secret-server-message",
+                    "retryable": false
+                }
+            }));
+            let _ = conn.recv();
+        }))
+    });
+
+    let cli = Cli::new("read-forbidden");
+    cli.configure(&url, None);
+    let output = cli.run(&["read", CONVERSATION, "5"], None);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("You are not in that chat."), "{stderr}");
+    assert!(!stderr.contains("Not sent."), "{stderr}");
+    assert!(!stderr.contains("secret-server-message"), "{stderr}");
+    server.shutdown();
 }
 
 #[test]

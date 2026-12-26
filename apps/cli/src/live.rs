@@ -136,6 +136,9 @@ async fn send_with_timeout(
                 return Ok(());
             }
             SendReply::ServerError(payload) => {
+                if payload.code == ErrorCode::Forbidden {
+                    return Err(Error::SendForbidden);
+                }
                 return Err(Error::WsFrame {
                     code: payload.code,
                     retry_after_ms: payload.retry_after_ms,
