@@ -1,0 +1,127 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT c.id, peer.user_id AS peer_user_id, u.handle AS peer_handle,\n                   cc.last_sequence,\n                   own.last_read_sequence,\n                   CASE WHEN frozen.from_user IS NOT NULL THEN COALESCE(frozen.frozen_delivered_sequence, 0)\n                        ELSE peer.last_delivered_sequence END AS \"peer_delivered_sequence!\",\n                   CASE WHEN frozen.from_user IS NOT NULL THEN COALESCE(frozen.frozen_read_sequence, 0)\n                        ELSE peer.last_read_sequence END AS \"peer_read_sequence!\",\n                   EXISTS(SELECT 1 FROM contact_stops s WHERE s.from_user = $1 AND s.to_user = peer.user_id AND s.reason = 'block') AS \"blocked_by_me!\",\n                   EXISTS(SELECT 1 FROM contact_stops s WHERE s.from_user = $1 AND s.to_user = peer.user_id AND s.reason = 'ended') AS \"ended_by_me!\",\n                   c.created_at,\n                   COALESCE(latest.created_at, c.created_at) AS \"activity_at!\"\n            FROM conversations c\n            JOIN conversation_members own ON own.conversation_id = c.id AND own.user_id = $1\n            JOIN conversation_members peer ON peer.conversation_id = c.id AND peer.user_id <> $1\n            LEFT JOIN LATERAL (\n                SELECT from_user, frozen_delivered_sequence, frozen_read_sequence\n                FROM contact_stops WHERE from_user = peer.user_id AND to_user = $1\n                ORDER BY reason LIMIT 1\n            ) frozen ON true\n            JOIN users u ON u.id = peer.user_id\n            JOIN conversation_counters cc ON cc.conversation_id = c.id\n            LEFT JOIN LATERAL (\n                SELECT created_at FROM messages WHERE conversation_id = c.id\n                ORDER BY sequence_number DESC LIMIT 1\n            ) latest ON true\n            WHERE c.kind = 'direct' AND ($5::uuid IS NULL OR c.id = $5)\n              AND ($3::timestamptz IS NULL OR\n                   (COALESCE(latest.created_at, c.created_at), c.id) <= ($3, $4::uuid))\n            ORDER BY COALESCE(latest.created_at, c.created_at) DESC, c.id DESC\n            LIMIT $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "conversations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "peer_user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "peer_handle",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "handle"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "last_sequence",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "conversation_counters",
+            "name": "last_sequence"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "last_read_sequence",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "last_read_sequence"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "peer_delivered_sequence!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "peer_read_sequence!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "blocked_by_me!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "ended_by_me!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "conversations",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "activity_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Timestamptz",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "361e789d697181962a4155371dd9c5b68cd7c45d4f3377c1f3959b235bf8e60c"
+}

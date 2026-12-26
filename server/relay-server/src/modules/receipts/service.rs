@@ -36,13 +36,13 @@ use super::{
 /// | `confirm_password_reset(U)` | `users(U) FOR NO KEY UPDATE` -> `email_codes FOR UPDATE` -> `users(U) UPDATE` (`NO KEY`) -> `devices(U) FOR UPDATE` (`id ASC`) -> `sessions` | `users(U)` (auth), `devices(U)` (`refresh`/`revoke`/`ack`), `sessions` (`refresh`) |
 /// | `refresh(D)` | `devices(D) FOR UPDATE OF d` -> `sessions` (`UPDATE`, `INSERT`) -> `devices(D) UPDATE` | `devices(D)` (`reset`/`verify`/`revoke`/`ack`), `sessions` (`reset`/`verify`/`revoke`) |
 /// | `revoke_device(D)` | `devices(D) UPDATE` -> `sessions` | `devices(D)` (`reset`/`verify`/`refresh`/`ack`), `sessions` (`reset`/`verify`/`refresh`) |
-/// | `open_direct(A, B)` | plain `SELECT` `conversations`; on miss: pair lock -> `users(A, B) FOR NO KEY UPDATE` (`id ASC`) -> plain `SELECT` `conversations` and `contact_stops` -> `conversations` -> `conversation_counters` + `conversation_members` -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users`) -> `outbox_events` | pair lock (`stop`/`open_direct`), `users(A, B)` (auth/`stop`/deletion), `user_event_counters` (`send`/`ack`/`read`) |
+/// | `open_direct(A, B)` | plain `SELECT` `conversations`; on miss: pair lock -> `users(A, B) FOR NO KEY UPDATE` (`id ASC`) -> plain `SELECT` `conversations` and `contact_stops` -> `conversations` -> `conversation_counters` + `conversation_members` -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users`) -> `outbox_events` | pair lock (`stop`/`open_direct`), `users(A, B)` (auth/`stop`/`open_direct`/deletion), `user_event_counters` (`send`/`ack`/`read`) |
 /// | `send(conv)` | `conversation_counters(conv)` -> `messages` (`KEY SHARE` `conv,U,D`) -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users`) -> `outbox_events` | `conversation_counters` (`send`/`stop`), `user_event_counters` (`send`/`ack`/`read`) |
 /// | `ack(R)` | `devices(R) FOR NO KEY UPDATE` (`id ASC`) -> plain `SELECT` `users`/`devices`, `user_event_counters(R)` -> `conversation_members(conv ASC, R) FOR UPDATE` -> `user_event_counters(sender_id ASC)` -> `user_events` (`KEY SHARE` `users(S)`) -> `outbox_events` | `devices(R)` (`reset`/`verify`/`refresh`/`revoke`/`ack(R)`), `conversation_members(conv, R)` (`read(R)`/`stop(R, _)`), `user_event_counters(S)` (`send`/`ack`/`read`) |
 /// | `read(conv, U)` | `conversation_members(conv, U) FOR UPDATE` -> plain `SELECT` `devices`/`users`, `conversation_counters`, members -> `user_event_counters(user_id ASC)` -> `user_events` (`KEY SHARE` `users` of each member) -> `outbox_events` | `conversation_members(conv, U)` (`ack(U)`/`read(U)`/`stop(U, _)`), `user_event_counters` (`send`/`ack`/`read`) |
 /// | `stop(A, B)`, create or remove, by `A` (`ADR-063`) | pair lock (sorted IDs) -> `users(A, B) FOR NO KEY UPDATE` (`id ASC`) -> plain `SELECT` `conversations` -> `conversation_counters(conv) FOR NO KEY UPDATE` -> `conversation_members(conv, A) FOR UPDATE` -> `contact_stops` (`INSERT` with `KEY SHARE` `users(A, B)`, or `DELETE`); without a chat, no counter or member row | pair lock (`stop`/`open_direct`), `users(A)`, `users(B)` (auth ops, `stop`, `open_direct`), `conversation_counters(conv)` (`send`), `conversation_members(conv, A)` (`ack(A)`/`read(conv, A)`) |
-/// | `ack(R)` reading stops, not built yet (`ADR-063`) | the `ack(R)` locks up to `conversation_members(conv ASC, R)` -> plain `SELECT` `contact_stops` in the recompute statement, never in the candidate search -> move positions, then `user_event_counters` | as `ack(R)`; never the pair lock |
-/// | `read(conv, U)` reading stops, not built yet (`ADR-063`) | `conversation_members(conv, U) FOR UPDATE` -> plain `SELECT` `contact_stops` in a later statement -> move the position, then `user_event_counters` | as `read(conv, U)`; never the pair lock or the chat counter |
+/// | `ack(R)` reading stops (`ADR-063`) | the `ack(R)` locks up to `conversation_members(conv ASC, R)` -> plain `SELECT` `contact_stops` in the recompute statement, never in the candidate search -> move positions, then `user_event_counters` | as `ack(R)`; never the pair lock |
+/// | `read(conv, U)` reading stops (`ADR-063`) | `conversation_members(conv, U) FOR UPDATE` -> plain `SELECT` `contact_stops` in a later statement -> move the position, then `user_event_counters` | as `read(conv, U)`; never the pair lock or the chat counter |
 ///
 /// Stops and receipts meet only at the creator's member row. Every auth row above that locks
 /// `users(U)` can also wait for a `stop` or `open_direct` with `U`; neither takes a device or session row.
@@ -258,10 +258,16 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
             });
         }
 
+        let stopped = conversations
+            .has_receipt_stop(&mut tx, conversation_id, caller)
+            .await?;
         conversations
             .advance_read_cursor(&mut tx, conversation_id, caller, requested)
             .await?;
         let mut members = conversations.members(&mut tx, conversation_id).await?;
+        if stopped {
+            members.retain(|member| *member == caller);
+        }
         members.sort_unstable_by_key(|user| user.0);
         let event = [NewUserEvent {
             event_type: EventType::MessageRead,
@@ -530,6 +536,14 @@ mod tests {
             user_id: UserId,
         ) -> Result<Option<SequenceNumber>, StorageError> {
             Ok(tx.0.read.get(&(conversation_id.0, user_id.0)).copied())
+        }
+        async fn has_receipt_stop(
+            &self,
+            _: &mut Tx,
+            _: ConversationId,
+            _: UserId,
+        ) -> Result<bool, StorageError> {
+            Ok(false)
         }
         async fn committed_head(
             &self,

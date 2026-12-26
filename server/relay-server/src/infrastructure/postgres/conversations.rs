@@ -127,8 +127,10 @@ impl PgConversationRepository {
             SELECT c.id, peer.user_id AS peer_user_id, u.handle AS peer_handle,
                    cc.last_sequence,
                    own.last_read_sequence,
-                   peer.last_delivered_sequence AS peer_delivered_sequence,
-                   peer.last_read_sequence AS peer_read_sequence,
+                   CASE WHEN frozen.from_user IS NOT NULL THEN COALESCE(frozen.frozen_delivered_sequence, 0)
+                        ELSE peer.last_delivered_sequence END AS "peer_delivered_sequence!",
+                   CASE WHEN frozen.from_user IS NOT NULL THEN COALESCE(frozen.frozen_read_sequence, 0)
+                        ELSE peer.last_read_sequence END AS "peer_read_sequence!",
                    EXISTS(SELECT 1 FROM contact_stops s WHERE s.from_user = $1 AND s.to_user = peer.user_id AND s.reason = 'block') AS "blocked_by_me!",
                    EXISTS(SELECT 1 FROM contact_stops s WHERE s.from_user = $1 AND s.to_user = peer.user_id AND s.reason = 'ended') AS "ended_by_me!",
                    c.created_at,
@@ -136,6 +138,11 @@ impl PgConversationRepository {
             FROM conversations c
             JOIN conversation_members own ON own.conversation_id = c.id AND own.user_id = $1
             JOIN conversation_members peer ON peer.conversation_id = c.id AND peer.user_id <> $1
+            LEFT JOIN LATERAL (
+                SELECT from_user, frozen_delivered_sequence, frozen_read_sequence
+                FROM contact_stops WHERE from_user = peer.user_id AND to_user = $1
+                ORDER BY reason LIMIT 1
+            ) frozen ON true
             JOIN users u ON u.id = peer.user_id
             JOIN conversation_counters cc ON cc.conversation_id = c.id
             LEFT JOIN LATERAL (
@@ -307,6 +314,26 @@ impl ConversationReadRepository<PgTx> for PgConversationRepository {
         seq.map(|seq| u64::try_from(seq).map(SequenceNumber))
             .transpose()
             .map_err(|_| StorageError)
+    }
+
+    async fn has_receipt_stop(
+        &self,
+        tx: &mut PgTx,
+        conversation_id: ConversationId,
+        user_id: UserId,
+    ) -> Result<bool, StorageError> {
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                SELECT 1 FROM conversation_members peer
+                JOIN contact_stops s ON s.from_user = $2 AND s.to_user = peer.user_id
+                WHERE peer.conversation_id = $1 AND peer.user_id <> $2
+            ) AS "stopped!""#,
+            conversation_id.0,
+            user_id.0,
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("conversations.has_receipt_stop"))
     }
 
     async fn committed_head(
