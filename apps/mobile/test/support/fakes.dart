@@ -204,6 +204,9 @@ class FakeAuthRepository implements AuthRepository {
   /// Runs as `logout` starts, before any configured failure is thrown.
   void Function()? onLogout;
 
+  /// Refuses a request naming a different session than the engine holds.
+  bool refuseMismatchedLogout = false;
+
   @override
   Future<SessionIdentity?> signedInIdentity() async {
     await identityGate?.future;
@@ -218,6 +221,11 @@ class FakeAuthRepository implements AuthRepository {
     logoutCalls += 1;
     signedOutSessions.add(sessionId);
     onLogout?.call();
+    if (refuseMismatchedLogout &&
+        engineIdentity != null &&
+        engineIdentity!.sessionId != sessionId) {
+      throw const RelayFailure(RelayErrorCode.notSignedIn);
+    }
     await logoutGate?.future;
     final failure = _failure('logout');
     if (failure != null) throw failure;
