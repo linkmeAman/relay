@@ -432,6 +432,51 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('a restarted engine is opened again, and the text is saved', (
+    tester,
+  ) async {
+    final phone = _phone();
+    await _start(tester, phone);
+    phone.saveAnswers.add(DraftSaveResult.notOpen);
+    phone.draftCalls.clear();
+    await _type(tester, 'Half');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(phone.draftCalls, ['save Half', 'open', 'save Half']);
+    expect(phone.drafts['c-1'], 'Half');
+    expect(find.text(_notSaved), findsNothing);
+
+    phone.sendAnswers.add(const DraftSendNotOpen());
+    phone.draftCalls.clear();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(phone.draftCalls, hasLength(3));
+    expect(phone.draftCalls[1], 'open');
+    expect(phone.messages['c-1'], hasLength(1));
+    expect(_text(tester), isEmpty);
+    expect(phone.drafts, isEmpty);
+  });
+
+  testWidgets('a replaced box saves nothing more; the next visit has its own', (
+    tester,
+  ) async {
+    final phone = _phone()..saveAnswers.add(DraftSaveResult.replaced);
+    await _start(tester, phone);
+    phone.draftCalls.clear();
+    await _type(tester, 'Half');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(_box(tester).readOnly, isTrue);
+    expect(find.text(_notSaved), findsOneWidget);
+    await tester.pump(const Duration(minutes: 1));
+    await _back(tester);
+    expect(phone.draftCalls, ['save Half']);
+
+    await _open(tester, 'alice');
+    expect(phone.draftCalls, ['save Half', 'open']);
+    expect(_box(tester).readOnly, isFalse);
+  });
+
   testWidgets('a text too long to be kept says so next to "too long to send"', (
     tester,
   ) async {
