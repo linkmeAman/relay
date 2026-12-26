@@ -161,6 +161,8 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   Object? openOutcomeError;
   Future<bridge_chat.ChatOpenOutcome> Function()? onOpenOutcome;
   int openOutcomeCalls = 0;
+  int conversationsCalls = 0;
+  Object? conversationsError;
   int conversationCalls = 0;
   int changesCalls = 0;
   int statesCalls = 0;
@@ -210,8 +212,11 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
 
   @override
   Future<List<bridge_chat.ChatSummary>> conversations() async {
+    conversationsCalls += 1;
     final current = summaries;
+    final error = conversationsError;
     await _gate();
+    if (error != null) throw error;
     return current;
   }
 
@@ -418,11 +423,20 @@ class _FakeChatBridgeApi implements ChatBridgeApi {
   String refreshedHandle = 'me';
   Object? refreshMeError;
   int refreshMeCalls = 0;
+  Completer<void>? handleGate;
+  Completer<void>? handleStarted;
 
   @override
   Future<String?> cachedMyHandle() async {
     cachedHandleCalls += 1;
-    return cachedHandle;
+    final current = cachedHandle;
+    final gate = handleGate;
+    handleGate = null;
+    if (gate != null) {
+      handleStarted?.complete();
+      await gate.future;
+    }
+    return current;
   }
 
   @override
@@ -489,6 +503,182 @@ void main() {
   });
 
   tearDown(() => api.dispose());
+
+  test('conversation list coalesces changes during its first read', () async {
+    api.summaries = [summary(peerHandle: 'old')];
+    final gate = api.readGate = Completer<void>();
+    api.readStarted = Completer<void>();
+    final events = <List<ConversationSummary>>[];
+    final sub = repository.watchConversations().listen(events.add);
+    await api.readStarted!.future;
+    api.summaries = [summary(peerHandle: 'new')];
+    for (var i = 0; i < 10; i++) {
+      api.emitChange('conversations');
+    }
+    await pumpEventQueue();
+    expect(api.conversationsCalls, 1);
+    gate.complete();
+    await pumpEventQueue();
+    expect(api.conversationsCalls, 2);
+    expect(events.map((event) => event.single.peerHandle), ['old', 'new']);
+    await sub.cancel();
+  });
+
+  test('messages coalesce changes during a read', () async {
+    api.history = [confirmed(id: 'old')];
+    final gate = api.messagesGate = Completer<void>();
+    api.messagesStarted = Completer<void>();
+    final events = <List<ChatMessage>>[];
+    final sub = repository.watchMessageList('c-1').listen(events.add);
+    await api.messagesStarted!.future;
+    api.history = [confirmed(id: 'new')];
+    for (var i = 0; i < 10; i++) {
+      api.emitChange('messages', conversationId: 'c-1');
+    }
+    await pumpEventQueue();
+    expect(api.pages, hasLength(1));
+    gate.complete();
+    await pumpEventQueue();
+    expect(api.pages, hasLength(2));
+    expect(events.map((event) => event.single.id), ['old', 'new']);
+    await sub.cancel();
+  });
+
+  test(
+    'coalesced message reload retains the preceding window on error',
+    () async {
+      api.history = [confirmed(id: 'old')];
+      final gate = api.messagesGate = Completer<void>();
+      api.messagesStarted = Completer<void>();
+      final events = <MessageWindow>[];
+      final sub = repository.watchMessages('c-1').listen(events.add);
+      await api.messagesStarted!.future;
+      api.historyError = const bridge.BridgeError(
+        code: 'network',
+        message: 'offline',
+      );
+      for (var i = 0; i < 10; i++) {
+        api.emitChange('messages', conversationId: 'c-1');
+      }
+      await pumpEventQueue();
+      gate.complete();
+      await pumpEventQueue();
+      expect(api.pages, hasLength(2));
+      expect(events, hasLength(2));
+      expect(events.last.messages.single.id, 'old');
+      expect(events.last.historyFailure?.code, RelayErrorCode.network);
+      await sub.cancel();
+    },
+  );
+
+  test('own handle coalesces changes during a read', () async {
+    api.cachedHandle = api.refreshedHandle = 'old';
+    final gate = api.handleGate = Completer<void>();
+    api.handleStarted = Completer<void>();
+    final events = <String?>[];
+    final sub = repository.watchMyHandle().listen(events.add);
+    await api.handleStarted!.future;
+    api.cachedHandle = api.refreshedHandle = 'new';
+    for (var i = 0; i < 10; i++) {
+      api.emitChange('me');
+    }
+    await pumpEventQueue();
+    expect(api.cachedHandleCalls, 1);
+    gate.complete();
+    await pumpEventQueue();
+    expect(api.cachedHandleCalls, 2);
+    expect(events, ['old', 'new']);
+    await sub.cancel();
+  });
+
+  test('a change while the next read waits is included in that read', () async {
+    api.summaries = [summary(peerHandle: 'old')];
+    final gate = api.readGate = Completer<void>();
+    api.readStarted = Completer<void>();
+    final firstDelivered = Completer<void>();
+    final events = <List<ConversationSummary>>[];
+    late final StreamSubscription<List<ConversationSummary>> sub;
+    sub = repository.watchConversations().listen((event) {
+      events.add(event);
+      if (events.length == 1) {
+        sub.pause();
+        firstDelivered.complete();
+      }
+    });
+    await api.readStarted!.future;
+    api.emitChange('conversations');
+    await pumpEventQueue();
+    gate.complete();
+    await firstDelivered.future;
+    api.summaries = [summary(peerHandle: 'last')];
+    api.emitChange('conversations');
+    await pumpEventQueue();
+    expect(api.conversationsCalls, 1);
+    sub.resume();
+    await pumpEventQueue();
+    expect(api.conversationsCalls, 2);
+    expect(events.last.single.peerHandle, 'last');
+    await sub.cancel();
+  });
+
+  test(
+    'a failed queued read reports an error and the next read runs',
+    () async {
+      final events = <List<ConversationSummary>>[];
+      final errors = <Object>[];
+      final sub = repository.watchConversations().listen(
+        events.add,
+        onError: errors.add,
+      );
+      await pumpEventQueue();
+      final gate = api.readGate = Completer<void>();
+      api.readStarted = Completer<void>();
+      api.conversationsError = const bridge.BridgeError(
+        code: 'network',
+        message: 'offline',
+      );
+      api.emitChange('conversations');
+      await api.readStarted!.future;
+      api.conversationsError = null;
+      api.summaries = [summary(peerHandle: 'recovered')];
+      api.emitChange('conversations');
+      await pumpEventQueue();
+      gate.complete();
+      await pumpEventQueue();
+      expect(errors, hasLength(1));
+      expect(api.conversationsCalls, 3);
+      expect(events.last.single.peerHandle, 'recovered');
+      await sub.cancel();
+    },
+  );
+
+  test(
+    'cancelling during a read discards the waiting read and late error',
+    () async {
+      final gate = api.readGate = Completer<void>();
+      api.readStarted = Completer<void>();
+      api.conversationsError = const bridge.BridgeError(
+        code: 'network',
+        message: 'offline',
+      );
+      final events = <List<ConversationSummary>>[];
+      final errors = <Object>[];
+      final sub = repository.watchConversations().listen(
+        events.add,
+        onError: errors.add,
+      );
+      await api.readStarted!.future;
+      api.emitChange('conversations');
+      await pumpEventQueue();
+      final cancelled = sub.cancel();
+      gate.complete();
+      await cancelled;
+      await pumpEventQueue();
+      expect(api.conversationsCalls, 1);
+      expect(events, isEmpty);
+      expect(errors, isEmpty);
+    },
+  );
 
   test('maps summaries, confirmed messages, and pending rows', () async {
     api.summaries = [summary()];

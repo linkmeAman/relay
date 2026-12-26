@@ -30,6 +30,31 @@ Future<void> _wait(Duration delay) => Future<void>.delayed(delay);
 /// local reload published by [BridgeChatRepository.loadOlder].
 typedef _Invalidation = ({String kind, String? conversationId});
 
+/// Keeps at most one unread invalidation while a read is in progress.
+({Stream<T> stream, bool Function() waiting, Future<void> Function() close})
+_coalescedReads<T>(Stream<_Invalidation> changes, Future<T> Function() read) {
+  final reads = StreamController<void>();
+  var waiting = false;
+  final subscription = changes.listen((_) {
+    if (waiting) return;
+    waiting = true;
+    reads.add(null);
+  });
+  return (
+    stream: reads.stream.asyncMap((_) {
+      // The read starts now; a later change must schedule another.
+      waiting = false;
+      return read();
+    }),
+    waiting: () => waiting,
+    close: () async {
+      await subscription.cancel();
+      // The controller may never have been listened to after a failed read.
+      unawaited(reads.close());
+    },
+  );
+}
+
 /// Parses an RFC3339 timestamp into the device's local zone (UID-015): server
 /// times, and pending sends, which the engine stamps as RFC3339 UTC with
 /// milliseconds (ADR-032 §4).
@@ -227,22 +252,17 @@ class BridgeChatRepository implements ChatRepository {
   Stream<List<ConversationSummary>> _watchConversations() async* {
     await _ensureConfigured();
     final newSession = _conversationWatchers++ == 0;
-    final reads = StreamController<void>();
-    final subscription = _invalidations.where(_affectsConversations).listen((
-      _,
-    ) {
-      reads.add(null);
-    });
+    final reads = _coalescedReads(
+      _invalidations.where(_affectsConversations),
+      _conversations,
+    );
     try {
       yield await _conversations();
       unawaited(_refreshConversations(followUp: newSession));
-      yield* reads.stream.asyncMap((_) => _conversations());
+      yield* reads.stream;
     } finally {
       _conversationWatchers -= 1;
-      await subscription.cancel();
-      // Not awaited: an unlistened controller's close never completes, and a
-      // failed first read never listens to it.
-      unawaited(reads.close());
+      await reads.close();
     }
   }
 
@@ -255,10 +275,6 @@ class BridgeChatRepository implements ChatRepository {
 
   Stream<MessageWindow> _watchMessages(String conversationId) async* {
     await _ensureConfigured();
-    final reads = StreamController<void>();
-    final subscription = _invalidations
-        .where((invalidation) => _affectsMessages(invalidation, conversationId))
-        .listen((_) => reads.add(null));
     // The history this watcher showed last; it lives only as long as the
     // watching provider (UIA-028).
     var shown = const <bridge_chat.ChatMessage>[];
@@ -268,12 +284,17 @@ class BridgeChatRepository implements ChatRepository {
       return window.timeline;
     }
 
+    final reads = _coalescedReads(
+      _invalidations.where(
+        (invalidation) => _affectsMessages(invalidation, conversationId),
+      ),
+      load,
+    );
     try {
       yield await load();
-      yield* reads.stream.asyncMap((_) => load());
+      yield* reads.stream;
     } finally {
-      await subscription.cancel();
-      unawaited(reads.close());
+      await reads.close();
     }
   }
 
@@ -309,41 +330,30 @@ class BridgeChatRepository implements ChatRepository {
     String conversationId,
   ) async* {
     await _ensureConfigured();
-    final reads = StreamController<void>();
-    // Whether a read waits that has not started: it will see every change so
-    // far. The read under way may have missed the last one.
-    var waiting = false;
-    final subscription = _invalidations
-        .where(
-          (invalidation) =>
-              invalidation.kind == 'conversations' ||
-              invalidation.kind == _resyncAll,
-        )
-        .listen((_) {
-          if (waiting) return;
-          waiting = true;
-          reads.add(null);
-        });
+    final reads = _coalescedReads(
+      _invalidations.where(
+        (invalidation) =>
+            invalidation.kind == 'conversations' ||
+            invalidation.kind == _resyncAll,
+      ),
+      () => conversation(conversationId),
+    );
     try {
       try {
         yield await conversation(conversationId);
       } on Object catch (error, stackTrace) {
-        if (!waiting) rethrow;
+        if (!reads.waiting()) rethrow;
         // Unlike a throw this does not end the stream, so the read that waits
         // still brings the last state.
         yield* Stream.error(error, stackTrace);
       }
       // A short restart of the engine must not take away what is on screen.
-      yield* reads.stream
-          .asyncMap((_) {
-            waiting = false;
-            return conversation(conversationId);
-          })
-          .handleError((Object _) {}, test: (_) => !_accountEnded);
+      yield* reads.stream.handleError(
+        (Object _) {},
+        test: (_) => !_accountEnded,
+      );
     } finally {
-      await subscription.cancel();
-      // Not awaited, as in [watchConversations].
-      unawaited(reads.close());
+      await reads.close();
     }
   }
 
@@ -618,18 +628,16 @@ class BridgeChatRepository implements ChatRepository {
     await _ensureConfigured();
     // Subscribed before the refresh, so the `me` change it causes is never
     // missed; the buffer holds it until the cached value has been yielded.
-    final reads = StreamController<void>();
-    final subscription = _invalidations
-        .where(_affectsMyHandle)
-        .listen((_) => reads.add(null));
+    final reads = _coalescedReads(
+      _invalidations.where(_affectsMyHandle),
+      () => _call(_api.cachedMyHandle),
+    );
     try {
       yield await _call(_api.cachedMyHandle);
       unawaited(_refreshMyHandle());
-      yield* reads.stream.asyncMap((_) => _call(_api.cachedMyHandle));
+      yield* reads.stream;
     } finally {
-      await subscription.cancel();
-      // Not awaited, as in [watchConversations].
-      unawaited(reads.close());
+      await reads.close();
     }
   }
 
