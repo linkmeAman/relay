@@ -2,6 +2,9 @@ use std::{fmt, net::SocketAddr};
 
 use sqlx::postgres::PgConnectOptions;
 
+mod matching;
+pub use matching::MatchingAccess;
+
 pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 10;
 pub const MIN_DB_MAX_CONNECTIONS: u32 = 1;
 pub const MAX_DB_MAX_CONNECTIONS: u32 = 200;
@@ -16,6 +19,8 @@ pub enum ConfigError {
     InvalidMetricsAddress,
     #[error("RELAY_CONTACT_STOPS must be true or false")]
     InvalidContactStops,
+    #[error("{0} is invalid")]
+    InvalidMatchingConfig(&'static str),
     #[error("RELAY_DATABASE_URL is required")]
     MissingDatabaseUrl,
     #[error("RELAY_DATABASE_URL must be a valid PostgreSQL connection URL")]

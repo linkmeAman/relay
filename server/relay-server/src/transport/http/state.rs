@@ -1,4 +1,5 @@
 use super::rate_limit::HttpRateLimits;
+use crate::config::MatchingAccess;
 use crate::modules::auth::{AuthPorts, AuthService};
 use std::sync::Arc;
 
@@ -7,6 +8,7 @@ pub struct AppState<P: AuthPorts> {
     /// Login, registration and WebSocket-connect limits (`SEC-018`, `SEC-019`, `SEC-021`).
     pub rate_limits: HttpRateLimits,
     pub contact_stops_enabled: bool,
+    pub matching: MatchingAccess,
 }
 
 impl<P: AuthPorts> AppState<P> {
@@ -16,6 +18,7 @@ impl<P: AuthPorts> AppState<P> {
             auth,
             rate_limits: HttpRateLimits::default(),
             contact_stops_enabled: false,
+            matching: MatchingAccess::default(),
         }
     }
 
@@ -32,6 +35,7 @@ impl<P: AuthPorts> Clone for AppState<P> {
             auth: Arc::clone(&self.auth),
             rate_limits: self.rate_limits.clone(),
             contact_stops_enabled: self.contact_stops_enabled,
+            matching: self.matching.clone(),
         }
     }
 }
