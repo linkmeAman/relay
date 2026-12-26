@@ -56,6 +56,7 @@ fn summary(n: u8, last_sequence: u64, (read, delivered, peer_read): Report) -> C
         peer: ConversationPeer {
             user_id: peer(),
             handle: format!("peer{n}"),
+            deleted: false,
         },
         last_sequence: SequenceNumber(last_sequence),
         last_read_sequence: read.map(SequenceNumber),

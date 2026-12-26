@@ -32,6 +32,7 @@ fn conversation() -> ConversationSummary {
         peer: ConversationPeer {
             user_id: "00000000-0000-0000-0000-000000000011".parse().unwrap(),
             handle: "bob".into(),
+            deleted: false,
         },
         last_sequence: SequenceNumber(2),
         last_read_sequence: None,

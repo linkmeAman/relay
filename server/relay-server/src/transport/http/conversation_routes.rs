@@ -108,6 +108,7 @@ fn summary(row: ConversationSummary, can_block: bool) -> Result<WireConversation
         peer: ConversationPeer {
             user_id: row.peer_user_id,
             handle: row.peer_handle,
+            deleted: row.peer_deleted,
         },
         last_sequence: sequence_number(row.last_sequence)?,
         last_read_sequence: optional_sequence_number(row.last_read_sequence)?,
@@ -443,6 +444,7 @@ mod tests {
             id: ConversationId(Uuid::from_u128(10)),
             peer_user_id: UserId(Uuid::from_u128(4)),
             peer_handle: "bob".into(),
+            peer_deleted: false,
             last_sequence: 2,
             last_read_sequence: Some(1),
             peer_delivered_sequence: Some(2),
@@ -578,6 +580,32 @@ mod tests {
         value.id = ConversationId("019b0000-0000-7000-8000-000000000100".parse().unwrap());
         value.peer_user_id = UserId("019b0000-0000-7000-8000-000000000010".parse().unwrap());
         value.peer_handle = "peer_1".into();
+        value.last_sequence = 5;
+        value.last_read_sequence = Some(2);
+        value.peer_delivered_sequence = Some(4);
+        value.peer_read_sequence = Some(3);
+        value.blocked_by_me = true;
+        value.created_at = OffsetDateTime::parse("2026-12-08T12:00:00Z", &Rfc3339).unwrap();
+        assert_eq!(
+            serde_json::to_value(DirectConversationResponse {
+                conversation: summary(value, false).unwrap()
+            })
+            .unwrap(),
+            fixture
+        );
+    }
+
+    #[test]
+    fn deleted_summary_matches_protocol_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../docs/protocol/fixtures/http/conversation_deleted_peer_response.json"
+        ))
+        .unwrap();
+        let mut value = row();
+        value.id = ConversationId("019b0000-0000-7000-8000-000000000100".parse().unwrap());
+        value.peer_user_id = UserId("019b0000-0000-7000-8000-000000000010".parse().unwrap());
+        value.peer_handle = value.peer_user_id.to_string().replace('-', "");
+        value.peer_deleted = true;
         value.last_sequence = 5;
         value.last_read_sequence = Some(2);
         value.peer_delivered_sequence = Some(4);

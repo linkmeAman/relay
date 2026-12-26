@@ -224,6 +224,8 @@ not roll back to a server that cannot read it.
 
 `GET /v1/conversations/{id}` returns `{ "conversation": <summary> }` to a member; unknown conversations and non-members both receive `404 not_found`. Authentication and malformed IDs follow the history route.
 
+A direct conversation summary includes `peer.deleted: true` when the peer is deleted; the field is omitted otherwise. A missing field means the peer is not known to be deleted, and a client keeps a deletion mark once seen. A deleted peer's `handle` is a placeholder derived from its UUID and must not be shown. See `fixtures/http/conversation_deleted_peer_response.json`.
+
 A capable server includes `contact_state` in each direct conversation summary. `blocked_by_me` and `ended_by_me` describe only the caller's stops; `can_block` says whether new blocks are available. When the object is absent, the server is older: show no controls and never overwrite stored state.
 
 The owner-only `contact.changed` event points to the conversation and carries no reason; the other person receives nothing. An app fetches the summary after receiving it. Older apps ignore the event.

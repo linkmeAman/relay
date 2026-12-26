@@ -176,6 +176,7 @@ impl PgConversationRepository {
         let rows = sqlx::query!(
             r#"
             SELECT c.id, peer.user_id AS peer_user_id, u.handle AS peer_handle,
+                   (u.deleted_at IS NOT NULL) AS "peer_deleted!",
                    cc.last_sequence,
                    own.last_read_sequence,
                    CASE WHEN frozen.from_user IS NOT NULL THEN COALESCE(frozen.frozen_delivered_sequence, 0)
@@ -221,6 +222,7 @@ impl PgConversationRepository {
                 id: ConversationId(row.id),
                 peer_user_id: UserId(row.peer_user_id),
                 peer_handle: row.peer_handle,
+                peer_deleted: row.peer_deleted,
                 last_sequence: row.last_sequence,
                 last_read_sequence: Some(row.last_read_sequence),
                 peer_delivered_sequence: Some(row.peer_delivered_sequence),
