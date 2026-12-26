@@ -14,9 +14,25 @@ import '../../../support/fakes.dart';
 
 class _ClearFailureStore extends FakeSessionStore {
   bool failClear = false;
+  Completer<void>? clearGate;
+  Completer<void>? sessionReadGate;
+  Completer<void>? serverReadGate;
+
+  @override
+  Future<StoredSession?> readSession() async {
+    await sessionReadGate?.future;
+    return super.readSession();
+  }
+
+  @override
+  Future<String?> readServerUrl() async {
+    await serverReadGate?.future;
+    return super.readServerUrl();
+  }
 
   @override
   Future<void> clearSession() async {
+    await clearGate?.future;
     if (failClear) throw StateError('clear failed');
     await super.clearSession();
   }
@@ -181,6 +197,130 @@ void main() {
     auth.onEngineSignOut = () => auth.engineIdentity = null;
     await controller.logout();
     expect(auth.signedOutSessions, ['session-1', 'other']);
+  });
+
+  for (final read in ['session', 'server']) {
+    testWidgets('sign-out limits a hanging $read read', (tester) async {
+      final store = _ClearFailureStore()
+        ..serverUrl = server
+        ..session = sampleSession();
+      final auth = FakeAuthRepository();
+      final container = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(auth),
+          sessionStoreProvider.overrideWithValue(store),
+        ],
+      );
+      addTearDown(container.dispose);
+      final gate = Completer<void>();
+      if (read == 'session') {
+        store.sessionReadGate = gate;
+      } else {
+        store.serverReadGate = gate;
+      }
+      var done = false;
+      unawaited(
+        container
+            .read(sessionControllerProvider.notifier)
+            .logout()
+            .then((_) => done = true),
+      );
+      await tester.pump();
+      expect(done, isFalse);
+      await tester.pump(SessionController.restoreTimeout);
+      await tester.pump();
+      expect(done, isTrue);
+      expect(store.session, isNull);
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+      gate.complete();
+      await tester.pump();
+    });
+  }
+
+  testWidgets(
+    'restore clears debt after a newer login skips sign-out clearing',
+    (tester) async {
+      final store = _ClearFailureStore()..serverUrl = server;
+      final auth = FakeAuthRepository();
+      final container = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(auth),
+          sessionStoreProvider.overrideWithValue(store),
+        ],
+      );
+      addTearDown(container.dispose);
+      final controller = container.read(sessionControllerProvider.notifier);
+      Future<bool> login() => controller.login(
+        serverUrl: server,
+        handle: 'alice',
+        password: 'password',
+      );
+      expect(await login(), isTrue);
+      final write = store.writeSessionGate = Completer<void>();
+      final previous = login();
+      await tester.pump();
+      final signingOut = controller.logout();
+      await tester.pump();
+      final loginGate = auth.loginGate = Completer<void>();
+      final successor = login();
+      await tester.pump();
+      write.complete();
+      await tester.pump();
+      await previous;
+      await signingOut;
+      expect(store.clearCalls, 0);
+      expect(store.session, isNotNull);
+      await controller.restore();
+      expect(store.session, isNull);
+      expect(
+        container.read(sessionControllerProvider).status,
+        SessionStatus.signedOut,
+      );
+      expect(container.read(sessionControllerProvider).busy, isFalse);
+      loginGate.complete();
+      await successor;
+    },
+  );
+
+  testWidgets('failed login returns while owed clearing waits', (tester) async {
+    final store = _ClearFailureStore()..serverUrl = server;
+    final auth = FakeAuthRepository();
+    final container = ProviderContainer(
+      overrides: [
+        authRepositoryProvider.overrideWithValue(auth),
+        sessionStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(container.dispose);
+    final controller = container.read(sessionControllerProvider.notifier);
+    Future<bool> login() => controller.login(
+      serverUrl: server,
+      handle: 'alice',
+      password: 'password',
+    );
+    expect(await login(), isTrue);
+    final write = store.writeSessionGate = Completer<void>();
+    final previous = login();
+    await tester.pump();
+    final signingOut = controller.logout();
+    await tester.pump();
+    auth.failures['login'] = failure(RelayErrorCode.unauthorized);
+    final clear = store.clearGate = Completer<void>();
+    var returned = false;
+    unawaited(login().then((_) => returned = true));
+    await tester.pump();
+    expect(returned, isTrue);
+    write.complete();
+    await tester.pump();
+    await previous;
+    await signingOut;
+    expect(store.session, isNotNull);
+    clear.complete();
+    await tester.pump();
+    expect(store.session, isNull);
   });
 
   for (final result in [

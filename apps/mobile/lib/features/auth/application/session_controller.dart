@@ -26,8 +26,9 @@ class SessionController extends Notifier<SessionState> {
   /// before it stops the engine. Longer than the engine waits for its database.
   static const Duration engineSignOutLimit = Duration(seconds: 3);
 
-  // The local engine step can wait on the account lock; server revocation follows it.
-  static const Duration localSignOutLimit = Duration(seconds: 10);
+  // Sign-out waits for an account request of up to three 10-second calls;
+  // stopping sooner could prevent the server from being told.
+  static const Duration localSignOutLimit = Duration(seconds: 35);
 
   // Three server requests can take up to 30 seconds after the local report.
   static const Duration signOutAnswerLimit = Duration(seconds: 35);
@@ -250,7 +251,7 @@ class SessionController extends Notifier<SessionState> {
     })().timeout(restoreTimeout);
     if (run != _restoreRun) return;
     if (stored == null && !addressUnreadable) {
-      emit(state.copyWith(status: SessionStatus.signedOut));
+      emit(state.copyWith(status: SessionStatus.signedOut, busy: false));
       return;
     }
     emit(state.copyWith(busy: true, clearFailure: true));
@@ -536,7 +537,7 @@ class SessionController extends Notifier<SessionState> {
       return false;
     } finally {
       if (run == _restoreRun && _clearOwed) {
-        await _clearOwedSession(run);
+        unawaited(_clearOwedSession(run));
       }
     }
   }
@@ -553,7 +554,8 @@ class SessionController extends Notifier<SessionState> {
       debugPrint(
         'SessionController.logout: clearSession failed (${error.runtimeType})',
       );
-      if (run == _restoreRun) {
+      // Nobody waits for this, so the controller can be gone by now.
+      if (run == _restoreRun && ref.mounted) {
         state = state.copyWith(credentialsNotCleared: true);
       }
     }
@@ -595,7 +597,8 @@ class SessionController extends Notifier<SessionState> {
       var sessionUnreadable = false;
       if (sessionId == null) {
         try {
-          sessionId = (await store.readSession())?.sessionId;
+          sessionId = (await store.readSession().timeout(restoreTimeout))
+              ?.sessionId;
         } on Object catch (error) {
           sessionUnreadable = true;
           debugPrint(
@@ -609,7 +612,7 @@ class SessionController extends Notifier<SessionState> {
         String? serverUrl;
         try {
           serverUrl =
-              await store.readServerUrl() ??
+              await store.readServerUrl().timeout(restoreTimeout) ??
               SecureSessionStore.defaultServerUrl;
         } on Object catch (error) {
           serverUrl = null;
@@ -672,6 +675,7 @@ class SessionController extends Notifier<SessionState> {
           if (generation == _clearGeneration) _clearOwed = false;
         });
       } on Object catch (error) {
+        // Keep main's behavior after a failed clear; the notice tells the user.
         if (run == _restoreRun) _clearOwed = false;
         credentialsNotCleared = true;
         debugPrint(
