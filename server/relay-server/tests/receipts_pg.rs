@@ -2423,6 +2423,7 @@ async fn revocation_or_deletion_before_the_check_denies_and_after_it_follows_the
                     .await
                     .unwrap();
             }
+            other => unreachable!("no withdrawal is written for {other:?}"),
         }
     }
     for (cause, after_check, denied_at) in [
