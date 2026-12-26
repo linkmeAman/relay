@@ -57,11 +57,11 @@ pub trait SyncReceiptRepository<Tx: Send>: Send + Sync {
     ) -> impl Future<Output = Result<CursorBounds, SyncError>> + Send;
 
     /// Atomically locks `user_event_counters(user)` once and reserves `count` contiguous sequences,
-    /// returning the new `last_event_seq` (`end_seq`, so allocated seqs are `end_seq - count + 1 ..= end_seq`).
+    /// returning the new `last_event_seq` for a live user. A deleted user leaves no reservation.
     fn reserve_event_seqs(
         &self,
         tx: &mut Tx,
         user: UserId,
         count: u64,
-    ) -> impl Future<Output = Result<EventSeq, SyncError>> + Send;
+    ) -> impl Future<Output = Result<Option<EventSeq>, SyncError>> + Send;
 }

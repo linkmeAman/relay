@@ -46,11 +46,17 @@ use super::{
 /// | future account deletion, cleanup of one chat (`ADR-062`) | shared eligibility barrier -> pair lock (sorted IDs) -> `users(id ASC) FOR NO KEY UPDATE` -> `conversation_counters(conv)` -> `conversation_members` -> `user_event_counters(user_id ASC)`; no device or session rows | exclusive round barrier, pair lock, and the row locks of `send`, `stop`, `open_direct`, `ack` and `read` |
 /// | `ack(R)` reading stops (`ADR-063`) | the `ack(R)` locks up to `conversation_members(conv ASC, R)` -> plain `SELECT` `contact_stops` in the recompute statement, never in the candidate search -> move positions, then `user_event_counters` | as `ack(R)`; never the pair lock |
 /// | `read(conv, U)` reading stops (`ADR-063`) | `conversation_members(conv, U) FOR UPDATE` -> plain `SELECT` `contact_stops` in a later statement -> move the position, then `user_event_counters` | as `read(conv, U)`; never the pair lock or the chat counter |
+/// | Future immediate deletion (`ADR-062`) | shared eligibility barrier -> `users(U) FOR NO KEY UPDATE` -> ensure and lock `user_event_counters(U)` -> tombstone | receipt counter; never take member locks after the counter |
+/// | Future removal (`ADR-062`) | `users(U) FOR NO KEY UPDATE` -> `user_event_counters(U)` -> delete events and counter | receipt counter; never take member locks after the counter |
 ///
 /// `send`, `ack`, `read` and chat listing do not change eligibility and take no eligibility barrier. `open_direct`
 /// takes none on purpose, although two people with a chat are no longer introduced: a round can still save such a
 /// pair, and a match then reuses the chat that appeared after the selection (`ADR-065`, "Match").
 /// Account deletion also removes sessions and devices, in a transaction of its own (`ADR-062`, "Removal").
+///
+/// Receipts reserve each counter in a savepoint, then read the tombstone in a separate statement.
+/// Deleted recipients roll back the reservation; live recipients keep the lock until commit.
+///
 /// Stops and receipts coordinate positions at the creator's member row and can contend on event counters.
 /// Every auth row above that locks
 /// `users(U)` can also wait for a `send`, `stop` or `open_direct` with `U`. `stop` and
@@ -218,8 +224,10 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
         let mut outbox_rows = Vec::with_capacity(by_sender.len());
         let mut receipts_emitted = 0usize;
         for (_, (sender_id, events)) in by_sender {
-            outbox_rows.push(self.append_events(&mut tx, sender_id, &events).await?);
-            receipts_emitted += events.len();
+            if let Some(wake) = self.append_events(&mut tx, sender_id, &events).await? {
+                outbox_rows.push(wake);
+                receipts_emitted += events.len();
+            }
         }
         if !outbox_rows.is_empty() {
             self.ports
@@ -293,7 +301,9 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
         }];
         let mut wakes = Vec::with_capacity(members.len());
         for member in members {
-            wakes.push(self.append_events(&mut tx, member, &event).await?);
+            if let Some(wake) = self.append_events(&mut tx, member, &event).await? {
+                wakes.push(wake);
+            }
         }
         self.ports
             .outbox()
@@ -331,14 +341,17 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
         tx: &mut Tx<P>,
         user: UserId,
         events: &[NewUserEvent],
-    ) -> Result<OutboxRow, StorageError> {
+    ) -> Result<Option<OutboxRow>, StorageError> {
         let count = u64::try_from(events.len()).map_err(|_| StorageError)?;
-        let head = self
+        let Some(head) = self
             .ports
             .sync()
             .reserve_event_seqs(tx, user, count)
             .await
-            .map_err(|_| StorageError)?;
+            .map_err(|_| StorageError)?
+        else {
+            return Ok(None);
+        };
         let first = head
             .0
             .checked_sub(count)
@@ -351,11 +364,11 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
                 .await
                 .map_err(|_| StorageError)?;
         }
-        Ok(OutboxRow {
+        Ok(Some(OutboxRow {
             topic: Topic::Wake,
             user_id: user,
             payload: WakePayload { event_head: head },
-        })
+        }))
     }
 }
 
@@ -462,9 +475,9 @@ mod tests {
             tx: &mut Tx,
             user: UserId,
             count: u64,
-        ) -> Result<EventSeq, SyncError> {
+        ) -> Result<Option<EventSeq>, SyncError> {
             tx.0.reserved_order.push((user, count));
-            Ok(EventSeq(10 + count))
+            Ok(Some(EventSeq(10 + count)))
         }
     }
 
