@@ -848,6 +848,142 @@ async fn wait_for_lock(pool: &PgPool, event: &str) {
 }
 
 #[tokio::test]
+async fn code_window_suppression_avoids_user_lock_and_eligible_races_recheck_pg() {
+    let (_container, pool) = setup_db().await;
+    let sender = RecordingEmailSender::default();
+    let kicker = RecordingKicker::default();
+    let auth = service(pool.clone(), &sender, &kicker);
+    for reset in [false, true] {
+        let address = if reset {
+            "window_reset@example.com"
+        } else {
+            "window_verify@example.com"
+        };
+        let name = if reset {
+            "window_reset"
+        } else {
+            "window_verify"
+        };
+        let purpose = if reset {
+            "reset_password"
+        } else {
+            "verify_email"
+        };
+        auth.register(handle(name), email(address), password("valid password"))
+            .await
+            .unwrap();
+        if reset {
+            auth.request_password_reset(address).await.unwrap();
+        }
+        let user_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+            .bind(address)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user_id)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let call = |auth: Arc<AuthService<PgAuthPorts<RecordingEmailSender, RecordingKicker>>>| {
+            tokio::spawn(async move {
+                if reset {
+                    auth.request_password_reset(address).await
+                } else {
+                    auth.resend_verification(address).await
+                }
+            })
+        };
+        // A lock-first implementation cannot finish while the blocker holds the row.
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(60), call(auth.clone()))
+                .await
+                .unwrap()
+                .unwrap(),
+            Ok(())
+        );
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM email_codes WHERE user_id = $1 AND purpose = $2",
+        )
+        .bind(user_id)
+        .bind(purpose)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        blocker.commit().await.unwrap();
+
+        sqlx::query("UPDATE email_codes SET created_at = now() - interval '2 minutes' WHERE user_id = $1 AND purpose = $2")
+            .bind(user_id).bind(purpose).execute(&pool).await.unwrap();
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user_id)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let first = call(auth.clone());
+        let second = call(auth.clone());
+        // Both must pass the first window read before either can obtain the user lock.
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let waiters: i64 = sqlx::query_scalar("SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()")
+                    .fetch_one(&pool).await.unwrap();
+                if waiters >= 2 { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("both eligible requests must wait for the user lock");
+        blocker.commit().await.unwrap();
+        assert_eq!(first.await.unwrap(), Ok(()));
+        assert_eq!(second.await.unwrap(), Ok(()));
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM email_codes WHERE user_id = $1 AND purpose = $2",
+        )
+        .bind(user_id)
+        .bind(purpose)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            count, 2,
+            "the locked recheck must prevent a second issuance"
+        );
+
+        sqlx::query("UPDATE email_codes SET created_at = now() - interval '10 minutes' WHERE user_id = $1 AND purpose = $2")
+            .bind(user_id).bind(purpose).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO email_codes (id, user_id, purpose, code_hash, expires_at, used_at, created_at) SELECT gen_random_uuid(), user_id, purpose, code_hash, expires_at, now(), now() - interval '2 minutes' FROM email_codes WHERE user_id = $1 AND purpose = $2 LIMIT 3")
+            .bind(user_id).bind(purpose).execute(&pool).await.unwrap();
+        // Add one more row: there are two existing rows and the SELECT above copies two.
+        sqlx::query("INSERT INTO email_codes (id, user_id, purpose, code_hash, expires_at, used_at, created_at) SELECT gen_random_uuid(), user_id, purpose, code_hash, expires_at, now(), now() - interval '2 minutes' FROM email_codes WHERE user_id = $1 AND purpose = $2 LIMIT 1")
+            .bind(user_id).bind(purpose).execute(&pool).await.unwrap();
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user_id)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(60), call(auth.clone()))
+                .await
+                .unwrap()
+                .unwrap(),
+            Ok(()),
+            "hourly cap must avoid the user lock"
+        );
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM email_codes WHERE user_id = $1 AND purpose = $2",
+        )
+        .bind(user_id)
+        .bind(purpose)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 5);
+        blocker.commit().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn register_duplicate_email_verified_and_deleted_leaves_no_rows_or_mail_pg() {
     let (_container, pool) = setup_db().await;
     let sender = RecordingEmailSender::default();

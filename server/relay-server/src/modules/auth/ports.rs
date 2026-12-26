@@ -195,7 +195,7 @@ pub trait EmailCodeRepository<Tx: Send>: Send + Sync {
         code: NewEmailCode,
     ) -> impl Future<Output = Result<(), AuthError>> + Send;
 
-    /// Reads the resend window for `(user, purpose)` under the user row lock.
+    /// Reads the resend window; issuance must recheck it under the user row lock.
     fn resend_window(
         &self,
         tx: &mut Tx,

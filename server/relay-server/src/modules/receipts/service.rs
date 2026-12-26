@@ -30,7 +30,7 @@ use super::{
 /// | Tx | Locks Held (in acquisition order) | Locks Awaited / Contention Target |
 /// |---|---|---|
 /// | `register(U)` | `users(U)` (`INSERT`) -> `users(U) FOR NO KEY UPDATE` -> `email_codes` | `users(U)` (auth ops, `send`, `stop`, `open_direct`) |
-/// | `resend` / `reset_req(U)` | `users(U) FOR NO KEY UPDATE` -> `email_codes` | `users(U)` (auth ops, `send`, `stop`, `open_direct`) |
+/// | `resend` / `reset_req(U)` | plain `SELECT` `email_codes`; if allowed: `users(U) FOR NO KEY UPDATE` -> recheck `email_codes` -> `email_codes` | `users(U)` (auth ops, `send`, `stop`, `open_direct`; allowed requests only) |
 /// | `verify_email(U)` | `users(U) FOR NO KEY UPDATE` -> `email_codes FOR UPDATE` -> `users(U) UPDATE` (`NO KEY`) -> `devices(U) FOR UPDATE` (`id ASC`) -> `sessions` | `users(U)` (auth, `send`, `stop`, `open_direct`), `devices(U)` (`refresh`/`revoke`/`ack`/`send` `KEY SHARE`), `sessions` (`refresh`) |
 /// | `login(U)` | `users(U) FOR NO KEY UPDATE` -> `devices(U)` (`INSERT`, `UPDATE`) -> `sessions` (`INSERT`) | `users(U)` (auth ops, `send`, `stop`, `open_direct`) |
 /// | `confirm_password_reset(U)` | `users(U) FOR NO KEY UPDATE` -> `email_codes FOR UPDATE` -> `users(U) UPDATE` (`NO KEY`) -> `devices(U) FOR UPDATE` (`id ASC`) -> `sessions` | `users(U)` (auth, `send`, `stop`, `open_direct`), `devices(U)` (`refresh`/`revoke`/`ack`/`send` `KEY SHARE`), `sessions` (`refresh`) |

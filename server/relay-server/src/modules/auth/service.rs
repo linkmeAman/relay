@@ -263,6 +263,9 @@ impl<P: AuthPorts> AuthService<P> {
         code: EmailCode,
         code_hash: String,
     ) -> Result<Option<EmailCode>, Error> {
+        if !self.code_window_allows(tx, user_id, purpose, now).await? {
+            return Ok(None);
+        }
         let Some(locked) = self
             .ports
             .users()
@@ -275,16 +278,7 @@ impl<P: AuthPorts> AuthService<P> {
         if purpose == EmailCodePurpose::VerifyEmail && locked.email_verified {
             return Ok(None);
         }
-        let window = self
-            .ports
-            .email_codes()
-            .resend_window(tx, user_id, purpose, now)
-            .await
-            .map_err(|_| Error::Internal)?;
-        let too_soon = window
-            .since_last
-            .is_some_and(|elapsed| elapsed < RESEND_INTERVAL);
-        if too_soon || window.last_hour >= RESEND_HOURLY_LIMIT {
+        if !self.code_window_allows(tx, user_id, purpose, now).await? {
             return Ok(None);
         }
         self.ports
@@ -303,6 +297,25 @@ impl<P: AuthPorts> AuthService<P> {
             .await
             .map_err(|_| Error::Internal)?;
         Ok(Some(code))
+    }
+
+    async fn code_window_allows(
+        &self,
+        tx: &mut Tx<P>,
+        user_id: UserId,
+        purpose: EmailCodePurpose,
+        now: OffsetDateTime,
+    ) -> Result<bool, Error> {
+        let window = self
+            .ports
+            .email_codes()
+            .resend_window(tx, user_id, purpose, now)
+            .await
+            .map_err(|_| Error::Internal)?;
+        let too_soon = window
+            .since_last
+            .is_some_and(|elapsed| elapsed < RESEND_INTERVAL);
+        Ok(!too_soon && window.last_hour < RESEND_HOURLY_LIMIT)
     }
 
     /// Delivery runs after commit and outside the request; never log provider diagnostics.
@@ -1097,6 +1110,7 @@ mod service_tests {
         committed: Option<Arc<tokio::sync::Notify>>,
         /// Transactions begun so far; shared by every clone of the state.
         begins: Arc<AtomicU64>,
+        code_steps: Arc<Mutex<Vec<&'static str>>>,
     }
     #[derive(Clone, Default)]
     struct Fake(Arc<Mutex<State>>);
@@ -1218,6 +1232,13 @@ mod service_tests {
             tx: &mut TxFake,
             id: UserId,
         ) -> Result<Option<LockedUser>, UsersError> {
+            self.0
+                .lock()
+                .unwrap()
+                .code_steps
+                .lock()
+                .unwrap()
+                .push("lock");
             let pause = self.0.lock().unwrap().pause_lock_active.take();
             if let Some((reached, resume)) = pause {
                 reached.notify_one();
@@ -1383,6 +1404,13 @@ mod service_tests {
     }
     impl EmailCodeRepository<TxFake> for Fake {
         async fn issue(&self, tx: &mut TxFake, code: NewEmailCode) -> Result<(), AuthError> {
+            self.0
+                .lock()
+                .unwrap()
+                .code_steps
+                .lock()
+                .unwrap()
+                .push("issue");
             for row in &mut tx.0.codes {
                 if row.code.user_id == code.user_id && row.code.purpose == code.purpose {
                     row.used = true;
@@ -1402,6 +1430,13 @@ mod service_tests {
             purpose: EmailCodePurpose,
             now: OffsetDateTime,
         ) -> Result<super::super::ports::ResendWindow, AuthError> {
+            self.0
+                .lock()
+                .unwrap()
+                .code_steps
+                .lock()
+                .unwrap()
+                .push("window");
             let mut newest = None;
             let mut recent = 0;
             for row in &tx.0.codes {
@@ -2723,6 +2758,53 @@ mod service_tests {
     }
 
     #[tokio::test]
+    async fn code_requests_check_window_before_and_after_lock() {
+        let s = harness();
+        s.register(
+            handle("window"),
+            Email::parse("window@example.com").unwrap(),
+            password("valid password"),
+        )
+        .await
+        .unwrap();
+        let steps = s.ports.fake.0.lock().unwrap().code_steps.clone();
+        for reset in [false, true] {
+            if reset {
+                s.request_password_reset("window@example.com")
+                    .await
+                    .unwrap();
+            }
+            steps.lock().unwrap().clear();
+            if reset {
+                s.request_password_reset("window@example.com")
+                    .await
+                    .unwrap();
+            } else {
+                s.resend_verification("window@example.com").await.unwrap();
+            }
+            assert_eq!(
+                *steps.lock().unwrap(),
+                vec!["window"],
+                "cooldown must avoid lock"
+            );
+            s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+            steps.lock().unwrap().clear();
+            if reset {
+                s.request_password_reset("window@example.com")
+                    .await
+                    .unwrap();
+            } else {
+                s.resend_verification("window@example.com").await.unwrap();
+            }
+            assert_eq!(
+                *steps.lock().unwrap(),
+                vec!["window", "lock", "window", "issue"],
+                "eligible issuance must recheck under lock"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn resend_cooldown_and_hourly_cap_suppress_mail() {
         let s = harness();
         s.register(
@@ -2761,6 +2843,15 @@ mod service_tests {
         }
         // Five per rolling hour, counted from created_at.
         assert_eq!(reset_emails(&s).await, 5);
+        let steps = s.ports.fake.0.lock().unwrap().code_steps.clone();
+        steps.lock().unwrap().clear();
+        s.ports.clock.0.fetch_add(61, Ordering::SeqCst);
+        s.request_password_reset("a@example.com").await.unwrap();
+        assert_eq!(
+            *steps.lock().unwrap(),
+            vec!["window"],
+            "hourly cap must avoid lock"
+        );
     }
 
     #[tokio::test]
