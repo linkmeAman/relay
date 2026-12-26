@@ -522,6 +522,12 @@ fn a_draft_is_cut_like_a_message_from_its_whole_text() {
         ("\n\n one\n\ttwo\r\nthree \n".into(), "one two three".into()),
         ("x".repeat(80), "x".repeat(80)),
         ("x".repeat(81), cut("x")),
+        // One long word, and as many words as fit.
+        ("x".repeat(200), cut("x")),
+        (
+            "x ".repeat(200),
+            format!("{}…", "x ".repeat(PREVIEW_SCALARS / 2)),
+        ),
         (long, cut("é")),
         // Cut between the two scalars of one emoji, as in a message: still valid text.
         (emoji, format!("{}👋…", "a".repeat(PREVIEW_SCALARS - 1))),

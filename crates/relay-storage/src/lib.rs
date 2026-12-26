@@ -276,9 +276,11 @@ pub const UNREAD_CAP: u32 = 999;
 pub const PREVIEW_SCALARS: usize = 80;
 
 /// Collapse whitespace runs to one space and cut to [`PREVIEW_SCALARS`] plus `…`.
+/// Every word has at least one scalar, so no more words than that are read.
 pub fn preview_text(body: &[u8]) -> String {
     let collapsed = String::from_utf8_lossy(body)
         .split_whitespace()
+        .take(PREVIEW_SCALARS + 1)
         .collect::<Vec<_>>()
         .join(" ");
     match collapsed.char_indices().nth(PREVIEW_SCALARS) {
