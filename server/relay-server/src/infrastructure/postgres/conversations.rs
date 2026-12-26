@@ -15,6 +15,57 @@ use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
 #[derive(Clone, Copy, Default)]
 pub struct PgConversationRepository;
 
+impl crate::modules::conversations::CleanupConversations<PgTx> for PgConversationRepository {
+    async fn cleanup_members(
+        &self,
+        tx: &mut PgTx,
+        chat: ConversationId,
+    ) -> Result<Vec<UserId>, StorageError> {
+        self.members(tx, chat).await
+    }
+
+    async fn lock_cleanup_chat(
+        &self,
+        tx: &mut PgTx,
+        chat: ConversationId,
+    ) -> Result<Option<SequenceNumber>, StorageError> {
+        let row = sqlx::query!("SELECT last_sequence FROM conversation_counters WHERE conversation_id = $1 FOR NO KEY UPDATE", chat.0)
+            .fetch_one(&mut **tx).await.map_err(storage_error("conversations.cleanup_counter"))?;
+        sqlx::query!("SELECT user_id FROM conversation_members WHERE conversation_id = $1 ORDER BY user_id FOR UPDATE", chat.0)
+            .fetch_all(&mut **tx).await.map_err(storage_error("conversations.cleanup_lock_members"))?;
+        let head = u64::try_from(row.last_sequence).map_err(|_| StorageError)?;
+        Ok((head != 0).then_some(SequenceNumber(head)))
+    }
+
+    async fn next_cleanup_chats(
+        &self,
+        tx: &mut PgTx,
+        author: UserId,
+        after: Option<ConversationId>,
+        limit: usize,
+    ) -> Result<Vec<ConversationId>, StorageError> {
+        let after = after.map(|id| id.0);
+        let limit = i64::try_from(limit).map_err(|_| StorageError)?;
+        // Uses conversation_members_user_conv_idx, messages' (conversation_id, sequence_number)
+        // unique index, and user_events' (user_id, event_seq) primary key. Events pruned after
+        // 30 days do not matter: the cleanup job finishes long before then.
+        let rows = sqlx::query!(r#"SELECT own.conversation_id FROM conversation_members own
+            WHERE own.user_id = $1 AND ($2::uuid IS NULL OR own.conversation_id > $2)
+              AND (EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = own.conversation_id
+                    AND m.sender_id = $1 AND (m.parked_at IS NULL OR m.sender_device_id IS NOT NULL))
+                OR EXISTS (SELECT 1 FROM conversation_members peer JOIN users u ON u.id = peer.user_id
+                    WHERE peer.conversation_id = own.conversation_id AND peer.user_id <> $1 AND u.deleted_at IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM user_events e WHERE e.user_id = peer.user_id
+                        AND e.conversation_id = own.conversation_id AND e.event_type = 'message.parked' AND e.actor_id = $1 AND e.message_id IS NULL)))
+            ORDER BY own.conversation_id LIMIT $3"#, author.0, after, limit)
+            .fetch_all(&mut **tx).await.map_err(storage_error("conversations.cleanup_next"))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ConversationId(row.conversation_id))
+            .collect())
+    }
+}
+
 impl ConversationRepository<PgTx> for PgConversationRepository {
     async fn next_sequence(
         &self,

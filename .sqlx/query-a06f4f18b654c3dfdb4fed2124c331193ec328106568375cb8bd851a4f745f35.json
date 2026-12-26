@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT own.conversation_id FROM conversation_members own\n            WHERE own.user_id = $1 AND ($2::uuid IS NULL OR own.conversation_id > $2)\n              AND (EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = own.conversation_id\n                    AND m.sender_id = $1 AND (m.parked_at IS NULL OR m.sender_device_id IS NOT NULL))\n                OR EXISTS (SELECT 1 FROM conversation_members peer JOIN users u ON u.id = peer.user_id\n                    WHERE peer.conversation_id = own.conversation_id AND peer.user_id <> $1 AND u.deleted_at IS NULL\n                      AND NOT EXISTS (SELECT 1 FROM user_events e WHERE e.user_id = peer.user_id\n                        AND e.conversation_id = own.conversation_id AND e.event_type = 'message.parked' AND e.actor_id = $1 AND e.message_id IS NULL)))\n            ORDER BY own.conversation_id LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "conversation_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "conversation_members",
+            "name": "conversation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a06f4f18b654c3dfdb4fed2124c331193ec328106568375cb8bd851a4f745f35"
+}

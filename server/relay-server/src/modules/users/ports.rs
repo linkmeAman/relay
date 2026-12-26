@@ -10,6 +10,15 @@ use super::{
     model::{Email, Handle},
 };
 
+/// Lock a user regardless of deletion status; `None` means the row is absent.
+pub trait CleanupUsers<Tx: Send>: Send + Sync {
+    fn lock_deleted(
+        &self,
+        tx: &mut Tx,
+        user: UserId,
+    ) -> impl Future<Output = Result<Option<bool>, crate::modules::uow::StorageError>> + Send;
+}
+
 /// Lookup key for querying a user record by verified handle or ASCII-normalized email.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserLookup<'a> {

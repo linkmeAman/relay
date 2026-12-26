@@ -58,6 +58,32 @@ impl TryFrom<MessageRow> for StoredMessage {
 #[derive(Clone, Copy, Default)]
 pub struct PgMessageRepository;
 
+impl crate::modules::messaging::CleanupMessages<PgTx> for PgMessageRepository {
+    async fn park_batch(
+        &self,
+        tx: &mut PgTx,
+        author: UserId,
+        chat: ConversationId,
+        batch: usize,
+    ) -> Result<bool, StorageError> {
+        let batch = i64::try_from(batch).map_err(|_| StorageError)?;
+        sqlx::query!(r#"UPDATE messages SET parked_at = COALESCE(parked_at, now()), sender_device_id = NULL
+            WHERE id IN (SELECT id FROM messages WHERE conversation_id = $1 AND sender_id = $2
+              AND (parked_at IS NULL OR sender_device_id IS NOT NULL) ORDER BY sequence_number LIMIT $3)"#, chat.0, author.0, batch)
+            .execute(&mut **tx).await.map_err(storage_error("messaging.cleanup_park"))?;
+        let row = sqlx::query!(
+            r#"SELECT EXISTS (SELECT 1 FROM messages WHERE conversation_id = $1 AND sender_id = $2
+            AND (parked_at IS NULL OR sender_device_id IS NOT NULL)) AS "exists!""#,
+            chat.0,
+            author.0
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_error("messaging.cleanup_remaining"))?;
+        Ok(row.exists)
+    }
+}
+
 impl MessageRepository<PgTx> for PgMessageRepository {
     async fn find_by_idempotency_key(
         &self,

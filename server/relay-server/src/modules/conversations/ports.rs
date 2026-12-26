@@ -3,6 +3,30 @@ use crate::modules::uow::StorageError;
 use relay_domain::{ConversationId, EventSeq, SequenceNumber, UserId};
 use std::future::Future;
 
+/// Conversation-owned reads and locks for one-chat deletion cleanup (ADR-062).
+pub trait CleanupConversations<Tx: Send>: Send + Sync {
+    /// Discover the members of a direct chat before taking its pair lock.
+    fn cleanup_members(
+        &self,
+        tx: &mut Tx,
+        chat: ConversationId,
+    ) -> impl Future<Output = Result<Vec<UserId>, StorageError>> + Send;
+    /// Lock the chat counter and then member rows, returning the message head.
+    fn lock_cleanup_chat(
+        &self,
+        tx: &mut Tx,
+        chat: ConversationId,
+    ) -> impl Future<Output = Result<Option<SequenceNumber>, StorageError>> + Send;
+    /// Find at most `limit` unfinished chats after the cursor, in ID order.
+    fn next_cleanup_chats(
+        &self,
+        tx: &mut Tx,
+        author: UserId,
+        after: Option<ConversationId>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<ConversationId>, StorageError>> + Send;
+}
+
 pub trait ConversationRepository<Tx: Send>: Send + Sync {
     fn next_sequence(
         &self,

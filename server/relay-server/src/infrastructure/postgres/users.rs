@@ -22,6 +22,18 @@ pub struct PgUserRepository {
     pool: PgPool,
 }
 
+impl crate::modules::users::CleanupUsers<super::PgTx> for PgUserRepository {
+    async fn lock_deleted(
+        &self,
+        tx: &mut super::PgTx,
+        user: UserId,
+    ) -> Result<Option<bool>, StorageError> {
+        let row = sqlx::query!("SELECT deleted_at IS NOT NULL AS \"deleted!\" FROM users WHERE id = $1 FOR NO KEY UPDATE", user.0)
+            .fetch_optional(&mut **tx).await.map_err(storage_error("users.cleanup_lock"))?;
+        Ok(row.map(|row| row.deleted))
+    }
+}
+
 impl PgUserRepository {
     /// Creates a new repository backed by `pool`.
     pub fn new(pool: PgPool) -> Self {
