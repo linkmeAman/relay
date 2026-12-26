@@ -298,13 +298,20 @@ class _DraftOwner {
   /// What is stored, empty for nothing; null when nobody knows.
   String? _stored = '';
 
-  /// The text the engine found too long to be kept.
+  /// What a running save writes, null when none runs. If it works, this is what
+  /// is stored, so whether something changed is judged by it.
+  String? _writing;
+
+  /// The text in the box, if the engine found it too long to be kept.
   String? _refused;
   ComposerNotice? _saveNotice;
 
   _Attempt? _attempt;
 
   bool _working = false;
+
+  /// Whether a save was asked for. A command clears it before its call, so what
+  /// is asked for meanwhile stands, however the call ends.
   bool _saveWanted = false;
 
   /// Whether the chat was left since the last change, and whether something was
@@ -312,8 +319,8 @@ class _DraftOwner {
   bool _left = false;
   bool _unannounced = false;
 
-  /// Whether the last command was an open that followed `notOpen`. A second
-  /// `notOpen` right after it counts as a failure, so this can't go on forever.
+  /// Whether the last command opened again after `notOpen`. A second `notOpen`
+  /// right after it counts as a failure, so this can't go on forever.
   bool _reopened = false;
 
   /// Replaced by another owner or signed out: no command follows any more.
@@ -325,7 +332,7 @@ class _DraftOwner {
   /// Blank text is not worth keeping.
   String get _toKeep => _text.trim().isEmpty ? '' : _text;
 
-  bool get _changed => _toKeep != _stored && _toKeep != _refused;
+  bool get _changed => _toKeep != (_writing ?? _stored) && _toKeep != _refused;
 
   bool get _saveNeeded => _changed || (_left && _unannounced);
 
@@ -349,7 +356,11 @@ class _DraftOwner {
     _text = text;
     _failure = null;
     _left = false;
-    if (_toKeep == _stored) _saveNotice = null;
+    if (_toKeep != _refused) _refused = null;
+    if (_toKeep == _stored ||
+        (_toKeep.isEmpty && _saveNotice == ComposerNotice.tooLong)) {
+      _saveNotice = null;
+    }
     _publish();
     if (_stopped) return;
     if (!_changed) return _stopTimers();
@@ -362,7 +373,8 @@ class _DraftOwner {
   void saveNow() {
     if (!_ref.mounted) return;
     _stopTimers();
-    _saveWanted = _saveWanted || _saveNeeded;
+    // A running save may fail, so then the wish stands for its text too.
+    _saveWanted = _saveWanted || _saveNeeded || _writing != null;
     unawaited(_work());
   }
 
@@ -425,7 +437,7 @@ class _DraftOwner {
       await command();
       if (!_ref.mounted) return;
     }
-    _working = false;
+    _working = _reopened = false;
     _keep();
   }
 
@@ -449,6 +461,8 @@ class _DraftOwner {
   }
 
   Future<void> _open() async {
+    final toSave = _saveWanted;
+    _saveWanted = false;
     OpenedDraft? opened;
     try {
       opened = await _repository.openDraft(_conversationId);
@@ -464,7 +478,9 @@ class _DraftOwner {
       if (_opened) {
         // The box keeps its own text, which is the newer one.
         _reopened = true;
-        return;
+        _saveWanted = _saveWanted || toSave;
+        if (!_changed) _saveNotice = null;
+        return _publish();
       }
       _openWanted = _unreadable = false;
       _opened = true;
@@ -485,7 +501,8 @@ class _DraftOwner {
     final leaving = _left;
     _stopTimers();
     _saveWanted = false;
-    if (!leaving) _unannounced = true;
+    _unannounced = true;
+    _writing = text;
     DraftSaveResult? result;
     try {
       result = await _repository.saveDraft(
@@ -498,6 +515,7 @@ class _DraftOwner {
       // Nobody knows whether it is stored.
     }
     if (!_ref.mounted) return;
+    _writing = null;
     final again = _reopened;
     _reopened = false;
     switch (result) {
@@ -506,8 +524,11 @@ class _DraftOwner {
         _refused = null;
         _saveNotice = null;
       case DraftSaveResult.tooLong:
-        _refused = text;
-        _saveNotice = ComposerNotice.tooLong;
+        // Another text by now gets its own save and answer.
+        if (_toKeep == text) {
+          _refused = text;
+          _saveNotice = ComposerNotice.tooLong;
+        }
       case DraftSaveResult.sendUnanswered:
         if (_attempt == null) _saveFailed();
       case DraftSaveResult.notOpen:
@@ -621,7 +642,6 @@ class _DraftOwner {
   }
 
   void _saveFailed() {
-    _saveWanted = false;
     _stored = null;
     _refused = null;
     _saveNotice = ComposerNotice.notSaved;

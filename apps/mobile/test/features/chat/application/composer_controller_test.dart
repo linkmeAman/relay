@@ -430,6 +430,132 @@ void main() {
     });
   });
 
+  group('what is asked for while a save runs is not forgotten', () {
+    void saving(_Chat chat, String text) {
+      chat.type(text);
+      chat.wait(DraftSaveTimes.pause);
+      expect(chat.commands, ['save 1 "$text"']);
+    }
+
+    for (final (name, ask, asked) in [
+      ('Back', (_Chat chat) => chat.leave(), 'leave 1 "one two"'),
+      ('background', (_Chat chat) => chat.toBackground(), 'save 1 "one two"'),
+      (
+        'the timer',
+        (_Chat chat) => chat.wait(DraftSaveTimes.pause),
+        'save 1 "one two"',
+      ),
+      ('an emptied box', (_Chat chat) => chat.type(''), 'save 1 ""'),
+    ]) {
+      _test('it fails: $name still saves, once', (chat) {
+        chat.opened();
+        chat.commands;
+        saving(chat, 'one');
+        chat.type('one two');
+        ask(chat);
+        chat.answer(_failure);
+        expect(chat.commands, [asked]);
+        chat.answer(_failure);
+        chat.waitLong();
+        expect(chat.commands, isEmpty, reason: 'no loop');
+        expect(chat.state.notice, ComposerNotice.notSaved);
+      });
+    }
+
+    _test('it fails: the background asks for the same text again', (chat) {
+      chat.opened();
+      chat.commands;
+      saving(chat, 'one');
+      chat.toBackground();
+      chat.answer(_failure);
+      expect(chat.commands, ['save 1 "one"']);
+      chat.toBackground();
+      chat.saved();
+      expect(chat.commands, isEmpty, reason: 'it is stored now');
+    });
+
+    _test('opening again fails: Back still saves, once', (chat) {
+      chat.opened();
+      chat.commands;
+      saving(chat, 'one');
+      chat.answer(DraftSaveResult.notOpen);
+      chat.leave();
+      chat.answer(_failure);
+      expect(chat.commands, ['open', 'open']);
+      chat.answer(_failure);
+      chat.waitLong();
+      expect(chat.commands, isEmpty, reason: 'no loop');
+      expect(chat.state.notice, ComposerNotice.notSaved);
+      chat.toBackground();
+      chat.opened('', 2);
+      expect(chat.commands, ['open', 'leave 2 "one"']);
+      chat.saved();
+    });
+
+    _test('deleted text does not stay stored', (chat) {
+      chat.opened();
+      chat.commands;
+      saving(chat, 'secret');
+      chat.type('');
+      chat.saved();
+      expect(chat.commands, ['save 1 ""']);
+      chat.saved();
+      expect(chat.commands, isEmpty);
+    });
+
+    for (final (name, ask, asked) in [
+      ('Back', (_Chat chat) => chat.leave(), 'leave 1 "A"'),
+      ('background', (_Chat chat) => chat.toBackground(), 'save 1 "A"'),
+      (
+        'the timer',
+        (_Chat chat) => chat.wait(DraftSaveTimes.pause),
+        'save 1 "A"',
+      ),
+    ]) {
+      for (final early in [true, false]) {
+        _test('back to the text before it, then $name '
+            '${early ? 'before' : 'after'} the answer', (chat) {
+          chat.opened('A');
+          chat.commands;
+          saving(chat, 'AB');
+          chat.type('A');
+          if (early) ask(chat);
+          chat.saved();
+          if (!early) ask(chat);
+          expect(chat.commands, [asked]);
+          chat.saved();
+          chat.waitLong();
+          expect(chat.commands, isEmpty);
+        });
+      }
+    }
+
+    _test('there and back again to the text under way needs no save', (chat) {
+      chat.opened('A');
+      chat.commands;
+      saving(chat, 'AB');
+      chat.type('ABC');
+      chat.toBackground();
+      chat.type('AB');
+      chat.saved();
+      chat.waitLong();
+      expect(chat.commands, isEmpty);
+    });
+
+    _test('back to the stored text during a send: saved after it', (chat) {
+      chat.opened('A');
+      chat.type('AB');
+      chat.send('AB');
+      chat.type('A');
+      chat.toBackground();
+      chat.commands;
+      chat.answer(_sent);
+      expect(chat.state.text, 'A');
+      expect(chat.commands, ['save 1 "A"']);
+      chat.saved();
+    });
+  });
+
   _test('a text too long to be kept says so and is not tried again', (chat) {
     chat.opened('one');
     chat.typeAndSave('one two');
@@ -454,6 +580,49 @@ void main() {
     chat.saved();
     expect(chat.state.notice, isNull);
   });
+
+  _test('the same text comes back: too long, and it says so again', (chat) {
+    chat.opened();
+    chat.commands;
+    for (var time = 0; time < 2; time += 1) {
+      chat.type('long');
+      chat.wait(DraftSaveTimes.pause);
+      expect(chat.commands, ['save 1 "long"']);
+      chat.answer(DraftSaveResult.tooLong);
+      expect(chat.state.notice, ComposerNotice.tooLong);
+      chat.type('');
+      expect(chat.state.notice, isNull);
+    }
+  });
+
+  _test('an empty box is never too long', (chat) {
+    chat.opened('one');
+    chat.type('long');
+    chat.wait(DraftSaveTimes.pause);
+    chat.answer(DraftSaveResult.tooLong);
+    chat.type('');
+    expect(chat.state.notice, isNull);
+    chat.saved();
+  });
+
+  for (final box in ['', 'x']) {
+    _test('too long, but the box holds "$box" by then: no line', (chat) {
+      chat.opened();
+      chat.commands;
+      chat.type('long');
+      chat.wait(DraftSaveTimes.pause);
+      chat.type(box);
+      chat.answer(DraftSaveResult.tooLong);
+      expect(chat.state.notice, isNull);
+      chat.commands;
+      // The answer was about the other text only.
+      chat.type('long');
+      chat.wait(DraftSaveTimes.pause);
+      expect(chat.commands, ['save 1 "long"']);
+      chat.answer(DraftSaveResult.tooLong);
+      expect(chat.state.notice, ComposerNotice.tooLong);
+    });
+  }
 
   group('sending', () {
     _test('DT-49 waits for a save under way, and nothing is saved again', (
@@ -736,6 +905,44 @@ void main() {
       chat.saved();
       chat.send('mine');
       expect(chat.commands, ['send 2 s-5 "mine"']);
+    });
+
+    _test('the failed save was stored after all: the line goes', (chat) {
+      chat.opened();
+      chat.type('one');
+      chat.toBackground();
+      chat.answer(_failure);
+      expect(chat.state.notice, ComposerNotice.notSaved);
+      chat.toBackground();
+      chat.answer(DraftSaveResult.notOpen);
+      chat.commands;
+      chat.opened('one', 2, 's-5');
+      expect(chat.state.notice, isNull);
+      expect(chat.commands, isEmpty);
+
+      // Much later it is forgotten once more: that is no failure.
+      chat.type('one two');
+      chat.toBackground();
+      chat.answer(DraftSaveResult.notOpen);
+      expect(chat.state.notice, isNull);
+      expect(chat.commands, ['save 2 "one two"', 'open']);
+      chat.opened('one', 3, 's-6');
+      chat.saved();
+    });
+
+    _test('a failed leaving save was stored after all: the list hears of it', (
+      chat,
+    ) {
+      chat.opened();
+      chat.type('one');
+      chat.leave();
+      chat.answer(_failure);
+      chat.toBackground();
+      chat.answer(DraftSaveResult.notOpen);
+      chat.commands;
+      chat.opened('one', 2, 's-5');
+      expect(chat.commands, ['leave 2 "one"']);
+      chat.saved();
     });
 
     _test('leaving still tells the list', (chat) {
