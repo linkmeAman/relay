@@ -28,9 +28,9 @@ use relay_server::{
             ContactStopReason::{self, Block, Ended},
             ContactStopsService, ConversationListing, ConversationsService,
         },
-        devices::Platform,
+        devices::{InactiveCause, Platform},
         messaging::{ContentType, MessageBody, MessagingService, SendCommand},
-        receipts::ReceiptsService,
+        receipts::{ReceiptsError, ReceiptsService},
         sync::{EventType, SyncService},
         users::{Email, Handle, Password, UserService},
     },
@@ -283,6 +283,18 @@ async fn freezes_are_independent_and_last_until_the_last_reason_is_removed() {
     let prior_read = events(&world, b, a, "message.read").await;
     assert!(world.create(a, b, Block).await);
     assert!(world.create(a, b, Ended).await);
+    let mut tx = world.pool.begin().await.unwrap();
+    let rows = PgConversationRepository
+        .page_for_user(&mut tx, b.0, 100, None)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, chat);
+    assert_eq!(
+        (rows[0].peer_delivered_sequence, rows[0].peer_read_sequence),
+        (Some(3), Some(2))
+    );
+    tx.commit().await.unwrap();
     assert!(world.create(b, a, Block).await);
     world.ack(a).await;
     world.read(a, chat, 4).await;
@@ -307,14 +319,45 @@ async fn freezes_are_independent_and_last_until_the_last_reason_is_removed() {
     assert_eq!(events(&world, a, b, "message.read").await, 0);
     assert!(world.remove(a, b, Block).await);
     assert_eq!(summary(&world, chat, b).await, (3, 2, 1));
-    assert!(world.remove(a, b, Ended).await);
-    assert_eq!(summary(&world, chat, b).await, (5, 4, 1));
+    // Seed a message that arrived despite the stop, to exercise receipts under `ended` alone.
+    let message = Uuid::now_v7();
+    sqlx::query("UPDATE conversation_counters SET last_sequence = 6 WHERE conversation_id = $1")
+        .bind(chat.0)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO messages (id, conversation_id, sequence_number, sender_id, sender_device_id, client_message_id, content_type, body) VALUES ($1, $2, 6, $3, $4, $5, 'text/plain', '\\x6869')")
+        .bind(message).bind(chat.0).bind(b.0.0).bind(b.1.0).bind(Uuid::now_v7())
+        .execute(&world.pool).await.unwrap();
+    let event_seq: i64 = sqlx::query_scalar("UPDATE user_event_counters SET last_event_seq = last_event_seq + 1 WHERE user_id = $1 RETURNING last_event_seq")
+        .bind(a.0.0).fetch_one(&world.pool).await.unwrap();
+    sqlx::query("INSERT INTO user_events (user_id, event_seq, event_type, conversation_id, message_id, sequence_number) VALUES ($1, $2, 'message.new', $3, $4, 6)")
+        .bind(a.0.0).bind(event_seq).bind(chat.0).bind(message).execute(&world.pool).await.unwrap();
+    world.ack(a).await;
+    world.read(a, chat, 5).await;
+    assert_eq!(world.positions(chat, a).await, (6, 5));
+    assert_eq!(summary(&world, chat, b).await, (3, 2, 1));
     assert_eq!(
         events(&world, b, a, "message.delivered").await,
         prior_delivery
     );
     assert_eq!(events(&world, b, a, "message.read").await, prior_read);
-    world.read(a, chat, 5).await;
+    let wakes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox_events WHERE user_id = $1 AND topic = 'wake'",
+    )
+    .bind(b.0.0)
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(wakes, prior_wakes + 1);
+    assert!(world.remove(a, b, Ended).await);
+    assert_eq!(summary(&world, chat, b).await, (6, 5, 1));
+    assert_eq!(
+        events(&world, b, a, "message.delivered").await,
+        prior_delivery
+    );
+    assert_eq!(events(&world, b, a, "message.read").await, prior_read);
+    world.read(a, chat, 6).await;
     assert_eq!(events(&world, b, a, "message.read").await, prior_read + 1);
     assert!(world.remove(b, a, Block).await);
     world.send(b, chat, 1).await;
@@ -323,7 +366,7 @@ async fn freezes_are_independent_and_last_until_the_last_reason_is_removed() {
         events(&world, b, a, "message.delivered").await,
         prior_delivery + 1
     );
-    assert_eq!(summary(&world, chat, b).await, (6, 5, 1));
+    assert_eq!(summary(&world, chat, b).await, (7, 6, 1));
 }
 
 #[tokio::test]
@@ -340,12 +383,14 @@ async fn zero_freeze_and_one_ack_across_stopped_and_open_chats() {
     assert!(world.create(a, b, Block).await);
     world.ack(a).await;
     world.read(a, stopped.id, 1).await;
+    world.read(a, open.id, 1).await;
     assert_eq!(world.positions(stopped.id, a).await, (1, 1));
     assert_eq!(summary(&world, stopped.id, b).await, (0, 0, 0));
     assert_eq!(summary(&world, open.id, c).await.0, 1);
     assert_eq!(events(&world, b, a, "message.delivered").await, 0);
     assert_eq!(events(&world, b, a, "message.read").await, 0);
     assert_eq!(events(&world, c, a, "message.delivered").await, 1);
+    assert_eq!(events(&world, c, a, "message.read").await, 1);
 }
 
 #[tokio::test]
@@ -444,6 +489,26 @@ async fn summary_uses_one_snapshot_during_stop_commit() {
     pause.commit().await.unwrap();
     assert!(done(removal).await);
     assert_eq!(summary(&world, chat, b).await, (5, 4, 0));
+}
+
+#[tokio::test]
+async fn summary_snapshot_cannot_mix_a_new_stop_with_new_positions() {
+    let (_c, world) = World::start().await;
+    let [a, b] = world.people().await;
+    let chat = world.chat(a, b).await;
+    let mut tx = world.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE conversation_members IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO contact_stops (from_user, to_user, reason, frozen_delivered_sequence, frozen_read_sequence) VALUES ($1, $2, 'block', 3, 2)")
+        .bind(a.0.0).bind(b.0.0).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE conversation_members SET last_delivered_sequence = 5, last_read_sequence = 4 WHERE conversation_id = $1 AND user_id = $2")
+        .bind(chat.0).bind(a.0.0).execute(&mut *tx).await.unwrap();
+    let reading = spawn!(world, w => summary(&w, chat, b));
+    world.until("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'relation' AND relation = $1::text::regclass AND NOT granted)", "conversation_members").await;
+    tx.commit().await.unwrap();
+    assert_eq!(done(reading).await, (3, 2, 0));
 }
 
 #[tokio::test]
@@ -587,7 +652,10 @@ async fn stopped_ack_and_password_reset_serialize_in_both_orders() {
         if ack_first {
             assert_eq!(ack.unwrap().receipts_emitted, 0);
         } else {
-            assert!(ack.is_err());
+            assert_eq!(
+                ack,
+                Err(ReceiptsError::Inactive(InactiveCause::DeviceRevoked))
+            );
         }
     }
 }
@@ -597,7 +665,10 @@ async fn the_other_persons_receipts_still_reach_the_creator() {
     let (_c, world) = World::start().await;
     let [a, b] = world.people().await;
     let chat = world.chat(a, b).await;
+    world.send(a, chat, 1).await;
     assert!(world.create(a, b, Block).await);
+    world.ack(b).await;
+    assert_eq!(events(&world, a, b, "message.delivered").await, 1);
     world.read(b, chat, 1).await;
     assert_eq!(events(&world, a, b, "message.read").await, 1);
     assert_eq!(summary(&world, chat, a).await.1, 1);

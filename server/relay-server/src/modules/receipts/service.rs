@@ -226,6 +226,7 @@ impl<P: ReceiptsPorts> ReceiptsService<P> {
 
     /// Moves the caller's read position in one conversation forward and tells every member, the
     /// caller's own devices included, in one transaction (`BE-024`, `BE-025`, `PRO-040`).
+    /// During the caller's own stop, only the caller's devices are told.
     ///
     /// Reading never moves a delivery position: only `sync.ack` does (`BE-023`).
     pub async fn mark_read(
