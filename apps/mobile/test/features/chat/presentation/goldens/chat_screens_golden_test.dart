@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:relay/app/router/routes.dart';
+import 'package:relay/core/errors/relay_failure.dart';
 import 'package:relay/features/chat/data/chat_models.dart';
+import 'package:relay/features/chat/data/draft_models.dart';
 
 import '../../../../support/chat_fakes.dart';
 import '../../../../support/screen_goldens.dart';
@@ -22,6 +24,34 @@ void main() {
       chat: _chats,
       type: _typeMessage,
       views: criticalFieldViews,
+    ),
+    // The four lines under the message box.
+    'conversation_unreadable': const ScreenScene(
+      location: '/conversations/c-1',
+      chat: _unreadable,
+      views: [ScreenView.phone, ScreenView.smallText200],
+    ),
+    'conversation_send_unanswered': const ScreenScene(
+      location: '/conversations/c-1',
+      chat: _sendUnanswered,
+      arrange: _sendMessage,
+      views: [ScreenView.phone, ScreenView.smallText200],
+    ),
+    'conversation_not_saved': const ScreenScene(
+      location: '/conversations/c-1',
+      chat: _notSaved,
+      arrange: _typeAndWait,
+      type: _typeMessage,
+      views: [
+        ScreenView.phone,
+        ScreenView.smallText200,
+        ScreenView.smallKeyboard,
+      ],
+    ),
+    'conversation_too_long_to_keep': const ScreenScene(
+      location: '/conversations/c-1',
+      chat: _tooLong,
+      arrange: _typeTooMuch,
     ),
     'chat_options': const ScreenScene(
       location: '/conversations/c-1',
@@ -57,6 +87,37 @@ Future<void> _findRohan(WidgetTester tester) async {
 
 Future<void> _typeMessage(WidgetTester tester) =>
     tester.enterText(find.byType(TextField), 'On my way');
+
+/// Past the pause the box waits for before it saves.
+Future<void> _typeAndWait(WidgetTester tester) async {
+  await _typeMessage(tester);
+  await tester.pump(const Duration(seconds: 1));
+}
+
+Future<void> _typeTooMuch(WidgetTester tester) async {
+  await tester.enterText(find.byType(TextField), 'We walk home. ' * 5000);
+  await tester.pump(const Duration(seconds: 1));
+}
+
+Future<void> _sendMessage(WidgetTester tester) async {
+  await _typeMessage(tester);
+  await tester.pump();
+  await tester.tap(find.byTooltip('Send'));
+}
+
+const _storageFailure = RelayFailure(RelayErrorCode.storage);
+
+FakeChatRepository _unreadable() =>
+    _chats()..failures['openDraft'] = _storageFailure;
+
+FakeChatRepository _sendUnanswered() =>
+    _chats()..sendAnswers.add(const DraftSendUnknown());
+
+FakeChatRepository _notSaved() =>
+    _chats()..failures['saveDraft'] = _storageFailure;
+
+FakeChatRepository _tooLong() =>
+    _chats()..saveAnswers.add(DraftSaveResult.tooLong);
 
 FakeChatRepository _noChats() => FakeChatRepository()
   ..myHandle = 'meera'

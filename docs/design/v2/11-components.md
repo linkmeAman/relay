@@ -51,7 +51,7 @@ Legend: **Upd** = existing component restyled or extended (keep its public API s
 ## 2. Inputs
 
 ### RelayTextField (Upd)
-- **Added params:** `String? hint`, `int minLines = 1`, `int? maxLines = 1`, `Widget? suffix` (for example a paste button), `bool autofocus = false`, `TextCapitalization textCapitalization = none`, `int? maxLength` (no visible counter unless `showCounter`), `bool showCounter = false`.
+- **Added params:** `String? hint`, `int minLines = 1`, `int? maxLines = 1`, `Widget? suffix` (for example a paste button), `bool autofocus = false`, `TextCapitalization textCapitalization = none`, `int? maxLength` (no visible counter unless `showCounter`), `bool showCounter = false`, `bool readOnly = false` (takes no typing for now, without looking disabled).
 - **Look:**
   - Filled with `surfaceContainerLowest`, 1 dp `outline` border at radius `md` (16), 56 dp minimum height.
   - The label floats.

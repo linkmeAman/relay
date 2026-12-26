@@ -804,7 +804,7 @@ abstract class AppLocalizations {
   /// **'Copied.'**
   String get textCopied;
 
-  /// Message sheet row that retries a failed send (design/14 §3.2) and button that retries restoring the session (design/13 §9).
+  /// Message sheet row that retries a failed send (design/14 §3.2), button under the message box (design/14 §3.3) and button that retries restoring the session (design/13 §9).
   ///
   /// In en, this message translates to:
   /// **'Try again'**
@@ -851,6 +851,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'That message is too long.'**
   String get composerTooLong;
+
+  /// Under the closed message box when the stored unsent text can't be read; next to Try again (design/14 §3.3, ADR-061).
+  ///
+  /// In en, this message translates to:
+  /// **'Your unsent text could not be loaded.'**
+  String get composerDraftUnreadable;
+
+  /// Under the message box after saving unsent text failed (design/14 §3.3, ADR-061).
+  ///
+  /// In en, this message translates to:
+  /// **'Not saved on this phone yet. If Relay closes now, this text is lost.'**
+  String get composerDraftNotSaved;
+
+  /// Under the message box when the unsent text is over 64 KiB (design/14 §3.3, ADR-061).
+  ///
+  /// In en, this message translates to:
+  /// **'Too long to be kept. If Relay closes, this text is lost.'**
+  String get composerDraftTooLong;
+
+  /// Under the closed message box while nobody knows the result of a send; next to Try again (design/14 §3.3, ADR-061).
+  ///
+  /// In en, this message translates to:
+  /// **'Relay can\'t tell yet whether this was sent.'**
+  String get composerSendUnanswered;
 
   /// Shown on the boot screen when restoring the session takes longer than 1.5 s (design/13 §1).
   ///

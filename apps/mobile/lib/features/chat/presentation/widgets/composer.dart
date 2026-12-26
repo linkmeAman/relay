@@ -3,20 +3,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/errors/relay_error_text.dart';
 import '../../../../core/l10n/app_localizations.dart';
+import '../../../../core/ui/components/relay_button.dart';
 import '../../../../core/ui/components/relay_icon_button.dart';
 import '../../../../core/ui/components/relay_snackbar.dart';
 import '../../../../core/ui/components/relay_text_field.dart';
 import '../../../../core/ui/feedback/relay_haptics.dart';
 import '../../../../core/ui/tokens/relay_layout.dart';
+import '../../../../core/ui/tokens/relay_size.dart';
 import '../../../../core/ui/tokens/relay_spacing.dart';
 import '../../application/chat_providers.dart';
 
 /// The message composer of a chat (`design/14` §3.3): a 1–6 line field and
 /// Send, enabled for non-blank text up to 8,192 UTF-8 bytes. The unsent text
-/// lives in [composerProvider], so it survives leaving the chat; this widget
-/// only holds the field's controller (UID-034). Only the text that was sent is
-/// cleared, and only once the engine stored it; a failure keeps the text and
-/// says why.
+/// lives in [composerProvider], which also has it saved on the phone (ADR-061);
+/// this widget only holds the field's controller (UID-034). Only the text that
+/// was sent is cleared, and only once the engine stored it; a failure keeps the
+/// text and says why.
 class Composer extends ConsumerStatefulWidget {
   const Composer({super.key, required this.conversationId, this.onSent});
 
@@ -39,15 +41,19 @@ class _ComposerState extends ConsumerState<Composer> {
   /// Whether nothing lies over this chat and it isn't closing.
   bool get _inFront => _route?.isCurrent ?? true;
 
-  ComposerController get _composer =>
-      ref.read(composerProvider(widget.conversationId).notifier);
+  /// Whether this chat is on its way out; it may still be moving.
+  bool get _isClosing => _route?.isActive == false;
+
+  /// Kept, because [dispose] may not read a provider. An account change gives
+  /// it another account's text, but the object stays.
+  late final ComposerController _composer;
 
   @override
   void initState() {
     super.initState();
-    final ComposerState(:text, :failure) = ref.read(
-      composerProvider(widget.conversationId),
-    );
+    final composer = composerProvider(widget.conversationId);
+    _composer = ref.read(composer.notifier);
+    final ComposerState(:text, :failure) = ref.read(composer);
     _text = TextEditingController(text: text)..addListener(_onChanged);
     if (failure != null) {
       // From before this screen opened: it is not shown any more.
@@ -62,7 +68,9 @@ class _ComposerState extends ConsumerState<Composer> {
     super.didChangeDependencies();
     _route = ModalRoute.of(context);
     final cameBack = _inFront && !_wasInFront;
+    final wentAway = !_inFront && _wasInFront;
     _wasInFront = _inFront;
+    if (wentAway) _isClosing ? _composer.leave() : _composer.saveNow();
     if (cameBack) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _showFailure();
@@ -72,6 +80,7 @@ class _ComposerState extends ConsumerState<Composer> {
 
   @override
   void dispose() {
+    _composer.leave();
     _text.removeListener(_onChanged);
     _text.dispose();
     super.dispose();
@@ -82,6 +91,11 @@ class _ComposerState extends ConsumerState<Composer> {
   Future<void> _send() async {
     RelayHaptics.sent();
     final result = await _composer.send(_text.text);
+    if (mounted && result is SendSucceeded) widget.onSent?.call();
+  }
+
+  Future<void> _tryAgain() async {
+    final result = await _composer.tryAgain();
     if (mounted && result is SendSucceeded) widget.onSent?.call();
   }
 
@@ -98,16 +112,32 @@ class _ComposerState extends ConsumerState<Composer> {
     );
   }
 
-  /// Follows a change that didn't come from the field: sent text was removed,
-  /// or the account ended. The cursor keeps its distance to the end.
+  /// Follows a change that didn't come from the field: the stored text was read,
+  /// sent text was removed, or the account ended. The cursor keeps its distance
+  /// to the end, and so does a half-composed word that lies behind what was
+  /// removed.
   void _show(String text) {
     final current = _text.value;
     if (current.text == text) return;
-    final offset =
-        current.selection.baseOffset - (current.text.length - text.length);
+    final removed = current.text.length - text.length;
+    final offset = current.selection.isValid
+        ? current.selection.baseOffset - removed
+        : text.length;
+    final composing = current.composing;
+    final keepsWord =
+        composing.isValid &&
+        removed > 0 &&
+        composing.start >= removed &&
+        current.text.endsWith(text);
     _text.value = TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: offset.clamp(0, text.length)),
+      composing: keepsWord
+          ? TextRange(
+              start: composing.start - removed,
+              end: composing.end - removed,
+            )
+          : TextRange.empty,
     );
   }
 
@@ -123,56 +153,152 @@ class _ComposerState extends ConsumerState<Composer> {
     ref.listen(composer.select((state) => state.failure), (_, failure) {
       if (failure != null) _showFailure();
     });
-    final ComposerState(:text, :sending) = ref.watch(composer);
+    final ComposerState(:text, :sending, :takesText, :notice, :tryingAgain) =
+        ref.watch(composer);
     final bytes = ComposerController.byteLength(text);
     final tooLong = bytes > ComposerController.maxBytes;
-    final canSend = text.trim().isNotEmpty && !tooLong && !sending;
+    final canSend = takesText && text.trim().isNotEmpty && !tooLong && !sending;
     return ColoredBox(
       color: scheme.surfaceContainer,
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: RelaySpacing.md,
-            vertical: RelaySpacing.sm,
-          ),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(
-                maxWidth: RelayLayout.listWidth,
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: RelayTextField(
-                      label: l10n.composerHint,
-                      controller: _text,
-                      minLines: 1,
-                      maxLines: 6,
-                      keyboardType: TextInputType.multiline,
-                      textInputAction: TextInputAction.newline,
-                      textCapitalization: TextCapitalization.sentences,
-                      helper: !tooLong && bytes > ComposerController.warnBytes
-                          ? l10n.composerBytesLeft(
-                              ComposerController.maxBytes - bytes,
-                            )
-                          : null,
-                      error: tooLong ? l10n.composerTooLong : null,
+        // Moves only when the chat has less room than the box needs.
+        child: SingleChildScrollView(
+          primary: false,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: RelaySpacing.md,
+              vertical: RelaySpacing.sm,
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: RelayLayout.listWidth,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: RelayTextField(
+                            label: l10n.composerHint,
+                            controller: _text,
+                            minLines: 1,
+                            maxLines: 6,
+                            readOnly: !takesText,
+                            keyboardType: TextInputType.multiline,
+                            textInputAction: TextInputAction.newline,
+                            textCapitalization: TextCapitalization.sentences,
+                            helper:
+                                !tooLong && bytes > ComposerController.warnBytes
+                                ? l10n.composerBytesLeft(
+                                    ComposerController.maxBytes - bytes,
+                                  )
+                                : null,
+                            error: tooLong ? l10n.composerTooLong : null,
+                          ),
+                        ),
+                        const SizedBox(width: RelaySpacing.sm),
+                        RelayIconButton(
+                          icon: Icons.send_rounded,
+                          tooltip: l10n.actionSend,
+                          style: RelayIconButtonStyle.filled,
+                          onPressed: canSend ? _send : null,
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: RelaySpacing.sm),
-                  RelayIconButton(
-                    icon: Icons.send_rounded,
-                    tooltip: l10n.actionSend,
-                    style: RelayIconButtonStyle.filled,
-                    onPressed: canSend ? _send : null,
-                  ),
-                ],
+                    // Not on a chat that is closing: its account may have ended,
+                    // and then the text can't be read for a good reason.
+                    if (notice != null && !_isClosing)
+                      _NoticeLine(
+                        message: switch (notice) {
+                          ComposerNotice.unreadable =>
+                            l10n.composerDraftUnreadable,
+                          ComposerNotice.sendUnanswered =>
+                            l10n.composerSendUnanswered,
+                          ComposerNotice.notSaved => l10n.composerDraftNotSaved,
+                          ComposerNotice.tooLong => l10n.composerDraftTooLong,
+                        },
+                        actionLabel: switch (notice) {
+                          ComposerNotice.unreadable ||
+                          ComposerNotice.sendUnanswered => l10n.actionTryAgain,
+                          ComposerNotice.notSaved ||
+                          ComposerNotice.tooLong => null,
+                        },
+                        onAction: tryingAgain ? null : _tryAgain,
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The line under the message box (`design/14` §3.3), with an icon next to the
+/// words (UID-013). It is a live region, so a screen reader says it once, when
+/// it appears. While its action runs the button keeps its place.
+class _NoticeLine extends StatelessWidget {
+  const _NoticeLine({
+    required this.message,
+    required this.actionLabel,
+    required this.onAction,
+  });
+
+  final String message;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.onSurface;
+    return Padding(
+      padding: const EdgeInsets.only(
+        top: RelaySpacing.xs,
+        left: RelaySpacing.lg,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            liveRegion: true,
+            container: true,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.warning_rounded,
+                  size: RelaySize.iconStatus,
+                  color: color,
+                ),
+                const SizedBox(width: RelaySpacing.xs),
+                Expanded(
+                  child: Text(
+                    message,
+                    style: theme.textTheme.bodySmall?.copyWith(color: color),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (actionLabel case final label?)
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: RelayButton(
+                label: label,
+                variant: RelayButtonVariant.text,
+                onPressed: onAction,
+              ),
+            ),
+        ],
       ),
     );
   }

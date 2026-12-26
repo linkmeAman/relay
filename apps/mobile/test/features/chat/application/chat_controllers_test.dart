@@ -19,6 +19,20 @@ ProviderContainer container(FakeChatRepository repository) {
   return result;
 }
 
+/// Opens the chat, as its screen does, and waits until the stored text is there:
+/// before that the box takes nothing. [screen] leaves it again.
+Future<({ComposerController composer, ProviderSubscription<Object?> screen})>
+openComposer(
+  ProviderContainer providers, [
+  String conversationId = 'c-1',
+]) async {
+  final provider = composerProvider(conversationId);
+  final screen = providers.listen(provider, (_, _) {});
+  addTearDown(screen.close);
+  await pumpEventQueue();
+  return (composer: providers.read(provider.notifier), screen: screen);
+}
+
 /// Listens to New chat for the test, so the autoDispose controller lives
 /// across awaits like it does under the screen.
 NewChatController listenNewChat(ProviderContainer providers) {
@@ -72,7 +86,7 @@ void main() {
     test('send resolves SendSucceeded once the message is sent', () async {
       final repository = FakeChatRepository();
       final providers = container(repository);
-      final composer = providers.read(composerProvider('c-1').notifier);
+      final (:composer, screen: _) = await openComposer(providers);
 
       final result = await composer.send('Hello there');
 
@@ -84,14 +98,14 @@ void main() {
     // Ported: "composer keeps the draft and reports a failure".
     test('send reports a failure in its result', () async {
       final repository = FakeChatRepository()
-        ..failures['send'] = const RelayFailure(RelayErrorCode.network);
+        ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
       final providers = container(repository);
-      final composer = providers.read(composerProvider('c-1').notifier);
+      final (:composer, screen: _) = await openComposer(providers);
 
       final result = await composer.send('Hello there');
 
       expect(result, isA<SendFailed>());
-      expect((result as SendFailed).failure.code, RelayErrorCode.network);
+      expect((result as SendFailed).failure.code, RelayErrorCode.storage);
       expect(providers.read(composerProvider('c-1')).sending, isFalse);
     });
 
@@ -99,7 +113,7 @@ void main() {
     test('a blank draft is not sent', () async {
       final repository = FakeChatRepository();
       final providers = container(repository);
-      final composer = providers.read(composerProvider('c-1').notifier);
+      final (:composer, screen: _) = await openComposer(providers);
 
       expect(await composer.send('   '), isA<SendSkipped>());
       expect(repository.sentTexts, isEmpty);
@@ -108,7 +122,7 @@ void main() {
     test('a body over 8192 UTF-8 bytes is not sent', () async {
       final repository = FakeChatRepository();
       final providers = container(repository);
-      final composer = providers.read(composerProvider('c-1').notifier);
+      final (:composer, screen: _) = await openComposer(providers);
 
       // 4097 two-byte characters are 8194 bytes.
       expect(await composer.send('é' * 4097), isA<SendSkipped>());
@@ -119,7 +133,7 @@ void main() {
     test('sending is true while the engine stores the message', () async {
       final repository = FakeChatRepository()..sendGate = Completer<void>();
       final providers = container(repository);
-      final composer = providers.read(composerProvider('c-1').notifier);
+      final (:composer, screen: _) = await openComposer(providers);
 
       final pending = composer.send('Hello');
       expect(providers.read(composerProvider('c-1')).sending, isTrue);
@@ -134,9 +148,8 @@ void main() {
       final repository = FakeChatRepository();
       final providers = container(repository);
 
-      final result = await providers
-          .read(composerProvider('c-1').notifier)
-          .retry('m-1-client');
+      final (:composer, screen: _) = await openComposer(providers);
+      final result = await composer.retry('m-1-client');
 
       expect(result, isA<SendSucceeded>());
       expect(repository.retryCalls, 1);
@@ -155,7 +168,7 @@ void main() {
           ],
         };
       final providers = container(repository);
-      final composer = providers.read(composerProvider('c-1').notifier);
+      final (:composer, screen: _) = await openComposer(providers);
 
       expect(await composer.discard('f-c'), isA<SendSucceeded>());
       expect(repository.discarded, ['f-c']);
@@ -171,7 +184,9 @@ void main() {
       final providers = container(FakeChatRepository());
       final composer = composerProvider('c-1');
 
-      providers.read(composer.notifier).edit('Half a thought');
+      final (composer: box, :screen) = await openComposer(providers);
+      box.edit('Half a thought');
+      screen.close();
       await providers.pump();
       expect(providers.read(composer.exists), isTrue);
       expect(providers.read(composer).text, 'Half a thought');
@@ -185,7 +200,9 @@ void main() {
       final providers = container(FakeChatRepository());
       final composer = composerProvider('c-1');
 
-      providers.read(composer.notifier).edit('   ');
+      final (composer: box, :screen) = await openComposer(providers);
+      box.edit('   ');
+      screen.close();
       await providers.pump();
 
       expect(providers.read(composer.exists), isFalse);
@@ -196,7 +213,9 @@ void main() {
       final providers = container(repository);
       final composer = composerProvider('c-1');
 
-      final pending = providers.read(composer.notifier).send('Hello');
+      final (composer: box, :screen) = await openComposer(providers);
+      final pending = box.send('Hello');
+      screen.close();
       // Even with an empty field, the running send holds on.
       providers.read(composer.notifier).edit('');
       await providers.pump();
@@ -214,7 +233,8 @@ void main() {
       final providers = container(repository);
       final composer = composerProvider('c-1');
 
-      await providers.read(composer.notifier).send('Hello ');
+      final (composer: box, screen: _) = await openComposer(providers);
+      await box.send('Hello ');
       await providers.pump();
 
       expect(providers.read(composer).text, 'Hello ');
@@ -225,7 +245,7 @@ void main() {
       final repository = FakeChatRepository()
         ..failures['send'] = const RelayFailure(RelayErrorCode.storage);
       final providers = container(repository);
-      final composer = providers.read(composerProvider('c-1').notifier);
+      final (:composer, screen: _) = await openComposer(providers);
 
       await composer.send('Hello');
       expect(composer.takeFailure()?.code, RelayErrorCode.storage);
@@ -241,7 +261,9 @@ void main() {
       final providers = container(repository);
       final composer = composerProvider('c-1');
 
-      final pending = providers.read(composer.notifier).send('Hello');
+      final (composer: box, :screen) = await openComposer(providers);
+      final pending = box.send('Hello');
+      screen.close();
       providers.invalidate(composerProvider);
       await providers.pump();
       expect(providers.read(composer.exists), isFalse);

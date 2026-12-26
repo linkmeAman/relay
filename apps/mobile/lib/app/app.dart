@@ -28,6 +28,11 @@ class _RelayAppState extends ConsumerState<RelayApp> {
   void initState() {
     super.initState();
     _lifecycleListener = AppLifecycleListener(
+      // Before the pause: Android can end the app soon after it. The first sign
+      // comes early enough for a save to start; the second one catches what the
+      // keyboard still handed over (ADR-061).
+      onInactive: _saveUnsentText,
+      onHide: _saveUnsentText,
       onPause: () => ref.read(engineServiceProvider)?.pause(),
       onResume: _onResume,
     );
@@ -66,6 +71,8 @@ class _RelayAppState extends ConsumerState<RelayApp> {
       () => ref.read(sessionControllerProvider.notifier).restore(),
     );
   }
+
+  void _saveUnsentText() => ref.read(openComposersProvider).saveNow();
 
   /// Resumes the engine, but not before the stored session has settled. A
   /// restore, or the retry a failed one offers, presents a single-use refresh

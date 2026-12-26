@@ -271,14 +271,26 @@ class FakeChatRepository implements ChatRepository {
   /// `send <id> <text>`.
   final List<String> draftCalls = [];
 
-  /// The next answers, for a save and a send that store nothing. What a send's
-  /// answer means for the commands after it holds: [DraftSendUnknown] refuses
-  /// saves until the next certain answer, and a named id is the next one.
+  /// The next answers, for a save and a send that store nothing. What an answer
+  /// means for the commands after it holds: a refusal stays for that owner, a
+  /// send without an answer refuses saves until its repeat, a sent text has used
+  /// up its id, and a named id is the next one.
   final List<DraftSaveResult> saveAnswers = [];
   final List<DraftSendResult> sendAnswers = [];
 
   /// When set, every draft call waits for it.
   Completer<void>? draftGate;
+
+  int _endedTickets = 0;
+
+  /// The session ends: the engine removes its unsent text before it reports the
+  /// sign-out, and refuses its owners from then on.
+  void endSession() {
+    drafts.clear();
+    _endedTickets = _draftTickets;
+  }
+
+  bool _ended(BigInt ticket) => ticket <= BigInt.from(_endedTickets);
 
   String _newDraftId(String conversationId) {
     final count = (_draftIdCounts[conversationId] ?? 0) + 1;
@@ -286,11 +298,20 @@ class FakeChatRepository implements ChatRepository {
     return _draftIds[conversationId] = '$conversationId-send-$count';
   }
 
+  /// What prepared answers called sent. No screen shows it.
+  final List<ChatMessage> _sentUnseen = [];
+
   /// The own message that was stored under [sendId], in whatever chat.
   ChatMessage? _sentAs(String sendId) => messages.values
       .expand((list) => list)
+      .followedBy(_sentUnseen)
       .where((item) => item.senderIsMe && item.clientMessageId == sendId)
       .firstOrNull;
+
+  /// A chat without its owner, or with a newer one.
+  void _loseOwner(String conversationId) => _draftOwners.remove(conversationId);
+  void _replaceOwner(String conversationId) =>
+      _draftOwners[conversationId] = BigInt.from(++_draftTickets);
 
   @override
   Future<OpenedDraft> openDraft(String conversationId) async {
@@ -319,7 +340,22 @@ class FakeChatRepository implements ChatRepository {
     draftCalls.add('${leaving ? 'leave' : 'save'} $text');
     await draftGate?.future;
     if (failures['saveDraft'] case final failure?) throw failure;
-    if (saveAnswers.isNotEmpty) return saveAnswers.removeAt(0);
+    if (saveAnswers.isNotEmpty) {
+      final answer = saveAnswers.removeAt(0);
+      switch (answer) {
+        case DraftSaveResult.notOpen:
+          _loseOwner(conversationId);
+        case DraftSaveResult.replaced:
+          _replaceOwner(conversationId);
+        case DraftSaveResult.sessionEnded:
+          endSession();
+        case DraftSaveResult.sendUnanswered:
+          _unanswered[conversationId] = ticket;
+        case DraftSaveResult.saved || DraftSaveResult.tooLong:
+      }
+      return answer;
+    }
+    if (_ended(ticket)) return DraftSaveResult.sessionEnded;
     final owner = _draftOwners[conversationId];
     if (owner == null) return DraftSaveResult.notOpen;
     if (owner != ticket) return DraftSaveResult.replaced;
@@ -349,10 +385,27 @@ class FakeChatRepository implements ChatRepository {
       switch (answer) {
         case DraftSendUnknown():
           _unanswered[conversationId] = ticket;
-        case DraftSent(nextSendId: final id) || DraftNotSent(sendId: final id):
+        case DraftSent(nextSendId: final id, :final draftKept):
           _unanswered.remove(conversationId);
           _draftIds[conversationId] = id;
-        default:
+          _sentUnseen.add(
+            message(
+              clientId: sendId,
+              conversationId: conversationId,
+              text: text.trim(),
+            ),
+          );
+          if (!draftKept) drafts.remove(conversationId);
+        case DraftNotSent(sendId: final id):
+          _unanswered.remove(conversationId);
+          _draftIds[conversationId] = id;
+        case DraftSendNotOpen():
+          _loseOwner(conversationId);
+        case DraftSendReplaced():
+          _replaceOwner(conversationId);
+        case DraftSendSessionEnded():
+          endSession();
+        case DraftSendNoAnswer() || DraftSendNotReached() || DraftNotAccepted():
       }
       return answer;
     }
@@ -360,6 +413,7 @@ class FakeChatRepository implements ChatRepository {
     if (body.isEmpty || utf8.encode(body).length > 8 * 1024) {
       return const DraftNotAccepted();
     }
+    if (_ended(ticket)) return const DraftSendSessionEnded();
     final owner = _draftOwners[conversationId];
     if (owner == null) return const DraftSendNotOpen();
     if (owner != ticket) return const DraftSendReplaced();
@@ -373,16 +427,25 @@ class FakeChatRepository implements ChatRepository {
             stored.text == body);
     if (stored == null) {
       sentTexts.add(body);
+      final pending = message(
+        id: sendId,
+        clientId: sendId,
+        conversationId: conversationId,
+        text: body,
+        status: ChatMessageStatus.pending,
+        // The engine stamps a pending send with the device clock.
+        at: DateTime.now(),
+      );
+      setMessages(conversationId, [pending, ...?messages[conversationId]]);
+      await sendGate?.future;
+      if (_ended(ticket)) return const DraftSendSessionEnded();
+      final failed = failures.containsKey('send');
       setMessages(conversationId, [
-        message(
-          id: sendId,
-          clientId: sendId,
-          conversationId: conversationId,
-          text: body,
-          at: DateTime.now(),
-        ),
-        ...?messages[conversationId],
+        if (!failed) pending.copyWith(status: ChatMessageStatus.sent),
+        // A test may have changed the list meanwhile.
+        ...?messages[conversationId]?.where((item) => item.id != sendId),
       ]);
+      if (failed) return DraftNotSent(sendId: sendId);
     }
     // A text saved under another id is not the one that was sent, so it stays.
     var next = _draftIds[conversationId]!;

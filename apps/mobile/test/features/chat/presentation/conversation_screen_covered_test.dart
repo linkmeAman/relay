@@ -1942,7 +1942,11 @@ void main() {
       await tester.pumpAndSettle();
       await rig.pop();
       expect(text(tester), 'On my way');
-      expect(find.textContaining('Not sent'), findsWidgets);
+      // Nothing was stored, so there is no bubble that could say it.
+      expect(
+        find.text("Your local data couldn't be opened. Try again."),
+        findsOneWidget,
+      );
     });
 
     testWidgets('CI-96 older messages that load under the page', (
