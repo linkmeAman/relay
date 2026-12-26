@@ -13,3 +13,13 @@ pub trait UnitOfWork: Send + Sync {
     fn begin(&self) -> impl Future<Output = Result<Self::Tx, StorageError>> + Send;
     fn commit(&self, tx: Self::Tx) -> impl Future<Output = Result<(), StorageError>> + Send;
 }
+
+/// Transaction-scoped eligibility barrier (ADR-065).
+/// Stop and other eligibility changes take shared; a round takes exclusive and no pair lock.
+/// Always acquire it before a pair lock and every row lock, never while holding either, and never
+/// go from shared to exclusive. A round uses READ COMMITTED, so that its recheck reads what was
+/// committed while it waited, and keeps the locked part short: waiting stops hold pool connections.
+pub trait EligibilityBarrier<Tx>: Send + Sync {
+    fn lock_shared(&self, tx: &mut Tx) -> impl Future<Output = Result<(), StorageError>> + Send;
+    fn lock_exclusive(&self, tx: &mut Tx) -> impl Future<Output = Result<(), StorageError>> + Send;
+}

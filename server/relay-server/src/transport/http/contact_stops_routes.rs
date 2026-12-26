@@ -18,7 +18,7 @@ use crate::modules::{
         ConversationsError,
     },
     sync::SyncRepository,
-    uow::UnitOfWork,
+    uow::{EligibilityBarrier, UnitOfWork},
     users::UserRepository,
 };
 
@@ -35,7 +35,10 @@ impl<U, R, US, S, O> ContactStopsApi for ContactStopsService<U, R, US, S, O>
 where
     U: UnitOfWork + 'static,
     U::Tx: 'static,
-    R: ConversationRepository<U::Tx> + ContactStopRepository<U::Tx> + 'static,
+    R: ConversationRepository<U::Tx>
+        + ContactStopRepository<U::Tx>
+        + EligibilityBarrier<U::Tx>
+        + 'static,
     US: UserRepository<U::Tx> + 'static,
     S: SyncRepository<U::Tx> + 'static,
     O: OutboxWriter<U::Tx> + 'static,
